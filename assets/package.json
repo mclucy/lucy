@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "@cloudflare/vite-plugin": "2.0.0-rc.2",
-    "cf": "1.0.0-rc.2",
-    "vite": "8.3.8"
+    "@cloudflare/vite-plugin": "2.0.0-rc.5",
+    "cf": "1.0.0-rc.6",
+    "vite": "8.4.0"
   }
 }
