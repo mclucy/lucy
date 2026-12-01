@@ -17,7 +17,8 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 	if loader != catalog.EcosystemMCDR {
 		return nil, fmt.Errorf("MCDR catalogue requires the mcdr loader")
 	}
-	history, err := p.getReleaseHistory(ctx, project)
+	name := catalog.Name(project).PythonName()
+	history, err := p.getReleaseHistory(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +31,7 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 		channel := rel.Channel()
 		projectID := history.ID
 		if projectID == "" {
-			projectID = project
+			projectID = name
 		}
 		c := upstream.Candidate{
 			Provider:     catalog.ProviderMCDR,
