@@ -17,8 +17,7 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 	if loader != catalog.EcosystemMCDR {
 		return nil, fmt.Errorf("MCDR catalogue requires the mcdr loader")
 	}
-	name := catalog.Name(project).PythonName()
-	history, err := p.getReleaseHistory(ctx, name)
+	name, history, err := withPluginNameFallback(ctx, project, p.getReleaseHistory)
 	if err != nil {
 		return nil, err
 	}

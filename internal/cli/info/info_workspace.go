@@ -324,9 +324,6 @@ func infoResolveProjectVersion(
 	}
 
 	projectName := request.Name.String()
-	if provider == catalog.ProviderMCDR {
-		projectName = request.Name.PythonName()
-	}
 	candidates, lookupErr := router.Candidates(
 		ctx,
 		registry,

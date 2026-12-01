@@ -40,7 +40,7 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	history, err := p.getReleaseHistory(ctx, catalog.Name(project).PythonName())
+	_, history, err := withPluginNameFallback(ctx, project, p.getReleaseHistory)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +90,7 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.Searc
 // document in one request, plus the shared author index when the plugin lists
 // authors. Sections the catalogue marks null stay absent.
 func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error) {
-	name := ref.Name.PythonName()
-	all, err := p.getPlugin(ctx, name)
+	_, all, err := withPluginNameFallback(ctx, ref.Name.String(), p.getPlugin)
 	if err != nil {
 		return catalog.Metadata{}, err
 	}

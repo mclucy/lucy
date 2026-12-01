@@ -17,8 +17,8 @@ func (n Name) String() string {
 
 // PythonName formats the name as an importable Python package name: lowercase,
 // with each run of hyphens, dots, underscores, and spaces written as one
-// underscore. Python packaging treats those separators as equivalent, so a
-// catalogue id such as "online_player_api" is addressable by any spelling.
+// underscore. It is a lookup alias, applied only after an exact identifier
+// misses, so it never redefines a valid plugin id.
 func (n Name) PythonName() string {
 	var name strings.Builder
 	separator := false
