@@ -89,6 +89,23 @@ func TestWithProjectNameFallbackTriesWrittenNameFirst(t *testing.T) {
 	}
 }
 
+func TestWithProjectNameFallbackKeepsProjectIDCase(t *testing.T) {
+	reader := &projectNameReader{
+		exists: map[catalog.Name]bool{"abcd1234": true},
+	}
+	_, err := withProjectNameFallback(
+		context.Background(),
+		"AbCd1234",
+		reader.read,
+	)
+	if !errors.Is(err, ErrNoProject) {
+		t.Fatalf("error = %v, want %v", err, ErrNoProject)
+	}
+	if !slices.Equal(reader.calls, []catalog.Name{"AbCd1234"}) {
+		t.Fatalf("calls = %v, want the written id only", reader.calls)
+	}
+}
+
 func TestWithProjectNameFallbackStopsOnNonMiss(t *testing.T) {
 	throttled := errors.New("throttled")
 	reader := &projectNameReader{fail: throttled}

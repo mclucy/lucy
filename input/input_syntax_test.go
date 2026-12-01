@@ -35,7 +35,21 @@ func TestProjectNameCandidatesKeepWrittenSpellingFirst(t *testing.T) {
 		{
 			name:    "project id",
 			written: "AANobbMI",
-			want:    []catalog.Name{"AANobbMI", "aanobbmi"},
+			want:    []catalog.Name{"AANobbMI"},
+		},
+		{
+			name:    "mixed-case id",
+			written: "AbCd1234",
+			want:    []catalog.Name{"AbCd1234"},
+		},
+		{
+			name:    "mixed-case slug",
+			written: "Example-Mod",
+			want: []catalog.Name{
+				"Example-Mod",
+				"example-mod",
+				"example_mod",
+			},
 		},
 	}
 	for _, test := range tests {
