@@ -19,7 +19,14 @@ var (
 func (p *Provider) listVersions(
 	ctx context.Context,
 	slug catalog.Name,
-) (versions []*versionResponse, err error) {
+) ([]*versionResponse, error) {
+	return withProjectNameFallback(ctx, slug, p.fetchVersions)
+}
+
+func (p *Provider) fetchVersions(
+	ctx context.Context,
+	slug catalog.Name,
+) ([]*versionResponse, error) {
 	var out []*versionResponse
 	if err := p.requestJSON(
 		ctx,

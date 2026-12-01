@@ -91,6 +91,13 @@ func (p *Provider) resolveModpackSlug(
 	ctx context.Context,
 	slug catalog.Name,
 ) (*modResponse, error) {
+	return resolveProjectCandidates(ctx, slug, p.lookupModpackSlug)
+}
+
+func (p *Provider) lookupModpackSlug(
+	ctx context.Context,
+	slug catalog.Name,
+) (*modResponse, error) {
 	var resp searchResponse
 	if err := p.get(ctx, slugSearchUrlForClass(slug, modpacksClassId), &resp); err != nil {
 		return nil, err
@@ -101,8 +108,9 @@ func (p *Provider) resolveModpackSlug(
 	if len(resp.Data) == 1 {
 		return &resp.Data[0], nil
 	}
+	wanted := input.ToProjectName(slug.String())
 	for i := range resp.Data {
-		if input.ToProjectName(resp.Data[i].Slug) == slug {
+		if input.ToProjectName(resp.Data[i].Slug) == wanted {
 			return &resp.Data[i], nil
 		}
 	}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/mclucy/lucy/version"
 )
@@ -14,9 +15,25 @@ func (n Name) String() string {
 	return string(n)
 }
 
-// PythonName formats the name as a Python distribution name.
+// PythonName formats the name as an importable Python package name: lowercase,
+// with each run of hyphens, dots, underscores, and spaces written as one
+// underscore. It is a lookup alias, applied only after an exact identifier
+// misses, so it never redefines a valid plugin id.
 func (n Name) PythonName() string {
-	return strings.ReplaceAll(string(n), "-", "_")
+	var name strings.Builder
+	separator := false
+	for _, r := range strings.ToLower(string(n)) {
+		if r == '-' || r == '_' || r == '.' || unicode.IsSpace(r) {
+			separator = name.Len() > 0
+			continue
+		}
+		if separator {
+			name.WriteByte('_')
+			separator = false
+		}
+		name.WriteRune(r)
+	}
+	return name.String()
 }
 
 // Ref identifies one package supplied by a provider.
