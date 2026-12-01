@@ -16,19 +16,29 @@ import (
 var ESyntax = errors.New("invalid syntax")
 
 // Parse parses provider:name@version. An omitted provider lets routing choose;
-// an omitted version becomes VersionAny. The ecosystem remains unspecified
-// until install planning.
+// an omitted version becomes VersionAny. Whitespace around the request and
+// around each part is ignored. The ecosystem remains unspecified until install
+// planning.
 func Parse(s string) (catalog.VersionedRef, error) {
-	provider, remainder, err := parseProvider(strings.TrimSpace(s))
+	identifier, rawVersion, hasVersion := strings.Cut(strings.TrimSpace(s), "@")
+	provider, rawName, err := parseProvider(identifier)
 	if err != nil {
 		return catalog.VersionedRef{}, err
 	}
-	name, version, err := parseNameVersion(remainder)
-	if err != nil {
-		return catalog.VersionedRef{}, err
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return catalog.VersionedRef{}, ESyntax
+	}
+	version := versionpkg.Any
+	if hasVersion {
+		version = versionpkg.Version(strings.TrimSpace(rawVersion))
+		if version == "" || version == versionpkg.None ||
+			strings.Contains(string(version), "@") {
+			return catalog.VersionedRef{}, ESyntax
+		}
 	}
 	return catalog.VersionedRef{
-		Name: name, Provider: provider,
+		Name: catalog.Name(name), Provider: provider,
 		Version: version,
 	}, nil
 }
@@ -60,35 +70,14 @@ func Slug(s string) string {
 }
 
 func parseProvider(s string) (catalog.Provider, string, error) {
-	boundary := len(s)
-	if at := strings.IndexByte(s, '@'); at >= 0 {
-		boundary = at
-	}
-	colon := strings.IndexByte(s[:boundary], ':')
+	colon := strings.IndexByte(s, ':')
 	if colon < 0 {
 		return catalog.ProviderUnspecified, s, nil
 	}
-	provider, ok := catalog.ParseProvider(strings.ToLower(s[:colon]))
+	key := strings.TrimSpace(s[:colon])
+	provider, ok := catalog.ParseProvider(strings.ToLower(key))
 	if !ok || provider == catalog.ProviderUnspecified {
-		return catalog.ProviderUnknown, "", fmt.Errorf("%w: unknown provider %q", ESyntax, s[:colon])
+		return catalog.ProviderUnknown, "", fmt.Errorf("%w: unknown provider %q", ESyntax, key)
 	}
 	return provider, s[colon+1:], nil
-}
-
-func parseNameVersion(s string) (catalog.Name, versionpkg.Version, error) {
-	parts := strings.Split(s, "@")
-	switch len(parts) {
-	case 1:
-		if parts[0] == "" {
-			return "", "", ESyntax
-		}
-		return catalog.Name(parts[0]), versionpkg.Any, nil
-	case 2:
-		if parts[0] == "" || parts[1] == "" || versionpkg.Version(parts[1]) == versionpkg.None {
-			return "", "", ESyntax
-		}
-		return catalog.Name(parts[0]), versionpkg.Version(parts[1]), nil
-	default:
-		return "", "", ESyntax
-	}
 }
