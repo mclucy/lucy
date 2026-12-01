@@ -23,14 +23,16 @@ task test:race          # go test -race -count=1 with a coverage profile
 
 Lucy coordinates Minecraft server package management across distinct lifecycle boundaries: translating declarative manifests (`lucy.yaml`) into locked resolutions (`lucy-lock.yaml`), resolving and acquiring package metadata and artifacts from upstreams, staging and converging runtime files into the server workspace, recording committed ownership in the workspace installation receipt (`.lucy/install.yaml`), and observing local workspace state.
 
-### Navigation and Package Guides
+### Common Domain Packages
 
-Package-specific architecture, responsibilities, invariants, and test instructions are defined locally within packages. Before making changes in any package or subsystem:
-
-- Read applicable package-local `AGENTS.md` instructions (including parent and nested guides, when present).
-- Follow both local package invariants and root repository rules.
-- Treat `docs/` as terminal user documentation. Never take reference from any file under `docs/` when planning or changing code; its pages follow code changes.
-- Derive code intelligence from package-local `AGENTS.md`, code comments, and the code itself.
+| Topic                                                       | Start at                               |
+| ----------------------------------------------------------- | -------------------------------------- |
+| Request syntax, `provider:name@version`, name normalization | `input/`, `catalog/`                   |
+| Resolution, candidate selection, lock replay                | `resolve/`                             |
+| Staging, adoption, runtime image, receipts                  | `install/`, `bootstrap/`               |
+| Workspace observation, runtime selection                    | `workspace/`, `workspace/discovery/`   |
+| Tracked files and history                                   | `filetrack/`, `internal/fileidentity/` |
+| Commands, flags, output modes, JSON contracts               | `internal/cli/`, `cmd/cmd_root.go`     |
 
 ## The Fundamental Problem
 
@@ -81,7 +83,7 @@ Clarify before naming. A name is a contract, not a label.
 
 ## Documentation
 
-Documentation has two audiences. Choose the layer before writing:
+Documentation serves human users and their agents. It follows the code, so do not use it as the reference when planning or changing Lucy. Choose the layer before writing.
 
 ### Writing style
 
@@ -92,7 +94,7 @@ Documentation has two audiences. Choose the layer before writing:
 
 ### Human-facing documentation
 
-- The README and published pages outside `docs/agents/` are for users. Change them when a user-facing change is worth documenting.
+- Change the README and published pages outside `docs/agents/` when a user-facing change is worth documenting.
 - Write concise, task-oriented tutorials in natural language. Preserve useful examples, prerequisites, safety warnings, and decisions; do not enumerate obvious behavior or restate command help or source code.
 - Describe only what users need to see or do. Do not expose implementation mechanisms, internal terminology, Go packages, or code symbols.
 - Respect existing human prose and structure. Improve unclear language without replacing it with generic or repetitive text.
@@ -102,7 +104,7 @@ Documentation has two audiences. Choose the layer before writing:
 - Put agent pages in `docs/agents/*.mdx`. Keep them accessible by direct Mintlify URL and searchable through `lucy docs grep`, but do not add them to site navigation or other user-interface entry points.
 - Explain Lucy's actual internal architecture and domain models: ownership, state, boundaries, data flow, invariants, and failure or recovery semantics. Ground claims in the current source.
 - Pages in `docs/agents/` may use technical and internal terminology, but mention internal package names or Go symbols only when necessary to explain a concept or help a reader, not exhaustively; preserve their conceptual role and searchability.
-- Do not duplicate human tutorials, command reference material, or agent-specific usage workflows. Agents learn how to use Lucy from the human documentation.
+- Do not duplicate human tutorials, command reference material, or agent-specific usage workflows.
 - Keep both layers consistent with the implementation. When agent pages change, rebuild Lucy and verify that the new pages can be found with `lucy docs grep`.
 - Default builds embed the tracked `.mdx` pages, while release builds embed the archive packed by `task docs:pack`. Add a new page directory to the embed patterns in `docs/embed_pages.go`, or that directory's pages reach release binaries only.
 
