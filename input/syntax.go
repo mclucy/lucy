@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/mclucy/lucy/catalog"
 	versionpkg "github.com/mclucy/lucy/version"
@@ -44,10 +45,20 @@ func Parse(s string) (catalog.VersionedRef, error) {
 }
 
 func ToProjectName(s string) catalog.Name {
-	s = strings.TrimSpace(strings.ToLower(s))
-	s = strings.ReplaceAll(s, "_", "-")
-	s = strings.ReplaceAll(s, " ", "-")
-	return catalog.Name(s)
+	var name strings.Builder
+	separator := false
+	for _, r := range strings.TrimSpace(s) {
+		if r == '_' || unicode.IsSpace(r) {
+			separator = name.Len() > 0
+			continue
+		}
+		if separator {
+			name.WriteByte('-')
+			separator = false
+		}
+		name.WriteRune(unicode.ToLower(r))
+	}
+	return catalog.Name(name.String())
 }
 
 // Slug joins the ASCII letter and digit runs of s with hyphens, producing one
