@@ -18,7 +18,7 @@ import (
 var ESyntax = errors.New("invalid syntax")
 
 // Parse parses provider:name@version. An omitted provider lets routing choose;
-// an omitted version becomes VersionAny. Whitespace around the request and
+// an omitted version becomes version.Any. Whitespace around the request and
 // around each part is ignored. The ecosystem remains unspecified until install
 // planning.
 func Parse(s string) (catalog.VersionedRef, error) {
