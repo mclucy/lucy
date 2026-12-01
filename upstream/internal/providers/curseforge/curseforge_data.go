@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
 )
 
@@ -24,7 +23,7 @@ func (s *searchResponse) ToSearchResults(source catalog.Provider) upstream.Searc
 	for _, mod := range s.Data {
 		res.Items = append(
 			res.Items, upstream.SearchResult{
-				ProjectName: input.ToProjectName(mod.Slug).String(),
+				ProjectName: mod.Slug,
 				Provider:    source,
 				Title:       mod.Name,
 				Description: mod.Summary,
