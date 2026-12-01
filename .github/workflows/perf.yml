@@ -89,8 +89,9 @@ jobs:
           report=report/report.md
           printf '\n[Raw samples and workflow run](%s)\n' "$RUN_URL" >> "$report"
           comments="repos/$GH_REPO/issues/$PR_NUMBER/comments"
-          id=$(gh api --paginate --slurp "$comments" --jq \
-            'first(.[][] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- lucy-perf-report -->"))) | .id)')
+          id=$(gh api --paginate "$comments" --jq \
+            '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- lucy-perf-report -->"))) | .id' \
+            | head -n 1)
           if [[ -n "$id" ]]; then
             gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" --field body=@"$report"
           else
