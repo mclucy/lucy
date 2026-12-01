@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/operation"
 	"github.com/mclucy/lucy/workspace/discovery"
@@ -236,7 +237,7 @@ func importSlug(source string) (string, error) {
 			break
 		}
 	}
-	slug := sanitizeImportSlug(base)
+	slug := input.Slug(base)
 	if slug == "" {
 		return "", fmt.Errorf(
 			"cannot derive a directory name from %s; pass --%s",
@@ -259,25 +260,6 @@ func importSourceBase(source string) string {
 		return base
 	}
 	return filepath.Base(source)
-}
-
-// sanitizeImportSlug lowercases name and joins its ASCII letter and digit runs
-// with hyphens, so the result is always a single safe path segment.
-func sanitizeImportSlug(name string) string {
-	var builder strings.Builder
-	separator := false
-	for _, r := range strings.ToLower(name) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			if separator && builder.Len() > 0 {
-				builder.WriteByte('-')
-			}
-			builder.WriteRune(r)
-			separator = false
-			continue
-		}
-		separator = true
-	}
-	return builder.String()
 }
 
 // rejectImportScheme reports a source that names a URL scheme other than http

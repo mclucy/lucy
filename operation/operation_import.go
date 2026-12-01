@@ -24,6 +24,7 @@ import (
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/importpack"
 	"github.com/mclucy/lucy/internal/workspacewrite"
@@ -1472,34 +1473,15 @@ func projectNameCandidates(info artifact.PackageInfo) []string {
 		}
 		candidates = append(candidates, name)
 	}
-	add(slugify(info.Metadata.Title))
+	add(input.Slug(info.Metadata.Title))
 	add(string(info.Ref.Name))
 	return candidates
-}
-
-// slugify lowercases a project title and joins its words with hyphens.
-func slugify(raw string) string {
-	var b strings.Builder
-	pending := false
-	for _, r := range strings.ToLower(raw) {
-		alphanumeric := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
-		if !alphanumeric {
-			pending = true
-			continue
-		}
-		if pending && b.Len() > 0 {
-			b.WriteByte('-')
-		}
-		pending = false
-		b.WriteRune(r)
-	}
-	return b.String()
 }
 
 // sameProjectTitle reports whether two titles name the same project. An empty
 // title on either side gives the slug lookup the benefit of the doubt.
 func sameProjectTitle(left, right string) bool {
-	a, b := slugify(left), slugify(right)
+	a, b := input.Slug(left), input.Slug(right)
 	if a == "" || b == "" {
 		return true
 	}

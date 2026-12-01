@@ -40,6 +40,25 @@ func ToProjectName(s string) catalog.Name {
 	return catalog.Name(s)
 }
 
+// Slug joins the ASCII letter and digit runs of s with hyphens, producing one
+// lowercase path segment.
+func Slug(s string) string {
+	var slug strings.Builder
+	separator := false
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			if separator && slug.Len() > 0 {
+				slug.WriteByte('-')
+			}
+			slug.WriteRune(r)
+			separator = false
+			continue
+		}
+		separator = true
+	}
+	return slug.String()
+}
+
 func parseProvider(s string) (catalog.Provider, string, error) {
 	boundary := len(s)
 	if at := strings.IndexByte(s, '@'); at >= 0 {
