@@ -49,6 +49,19 @@ Direct `go test` runs of `e2e/heuristic` need `-timeout 0`, because Go's default
 - **Compile (`e2e/compile`)**: Compiles repository fixtures from `e2e/testdata/repo`. Fixtures marked `smoke: true` form the default CI layer (`LUCY_COMPILE_LAYER=smoke` or `task e2e:compile:smoke`). The full table runs when labeled with `ci:compile-full`.
 - **Heuristic (`e2e/heuristic`)**: Heuristic corpus described below.
 
+## CLI performance
+
+Run `task perf:compare -- <base-ref> [head-ref]` on Linux or macOS with Hyperfine
+1.20 and a Java 21+ runtime available. Defaults are `origin/main` and `HEAD`.
+The comparison builds committed revisions, not uncommitted edits. It times
+offline installation of one synthetic server and 24 mods with all artifacts
+already cached. Each sample starts from a fresh workspace and the same cache.
+
+The report and Hyperfine JSON samples go to `test_perf-report/` by default.
+Use `LUCY_PERF_REVERSE=1` to repeat with head first if the reported change is small.
+PR runs publish an advisory report, not a timing gate. Same-repository PRs also
+get one updated comment. Fork PRs get the workflow summary and raw samples.
+
 ## Heuristic Suite
 
 `e2e/heuristic` records how the real CLI behaves on hand-authored add, remove, and upgrade-all cases. Observation cases are not a regression gate; the four contract anchors in the same package are (see [Contract Anchors](#contract-anchors)). You author concrete examples in YAML; the runner does not generate cases, randomize inputs, or assert expected outcomes for them.

@@ -187,6 +187,14 @@ tasks:
     cmds:
       - go run ./tools/genwiki -out dist/wiki
 
+  perf:compare:
+    desc: "Compare offline install latency between Git commits (args: [base-ref [head-ref]])"
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    cmds:
+      - go run scripts/perf-compare.go scripts/perf-fixture.go {{.CLI_ARGS}}
+
   e2e:init:
     desc: "Initialize modpack manifests from sandboxes (args: -run 'TestInitialize/<modpack id>')"
     deps:

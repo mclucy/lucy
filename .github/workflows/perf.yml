@@ -1,0 +1,98 @@
+name: CLI Performance
+
+on:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - '**/*.go'
+      - go.mod
+      - go.sum
+      - Taskfile.yml
+      - _patches/glamour/**
+      - scripts/build-dev.sh
+      - scripts/lib.sh
+      - .github/workflows/perf.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-perf-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: go-task/setup-task@v2
+
+      - name: Install Hyperfine
+        working-directory: ${{ runner.temp }}
+        run: |
+          deb=hyperfine-musl_1.20.0_amd64.deb
+          curl --fail --silent --show-error --location --output "$deb" \
+            "https://github.com/sharkdp/hyperfine/releases/download/v1.20.0/$deb"
+          echo "1350f7094e30e6494c011a19753de100c4cb08c149e94b3c4921386f71bdca38  $deb" | sha256sum --check
+          sudo dpkg --install "$deb"
+
+      - name: Compare offline install latency
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: task perf:compare -- "$BASE_SHA" "$HEAD_SHA"
+
+      - name: Publish workflow summary
+        run: cat test_perf-report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-performance
+          path: test_perf-report/
+          if-no-files-found: error
+
+  comment:
+    needs: compare
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      # This job treats the artifact as text and never checks out or runs PR code.
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-performance
+          path: report
+
+      - name: Update performance comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          report=report/report.md
+          printf '\n[Raw samples and workflow run](%s)\n' "$RUN_URL" >> "$report"
+          comments="repos/$GH_REPO/issues/$PR_NUMBER/comments"
+          id=$(gh api --paginate --slurp "$comments" --jq \
+            'first(.[][] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- lucy-perf-report -->"))) | .id)')
+          if [[ -n "$id" ]]; then
+            gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" --field body=@"$report"
+          else
+            gh api --method POST "$comments" --field body=@"$report"
+          fi
