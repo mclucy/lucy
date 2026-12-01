@@ -6,7 +6,6 @@ import (
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/github"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/upstream"
@@ -59,7 +58,7 @@ func (m mcdrSearchResult) ToSearchResults(source catalog.Provider) upstream.Sear
 	for _, id := range m {
 		res.Items = append(
 			res.Items, upstream.SearchResult{
-				ProjectName: input.ToProjectName(id).String(),
+				ProjectName: id,
 				Provider:    source,
 			},
 		)
