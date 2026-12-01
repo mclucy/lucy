@@ -50,8 +50,13 @@ func Parse(s string) (catalog.VersionedRef, error) {
 // slug form with underscores instead of hyphens. A provider tries them in
 // order and stops at the first hit, so an exact upstream identifier always
 // wins and a separator variant is used only after the written spelling misses.
+// A name of ASCII letters and digits is an opaque project ID and is returned
+// verbatim: changing its case could address a different project.
 func ProjectNameCandidates(s string) []catalog.Name {
 	written := catalog.Name(strings.TrimSpace(s))
+	if isProjectID(written.String()) {
+		return []catalog.Name{written}
+	}
 	candidates := []catalog.Name{written}
 	slug := ToProjectName(s)
 	for _, candidate := range []catalog.Name{
@@ -64,6 +69,23 @@ func ProjectNameCandidates(s string) []catalog.Name {
 		candidates = append(candidates, candidate)
 	}
 	return candidates
+}
+
+// isProjectID reports whether name consists only of ASCII letters and digits.
+// A lowercase slug can share that shape, but lowercasing it changes nothing,
+// so the rule only prevents case changes on input that may be an ID.
+func isProjectID(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		letter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		digit := r >= '0' && r <= '9'
+		if !letter && !digit {
+			return false
+		}
+	}
+	return true
 }
 
 // ToProjectName lowercases a project name and replaces each run of spaces and
