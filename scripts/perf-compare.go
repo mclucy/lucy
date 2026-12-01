@@ -272,7 +272,7 @@ func report(work string, commits [2]string) error {
 
 	dir := os.Getenv("LUCY_PERF_REPORT_DIR")
 	if dir == "" {
-		dir = "test_perf-report"
+		dir = "_scratch/perf-report"
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create report directory: %w", err)

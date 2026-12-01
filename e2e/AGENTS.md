@@ -57,7 +57,7 @@ The comparison builds committed revisions, not uncommitted edits. It times
 offline installation of one synthetic server and 24 mods with all artifacts
 already cached. Each sample starts from a fresh workspace and the same cache.
 
-The report and Hyperfine JSON samples go to `test_perf-report/` by default.
+The report and Hyperfine JSON samples go to `_scratch/perf-report/` by default.
 Use `LUCY_PERF_REVERSE=1` to repeat with head first if the reported change is small.
 PR runs publish an advisory report, not a timing gate. Same-repository PRs also
 get one updated comment. Fork PRs get the workflow summary and raw samples.
@@ -127,7 +127,7 @@ To replay one operation, rerun with its printed or indexed seed, the same sample
 
 ### Outcomes and Reports
 
-Reports go to `LUCY_HEURISTIC_REPORT_DIR`. When unset, they go to `test_e2e-reports/heuristic` at the repository root (`test_*` is git-ignored). Each run writes to `<root>/<command>/<run-id>/`, where `<command>` is `add`, `remove`, or `upgrade`, and `<run-id>` is a UTC timestamp plus 8 random hex characters (for example `20261106T083012.123456789Z-1a2b3c4d`). A run directory holds `fixture/<command>.yaml` (the exact fixture bytes), `cases/<case-id>/`, and `index.json`. Each case directory holds `report.json`, `input/` (a copy of the workspace taken before setup), and stage output files `<stage>-stdout.txt` and `<stage>-stderr.txt`: `setup-*` when the case has `setup`, and `command-*` for the case command. `report.json` holds `command`, `id`, `smoke`, `fixture`, `definition` (manifest, args, setup, files), `invocation` (`binary`, `directory`, `timeout`), `before`, an optional `setup` stage, and `main`, the case command stage (stage name `command`). Each stage holds `name`, `argv`, `outcome` (`status` is `exited`, `signaled`, `timeout`, or `skipped`, plus `exit_code`, `detail`, and `duration_ms`), `stdout`, `stderr`, `after`, and `changes`; a skipped stage has no output, snapshot, or changes. Index entries hold `id`, `smoke`, `status`, `exit_code`, `setup_status` and `setup_exit_code` (when the case has `setup`), and `report` (the path to the case `report.json`). The resolved path is logged. Read the reports to judge the CLI's behavior.
+Reports go to `LUCY_HEURISTIC_REPORT_DIR`. When unset, they go to `_scratch/e2e-reports/heuristic` at the repository root (`_scratch/` is git-ignored). Each run writes to `<root>/<command>/<run-id>/`, where `<command>` is `add`, `remove`, or `upgrade`, and `<run-id>` is a UTC timestamp plus 8 random hex characters (for example `20261106T083012.123456789Z-1a2b3c4d`). A run directory holds `fixture/<command>.yaml` (the exact fixture bytes), `cases/<case-id>/`, and `index.json`. Each case directory holds `report.json`, `input/` (a copy of the workspace taken before setup), and stage output files `<stage>-stdout.txt` and `<stage>-stderr.txt`: `setup-*` when the case has `setup`, and `command-*` for the case command. `report.json` holds `command`, `id`, `smoke`, `fixture`, `definition` (manifest, args, setup, files), `invocation` (`binary`, `directory`, `timeout`), `before`, an optional `setup` stage, and `main`, the case command stage (stage name `command`). Each stage holds `name`, `argv`, `outcome` (`status` is `exited`, `signaled`, `timeout`, or `skipped`, plus `exit_code`, `detail`, and `duration_ms`), `stdout`, `stderr`, `after`, and `changes`; a skipped stage has no output, snapshot, or changes. Index entries hold `id`, `smoke`, `status`, `exit_code`, `setup_status` and `setup_exit_code` (when the case has `setup`), and `report` (the path to the case `report.json`). The resolved path is logged. Read the reports to judge the CLI's behavior.
 
 Report root: when `LUCY_HEURISTIC_REPORT_DIR` is unset but Go's `-artifacts` flag is set, reports go under the `t.ArtifactDir` root, which takes precedence over the repository fallback.
 
@@ -159,7 +159,7 @@ Use heuristic runs to judge whether a change behaves more correctly and more use
 1. Build the baseline from `origin/main` (or an explicit base commit) in a git-ignored worktree, then build the changed tree:
 
 ```bash
-git fetch origin && git worktree add --detach test_baseline origin/main && (cd test_baseline && task build)
+mkdir -p _scratch && git fetch origin && git worktree add --detach _scratch/baseline origin/main && (cd _scratch/baseline && task build)
 task build
 ```
 
@@ -168,8 +168,8 @@ task build
 
 ```bash
 export LUCY_HEURISTIC_SAMPLE=10 LUCY_HEURISTIC_SEED=20261106
-LUCY_HEURISTIC_REPORT_DIR="$PWD/test_reports/baseline" go test -tags e2e -count=1 -timeout 0 -parallel 3 -v ./e2e/heuristic -args -lucy "$PWD/test_baseline/dist/lucy"
-LUCY_HEURISTIC_REPORT_DIR="$PWD/test_reports/changed" go test -tags e2e -count=1 -timeout 0 -parallel 3 -v ./e2e/heuristic -args -lucy "$PWD/dist/lucy"
+LUCY_HEURISTIC_REPORT_DIR="$PWD/_scratch/reports/baseline" go test -tags e2e -count=1 -timeout 0 -parallel 3 -v ./e2e/heuristic -args -lucy "$PWD/_scratch/baseline/dist/lucy"
+LUCY_HEURISTIC_REPORT_DIR="$PWD/_scratch/reports/changed" go test -tags e2e -count=1 -timeout 0 -parallel 3 -v ./e2e/heuristic -args -lucy "$PWD/dist/lucy"
 ```
 
 4. Match entries by `id` across the two `index.json` files for each command. Read the `report.json` of every case whose `status`, `exit_code`, or setup fields differ, and of every case that is not clean.
@@ -181,7 +181,7 @@ LUCY_HEURISTIC_REPORT_DIR="$PWD/test_reports/changed" go test -tags e2e -count=1
 - `changes` and `after`: compare the workspace state with what the command should do.
 6. Form the expected result from the case's manifest, arguments, and the contract in the package guides and `MATH.md` before you read either build's output. Grade each build's result as correct, more correct, less correct, or unclear. For user experience, check that the exit status matches the outcome, the error names the problem and the fix, and no stray output appears.
 7. Fix the code, rerun with the same seed and sample, and confirm that the changed build improved without regressions in other cases.
-8. Remove the worktree with `git worktree remove test_baseline` when finished.
+8. Remove the worktree with `git worktree remove _scratch/baseline` when finished.
 
 ### Promoting Invariants
 

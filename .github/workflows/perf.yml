@@ -58,12 +58,12 @@ jobs:
         run: task perf:compare -- "$BASE_SHA" "$HEAD_SHA"
 
       - name: Publish workflow summary
-        run: cat test_perf-report/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat _scratch/perf-report/report.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:
           name: cli-performance
-          path: test_perf-report/
+          path: _scratch/perf-report/
           if-no-files-found: error
 
   comment:

@@ -60,7 +60,7 @@ A new interactive surface ships with its flag equivalent in the same change. Use
 - The e2e suite includes a heuristic test set (`e2e/heuristic`). Its observation cases assert no specific behavior; they record each outcome faithfully. Four contract anchors in the same package do gate fixed rejection behaviors. Use the observations to judge whether your change produces more correct and more desirable results than the baseline. See [`e2e/AGENTS.md`](./e2e/AGENTS.md#heuristic-suite) for the comparison workflow.
 - Judge heuristic results against the expected behavior from the contract, not against the current output or the baseline. Compare baseline and changed builds on the same fixtures and seed, in equivalent environments. Inspect skipped stages, timeouts, and unexpected stdout or stderr, not only exit codes. Judge user experience too: error messages should name the problem and the fix.
 - Promote an invariant into a deterministic regression test only in a separate change, and only after it holds across repeated runs and follows from a logical contract. Never pin unstable observations, such as network-dependent resolution, upstream versions, timing, or timeouts.
-- You may create temporary testing environments under the repository root with paths prefixed with `test_` (git-ignored).
+- Put temporary test environments under `_scratch/` (git-ignored). The Go tool ignores directories whose names begin with `_`, so `./...` commands skip them.
 - Propose testing strategies after implementing a feature. Do not add persistent unit tests without discussion with the user.
 - Never assume the current code is correct. Write unit tests based on logical contracts, not asserting on whatever the current code does.
 

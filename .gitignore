@@ -50,7 +50,7 @@ release-assets
 release-meta
 
 # Local testing environments
-test_*
+_scratch/
 .lucy*
 
 # Installed skills

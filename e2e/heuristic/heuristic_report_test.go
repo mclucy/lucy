@@ -31,8 +31,8 @@ const inlineTextLimit = 1 << 20
 
 // LUCY_HEURISTIC_REPORT_DIR wins. Otherwise Go's artifact directory is used
 // when -artifacts is set, because Go deletes that directory after the test
-// when the flag is absent. The fallback sits under the git-ignored test_
-// prefix so reports persist across runs.
+// when the flag is absent. The fallback sits under the git-ignored _scratch/
+// container so reports persist across runs.
 func reportRoot(t *testing.T) string {
 	t.Helper()
 	if value := os.Getenv(envReportDir); value != "" {
@@ -45,7 +45,7 @@ func reportRoot(t *testing.T) string {
 	if artifactsEnabled() {
 		return t.ArtifactDir()
 	}
-	return filepath.Join(testkit.RepoRoot(t), "test_e2e-reports", "heuristic")
+	return filepath.Join(testkit.RepoRoot(t), "_scratch", "e2e-reports", "heuristic")
 }
 
 func artifactsEnabled() bool {

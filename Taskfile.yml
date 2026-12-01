@@ -167,7 +167,7 @@ tasks:
       - rm -rf .sandboxes
 
   logos:gen:
-    desc: "Generate the status logos from terminal/assets/logos.yaml (args: -- -only papermc -preview test_logos)"
+    desc: "Generate the status logos from terminal/assets/logos.yaml (args: -- -only papermc -preview _scratch/logos)"
     cmds:
       - go run ./tools/genlogo {{.CLI_ARGS}}
 
