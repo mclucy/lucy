@@ -32,6 +32,9 @@ func withPluginNameFallback[T any](
 	}
 	value, aliasErr := read(ctx, alias)
 	if aliasErr != nil {
+		if !errors.Is(aliasErr, errPluginNotFound) {
+			return "", zero, aliasErr
+		}
 		return "", zero, err
 	}
 	return alias, value, nil
