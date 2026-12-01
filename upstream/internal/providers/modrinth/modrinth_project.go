@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/internal/providers/retry"
 )
@@ -84,11 +85,45 @@ func (p *Provider) ServerSideByName(
 	}, true, nil
 }
 
+// withProjectNameFallback reads the project name as written, then its
+// separator variants, and stops at the first hit. The written name goes first
+// because a Modrinth project ID is case-sensitive and a slug may itself contain
+// underscores; normalization still lets a spelling such as "fabric_api" or
+// "fabric api" address "fabric-api".
+func withProjectNameFallback[T any](
+	ctx context.Context,
+	name catalog.Name,
+	read func(context.Context, catalog.Name) (T, error),
+) (T, error) {
+	var zero T
+	var miss error
+	for i, candidate := range input.ProjectNameCandidates(name.String()) {
+		value, err := read(ctx, candidate)
+		if err == nil {
+			return value, nil
+		}
+		if i == 0 {
+			miss = err
+		}
+		if !errors.Is(err, ErrNoProject) {
+			return zero, err
+		}
+	}
+	return zero, miss
+}
+
 func (p *Provider) getProjectByName(
 	ctx context.Context,
 	slug catalog.Name,
-) (project *projectResponse, err error) {
-	project = &projectResponse{}
+) (*projectResponse, error) {
+	return withProjectNameFallback(ctx, slug, p.fetchProjectByName)
+}
+
+func (p *Provider) fetchProjectByName(
+	ctx context.Context,
+	slug catalog.Name,
+) (*projectResponse, error) {
+	project := &projectResponse{}
 	if err := p.requestJSON(
 		ctx,
 		projectUrl(string(slug)),

@@ -7,6 +7,7 @@ package input
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -44,6 +45,31 @@ func Parse(s string) (catalog.VersionedRef, error) {
 	}, nil
 }
 
+// ProjectNameCandidates lists the spellings a provider may try for a written
+// project name, most literal first: the trimmed name, its slug form, and the
+// slug form with underscores instead of hyphens. A provider tries them in
+// order and stops at the first hit, so an exact upstream identifier always
+// wins and a separator variant is used only after the written spelling misses.
+func ProjectNameCandidates(s string) []catalog.Name {
+	written := catalog.Name(strings.TrimSpace(s))
+	candidates := []catalog.Name{written}
+	slug := ToProjectName(s)
+	for _, candidate := range []catalog.Name{
+		slug,
+		catalog.Name(strings.ReplaceAll(slug.String(), "-", "_")),
+	} {
+		if candidate == "" || slices.Contains(candidates, candidate) {
+			continue
+		}
+		candidates = append(candidates, candidate)
+	}
+	return candidates
+}
+
+// ToProjectName lowercases a project name and replaces each run of spaces and
+// underscores with one hyphen, so spelling variants compare equal. Other
+// punctuation is preserved: names may also be Maven coordinates or provider
+// paths such as "owner/name".
 func ToProjectName(s string) catalog.Name {
 	var name strings.Builder
 	separator := false

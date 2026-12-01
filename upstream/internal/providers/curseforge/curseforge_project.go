@@ -2,6 +2,7 @@ package curseforge
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/mclucy/lucy/catalog"
@@ -32,8 +33,17 @@ func (p *Provider) resolveProjectID(
 
 // resolveSlug resolves a project slug to its mod data. CurseForge has no
 // get-by-slug endpoint, so it searches by slug and requires an exact match.
+// The written spelling is tried before its separator variants, so a project
+// whose slug itself contains underscores is not rewritten away.
 // Docs: https://docs.curseforge.com/rest-api/#search-mods
 func (p *Provider) resolveSlug(
+	ctx context.Context,
+	slug catalog.Name,
+) (*modResponse, error) {
+	return resolveProjectCandidates(ctx, slug, p.lookupSlug)
+}
+
+func (p *Provider) lookupSlug(
 	ctx context.Context,
 	slug catalog.Name,
 ) (*modResponse, error) {
@@ -51,13 +61,39 @@ func (p *Provider) resolveSlug(
 		return &resp.Data[0], nil
 	}
 
+	wanted := input.ToProjectName(slug.String())
 	for i := range resp.Data {
-		if input.ToProjectName(resp.Data[i].Slug) == slug {
+		if input.ToProjectName(resp.Data[i].Slug) == wanted {
 			return &resp.Data[i], nil
 		}
 	}
 
 	return nil, ErrAmbiguousSlug
+}
+
+// resolveProjectCandidates tries each spelling of a written slug until a
+// lookup answers. The exact spelling goes first; a provider error other than a
+// miss stops the search, and the written spelling's error reports the failure.
+func resolveProjectCandidates[T any](
+	ctx context.Context,
+	slug catalog.Name,
+	lookup func(context.Context, catalog.Name) (T, error),
+) (T, error) {
+	var zero T
+	var miss error
+	for i, candidate := range input.ProjectNameCandidates(slug.String()) {
+		value, err := lookup(ctx, candidate)
+		if err == nil {
+			return value, nil
+		}
+		if i == 0 {
+			miss = err
+		}
+		if !errors.Is(err, ErrProjectNotFound) {
+			return zero, err
+		}
+	}
+	return zero, miss
 }
 
 // Docs: https://docs.curseforge.com/rest-api/#get-mod
