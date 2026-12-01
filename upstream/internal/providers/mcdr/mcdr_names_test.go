@@ -14,6 +14,7 @@ type pluginNameReader struct {
 	calls  []string
 	exists map[string]bool
 	fail   error
+	failOn map[string]error
 }
 
 func (r *pluginNameReader) read(
@@ -23,6 +24,9 @@ func (r *pluginNameReader) read(
 	r.calls = append(r.calls, id)
 	if r.fail != nil {
 		return "", r.fail
+	}
+	if failure := r.failOn[id]; failure != nil {
+		return "", failure
 	}
 	if !r.exists[id] {
 		return "", ErrPluginNotFound(id)
@@ -85,6 +89,28 @@ func TestWithPluginNameFallbackKeepsLiteralID(t *testing.T) {
 				t.Fatalf("calls = %v, want %v", reader.calls, test.calls)
 			}
 		})
+	}
+}
+
+func TestWithPluginNameFallbackKeepsAliasFailure(t *testing.T) {
+	unavailable := errors.New("catalogue unavailable")
+	reader := &pluginNameReader{
+		exists: map[string]bool{},
+		failOn: map[string]error{"foo_bar": unavailable},
+	}
+	_, _, err := withPluginNameFallback(
+		context.Background(),
+		"foo-bar",
+		reader.read,
+	)
+	if !errors.Is(err, unavailable) {
+		t.Fatalf("error = %v, want %v", err, unavailable)
+	}
+	if errors.Is(err, errPluginNotFound) {
+		t.Fatalf("error = %v, want the alias failure", err)
+	}
+	if !slices.Equal(reader.calls, []string{"foo-bar", "foo_bar"}) {
+		t.Fatalf("calls = %v, want literal then alias", reader.calls)
 	}
 }
 
