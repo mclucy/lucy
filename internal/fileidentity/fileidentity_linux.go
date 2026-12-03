@@ -13,7 +13,7 @@ func identityFromInfo(info fs.FileInfo) (Identity, bool) {
 		return Identity{}, false
 	}
 	return Identity{
-		Device:  uint64(stat.Dev),
+		Device:  stat.Dev,
 		Inode:   stat.Ino,
 		Size:    stat.Size,
 		MtimeNS: stat.Mtim.Sec*1_000_000_000 + stat.Mtim.Nsec,
