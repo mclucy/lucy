@@ -384,8 +384,8 @@ func fuzzMavenQualifierOrdering(
 	}
 
 	want := compareMavenQualifiers(leftQualifier, rightQualifier)
-	got, comparable := engine.Compare(leftVersion, rightVersion)
-	if !comparable {
+	got, canCompare := engine.Compare(leftVersion, rightVersion)
+	if !canCompare {
 		t.Fatalf("Maven versions %q and %q must be comparable", leftText, rightText)
 	}
 	if normalizedSign(got) != want {
@@ -561,14 +561,14 @@ func FuzzMinecraftVersionOrdering(f *testing.F) {
 				slices.Compare(left.ordering[:], right.ordering[:]),
 			)
 		}
-		got, comparable := engine.Compare(leftVersion, rightVersion)
-		if comparable != wantComparable {
+		got, canCompare := engine.Compare(leftVersion, rightVersion)
+		if canCompare != wantComparable {
 			t.Fatalf(
 				"Compare(%q, %q) comparable = %v, want %v",
-				left.text, right.text, comparable, wantComparable,
+				left.text, right.text, canCompare, wantComparable,
 			)
 		}
-		if comparable && normalizedSign(got) != wantComparison {
+		if canCompare && normalizedSign(got) != wantComparison {
 			t.Fatalf(
 				"Compare(%q, %q) = %d, want sign %d",
 				left.text, right.text, got, wantComparison,

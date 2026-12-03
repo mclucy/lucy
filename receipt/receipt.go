@@ -171,16 +171,18 @@ func Decode(reader io.Reader) (*Receipt, error) {
 		return nil, err
 	}
 	var result Receipt
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&result); err != nil {
+	loader, err := yaml.NewLoader(bytes.NewReader(raw), yaml.WithKnownFields())
+	if err != nil {
+		return nil, fmt.Errorf("decode receipt YAML: %w", err)
+	}
+	if err := loader.Load(&result); err != nil {
 		return nil, fmt.Errorf("decode receipt YAML: %w", err)
 	}
 	for i := range result.Entries {
 		result.Entries[i].SHA256 = strings.ToLower(result.Entries[i].SHA256)
 	}
 	var trailing any
-	if err := dec.Decode(&trailing); err == nil {
+	if err := loader.Load(&trailing); err == nil {
 		return nil, errors.New("receipt contains unexpected trailing documents")
 	} else if !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("check trailing receipt documents: %w", err)
@@ -237,5 +239,5 @@ func (r *Receipt) Snapshot() ([]byte, error) {
 			return strings.Compare(a.Path, b.Path)
 		})
 	}
-	return yaml.Marshal(result)
+	return yaml.Dump(result)
 }

@@ -128,7 +128,7 @@ func installTestReceipt(t *testing.T, root string) map[string]string {
 			Mode   uint32 `yaml:"mode"`
 		} `yaml:"entries"`
 	}
-	if err := yaml.Unmarshal(raw, &receipt); err != nil {
+	if err := yaml.Load(raw, &receipt); err != nil {
 		t.Fatalf("decode installation receipt: %v", err)
 	}
 	entries := make(map[string]string, len(receipt.Entries))

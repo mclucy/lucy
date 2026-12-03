@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 
@@ -39,7 +40,7 @@ func (c Commenter) Render(value any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.marshal(node)
+	return c.dump(node)
 }
 
 // Merge writes value into existing. Comments already present in existing are
@@ -53,14 +54,18 @@ func (c Commenter) Merge(existing []byte, value any) ([]byte, error) {
 		return nil, err
 	}
 	var target yaml.Node
-	if err := yaml.Unmarshal(existing, &target); err != nil {
+	loader, err := yaml.NewLoader(bytes.NewReader(existing))
+	if err != nil {
+		return nil, fmt.Errorf("decode existing yaml: %w", err)
+	}
+	if err := loader.Load(&target); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("decode existing yaml: %w", err)
 	}
 	root := documentRoot(&target)
 	if root == nil {
 		header := strings.TrimSpace(string(existing))
 		if header == "" {
-			return c.marshal(incoming)
+			return c.dump(incoming)
 		}
 		// A document that held only comments keeps them as a document header,
 		// independent of the entries written below.
@@ -69,11 +74,11 @@ func (c Commenter) Merge(existing []byte, value any) ([]byte, error) {
 			HeadComment: header,
 			Content:     []*yaml.Node{incoming},
 		}
-		return c.marshal(document)
+		return c.dump(document)
 	}
 	mergeYAMLNode(root, incoming)
 	c.removeSchemaDirective(&target)
-	return c.marshal(&target)
+	return c.dump(&target)
 }
 
 // node encodes value and documents its fields. examples selects the template
@@ -100,11 +105,11 @@ func (c Commenter) node(value any, examples bool) (*yaml.Node, error) {
 	return &node, nil
 }
 
-func (c Commenter) marshal(node *yaml.Node) ([]byte, error) {
+func (c Commenter) dump(node *yaml.Node) ([]byte, error) {
 	if node.Kind == yaml.MappingNode && len(node.Content) == 0 && node.FootComment != "" {
 		return commentBlock(node.FootComment), nil
 	}
-	data, err := marshalYAMLNode(node)
+	data, err := dumpYAMLNode(node)
 	if err != nil {
 		return nil, err
 	}
@@ -351,20 +356,22 @@ func replaceNode(existing, incoming *yaml.Node) {
 }
 
 func cloneYAMLNode(node *yaml.Node) *yaml.Node {
-	copy := *node
-	copy.Content = make([]*yaml.Node, len(node.Content))
+	cloned := *node
+	cloned.Content = make([]*yaml.Node, len(node.Content))
 	for i, child := range node.Content {
-		copy.Content[i] = cloneYAMLNode(child)
+		cloned.Content[i] = cloneYAMLNode(child)
 	}
-	return &copy
+	return &cloned
 }
 
-func marshalYAMLNode(node *yaml.Node) ([]byte, error) {
+func dumpYAMLNode(node *yaml.Node) ([]byte, error) {
 	var output bytes.Buffer
-	encoder := yaml.NewEncoder(&output)
-	encoder.SetIndent(2)
-	encodeErr := encoder.Encode(node)
-	return output.Bytes(), errors.Join(encodeErr, encoder.Close())
+	dumper, err := yaml.NewDumper(&output)
+	if err != nil {
+		return nil, err
+	}
+	dumpErr := dumper.Dump(node)
+	return output.Bytes(), errors.Join(dumpErr, dumper.Close())
 }
 
 func yamlFieldName(field reflect.StructField) string {
@@ -429,7 +436,7 @@ func describeYAML(node *yaml.Node, t reflect.Type, examples bool) error {
 					Kind:    yaml.MappingNode,
 					Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, example},
 				}
-				data, err := marshalYAMLNode(mapping)
+				data, err := dumpYAMLNode(mapping)
 				if err != nil {
 					return err
 				}
@@ -492,7 +499,7 @@ func yamlFieldExample(field reflect.StructField) (*yaml.Node, error) {
 			return nil, nil
 		}
 		var node yaml.Node
-		if err := yaml.Unmarshal([]byte(example), &node); err != nil {
+		if err := yaml.Load([]byte(example), &node); err != nil {
 			return nil, fmt.Errorf("yaml example for %s: %w", field.Name, err)
 		}
 		if len(node.Content) != 0 {

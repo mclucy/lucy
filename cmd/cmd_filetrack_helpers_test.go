@@ -135,7 +135,7 @@ func (w workspace) writeManifest(t *testing.T, doc *documentpkg.Manifest) string
 	if err != nil {
 		t.Fatalf("fingerprint fixture manifest: %v", err)
 	}
-	data, err := yaml.Marshal(doc)
+	data, err := yaml.Dump(doc)
 	if err != nil {
 		t.Fatalf("marshal fixture manifest: %v", err)
 	}
@@ -148,7 +148,7 @@ func (w workspace) writeLock(t *testing.T, doc *documentpkg.Lock) {
 	if err := doc.Validate(); err != nil {
 		t.Fatalf("fixture lock is invalid: %v", err)
 	}
-	data, err := yaml.Marshal(doc)
+	data, err := yaml.Dump(doc)
 	if err != nil {
 		t.Fatalf("marshal fixture lock: %v", err)
 	}

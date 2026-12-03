@@ -75,7 +75,13 @@ func (o *Output) warn(err error) {
 	}
 }
 
-func (o *Output) Warnings() []string { return o.warnings }
+// Warnings is always an array so documents need no nil guard.
+func (o *Output) Warnings() []string {
+	if o.warnings == nil {
+		return []string{}
+	}
+	return o.warnings
+}
 
 // Info reports an informational human notice. Machine output carries the
 // same fact in its document instead.

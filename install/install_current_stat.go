@@ -80,9 +80,12 @@ func newCurrentEvidence(
 		return evidence
 	}
 	var document currentStatDocument
-	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&document); err != nil ||
+	loader, err := yaml.NewLoader(bytes.NewReader(raw), yaml.WithKnownFields())
+	if err != nil {
+		logger.Debug("current stat record invalid", "reason", "schema mismatch")
+		return evidence
+	}
+	if err := loader.Load(&document); err != nil ||
 		document.Version != currentStatVersion {
 		logger.Debug("current stat record invalid", "reason", "schema mismatch")
 		return evidence
@@ -169,7 +172,7 @@ func (e *currentEvidence) write(
 	slices.SortFunc(records, func(left, right currentStatRecord) int {
 		return strings.Compare(left.Path, right.Path)
 	})
-	raw, err := yaml.Marshal(currentStatDocument{
+	raw, err := yaml.Dump(currentStatDocument{
 		Version: currentStatVersion,
 		Files:   records,
 	})

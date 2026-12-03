@@ -12,11 +12,55 @@ import (
 	"github.com/mclucy/lucy/terminal/style"
 )
 
-// Markdown renderers emit OSC 8 links for arbitrary targets. Prose keeps its
-// styled text, but hyperlinks stay exclusive to the vetted Links fact.
+// Markdown renderers emit OSC 8 links for every parsed link. Keep only HTTP(S)
+// targets clickable and expose rejected targets as text. Embedded images are
+// links to their data URIs, which are dropped because they carry the payload.
 var infoRenderHyperlink = regexp.MustCompile(
 	"\x1b\\]8;[^\x07\x1b]*(?:\x07|\x1b\\\\)",
 )
+
+func infoRenderFilterHyperlinks(rendered string, tty bool) string {
+	if !tty {
+		return infoRenderHyperlink.ReplaceAllString(rendered, "")
+	}
+
+	var pending string
+	var kept bool
+	return infoRenderHyperlink.ReplaceAllStringFunc(rendered, func(seq string) string {
+		target := infoRenderHyperlinkTarget(seq)
+		if target == "" {
+			if pending != "" {
+				url := pending
+				pending = ""
+				return " " + url
+			}
+			if kept {
+				kept = false
+				return seq
+			}
+			return ""
+		}
+		if strings.HasPrefix(target, "data:") {
+			return ""
+		}
+		if _, safe := infoRenderSafeURL(target); safe {
+			kept = true
+			return seq
+		}
+		pending = target
+		return ""
+	})
+}
+
+func infoRenderHyperlinkTarget(seq string) string {
+	body := strings.TrimSuffix(seq, "\x07")
+	body = strings.TrimSuffix(body, "\x1b\\")
+	_, target, ok := strings.Cut(strings.TrimPrefix(body, "\x1b]8;"), ";")
+	if !ok {
+		return ""
+	}
+	return target
+}
 
 // infoRenderContext carries the presentation state of one info rendering.
 type infoRenderContext struct {
@@ -806,18 +850,12 @@ func infoRenderDescription(
 	}
 
 	contentWidth := max(1, width-len(infoRenderIndent))
-	var rendered string
-	switch strings.ToLower(infoRenderInline(entry.DescriptionFormat)) {
-	case "markdown":
-		rendered = presentation.theme.Markdown(
-			description,
-			contentWidth,
-			presentation.terminal,
-		)
-		rendered = infoRenderHyperlink.ReplaceAllString(rendered, "")
-	default:
-		rendered = lipgloss.Wrap(description, contentWidth, "")
-	}
+	rendered := presentation.theme.Markdown(
+		description,
+		contentWidth,
+		presentation.terminal,
+	)
+	rendered = infoRenderFilterHyperlinks(rendered, presentation.terminal.IsTTY)
 	if rendered == "" {
 		return ""
 	}
@@ -834,7 +872,7 @@ func infoRenderDescription(
 func infoRenderIndentLines(text string) []string {
 	lines := strings.Split(text, "\n")
 	for i := range lines {
-		if strings.TrimSpace(ansi.Strip(lines[i])) == "" {
+		if terminal.BlankLine(lines[i]) {
 			lines[i] = ""
 			continue
 		}
@@ -873,12 +911,16 @@ func infoRenderTrim(value string) string {
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")
 	}
-	for len(lines) > 0 &&
-		strings.TrimSpace(ansi.Strip(lines[len(lines)-1])) == "" {
-		lines = lines[:len(lines)-1]
+	end := len(lines)
+	for end > 0 && terminal.BlankLine(lines[end-1]) {
+		end--
 	}
-	for len(lines) > 0 &&
-		strings.TrimSpace(ansi.Strip(lines[0])) == "" {
+	// The blank rows under a trailing image are the space that the image
+	// takes, as in CenterElide.
+	if end == 0 || !style.DrawsInlineImage(lines[end-1]) {
+		lines = lines[:end]
+	}
+	for len(lines) > 0 && terminal.BlankLine(lines[0]) {
 		lines = lines[1:]
 	}
 	return strings.Join(lines, "\n")

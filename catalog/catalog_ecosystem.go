@@ -19,7 +19,6 @@ const (
 	EcosystemUnspecified Ecosystem = ""
 
 	EcosystemMinecraft Ecosystem = "minecraft"
-	EcosystemVanilla             = EcosystemMinecraft
 
 	EcosystemFabric   Ecosystem = "fabric"
 	EcosystemQuilt    Ecosystem = "quilt"

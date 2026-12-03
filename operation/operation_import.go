@@ -196,7 +196,7 @@ func importProgress(trace *install.Trace) importpack.Progress {
 // modpack is set up.
 var errImportNotInitialized = errors.New(
 	"no server detected; the archive was extracted as-is. " +
-		"Run `lucy init` once the modpack is set up.",
+		"Run `lucy init` once the modpack is set up",
 )
 
 // importSource adopts an external server archive as a new workspace. The
@@ -1076,8 +1076,8 @@ func (s *Service) removeClientOnlyMods(
 	var progress sync.Mutex
 	completed := 0
 	parallelPackageProbes(ctx, len(paths), func(i int) {
-		path := paths[i]
-		files[i] = s.classifyImportMod(ctx, path, analyses.File(path), ecosystem, minecraft, mappers, resolutions[i])
+		modPath := paths[i]
+		files[i] = s.classifyImportMod(ctx, modPath, analyses.File(modPath), ecosystem, minecraft, mappers, resolutions[i])
 		progress.Lock()
 		completed++
 		trace.ReportPhaseProgress(importClassificationPhase, completed, len(paths))
@@ -1503,8 +1503,8 @@ func (s *Service) importReleaseResolutions(
 		return resolutions
 	}
 	fingerprints := make([]upstream.ArtifactFingerprint, len(paths))
-	for i, path := range paths {
-		fingerprints[i] = analyses.File(path)
+	for i, filePath := range paths {
+		fingerprints[i] = analyses.File(filePath)
 	}
 	found := upstream.LookupArtifactReleases(ctx, fingerprints, mappers, nil)
 	for i := 0; i < len(resolutions) && i < len(found); i++ {

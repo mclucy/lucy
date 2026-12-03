@@ -67,9 +67,11 @@ func readFixture(t *testing.T, repos, id string) repoFixture {
 		t.Fatalf("read compile fixture %s: %v", id, err)
 	}
 	var fixture repoFixture
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&fixture); err != nil {
+	loader, err := yaml.NewLoader(bytes.NewReader(data), yaml.WithKnownFields())
+	if err != nil {
+		t.Fatalf("decode compile fixture %s: %v", id, err)
+	}
+	if err := loader.Load(&fixture); err != nil {
 		t.Fatalf("decode compile fixture %s: %v", id, err)
 	}
 	if fixture.URL == "" {

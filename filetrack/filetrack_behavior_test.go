@@ -1240,7 +1240,7 @@ func TestFileTrackRejectsManagedOutputCollisions(t *testing.T) {
 			SHA256 string `yaml:"sha256"`
 			Mode   uint32 `yaml:"mode"`
 		}{{Path: "generated/notes.txt", SHA256: behaviorHex(notes), Mode: 0o644}}}
-		data, err := yaml.Marshal(receipt)
+		data, err := yaml.Dump(receipt)
 		if err != nil {
 			t.Fatalf("marshal receipt: %v", err)
 		}

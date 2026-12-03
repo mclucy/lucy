@@ -71,7 +71,7 @@ func loadManifest(path string) (manifest, error) {
 		return manifest{}, err
 	}
 	var m manifest
-	if err := yaml.Unmarshal(data, &m); err != nil {
+	if err := yaml.Load(data, &m); err != nil {
 		return manifest{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if err := m.validate(); err != nil {

@@ -103,9 +103,6 @@ func TestHangarProjectToProjectInformation(t *testing.T) {
 	if info.Description != project.MainPageContent {
 		t.Fatalf("expected markdown body to map to description")
 	}
-	if !info.DescriptionIsMarkdown {
-		t.Fatalf("expected markdown body to be detected")
-	}
 	if info.License != "GPL" {
 		t.Fatalf("expected GPL license, got %s", info.License)
 	}

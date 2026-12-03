@@ -111,7 +111,9 @@ func RunPrompt(ctx context.Context, form *huh.Form) error {
 // matching the abort.
 var ErrPromptAborted = fmt.Errorf("prompt aborted: %w", context.Canceled)
 
-// Huh can report a cancelled context as a timeout instead of its cause.
+// NormalizePromptError rewrites the errors a prompt returns. A canceled
+// context takes precedence over the form's own error, which Huh can report as
+// a timeout instead of its cause.
 func NormalizePromptError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil

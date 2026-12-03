@@ -547,11 +547,11 @@ func (c *Client) verifyCachedBytes(
 }
 
 func readLimitedBytes(reader io.Reader, maxBytes int64) ([]byte, error) {
-	bytes, err := fsutil.CopyBytes(reader, maxBytes)
+	data, err := fsutil.CopyBytes(reader, maxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read failed: %w", err)
 	}
-	return bytes, nil
+	return data, nil
 }
 
 // downloadAndCache streams requestURL into dir. The destination write and

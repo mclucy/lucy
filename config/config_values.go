@@ -43,15 +43,18 @@ func decodeValues(reader io.Reader) (*Values, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	loader, err := yaml.NewLoader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode config: %w", err)
+	}
 	var node yaml.Node
-	if err := decoder.Decode(&node); errors.Is(err, io.EOF) {
+	if err := loader.Load(&node); errors.Is(err, io.EOF) {
 		return &Values{}, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	var tail yaml.Node
-	if err := decoder.Decode(&tail); !errors.Is(err, io.EOF) {
+	if err := loader.Load(&tail); !errors.Is(err, io.EOF) {
 		if err != nil {
 			return nil, fmt.Errorf("decode config tail: %w", err)
 		}

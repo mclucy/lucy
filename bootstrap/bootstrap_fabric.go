@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"archive/zip"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,14 +62,20 @@ func writeFabricShimJar(path string, classpath []string) error {
 
 // writeLauncherShimJar writes the manifest-only launcher JAR shared by the
 // loader methods. The embedded properties entry selects the server main class.
-func writeLauncherShimJar(path, propertiesEntry, mainClass, launchMainClass string, classpath []string) error {
+func writeLauncherShimJar(path, propertiesEntry, mainClass, launchMainClass string, classpath []string) (resultErr error) {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		resultErr = errors.Join(resultErr, file.Close())
+	}()
 	writer := zip.NewWriter(file)
-	defer writer.Close()
+	// Closing the writer writes the central directory; without it the JAR is
+	// unreadable even though every entry was written.
+	defer func() {
+		resultErr = errors.Join(resultErr, writer.Close())
+	}()
 
 	manifest := "Manifest-Version: 1.0\nMain-Class: " + mainClass + "\n" +
 		wrapLongLine("Class-Path: "+strings.Join(classpath, " "), 70) + "\n"

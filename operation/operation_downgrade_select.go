@@ -68,7 +68,7 @@ func (s *Service) selectDowngradeTargets(
 			(request.Version != "" && request.Version != versionpkg.Any) {
 			return nil, fmt.Errorf("downgrade targets name packages, not versions: %s", raw)
 		}
-		ref, _, err := commandReference(d, old, raw, ecosystem)
+		ref, _, err := commandReference(old, raw, ecosystem)
 		if err != nil {
 			return nil, err
 		}
@@ -257,8 +257,8 @@ func (s *Service) selectDowngradeVersion(
 			)
 			continue
 		}
-		comparison, comparable := versionpkg.Compare(candidateVersion, locked)
-		if !comparable || comparison >= 0 {
+		comparison, canCompare := versionpkg.Compare(candidateVersion, locked)
+		if !canCompare || comparison >= 0 {
 			continue
 		}
 		records[candidate.Version] = downgradeVersionRecord{
@@ -271,11 +271,11 @@ func (s *Service) selectDowngradeVersion(
 		labels = append(labels, label)
 	}
 	slices.SortFunc(labels, func(a, b versionpkg.Version) int {
-		comparison, comparable := versionpkg.Compare(
+		comparison, canCompare := versionpkg.Compare(
 			records[a].parsed,
 			records[b].parsed,
 		)
-		if comparable && comparison != 0 {
+		if canCompare && comparison != 0 {
 			return -comparison
 		}
 		return strings.Compare(string(a), string(b))

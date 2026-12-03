@@ -8,7 +8,7 @@ import (
 	"github.com/mclucy/lucy/upstream"
 )
 
-// SearchSort is the user-facing sort order for `lucy search` results. It is
+// Sort is the user-facing sort order for `lucy search` results. It is
 // applied consumer-side to items already returned by providers, which always
 // return their own default (relevance) order.
 type Sort string

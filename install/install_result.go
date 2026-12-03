@@ -262,9 +262,9 @@ func packageChanges(
 			default:
 				change.Previous = previous.version
 				change.PreviousReleaseID = previous.releaseID
-				comparison, comparable := comparePackageVersions(previous, current)
+				comparison, canCompare := comparePackageVersions(previous, current)
 				switch {
-				case !comparable:
+				case !canCompare:
 					change.Change = ChangeChanged
 				case comparison < 0:
 					change.Change = ChangeUpgraded

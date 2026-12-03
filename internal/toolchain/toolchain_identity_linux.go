@@ -14,7 +14,7 @@ func identityOf(info os.FileInfo) fileIdentity {
 		return fileIdentity{Size: info.Size(), Modified: info.ModTime().UnixNano()}
 	}
 	return fileIdentity{
-		Device:   uint64(stat.Dev),
+		Device:   stat.Dev,
 		Inode:    stat.Ino,
 		Size:     stat.Size,
 		Modified: stat.Mtim.Nano(),

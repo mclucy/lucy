@@ -475,8 +475,8 @@ func compareModuleVersions(left, right string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("parse module version %q: %w", right, err)
 	}
-	order, comparable := versionpkg.Compare(leftVersion, rightVersion)
-	if !comparable {
+	order, canCompare := versionpkg.Compare(leftVersion, rightVersion)
+	if !canCompare {
 		return 0, fmt.Errorf("module versions %q and %q are incomparable", left, right)
 	}
 	return order, nil

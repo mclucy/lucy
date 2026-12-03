@@ -59,11 +59,10 @@ func (r resourceResponse) ToProjectInformation() catalog.Metadata {
 	)
 
 	info := catalog.Metadata{
-		Title:                 r.Name,
-		Brief:                 r.Tag,
-		Description:           description,
-		DescriptionIsMarkdown: false,
-		URLs:                  make([]catalog.URL, 0, len(r.Links)+2),
+		Title:       r.Name,
+		Brief:       r.Tag,
+		Description: description,
+		URLs:        make([]catalog.URL, 0, len(r.Links)+2),
 	}
 
 	appendLinkURLs(&info, r.Links)

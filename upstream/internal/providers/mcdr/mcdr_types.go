@@ -141,10 +141,9 @@ type rawProjectInformation struct {
 
 func (r rawProjectInformation) ToProjectInformation() catalog.Metadata {
 	info := catalog.Metadata{
-		DescriptionIsMarkdown: true,
-		Authors:               make([]catalog.Person, 0),
-		URLs:                  make([]catalog.URL, 0),
-		License:               "n/a",
+		Authors: make([]catalog.Person, 0),
+		URLs:    make([]catalog.URL, 0),
+		License: "n/a",
 	}
 
 	if r.Meta != nil {

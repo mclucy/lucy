@@ -113,7 +113,7 @@ func FuzzLockReplayPersistence(f *testing.F) {
 			if _, err := os.Stat(filepath.Join(root, documentpkg.LockFilename)); !os.IsNotExist(err) {
 				t.Fatalf("unsafe lock left a file: %v", err)
 			}
-			raw, err := yaml.Marshal(document)
+			raw, err := yaml.Dump(document)
 			if err != nil {
 				t.Fatalf("marshal unsafe lock: %v", err)
 			}
@@ -201,7 +201,7 @@ func FuzzLockJavaDistributionReplay(f *testing.F) {
 
 		document := lockDocument(".", "config/server.properties", "1.0.0", ">=1.0", true)
 		document.Server.Java.Distribution = javapkg.Distribution(spelling)
-		raw, err := yaml.Marshal(document)
+		raw, err := yaml.Dump(document)
 		if err != nil {
 			t.Fatalf("marshal lock with distribution %q: %v", spelling, err)
 		}

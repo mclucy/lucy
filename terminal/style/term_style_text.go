@@ -9,10 +9,14 @@ import (
 	"charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
-	"github.com/mclucy/lucy/internal/fn"
 )
 
-const CRLF = "\r\n"
+// DrawsInlineImage reports whether a rendered line carries an inline image
+// sequence. Such a line has no printable width, so line-oriented cleanup must
+// keep it rather than treat it as blank.
+func DrawsInlineImage(line string) bool {
+	return strings.Contains(line, "\x1b_G") || strings.Contains(line, "\x1bPq")
+}
 
 // Markdown renders Markdown with the theme's color choice and the output
 // stream's capabilities. A width of zero falls back to the terminal width.
@@ -31,6 +35,29 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	options := []glamour.TermRendererOption{
 		glamour.WithWordWrap(maxWidth),
 	}
+	if terminal.IsTTY {
+		options = append(options, glamour.WithHyperlinkMode(ansi.HyperlinkModeInline))
+		protocol := ResolveImageProtocol(terminal.Images, true)
+		if protocol != ImagesOff && ImageSourcesSafe(trimmed) {
+			graphics := ansi.ImageProtocolKitty
+			if protocol == ImagesSixel {
+				graphics = ansi.ImageProtocolSixel
+			}
+			// An image taller than the screen cannot be seen whole, and an
+			// extreme aspect ratio would otherwise reserve millions of rows.
+			rows := terminal.Height
+			if rows <= 0 {
+				rows = DefaultTerminalHeight
+			}
+			options = append(
+				options,
+				glamour.WithImageProtocol(graphics),
+				glamour.WithMaxImagePixels(markdownImagePixels),
+				glamour.WithMaxImageSize(0, rows),
+				glamour.WithRemoteImageNotLoadedNote(""),
+			)
+		}
+	}
 	if t.colors {
 		dark := terminal.Dark
 		if terminal.background != nil {
@@ -46,7 +73,6 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	}
 
 	renderer, err := glamour.NewTermRenderer(options...)
-	defer fn.CloseReader(renderer, func(err error) {})
 	if err != nil {
 		return trimmed
 	}

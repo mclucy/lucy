@@ -71,25 +71,6 @@ func operationTestDigest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func operationTestMaterializer(t *testing.T, files map[string][]byte) artifact.Materializer {
-	t.Helper()
-	directory := t.TempDir()
-	return func(_ context.Context, a *catalog.Artifact) (artifact.MaterializedFile, error) {
-		data, ok := files[a.Filename]
-		if !ok {
-			return artifact.MaterializedFile{}, fmt.Errorf("unexpected artifact %s", a.Filename)
-		}
-		path := filepath.Join(directory, a.Filename)
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			return artifact.MaterializedFile{}, err
-		}
-		return artifact.MaterializedFile{
-			Path:   path,
-			Hashes: map[string]string{"sha256": operationTestDigest(data)},
-		}, nil
-	}
-}
-
 func operationTestMiniVanillaJar(t *testing.T, id string) []byte {
 	t.Helper()
 	var buffer bytes.Buffer

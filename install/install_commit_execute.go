@@ -215,7 +215,7 @@ func executeCommit(
 	if len(journal.Entries) == 0 {
 		return nil, runCommitVerify(files, request, nil, check.memo)
 	}
-	journalBytes, err := yaml.Marshal(journal)
+	journalBytes, err := yaml.Dump(journal)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +336,7 @@ func executeCommit(
 		return nil, err
 	}
 	journal.Committed = true
-	committedBytes, err := yaml.Marshal(journal)
+	committedBytes, err := yaml.Dump(journal)
 	if err != nil {
 		return nil, err
 	}

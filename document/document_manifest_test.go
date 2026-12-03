@@ -143,7 +143,7 @@ func FuzzManifestPersistence(f *testing.F) {
 			if _, err := os.Stat(filepath.Join(root, documentpkg.ManifestFilename)); !os.IsNotExist(err) {
 				t.Fatalf("unsafe declaration left a manifest: %v", err)
 			}
-			raw, err := yaml.Marshal(document)
+			raw, err := yaml.Dump(document)
 			if err != nil {
 				t.Fatalf("marshal unsafe declaration: %v", err)
 			}

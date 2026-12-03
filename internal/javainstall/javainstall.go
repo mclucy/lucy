@@ -8,6 +8,7 @@ package javainstall
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/mclucy/lucy/java"
@@ -290,6 +291,10 @@ func skipReason(
 			if !policy.Interactive {
 				return SkipNeedsTerminal, nil
 			}
+		case ElevationNone:
+			// The step runs as the current user and needs no rights.
+		default:
+			return 0, fmt.Errorf("unknown elevation %d", step.Elevation)
 		}
 	}
 	if plan.Repository != nil && (plan.Repository.Key != nil || len(plan.Repository.Files) > 0) {

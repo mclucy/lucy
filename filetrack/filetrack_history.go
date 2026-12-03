@@ -145,8 +145,8 @@ func validateEvent(previous []Event, event Event) error {
 			if declaration == nil {
 				continue
 			}
-			copy := []document.TrackedFile{*declaration}
-			if err := document.NormalizeTrackedFiles(copy); err != nil || copy[0] != *declaration || declaration.Path != path {
+			declarationCopy := []document.TrackedFile{*declaration}
+			if err := document.NormalizeTrackedFiles(declarationCopy); err != nil || declarationCopy[0] != *declaration || declaration.Path != path {
 				return fmt.Errorf("invalid declaration for %s", path)
 			}
 		}

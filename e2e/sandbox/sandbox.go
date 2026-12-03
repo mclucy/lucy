@@ -134,7 +134,7 @@ func main() {
 		fatal("read manifest: %v", err)
 	}
 	var man manifest
-	if err := yaml.Unmarshal(data, &man); err != nil {
+	if err := yaml.Load(data, &man); err != nil {
 		fatal("parse manifest: %v", err)
 	}
 	if err := validate(&man); err != nil {

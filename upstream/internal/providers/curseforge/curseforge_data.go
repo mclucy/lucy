@@ -101,12 +101,11 @@ func (m *modResponse) ToProjectInformation() catalog.Metadata {
 func (r rawProjectInformation) ToProjectInformation() catalog.Metadata {
 	m := r.mod
 	info := catalog.Metadata{
-		Title:                 m.Name,
-		Brief:                 m.Summary,
-		Description:           r.description,
-		DescriptionIsMarkdown: upstream.LooksLikeMarkdown(r.description),
-		URLs:                  make([]catalog.URL, 0),
-		Authors:               make([]catalog.Person, 0, len(m.Authors)),
+		Title:       m.Name,
+		Brief:       m.Summary,
+		Description: r.description,
+		URLs:        make([]catalog.URL, 0),
+		Authors:     make([]catalog.Person, 0, len(m.Authors)),
 	}
 
 	if m.Links.WebsiteUrl != "" {

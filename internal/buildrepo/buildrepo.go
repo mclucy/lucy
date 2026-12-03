@@ -133,11 +133,6 @@ var skippedDirs = map[string]bool{
 	"build": true, "out": true, "target": true, "node_modules": true,
 }
 
-// conventionBuildDirs hold plugin sources, never mod targets.
-var conventionBuildDirs = map[string]bool{
-	"buildSrc": true, "build-logic": true, "buildlogic": true,
-}
-
 type prober struct {
 	ctx    context.Context
 	root   string

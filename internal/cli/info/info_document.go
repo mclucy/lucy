@@ -12,9 +12,6 @@ const (
 	infoKindProject  = "project"
 	infoKindArtifact = "artifact"
 
-	infoFormatMarkdown = "markdown"
-	infoFormatText     = "text"
-
 	infoDistributionBundled  = "bundled"
 	infoDistributionSeparate = "separate"
 	infoDistributionServer   = "server"
@@ -33,7 +30,6 @@ const (
 	infoErrorProvider      = "info.provider_failed"
 	infoErrorProviderPick  = "info.provider_unavailable"
 	infoErrorNotFound      = "info.not_found"
-	infoErrorWorkspace     = "info.workspace_failed"
 	infoErrorWrite         = "info.write_failed"
 	infoErrorArtifactMiss  = "info.artifact_missing"
 	infoErrorArtifactRead  = "info.artifact_unreadable"
@@ -62,7 +58,6 @@ type infoEntry struct {
 	Optional          []infoDependency `json:"optional"`
 	Links             []infoLink       `json:"links"`
 	Description       string           `json:"description"`
-	DescriptionFormat string           `json:"description_format"`
 	Authors           []infoAuthor     `json:"authors"`
 	License           string           `json:"license"`
 	Identity          *infoIdentity    `json:"identity,omitempty"`

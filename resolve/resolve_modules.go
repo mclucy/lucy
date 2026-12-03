@@ -191,8 +191,8 @@ func ModuleOrder(a, b catalog.DescriptorModule) int {
 	if err != nil {
 		return 0
 	}
-	comparison, comparable := versionpkg.Compare(aVersion, bVersion)
-	if !comparable {
+	comparison, canCompare := versionpkg.Compare(aVersion, bVersion)
+	if !canCompare {
 		return 0
 	}
 	return comparison
@@ -339,8 +339,8 @@ func moduleWins(
 	if err != nil {
 		return false, err
 	}
-	comparison, comparable := versionpkg.Compare(a, b)
-	if !comparable {
+	comparison, canCompare := versionpkg.Compare(a, b)
+	if !canCompare {
 		return false, fmt.Errorf(
 			"incomparable nested module versions %s and %s",
 			previous.module.Version,

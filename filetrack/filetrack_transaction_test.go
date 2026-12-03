@@ -462,7 +462,7 @@ func prepareInterruptedTransaction(root, mode string) (resultErr error) {
 		if err != nil {
 			return err
 		}
-		data, err := yaml.Marshal(item.value)
+		data, err := yaml.Dump(item.value)
 		if err != nil {
 			return err
 		}
