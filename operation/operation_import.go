@@ -196,7 +196,7 @@ func importProgress(trace *install.Trace) importpack.Progress {
 // modpack is set up.
 var errImportNotInitialized = errors.New(
 	"no server detected; the archive was extracted as-is. " +
-		"Run `lucy init` once the modpack is set up.",
+		"Run `lucy init` once the modpack is set up",
 )
 
 // importSource adopts an external server archive as a new workspace. The
