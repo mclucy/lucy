@@ -33,7 +33,6 @@ const (
 	infoErrorProvider      = "info.provider_failed"
 	infoErrorProviderPick  = "info.provider_unavailable"
 	infoErrorNotFound      = "info.not_found"
-	infoErrorWorkspace     = "info.workspace_failed"
 	infoErrorWrite         = "info.write_failed"
 	infoErrorArtifactMiss  = "info.artifact_missing"
 	infoErrorArtifactRead  = "info.artifact_unreadable"

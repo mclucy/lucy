@@ -67,22 +67,12 @@ const (
 )
 
 // ContextKind names a typed context snapshot. The wire type is a bounded
-// string; these constants name the kinds Lucy currently emits.
+// string; these constants name the kinds Lucy emits.
 type ContextKind string
 
 const (
-	ContextServer     ContextKind = "server"
-	ContextRuntime    ContextKind = "runtime"
-	ContextManifest   ContextKind = "manifest"
-	ContextLockfile   ContextKind = "lockfile"
-	ContextPackages   ContextKind = "packages"
-	ContextWorkspace  ContextKind = "workspace"
-	ContextInvocation ContextKind = "invocation"
-	ContextExecution  ContextKind = "execution"
-	ContextPrompt     ContextKind = "prompt"
-	ContextScale      ContextKind = "scale"
-	ContextWarnings   ContextKind = "warnings"
-	ContextCollection ContextKind = "collection"
+	ContextWorkspace ContextKind = "workspace"
+	ContextExecution ContextKind = "execution"
 )
 
 // ContextReason explains why a typed snapshot is absent or failed. It is a

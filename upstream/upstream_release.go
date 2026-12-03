@@ -58,7 +58,6 @@ type ArtifactReleaseLookup struct {
 type ServerSide string
 
 const (
-	ServerSideRequired    ServerSide = "required"
 	ServerSideOptional    ServerSide = "optional"
 	ServerSideUnsupported ServerSide = "unsupported"
 )

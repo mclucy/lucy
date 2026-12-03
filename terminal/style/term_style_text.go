@@ -12,8 +12,6 @@ import (
 	"github.com/mclucy/lucy/internal/fn"
 )
 
-const CRLF = "\r\n"
-
 // Markdown renders Markdown with the theme's color choice and the output
 // stream's capabilities. A width of zero falls back to the terminal width.
 func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {

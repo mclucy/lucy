@@ -8,12 +8,6 @@ import (
 
 type FabricEnvironment string
 
-const (
-	FabricEnvironmentClient FabricEnvironment = "client"
-	FabricEnvironmentServer FabricEnvironment = "server"
-	FabricEnvironmentAny    FabricEnvironment = "*"
-)
-
 // FabricAuthor handles both a plain string and a person object {"name": "..."}
 // as allowed by the fabric.mod.json spec.
 type FabricAuthor string

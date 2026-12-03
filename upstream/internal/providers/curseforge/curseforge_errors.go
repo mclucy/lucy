@@ -23,7 +23,6 @@ var (
 	ErrProjectNotFound = errors.New("curseforge: project not found")
 	ErrAmbiguousSlug   = errors.New("curseforge: ambiguous slug, multiple projects matched")
 	ErrNoApiKey        = errors.New("curseforge: API key not configured")
-	ErrInvalidApiKey   = errors.New("curseforge: API key rejected")
 	ErrApiResponse     = func(statusCode int) error {
 		return ApiResponseError{StatusCode: statusCode}
 	}
