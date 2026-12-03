@@ -140,7 +140,7 @@ func (s *Service) Resolve(
 		// adopted packages and runtime files whose trusted digest proves the
 		// requested artifact are imported; a missing artifact is not fetched
 		// merely because the lock was reused.
-		if _, err := prepareAdoptedArtifacts(ctx, absolute, opts.Adopted, nil); err != nil {
+		if err := replayAdoptedArtifacts(ctx, absolute, opts.Adopted); err != nil {
 			return nil, result, err
 		}
 		localRuntime := newLocalRuntimeSource(absolute, opts.LocalRuntime)

@@ -99,15 +99,14 @@ func adoptionMatchesLock(adopted []AdoptedRelease, lock *document.Lock) bool {
 }
 
 // prepareAdoptedArtifacts imports the observed bytes of every accepted adopted
-// package through one artifact store. Each import verifies the observed
-// SHA-256 and every digest the candidate pinned. With a target it also records
-// each package's descriptor view in a resolution cache; without one it only
-// seeds the store for replay.
+// package through one artifact store and records each package's descriptor
+// view in a resolution cache. Each import verifies the observed SHA-256 and
+// every digest the candidate pinned.
 func prepareAdoptedArtifacts(
 	ctx context.Context,
 	root string,
 	adopted []AdoptedRelease,
-	target *resolve.Target,
+	target resolve.Target,
 ) (*resolve.AnalysisCache, error) {
 	if len(adopted) == 0 {
 		return nil, nil
@@ -117,52 +116,17 @@ func prepareAdoptedArtifacts(
 		return nil, err
 	}
 	defer store.Close()
-	var cache *resolve.AnalysisCache
-	if target != nil {
-		cache = resolve.NewAnalysisCache()
-	}
+	cache := resolve.NewAnalysisCache()
 	for _, release := range adopted {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if cache != nil && release.Analysis == nil {
+		if release.Analysis == nil {
 			return nil, fmt.Errorf("missing local evidence for adopted package %s", release.Reference)
 		}
-		if name := release.Candidate.Filename; name == "" ||
-			filepath.Base(name) != name || strings.ContainsAny(name, "/\\") {
-			return nil, fmt.Errorf("invalid artifact filename %q", name)
-		}
-		observed := release.Path
-		if !filepath.IsAbs(observed) {
-			observed = filepath.Join(root, filepath.FromSlash(observed))
-		}
-		relative, ok := workspaceRelative(root, observed)
-		if !ok || release.SHA256 == "" {
-			return nil, fmt.Errorf("missing local evidence for adopted package %s", release.Reference)
-		}
-		if err := workspacewrite.SafePath(root, relative); err != nil {
-			return nil, err
-		}
-		info, err := os.Lstat(observed)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("missing local evidence for adopted package %s", release.Reference)
-		}
-		candidate := release.Candidate
-		candidate.Hashes = maps.Clone(release.Candidate.Hashes)
-		if candidate.Hashes == nil {
-			candidate.Hashes = make(map[string]string, 1)
-		}
-		if digest := candidate.Hashes["sha256"]; digest != "" &&
-			!strings.EqualFold(digest, release.SHA256) {
-			return nil, fmt.Errorf("sha256 checksum mismatch for adopted package %s", release.Reference)
-		}
-		candidate.Hashes["sha256"] = release.SHA256
-		_, hashes, err := importFile(store.Store, observed, relative, candidate.Hashes)
+		hashes, err := importAdoptedArtifact(ctx, root, store, release)
 		if err != nil {
-			return nil, fmt.Errorf("store adopted package %s: %w", release.Reference, err)
-		}
-		if cache == nil {
-			continue
+			return nil, err
 		}
 		view, err := release.Analysis.Descriptor(
 			ctx,
@@ -172,9 +136,81 @@ func prepareAdoptedArtifacts(
 		if err != nil {
 			return nil, fmt.Errorf("read descriptor for adopted package %s: %w", release.Reference, err)
 		}
-		cache.RecordVerified(release.Candidate, *target, release.Ecosystem, view.Modules, hashes)
+		cache.RecordVerified(release.Candidate, target, release.Ecosystem, view.Modules, hashes)
 	}
 	return cache, nil
+}
+
+// replayAdoptedArtifacts imports the observed bytes of every accepted adopted
+// package through one artifact store, seeding it for an offline replay. Each
+// import verifies the observed SHA-256 and every digest the candidate pinned.
+func replayAdoptedArtifacts(
+	ctx context.Context,
+	root string,
+	adopted []AdoptedRelease,
+) error {
+	if len(adopted) == 0 {
+		return nil
+	}
+	store, err := artifactstore.Open()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	for _, release := range adopted {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := importAdoptedArtifact(ctx, root, store, release); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// importAdoptedArtifact verifies one adopted release's observed bytes against
+// its candidate pins and imports them into store. It returns the digests the
+// store recorded for the imported object.
+func importAdoptedArtifact(
+	ctx context.Context,
+	root string,
+	store *artifactstore.Store,
+	release AdoptedRelease,
+) (map[string]string, error) {
+	if name := release.Candidate.Filename; name == "" ||
+		filepath.Base(name) != name || strings.ContainsAny(name, "/\\") {
+		return nil, fmt.Errorf("invalid artifact filename %q", name)
+	}
+	observed := release.Path
+	if !filepath.IsAbs(observed) {
+		observed = filepath.Join(root, filepath.FromSlash(observed))
+	}
+	relative, ok := workspaceRelative(root, observed)
+	if !ok || release.SHA256 == "" {
+		return nil, fmt.Errorf("missing local evidence for adopted package %s", release.Reference)
+	}
+	if err := workspacewrite.SafePath(root, relative); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(observed)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("missing local evidence for adopted package %s", release.Reference)
+	}
+	candidate := release.Candidate
+	candidate.Hashes = maps.Clone(release.Candidate.Hashes)
+	if candidate.Hashes == nil {
+		candidate.Hashes = make(map[string]string, 1)
+	}
+	if digest := candidate.Hashes["sha256"]; digest != "" &&
+		!strings.EqualFold(digest, release.SHA256) {
+		return nil, fmt.Errorf("sha256 checksum mismatch for adopted package %s", release.Reference)
+	}
+	candidate.Hashes["sha256"] = release.SHA256
+	_, hashes, err := importFile(store.Store, observed, relative, candidate.Hashes)
+	if err != nil {
+		return nil, fmt.Errorf("store adopted package %s: %w", release.Reference, err)
+	}
+	return hashes, nil
 }
 
 // localRuntimeSource offers the runtime files initialization observed as
@@ -254,8 +290,8 @@ func (s *localRuntimeSource) importServer(
 	for i := range server.Inputs {
 		artifacts = append(artifacts, &server.Inputs[i])
 	}
-	for _, artifact := range artifacts {
-		materialized, matched, err := s.materialize(ctx, artifact)
+	for _, entry := range artifacts {
+		materialized, matched, err := s.materialize(ctx, entry)
 		if err != nil {
 			return server, false, err
 		}
@@ -263,15 +299,15 @@ func (s *localRuntimeSource) importServer(
 			continue
 		}
 		proven := strings.ToLower(strings.TrimSpace(materialized.Hashes["sha256"]))
-		if proven == "" || strings.TrimSpace(artifact.Hashes["sha256"]) != "" {
+		if proven == "" || strings.TrimSpace(entry.Hashes["sha256"]) != "" {
 			continue
 		}
-		hashes := maps.Clone(artifact.Hashes)
+		hashes := maps.Clone(entry.Hashes)
 		if hashes == nil {
 			hashes = make(map[string]string, 1)
 		}
 		hashes["sha256"] = proven
-		artifact.Hashes = hashes
+		entry.Hashes = hashes
 		changed = true
 	}
 	return server, changed, nil

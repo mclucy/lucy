@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
 	versionpkg "github.com/mclucy/lucy/version"
@@ -118,10 +119,10 @@ func TestLocalRuntimeSourceKeepsRequestedDigestsPerMaterialization(t *testing.T)
 	}
 }
 
-// The adoption batch imports every accepted package through one artifact store
+// The replay batch imports every accepted package through one artifact store
 // while still verifying the observed SHA-256 and every digest the candidate
 // pinned.
-func TestPrepareAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T) {
+func TestReplayAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T) {
 	adoptedTestIsolateHome(t)
 	root := t.TempDir()
 	alphaBytes := []byte("adopted alpha bytes\n")
@@ -132,7 +133,9 @@ func TestPrepareAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T
 	adoptedTestWrite(t, betaPath, betaBytes)
 	alpha := adoptedTestDigests(alphaBytes)
 	beta := adoptedTestDigests(betaBytes)
+	analyses := &artifact.Analyses{}
 	release := func(id string, digests map[string]string) AdoptedRelease {
+		path := filepath.Join(root, "mods", id+".jar")
 		return AdoptedRelease{
 			Reference: "modrinth:" + id,
 			Ecosystem: catalog.EcosystemFabric,
@@ -143,20 +146,17 @@ func TestPrepareAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T
 				Filename:  id + ".jar",
 				Hashes:    map[string]string{"sha1": digests["sha1"]},
 			}},
-			Path:   "mods/" + id + ".jar",
-			SHA256: digests["sha256"],
+			Path:     "mods/" + id + ".jar",
+			SHA256:   digests["sha256"],
+			Analysis: analyses.File(path),
 		}
 	}
 	releases := []AdoptedRelease{
 		release("alpha", alpha),
 		release("beta", beta),
 	}
-	cache, err := prepareAdoptedArtifacts(context.Background(), root, releases, nil)
-	if err != nil {
-		t.Fatalf("prepareAdoptedArtifacts() error = %v", err)
-	}
-	if cache != nil {
-		t.Fatal("a replay-only batch built a resolution cache")
+	if err := replayAdoptedArtifacts(context.Background(), root, releases); err != nil {
+		t.Fatalf("replayAdoptedArtifacts() error = %v", err)
 	}
 
 	// Both packages must be reachable from the store by the observed SHA-256,
@@ -178,8 +178,8 @@ func TestPrepareAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T
 	t.Run("candidate digest mismatch", func(t *testing.T) {
 		broken := release("alpha", alpha)
 		broken.Candidate.Hashes = map[string]string{"sha1": strings.Repeat("0", 40)}
-		if _, err := prepareAdoptedArtifacts(
-			context.Background(), root, []AdoptedRelease{broken}, nil,
+		if err := replayAdoptedArtifacts(
+			context.Background(), root, []AdoptedRelease{broken},
 		); err == nil {
 			t.Fatal("a candidate digest mismatch was accepted")
 		}
@@ -188,8 +188,8 @@ func TestPrepareAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T
 	t.Run("observed digest mismatch", func(t *testing.T) {
 		broken := release("alpha", alpha)
 		broken.SHA256 = beta["sha256"]
-		if _, err := prepareAdoptedArtifacts(
-			context.Background(), root, []AdoptedRelease{broken}, nil,
+		if err := replayAdoptedArtifacts(
+			context.Background(), root, []AdoptedRelease{broken},
 		); err == nil {
 			t.Fatal("an observed sha256 mismatch was accepted")
 		}
