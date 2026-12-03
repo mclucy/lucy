@@ -8,6 +8,7 @@ import (
 	"image"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -33,25 +34,16 @@ var markdownParser = goldmark.New(
 // HTTP(S) URL. The renderer reads any other source from the filesystem. It
 // does not fetch remote URLs, so they render as links.
 func ImageSourcesSafe(markdown string) bool {
-	for _, match := range htmlImageSource.FindAllStringSubmatch(markdown, -1) {
-		if !safeImageSource(match[1]) {
+	return imageSourcesSafe(imageSources([]byte(markdown)))
+}
+
+func imageSourcesSafe(sources []imageSource) bool {
+	for _, source := range sources {
+		if !safeImageSource(source.raw) {
 			return false
 		}
 	}
-	document := markdownParser.Parser().Parse(text.NewReader([]byte(markdown)))
-	safe := true
-	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		image, ok := node.(*ast.Image)
-		if !entering || !ok {
-			return ast.WalkContinue, nil
-		}
-		if !safeImageSource(string(image.Destination)) {
-			safe = false
-			return ast.WalkStop, nil
-		}
-		return ast.WalkContinue, nil
-	})
-	return safe
+	return true
 }
 
 func safeImageSource(source string) bool {
@@ -71,15 +63,16 @@ func safeImageSource(source string) bool {
 // replace, in document order. It lists none when ImageSourcesSafe rejects the
 // Markdown, because the renderer then draws no images.
 func RemoteImageURLs(markdown string) []string {
-	if !ImageSourcesSafe(markdown) {
+	sources := imageSources([]byte(markdown))
+	if !imageSourcesSafe(sources) {
 		return nil
 	}
 	var urls []string
 	seen := make(map[string]bool)
-	for _, span := range remoteImageSpans([]byte(markdown)) {
-		if !seen[span.url] {
-			seen[span.url] = true
-			urls = append(urls, span.url)
+	for _, source := range sources {
+		if source.embeddable() && !seen[source.url] {
+			seen[source.url] = true
+			urls = append(urls, source.url)
 		}
 	}
 	return urls
@@ -91,16 +84,18 @@ func EmbedImages(markdown string, dataURIs map[string]string) string {
 	if len(dataURIs) == 0 {
 		return markdown
 	}
+	sources := imageSources([]byte(markdown))
+	slices.SortFunc(sources, func(a, b imageSource) int { return a.start - b.start })
 	var embedded strings.Builder
 	last := 0
-	for _, span := range remoteImageSpans([]byte(markdown)) {
-		data, ok := dataURIs[span.url]
-		if !ok || span.start < last {
+	for _, source := range sources {
+		data, ok := dataURIs[source.url]
+		if !ok || !source.embeddable() || source.start < last {
 			continue
 		}
-		embedded.WriteString(markdown[last:span.start])
+		embedded.WriteString(markdown[last:source.start])
 		embedded.WriteString(data)
-		last = span.end
+		last = source.end
 	}
 	embedded.WriteString(markdown[last:])
 	return embedded.String()
@@ -123,31 +118,25 @@ func ImageDataURI(data []byte) (string, error) {
 	return "data:image/" + format + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
-// imageSpan locates the source of one remote image in the Markdown.
-type imageSpan struct {
-	url        string
+// imageSource is one image that the renderer loads. The renderer loads raw;
+// url is raw with HTML entities decoded. The span from start to end locates
+// raw in the Markdown, and is empty when raw cannot be replaced.
+type imageSource struct {
+	raw, url   string
 	start, end int
 }
 
-// remoteImageSpans finds HTTPS image sources through the parsed document, so
-// image syntax inside code is not matched. Sources that the Markdown escapes,
-// or that a reference definition holds, are skipped and render as links. So
-// are images in tables, which the renderer lists as links.
-func remoteImageSpans(source []byte) []imageSpan {
-	var spans []imageSpan
-	add := func(raw string, start, end int) {
-		parsed, err := url.Parse(raw)
-		if err == nil && parsed.Scheme == "https" && parsed.Host != "" {
-			spans = append(spans, imageSpan{url: raw, start: start, end: end})
-		}
-	}
-	addHTML := func(segment text.Segment) {
-		value := segment.Value(source)
-		for _, match := range htmlImageSource.FindAllSubmatchIndex(value, -1) {
-			raw := html.UnescapeString(string(value[match[2]:match[3]]))
-			add(raw, segment.Start+match[2], segment.Start+match[3])
-		}
-	}
+func (s imageSource) embeddable() bool {
+	parsed, err := url.Parse(s.url)
+	return s.end > s.start && err == nil && parsed.Scheme == "https" && parsed.Host != ""
+}
+
+// imageSources lists the images in the nodes that the renderer loads images
+// from, so image syntax inside code is not matched. Sources that the Markdown
+// escapes, or that a reference definition holds, cannot be replaced. Neither
+// can images in tables, which the renderer lists as links.
+func imageSources(source []byte) []imageSource {
+	var sources []imageSource
 	document := markdownParser.Parser().Parse(text.NewReader(source))
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -155,22 +144,52 @@ func remoteImageSpans(source []byte) []imageSpan {
 		}
 		switch node := node.(type) {
 		case *ast.Image:
+			destination := string(node.Destination)
+			found := imageSource{raw: destination, url: destination}
 			if start, ok := imageDestinationStart(source, node); ok && !insideTable(node) {
-				add(string(node.Destination), start, start+len(node.Destination))
+				found.start, found.end = start, start+len(destination)
 			}
-			return ast.WalkSkipChildren, nil
+			sources = append(sources, found)
 		case *ast.HTMLBlock:
-			for i := range node.Lines().Len() {
-				addHTML(node.Lines().At(i))
+			segments := node.Lines().Sliced(0, node.Lines().Len())
+			if node.HasClosure() {
+				segments = append(segments, node.ClosureLine)
 			}
+			sources = append(sources, htmlImageSources(source, segments)...)
 		case *ast.RawHTML:
-			for i := range node.Segments.Len() {
-				addHTML(node.Segments.At(i))
-			}
+			segments := node.Segments.Sliced(0, node.Segments.Len())
+			sources = append(sources, htmlImageSources(source, segments)...)
 		}
 		return ast.WalkContinue, nil
 	})
-	return spans
+	return sources
+}
+
+// htmlImageSources matches the joined text of an HTML node, as the renderer
+// does, so a tag can span lines. A source maps back to the Markdown only when
+// it lies in one segment.
+func htmlImageSources(source []byte, segments []text.Segment) []imageSource {
+	var joined []byte
+	offsets := make([]int, len(segments))
+	for i, segment := range segments {
+		offsets[i] = len(joined)
+		joined = append(joined, segment.Value(source)...)
+	}
+	var sources []imageSource
+	for _, match := range htmlImageSource.FindAllSubmatchIndex(joined, -1) {
+		raw := string(joined[match[2]:match[3]])
+		found := imageSource{raw: raw, url: html.UnescapeString(raw)}
+		for i, segment := range segments {
+			at := match[2] - offsets[i] - segment.Padding
+			if at >= 0 && match[3] <= offsets[i]+segment.Len() {
+				found.start = segment.Start + at
+				found.end = found.start + len(raw)
+				break
+			}
+		}
+		sources = append(sources, found)
+	}
+	return sources
 }
 
 func insideTable(node ast.Node) bool {
