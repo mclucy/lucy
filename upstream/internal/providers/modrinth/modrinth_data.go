@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/upstream"
 )
 
 // projectResponse
@@ -63,12 +62,11 @@ type projectResponse struct {
 
 func (p *projectResponse) ToProjectInformation() (info catalog.Metadata) {
 	info = catalog.Metadata{
-		Title:                 p.Title,
-		Brief:                 p.Description,
-		Description:           p.Body,
-		DescriptionIsMarkdown: upstream.LooksLikeMarkdown(p.Body),
-		License:               p.License.Name,
-		URLs:                  make([]catalog.URL, 0),
+		Title:       p.Title,
+		Brief:       p.Description,
+		Description: p.Body,
+		License:     p.License.Name,
+		URLs:        make([]catalog.URL, 0),
 	}
 
 	if p.DiscordUrl != "" {

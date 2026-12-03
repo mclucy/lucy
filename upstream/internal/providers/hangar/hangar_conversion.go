@@ -78,10 +78,6 @@ func (p *hangarProject) ToProjectInformation() catalog.Metadata {
 		Title:       p.Name,
 		Brief:       p.Description,
 		Description: p.MainPageContent,
-		DescriptionIsMarkdown: p.MainPageContent != "" && (upstream.LooksLikeMarkdown(p.MainPageContent) || strings.Contains(
-			p.MainPageContent,
-			"#",
-		)),
 		License: firstNonEmpty(
 			p.Settings.License.Name,
 			p.Settings.License.Type,

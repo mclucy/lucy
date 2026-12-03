@@ -78,9 +78,6 @@ func TestModResponseToProjectInformation(t *testing.T) {
 	if info.Description != "" {
 		t.Errorf("expected empty description, got '%s'", info.Description)
 	}
-	if info.DescriptionIsMarkdown {
-		t.Error("expected empty description not to be markdown")
-	}
 	if len(info.URLs) != 4 {
 		t.Errorf("expected 4 URLs, got %d", len(info.URLs))
 	}
@@ -146,9 +143,6 @@ func TestRawProjectInformationToProjectInformation(t *testing.T) {
 			"expected long description to be preserved, got '%s'",
 			info.Description,
 		)
-	}
-	if !info.DescriptionIsMarkdown {
-		t.Error("expected markdown-looking long description to be recognized")
 	}
 }
 
@@ -221,17 +215,14 @@ func TestSlugSearchUrl_ContainsSlug(t *testing.T) {
 	}
 }
 
-func TestModDescriptionUrl_Stripped(t *testing.T) {
-	u := modDescriptionUrl(12345, true)
+func TestModDescriptionUrl(t *testing.T) {
+	u := modDescriptionUrl(12345)
 
-	mustContain := []string{
-		"/v1/mods/12345/description",
-		"stripped=true",
+	if !containsSubstring(u, "/v1/mods/12345/description") {
+		t.Errorf("modDescriptionUrl missing description path: %s", u)
 	}
-	for _, param := range mustContain {
-		if !containsSubstring(u, param) {
-			t.Errorf("modDescriptionUrl missing '%s' in URL: %s", param, u)
-		}
+	if containsSubstring(u, "stripped") {
+		t.Errorf("modDescriptionUrl must request the formatted description: %s", u)
 	}
 }
 

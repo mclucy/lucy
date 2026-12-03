@@ -4,14 +4,13 @@ package catalog
 // upstream providers both produce it. It carries content only. The source of
 // the data is part of the result types, for example upstream.Info.
 type Metadata struct {
-	Title                 string   `json:"title"`
-	Brief                 string   `json:"brief,omitempty"`
-	Description           string   `json:"description,omitempty"`
-	DescriptionURL        string   `json:"description_url,omitempty"`
-	DescriptionIsMarkdown bool     `json:"description_is_markdown,omitempty"`
-	Authors               []Person `json:"authors,omitempty"`
-	URLs                  []URL    `json:"urls,omitempty"`
-	License               string   `json:"license,omitempty"`
+	Title          string   `json:"title"`
+	Brief          string   `json:"brief,omitempty"`
+	Description    string   `json:"description,omitempty"`
+	DescriptionURL string   `json:"description_url,omitempty"`
+	Authors        []Person `json:"authors,omitempty"`
+	URLs           []URL    `json:"urls,omitempty"`
+	License        string   `json:"license,omitempty"`
 }
 
 type Person struct {

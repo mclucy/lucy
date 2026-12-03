@@ -846,18 +846,12 @@ func infoRenderDescription(
 	}
 
 	contentWidth := max(1, width-len(infoRenderIndent))
-	var rendered string
-	switch strings.ToLower(infoRenderInline(entry.DescriptionFormat)) {
-	case "markdown":
-		rendered = presentation.theme.Markdown(
-			description,
-			contentWidth,
-			presentation.terminal,
-		)
-		rendered = infoRenderFilterHyperlinks(rendered, presentation.terminal.IsTTY)
-	default:
-		rendered = lipgloss.Wrap(description, contentWidth, "")
-	}
+	rendered := presentation.theme.Markdown(
+		description,
+		contentWidth,
+		presentation.terminal,
+	)
+	rendered = infoRenderFilterHyperlinks(rendered, presentation.terminal.IsTTY)
 	if rendered == "" {
 		return ""
 	}

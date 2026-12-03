@@ -137,7 +137,7 @@ func (p *Provider) getModDescription(
 	ctx context.Context,
 	modId int32,
 ) (string, error) {
-	u := modDescriptionUrl(modId, true)
+	u := modDescriptionUrl(modId)
 	var resp stringDataResponse
 	if err := p.get(ctx, u, &resp); err != nil {
 		return "", err

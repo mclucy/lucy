@@ -65,9 +65,6 @@ func TestProjectInfoConversion(t *testing.T) {
 	if info.Description != "<p>Main description</p>\n\n<hr />\n\n<h2>Documentation</h2>\n<p>Documentation tab</p>" {
 		t.Fatalf("unexpected combined description: %q", info.Description)
 	}
-	if info.DescriptionIsMarkdown {
-		t.Fatalf("expected html description not to be marked as markdown")
-	}
 
 	assertHasURL(
 		t,
@@ -141,9 +138,6 @@ func TestProjectInfoDropsInvalidBase64(t *testing.T) {
 			"expected valid documentation to survive invalid description, got %q",
 			info.Description,
 		)
-	}
-	if info.DescriptionIsMarkdown {
-		t.Fatalf("expected html-only fallback not to be markdown")
 	}
 }
 

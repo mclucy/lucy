@@ -29,7 +29,7 @@ func infoProjectEntry(
 		resolved,
 	)
 	entry.License = infoCleanLine(metadata.License)
-	entry.Description, entry.DescriptionFormat = infoDescription(metadata)
+	entry.Description = infoDescription(metadata)
 	entry.Authors = infoAuthors(metadata.Authors)
 	entry.Links = infoLinks(metadata)
 	return entry
@@ -79,7 +79,7 @@ func infoArtifactEntry(
 		)
 	}
 	entry.License = infoCleanLine(metadata.License)
-	entry.Description, entry.DescriptionFormat = infoDescription(metadata)
+	entry.Description = infoDescription(metadata)
 	entry.Authors = infoAuthors(metadata.Authors)
 	entry.Links = infoLinks(metadata)
 	entry.Identity = infoArtifactIdentity(local)
@@ -125,7 +125,7 @@ func infoArtifactUpstream(
 
 // infoMergeMetadata lets upstream project content win while the archive fills
 // the gaps. The description is one unit: never mix one document's text with
-// another document's URL or format.
+// another document's URL.
 func infoMergeMetadata(
 	local catalog.Metadata,
 	remote catalog.Metadata,
@@ -140,21 +140,15 @@ func infoMergeMetadata(
 	if remote.Description != "" || remote.DescriptionURL != "" {
 		merged.Description = remote.Description
 		merged.DescriptionURL = remote.DescriptionURL
-		merged.DescriptionIsMarkdown = remote.DescriptionIsMarkdown
 	} else {
 		merged.Description = local.Description
 		merged.DescriptionURL = local.DescriptionURL
-		merged.DescriptionIsMarkdown = local.DescriptionIsMarkdown
 	}
 	return merged
 }
 
-func infoDescription(metadata catalog.Metadata) (string, string) {
-	format := infoFormatText
-	if metadata.DescriptionIsMarkdown {
-		format = infoFormatMarkdown
-	}
-	return infoCleanText(metadata.Description), format
+func infoDescription(metadata catalog.Metadata) string {
+	return infoCleanText(metadata.Description)
 }
 
 func infoTitle(title, fallback string) string {

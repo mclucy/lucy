@@ -12,9 +12,6 @@ const (
 	infoKindProject  = "project"
 	infoKindArtifact = "artifact"
 
-	infoFormatMarkdown = "markdown"
-	infoFormatText     = "text"
-
 	infoDistributionBundled  = "bundled"
 	infoDistributionSeparate = "separate"
 	infoDistributionServer   = "server"
@@ -61,7 +58,6 @@ type infoEntry struct {
 	Optional          []infoDependency `json:"optional"`
 	Links             []infoLink       `json:"links"`
 	Description       string           `json:"description"`
-	DescriptionFormat string           `json:"description_format"`
 	Authors           []infoAuthor     `json:"authors"`
 	License           string           `json:"license"`
 	Identity          *infoIdentity    `json:"identity,omitempty"`
