@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/mclucy/lucy/resolve"
@@ -82,6 +83,59 @@ func TestErrorDocumentCodes(t *testing.T) {
 			document := newErrorDocument(nil, test.err, "lucy.log")
 			if document.Code != test.want {
 				t.Fatalf("code = %q, want %q", document.Code, test.want)
+			}
+		})
+	}
+}
+
+func TestErrorDocumentJoinedDetails(t *testing.T) {
+	primary := &report.Detail{
+		Title: "write project",
+		Lines: []string{"project: demo"},
+	}
+	secondary := &report.Detail{Title: "release lock"}
+	tests := []struct {
+		name       string
+		err        error
+		wantJoined []string
+		wantDetail []string
+	}{
+		{
+			name: "two wrappers of the primary",
+			err: errors.Join(
+				fmt.Errorf("close log: %w", primary),
+				fmt.Errorf("close lock: %w", primary),
+			),
+			wantJoined: []string{"close lock: write project"},
+			wantDetail: []string{"project: demo", "close lock: write project"},
+		},
+		{
+			name:       "primary and secondary detail",
+			err:        errors.Join(primary, secondary),
+			wantJoined: []string{"release lock"},
+			wantDetail: []string{"project: demo", "release lock"},
+		},
+		{
+			name:       "not joined",
+			err:        fmt.Errorf("close log: %w", primary),
+			wantJoined: nil,
+			wantDetail: []string{"project: demo"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			joined := joinedDetails(test.err, errorDetail(test.err))
+			if test.wantJoined == nil {
+				if joined != nil {
+					t.Fatalf("joined details = %q, want nil", joined)
+				}
+			} else if !slices.Equal(joined, test.wantJoined) {
+				t.Fatalf("joined details = %q, want %q", joined, test.wantJoined)
+			}
+			document := newErrorDocument(nil, test.err, "lucy.log")
+			if !slices.Equal(document.Details, test.wantDetail) {
+				t.Fatalf("document details = %q, want %q", document.Details, test.wantDetail)
 			}
 		})
 	}
