@@ -126,7 +126,7 @@ func parseBukkitPluginDescriptor(zipRdr *zip.Reader, name string) (*bukkitPlugin
 		return nil, err
 	}
 	descriptor := &bukkitPluginDescriptor{}
-	if err := yaml.Unmarshal(raw, descriptor); err != nil {
+	if err := yaml.Load(raw, descriptor); err != nil {
 		return nil, err
 	}
 	return descriptor, nil

@@ -58,7 +58,7 @@ func TestActivityGuardBlocksSharedReplays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat fixture working file: %v", err)
 	}
-	journal, err := yaml.Marshal(workspacewrite.InstallJournal{
+	journal, err := yaml.Dump(workspacewrite.InstallJournal{
 		Backup: ".lucy/" + backup,
 		Entries: []workspacewrite.InstallJournalEntry{{
 			Path: "config.txt",

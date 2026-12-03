@@ -309,13 +309,15 @@ func ReadInstallJournal(root string) (*InstallJournal, error) {
 		return nil, err
 	}
 	var journal InstallJournal
-	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&journal); err != nil {
+	loader, err := yaml.NewLoader(bytes.NewReader(raw), yaml.WithKnownFields())
+	if err != nil {
+		return nil, fmt.Errorf("decode installation journal: %w", err)
+	}
+	if err := loader.Load(&journal); err != nil {
 		return nil, fmt.Errorf("decode installation journal: %w", err)
 	}
 	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
+	if err := loader.Load(&extra); err != io.EOF {
 		if err == nil {
 			return nil, fmt.Errorf("installation journal must contain one YAML document")
 		}
@@ -469,7 +471,7 @@ func preserveDisplacedInstallFiles(files *os.Root, backup string, entries []Inst
 	if len(index.Files) == 0 {
 		return nil
 	}
-	raw, err := yaml.Marshal(index)
+	raw, err := yaml.Dump(index)
 	if err != nil {
 		return fmt.Errorf("encode displacement index: %w", err)
 	}

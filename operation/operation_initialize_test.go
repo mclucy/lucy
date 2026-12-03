@@ -303,7 +303,7 @@ func TestInitializeWritesDeclarationForVanillaLayout(t *testing.T) {
 	// The lock records the runtime identity, never an ephemeral selection.
 	data := readFileBytes(t, filepath.Join(root, documentpkg.LockFilename))
 	var decoded map[string]any
-	if err := yaml.Unmarshal(data, &decoded); err != nil {
+	if err := yaml.Load(data, &decoded); err != nil {
 		t.Fatalf("decode lock YAML: %v", err)
 	}
 	server, _ := decoded["server"].(map[string]any)

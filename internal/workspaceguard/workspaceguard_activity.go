@@ -35,7 +35,7 @@ func CheckInactive(root string, during string) error {
 				Directory string `yaml:"directory"`
 			} `yaml:"server"`
 		}
-		if err := yaml.Unmarshal(data, &state); err != nil {
+		if err := yaml.Load(data, &state); err != nil {
 			return err
 		}
 		if state.Server.Directory != "" {

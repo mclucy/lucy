@@ -165,14 +165,16 @@ func selectedLayer(t *testing.T) string {
 
 func decodeFixtures(t *testing.T, command string, raw []byte) []fixtureCase {
 	t.Helper()
-	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	decoder.KnownFields(true)
+	loader, err := yaml.NewLoader(bytes.NewReader(raw), yaml.WithKnownFields())
+	if err != nil {
+		t.Fatalf("parse %s fixtures: %v", command, err)
+	}
 	var cases []fixtureCase
-	if err := decoder.Decode(&cases); err != nil && !errors.Is(err, io.EOF) {
+	if err := loader.Load(&cases); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("parse %s fixtures: %v", command, err)
 	}
 	var extra yaml.Node
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+	if err := loader.Load(&extra); !errors.Is(err, io.EOF) {
 		t.Fatalf("%s fixtures must hold exactly one YAML sequence", command)
 	}
 	if err := validateFixtures(command, cases); err != nil {

@@ -61,7 +61,7 @@ func writeMCDRWrapper(
 			"start_command":     launch.Command,
 			"handler":           launch.Handler,
 		}
-		data, err := yaml.Marshal(config)
+		data, err := yaml.Dump(config)
 		if err != nil {
 			return err
 		}

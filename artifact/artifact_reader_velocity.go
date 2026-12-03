@@ -111,7 +111,12 @@ func (r *bungeeCordReader) Read(
 		}
 
 		descriptor := &bungeeCordPluginDescriptor{}
-		if err := yaml.NewDecoder(rc).Decode(descriptor); err != nil {
+		loader, err := yaml.NewLoader(rc)
+		if err != nil {
+			_ = rc.Close()
+			return nil, err
+		}
+		if err := loader.Load(descriptor); err != nil {
 			_ = rc.Close()
 			return nil, err
 		}

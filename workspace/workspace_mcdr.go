@@ -34,7 +34,11 @@ func readMCDRConfig(path string) (*MCDRConfig, error) {
 	defer file.Close()
 
 	config := &MCDRConfig{}
-	if err := yaml.NewDecoder(file).Decode(config); err != nil {
+	loader, err := yaml.NewLoader(file)
+	if err != nil {
+		return nil, fmt.Errorf("cannot decode %s: %w", path, err)
+	}
+	if err := loader.Load(config); err != nil {
 		return nil, fmt.Errorf("cannot decode %s: %w", path, err)
 	}
 	return config, nil
@@ -60,7 +64,11 @@ func readMCDRWorkingDirectory(anchor string) string {
 	var config struct {
 		WorkingDirectory string `yaml:"working_directory"`
 	}
-	if err := yaml.NewDecoder(file).Decode(&config); err != nil {
+	loader, err := yaml.NewLoader(file)
+	if err != nil {
+		return anchor
+	}
+	if err := loader.Load(&config); err != nil {
 		return anchor
 	}
 	return resolveMCDRWorkingDirectory(anchor, config.WorkingDirectory)

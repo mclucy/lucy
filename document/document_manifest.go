@@ -244,13 +244,15 @@ func normalizeRequirement(ref string, requirement *Requirement) error {
 // DecodeManifest validates manifest bytes from a reader.
 func DecodeManifest(reader io.Reader) (*Manifest, error) {
 	m := &Manifest{}
-	decoder := yaml.NewDecoder(reader)
-	decoder.KnownFields(true)
-	if err := decoder.Decode(m); err != nil {
+	loader, err := yaml.NewLoader(reader, yaml.WithKnownFields())
+	if err != nil {
+		return nil, fmt.Errorf("decode manifest: %w", err)
+	}
+	if err := loader.Load(m); err != nil {
 		return nil, fmt.Errorf("decode manifest: %w", err)
 	}
 	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
+	if err := loader.Load(&extra); err != io.EOF {
 		if err == nil {
 			return nil, fmt.Errorf("manifest must contain one YAML document")
 		}

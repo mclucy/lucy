@@ -64,7 +64,7 @@ func jsonFixture(t testing.TB, value any) []byte {
 
 func yamlFixture(t testing.TB, value any) []byte {
 	t.Helper()
-	data, err := yaml.Marshal(value)
+	data, err := yaml.Dump(value)
 	if err != nil {
 		t.Fatalf("marshal YAML fixture: %v", err)
 	}

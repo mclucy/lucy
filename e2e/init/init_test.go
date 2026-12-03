@@ -146,7 +146,7 @@ func verifyInitialized(
 		t.Fatalf("read generated manifest: %v", err)
 	}
 	var document manifestDocument
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	if err := yaml.Load(data, &document); err != nil {
 		t.Fatalf("decode generated manifest: %v", err)
 	}
 	server := document.Server
@@ -221,7 +221,7 @@ func requireLockOmitsEntryPoint(t *testing.T, root string) {
 		t.Fatalf("read generated lock: %v", err)
 	}
 	var document map[string]any
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	if err := yaml.Load(data, &document); err != nil {
 		t.Fatalf("decode generated lock YAML: %v", err)
 	}
 	server, _ := document["server"].(map[string]any)
@@ -251,7 +251,7 @@ func verifyReceipt(t *testing.T, root string, want bool) {
 			SHA256 string `yaml:"sha256"`
 		} `yaml:"entries"`
 	}
-	if err := yaml.Unmarshal(raw, &receipt); err != nil {
+	if err := yaml.Load(raw, &receipt); err != nil {
 		t.Fatalf("decode installation receipt: %v", err)
 	}
 	recorded := make(map[string]bool, len(receipt.Entries))

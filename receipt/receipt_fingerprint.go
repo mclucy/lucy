@@ -23,7 +23,7 @@ func BootstrapFingerprint(l *document.Lock) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := yaml.Marshal(struct {
+	data, err := yaml.Dump(struct {
 		Recipe    string `yaml:"recipe"`
 		Directory string `yaml:"directory"`
 	}{recipe.String(), l.Server.Directory})
@@ -40,7 +40,7 @@ func PackageFingerprint(l *document.Lock) (string, error) {
 	if l == nil {
 		return "", nil
 	}
-	data, err := yaml.Marshal(struct {
+	data, err := yaml.Dump(struct {
 		MCDR     *document.LockedMCDR `yaml:"mcdr,omitempty"`
 		Packages []document.Package   `yaml:"packages"`
 	}{l.MCDR, l.Packages})

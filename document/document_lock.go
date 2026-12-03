@@ -192,13 +192,15 @@ func validateLockedPackage(pkg *Package) error {
 // DecodeLock validates lock bytes from a reader.
 func DecodeLock(reader io.Reader) (*Lock, error) {
 	l := &Lock{}
-	decoder := yaml.NewDecoder(reader)
-	decoder.KnownFields(true)
-	if err := decoder.Decode(l); err != nil {
+	loader, err := yaml.NewLoader(reader, yaml.WithKnownFields())
+	if err != nil {
+		return nil, fmt.Errorf("decode lock: %w", err)
+	}
+	if err := loader.Load(l); err != nil {
 		return nil, fmt.Errorf("decode lock: %w", err)
 	}
 	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
+	if err := loader.Load(&extra); err != io.EOF {
 		if err == nil {
 			return nil, fmt.Errorf("lock must contain one YAML document")
 		}

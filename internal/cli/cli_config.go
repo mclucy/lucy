@@ -249,7 +249,7 @@ func writeConfigValue(out io.Writer, key string, value any) error {
 			return err
 		}
 	}
-	data, err := yaml.Marshal(value)
+	data, err := yaml.Dump(value)
 	if err != nil {
 		return fmt.Errorf("encode configuration: %w", err)
 	}
