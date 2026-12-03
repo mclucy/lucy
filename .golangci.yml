@@ -13,6 +13,7 @@ linters:
     - depguard
     - ineffassign
     - staticcheck
+    - unconvert
   settings:
     staticcheck:
       checks: ["all", "-QF*", "-ST*"]
