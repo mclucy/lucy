@@ -93,6 +93,11 @@ func TestErrorDocumentJoinedDetails(t *testing.T) {
 		Title: "write project",
 		Lines: []string{"project: demo"},
 	}
+	primaryWithCause := &report.Detail{
+		Title: "write project",
+		Lines: []string{"project: demo"},
+		Cause: errors.New("disk full"),
+	}
 	secondary := &report.Detail{Title: "release lock"}
 	tests := []struct {
 		name       string
@@ -105,6 +110,15 @@ func TestErrorDocumentJoinedDetails(t *testing.T) {
 			err: errors.Join(
 				fmt.Errorf("close log: %w", primary),
 				fmt.Errorf("close lock: %w", primary),
+			),
+			wantJoined: []string{"close lock: write project"},
+			wantDetail: []string{"project: demo", "close lock: write project"},
+		},
+		{
+			name: "two wrappers of a primary with a cause",
+			err: errors.Join(
+				fmt.Errorf("close log: %w", primaryWithCause),
+				fmt.Errorf("close lock: %w", primaryWithCause),
 			),
 			wantJoined: []string{"close lock: write project"},
 			wantDetail: []string{"project: demo", "close lock: write project"},

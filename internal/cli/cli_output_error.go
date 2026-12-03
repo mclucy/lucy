@@ -368,11 +368,12 @@ func joinedDetails(err error, primary *report.Detail) []string {
 	var lines []string
 	for _, child := range joined.Unwrap() {
 		var detail *report.Detail
-		if skipPrimary && errors.As(child, &detail) && detail == primary {
+		wrapsPrimary := errors.As(child, &detail) && detail == primary
+		if wrapsPrimary && skipPrimary {
 			skipPrimary = false
 			continue
 		}
-		if primary.Cause != nil && errors.Is(child, primary.Cause) {
+		if !wrapsPrimary && primary.Cause != nil && errors.Is(child, primary.Cause) {
 			continue
 		}
 		lines = append(lines, errorLines(child)...)
