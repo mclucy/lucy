@@ -9,7 +9,6 @@ import (
 	"charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
-	"github.com/mclucy/lucy/internal/fn"
 )
 
 // Markdown renders Markdown with the theme's color choice and the output
@@ -59,7 +58,6 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	}
 
 	renderer, err := glamour.NewTermRenderer(options...)
-	defer fn.CloseReader(renderer, func(err error) {})
 	if err != nil {
 		return trimmed
 	}
