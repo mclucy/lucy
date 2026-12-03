@@ -2,7 +2,7 @@ package style
 
 import "testing"
 
-func TestInlineImagesOnly(t *testing.T) {
+func TestImageSourcesSafe(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -15,7 +15,8 @@ func TestInlineImagesOnly(t *testing.T) {
 		{name: "embedded image", text: "![badge](data:image/png;base64,AAAA)", want: true},
 		{name: "local path", text: "![preview](/dev/stdin)", want: false},
 		{name: "relative path", text: "![preview](images/preview.png)", want: false},
-		{name: "remote url", text: "![preview](https://example.com/preview.png)", want: false},
+		{name: "remote url", text: "![preview](https://example.com/preview.png)", want: true},
+		{name: "protocol-relative url", text: "![preview](//host/share/preview.png)", want: false},
 		{name: "file url", text: "![preview](file:///dev/stdin)", want: false},
 		{name: "reference image", text: "![preview][shot]\n\n[shot]: /dev/stdin", want: false},
 		{name: "html image", text: `<img src="/dev/stdin">`, want: false},
@@ -26,8 +27,8 @@ func TestInlineImagesOnly(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := InlineImagesOnly(test.text); got != test.want {
-				t.Fatalf("InlineImagesOnly(%q) = %v, want %v", test.text, got, test.want)
+			if got := ImageSourcesSafe(test.text); got != test.want {
+				t.Fatalf("ImageSourcesSafe(%q) = %v, want %v", test.text, got, test.want)
 			}
 		})
 	}

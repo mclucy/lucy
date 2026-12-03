@@ -85,6 +85,9 @@ func infoWriteDocument(
 		}
 		return nil
 	}
+	if inv.Stdout.IsTTY && style.ResolveImageProtocol(inv.Stdout.Images, true) != style.ImagesOff {
+		infoEmbedImages(ctx, inv.Logger, document.Entries)
+	}
 	return output.Document(func(out io.Writer, screen style.Terminal) error {
 		rendered := renderInfoDocument(
 			document,
