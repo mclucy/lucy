@@ -35,10 +35,12 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	options := []glamour.TermRendererOption{
 		glamour.WithWordWrap(maxWidth),
 	}
+	source := trimmed
 	if terminal.IsTTY {
 		options = append(options, glamour.WithHyperlinkMode(ansi.HyperlinkModeInline))
 		protocol := ResolveImageProtocol(terminal.Images, true)
-		if protocol != ImagesOff && InlineImagesOnly(trimmed) {
+		if protocol != ImagesOff && ImageSourcesSafe(source) {
+			source = inlineRemoteImages(source)
 			graphics := ansi.ImageProtocolKitty
 			if protocol == ImagesSixel {
 				graphics = ansi.ImageProtocolSixel
@@ -67,7 +69,7 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	if err != nil {
 		return trimmed
 	}
-	rendered, err := renderer.Render(trimmed)
+	rendered, err := renderer.Render(source)
 	if err != nil {
 		return trimmed
 	}

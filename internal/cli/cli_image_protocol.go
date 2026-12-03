@@ -6,13 +6,12 @@ import (
 )
 
 // AddImageProtocolFlag registers the image protocol on the root command. The
-// default detects it from the terminal; embedded images render only with a
-// protocol.
+// default detects it from the terminal; a protocol draws description images.
 func AddImageProtocolFlag(root *cobra.Command, inv *Invocation) {
 	root.PersistentFlags().Var(
 		imageProtocolValue{protocol: &inv.Images},
 		FlagImageProtocol,
-		"Render Markdown images inline: auto, off, kitty, or sixel; a protocol draws images embedded in descriptions",
+		"Render Markdown images inline: auto, off, kitty, or sixel; a protocol may fetch description images over HTTPS",
 	)
 	_ = root.RegisterFlagCompletionFunc(
 		FlagImageProtocol,

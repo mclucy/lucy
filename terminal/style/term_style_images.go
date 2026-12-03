@@ -1,6 +1,7 @@
 package style
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -18,17 +19,17 @@ var markdownParser = goldmark.New(
 	goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
 )
 
-// InlineImagesOnly reports whether every image the Markdown references is
-// embedded as a data URI. The renderer reads local paths and fetches remote
-// URLs without a destination guard, so it may draw only embedded bytes.
-func InlineImagesOnly(markdown string) bool {
+// ImageSourcesSafe reports whether every image source is a data URI or an
+// HTTP(S) URL. Local paths are rejected because the renderer would read them
+// from the filesystem; remote URLs are inert while remote loading stays off.
+func ImageSourcesSafe(markdown string) bool {
 	for _, match := range htmlImageSource.FindAllStringSubmatch(markdown, -1) {
-		if !inlineImageSource(match[1]) {
+		if !safeImageSource(match[1]) {
 			return false
 		}
 	}
 	document := markdownParser.Parser().Parse(text.NewReader([]byte(markdown)))
-	inline := true
+	safe := true
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -37,15 +38,24 @@ func InlineImagesOnly(markdown string) bool {
 		if !ok {
 			return ast.WalkContinue, nil
 		}
-		if !inlineImageSource(string(image.Destination)) {
-			inline = false
+		if !safeImageSource(string(image.Destination)) {
+			safe = false
 			return ast.WalkStop, nil
 		}
 		return ast.WalkContinue, nil
 	})
-	return inline
+	return safe
 }
 
-func inlineImageSource(source string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(source)), "data:")
+func safeImageSource(source string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(source))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "data", "http", "https":
+		return true
+	default:
+		return false
+	}
 }
