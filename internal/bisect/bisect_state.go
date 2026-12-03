@@ -535,8 +535,13 @@ func prepareRangeLocked(
 	switch relation {
 	case manifestForeign:
 		return 0, 0, "", "", errManifestChanged
+	case manifestOwned:
+		// An owned manifest already matches a state this session published,
+		// so toggling continues without adopting anything.
 	case manifestRenamed:
 		adoptRename(session, doc)
+	default:
+		return 0, 0, "", "", fmt.Errorf("unknown manifest relation %d", relation)
 	}
 	mid := (session.Left + session.Right) / 2
 	var matched int
@@ -635,8 +640,13 @@ func writeOriginal(
 		switch relation {
 		case manifestForeign:
 			return errManifestChanged
+		case manifestOwned:
+			// An owned manifest already matches a state this session published,
+			// so restoring the original needs no adoption.
 		case manifestRenamed:
 			adoptRename(session, current)
+		default:
+			return fmt.Errorf("unknown manifest relation %d", relation)
 		}
 		originalDigest, err := manifestDigest(session.Original)
 		if err != nil {
