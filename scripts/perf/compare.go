@@ -72,7 +72,7 @@ func compare(refs [2]string) (resultErr error) {
 		defer func() {
 			resultErr = errors.Join(resultErr, execute(exec.Command("git", "worktree", "remove", "--force", tree)))
 		}()
-		build := exec.Command("bash", "scripts/build/dev.sh")
+		build := exec.Command("task", "build")
 		build.Dir = tree
 		build.Env = append(build.Environ(), "GOTOOLCHAIN=local", "GOWORK=off")
 		if err := execute(build); err != nil {
