@@ -11,6 +11,13 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
+// DrawsInlineImage reports whether a rendered line carries an inline image
+// sequence. Such a line has no printable width, so line-oriented cleanup must
+// keep it rather than treat it as blank.
+func DrawsInlineImage(line string) bool {
+	return strings.Contains(line, "\x1b_G") || strings.Contains(line, "\x1bPq")
+}
+
 // Markdown renders Markdown with the theme's color choice and the output
 // stream's capabilities. A width of zero falls back to the terminal width.
 func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {

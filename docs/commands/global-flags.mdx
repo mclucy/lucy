@@ -9,7 +9,7 @@ Use `--no-color` to disable colors, or `--no-interactive` to disable prompts and
 
 Long human output — `search`, `info`, `tree`, `leaves`, `server list`, `file list`, `file history`, `store list`, `cache ls`, `java list`, `config get`, and `docs` — opens in a pager when stdout is a terminal and the document overflows the terminal. `status` always prints directly. Use `q` to quit, `/` to search, and `g`/`G` to jump to the top or bottom. `Esc` cancels a search; it does not quit. Search highlights matches, and `n`/`N` move between them. Resizing the terminal re-renders the document at the new width. `--pager=never` disables paging, `--pager=always` pages every document, and bare `--pager` is the same as `--pager=always`. `--no-interactive` also disables the pager.
 
-Markdown package descriptions can show images inline when stdout is a terminal. Lucy detects Kitty or Sixel support automatically; use `--image-protocol=off` to disable images or `--image-protocol=kitty`/`--image-protocol=sixel` to force a protocol. Image rendering permits fetching image URLs referenced by descriptions.
+Markdown package descriptions can show images inline when stdout is a terminal. Lucy detects Kitty or Sixel support automatically; use `--image-protocol=off` to disable images or `--image-protocol=kitty`/`--image-protocol=sixel` to force a protocol. Image rendering permits fetching image URLs referenced by descriptions. A document with inline images prints directly instead of opening the pager, because the pager cannot display terminal graphics.
 
 Commands that support machine-readable output accept `--json` or `--json-compact`. For example:
 

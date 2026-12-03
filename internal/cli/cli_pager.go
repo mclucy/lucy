@@ -78,6 +78,14 @@ func PageDocument(
 	if err != nil {
 		return err
 	}
+	if style.DrawsInlineImage(initial) {
+		// The pager redraws through a cell buffer, which cannot carry graphics
+		// sequences. Printing directly keeps the images on the terminal.
+		if _, err := io.WriteString(writer, initial); err != nil {
+			return err
+		}
+		return nil
+	}
 	handled, pagerErr := pager.Show(pager.Options{
 		Title:    cmd.CommandPath(),
 		Text:     initial,

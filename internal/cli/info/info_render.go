@@ -874,7 +874,7 @@ func infoRenderDescription(
 func infoRenderIndentLines(text string) []string {
 	lines := strings.Split(text, "\n")
 	for i := range lines {
-		if strings.TrimSpace(ansi.Strip(lines[i])) == "" {
+		if terminal.BlankLine(lines[i]) {
 			lines[i] = ""
 			continue
 		}
@@ -913,12 +913,10 @@ func infoRenderTrim(value string) string {
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")
 	}
-	for len(lines) > 0 &&
-		strings.TrimSpace(ansi.Strip(lines[len(lines)-1])) == "" {
+	for len(lines) > 0 && terminal.BlankLine(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
-	for len(lines) > 0 &&
-		strings.TrimSpace(ansi.Strip(lines[0])) == "" {
+	for len(lines) > 0 && terminal.BlankLine(lines[0]) {
 		lines = lines[1:]
 	}
 	return strings.Join(lines, "\n")
