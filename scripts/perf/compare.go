@@ -248,9 +248,6 @@ func report(work string, commits [2]string) error {
 		runtime.GOARCH,
 		len(results["base"]),
 	)
-	fmt.Fprintln(&out, "<details>")
-	fmt.Fprintln(&out, "<summary>Distribution</summary>")
-	fmt.Fprintln(&out)
 	fmt.Fprintln(&out, "| Build | Median | p10-p90 |")
 	fmt.Fprintln(&out, "| :--- | ---: | ---: |")
 	for i, label := range []string{"base", "head"} {
@@ -264,8 +261,6 @@ func report(work string, commits [2]string) error {
 			percentile(times, 0.90)*1e3,
 		)
 	}
-	fmt.Fprintln(&out)
-	fmt.Fprintln(&out, "</details>")
 	fmt.Fprintln(&out)
 	fmt.Fprintln(&out, "<sub>Advisory only. Runner and run order affect small differences.</sub>")
 	outputs["report.md"] = out.Bytes()
