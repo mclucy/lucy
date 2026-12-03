@@ -13,7 +13,8 @@ import (
 )
 
 // Markdown renderers emit OSC 8 links for every parsed link. Keep only HTTP(S)
-// targets clickable and expose rejected targets as text.
+// targets clickable and expose rejected targets as text. Embedded images are
+// links to their data URIs, which are dropped because they carry the payload.
 var infoRenderHyperlink = regexp.MustCompile(
 	"\x1b\\]8;[^\x07\x1b]*(?:\x07|\x1b\\\\)",
 )
@@ -37,6 +38,9 @@ func infoRenderFilterHyperlinks(rendered string, tty bool) string {
 				kept = false
 				return seq
 			}
+			return ""
+		}
+		if strings.HasPrefix(target, "data:") {
 			return ""
 		}
 		if _, safe := infoRenderSafeURL(target); safe {
