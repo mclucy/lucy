@@ -1,7 +1,6 @@
 package operation
 
 import (
-	"context"
 	"errors"
 
 	"github.com/mclucy/lucy/document"
@@ -28,7 +27,7 @@ type JavaChangeResult struct {
 }
 
 // SetJava changes only the manifest. Installation reconciles the lock.
-func (s *Service) SetJava(ctx context.Context, root string, change JavaChange) (result *JavaChangeResult, resultErr error) {
+func (s *Service) SetJava(root string, change JavaChange) (result *JavaChangeResult, resultErr error) {
 	writer, err := workspacewrite.Lock(root, s.logger)
 	if err != nil {
 		return nil, err

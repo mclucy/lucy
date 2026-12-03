@@ -68,7 +68,7 @@ func (s *Service) selectDowngradeTargets(
 			(request.Version != "" && request.Version != versionpkg.Any) {
 			return nil, fmt.Errorf("downgrade targets name packages, not versions: %s", raw)
 		}
-		ref, _, err := commandReference(d, old, raw, ecosystem)
+		ref, _, err := commandReference(old, raw, ecosystem)
 		if err != nil {
 			return nil, err
 		}

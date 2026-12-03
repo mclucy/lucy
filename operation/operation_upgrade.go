@@ -215,7 +215,6 @@ func (s *Service) PlanUpgrade(
 		}
 		option, err := s.resolveUpgradeOption(
 			ctx,
-			root,
 			baseDocuments,
 			d,
 			old,

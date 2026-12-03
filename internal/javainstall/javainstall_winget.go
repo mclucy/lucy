@@ -98,7 +98,7 @@ var wingetJavaPackages = []wingetJavaPackage{
 
 func (winget) method() Method { return MethodWinget }
 
-func (winget) plans(ctx context.Context, req Request, host *Host) ([]Plan, error) {
+func (winget) plans(_ context.Context, req Request, host *Host) ([]Plan, error) {
 	if host.goos != "windows" {
 		return nil, nil
 	}

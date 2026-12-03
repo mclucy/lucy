@@ -20,7 +20,6 @@ import (
 
 func (s *Service) resolveUpgradeOption(
 	ctx context.Context,
-	root string,
 	baseDocuments install.WorkspaceDocuments,
 	d *document.Manifest,
 	old *document.Lock,

@@ -52,7 +52,7 @@ func NewJavaCommand(
 		Short:   help.JavaListShort,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionJavaList(cmd, inv, deps, args)
+			return actionJavaList(cmd, inv, args)
 		},
 	}
 	javaUseCmd := &cobra.Command{
@@ -92,7 +92,6 @@ type javaRuntimeView struct {
 func actionJavaList(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
 	_ []string,
 ) error {
 	root := inv.Directory
@@ -246,7 +245,7 @@ func actionJavaUse(
 			return err
 		}
 	}
-	result, err := deps.Operations.SetJava(ctx, root, change)
+	result, err := deps.Operations.SetJava(root, change)
 	if err != nil {
 		return err
 	}

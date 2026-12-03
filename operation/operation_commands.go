@@ -160,7 +160,7 @@ func servedEcosystemForFile(
 	return catalog.EcosystemUnspecified, false
 }
 
-func commandReference(d *documentpkg.Manifest, old *documentpkg.Lock, raw string, ecosystem catalog.Ecosystem) (string, version.Version, error) {
+func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosystem) (string, version.Version, error) {
 	request, err := input.Parse(raw)
 	if err != nil {
 		return "", "", err
@@ -207,7 +207,7 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 		return nil, fmt.Errorf("specify a package ecosystem supported by the declared server")
 	}
 	for _, raw := range args {
-		ref, selector, err := commandReference(d, old, raw, ecosystem)
+		ref, selector, err := commandReference(old, raw, ecosystem)
 		if err != nil {
 			return nil, err
 		}
@@ -271,7 +271,7 @@ func (s *Service) Remove(ctx context.Context, root string, args []string, ecosys
 	opts.RequirementChange = true
 	ecosystem = selectedEcosystem(d, ecosystem)
 	for _, raw := range args {
-		ref, _, err := commandReference(d, old, raw, ecosystem)
+		ref, _, err := commandReference(old, raw, ecosystem)
 		if err != nil {
 			return nil, err
 		}

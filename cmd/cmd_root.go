@@ -214,7 +214,7 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, de
 	return root
 }
 
-func (r *Runner) persistentPreRunE(cmd *cobra.Command, args []string) error {
+func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 	r.executing = cmd
 	mode := r.effectiveRendering(cmd)
 	r.selectedJSON = mode
