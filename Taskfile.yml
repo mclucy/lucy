@@ -36,7 +36,7 @@ tasks:
     desc: Install the development tools and enable the repository Git configuration
     silent: true
     cmds:
-      - git config --local --replace-all include.path ../.gitconfig
+      - git config --local --get-all include.path | grep -qxF ../.gitconfig || git config --local --add include.path ../.gitconfig
       - go mod download
       - |
         gobin="$(go env GOBIN)"
