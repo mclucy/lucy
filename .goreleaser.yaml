@@ -6,7 +6,7 @@ project_name: lucy
 before:
   hooks:
     - sh _patches/glamour/materialize.sh
-    - go run ./tools/gendocs
+    - go run scripts/gendocs.go
 
 builds:
   - id: lucy

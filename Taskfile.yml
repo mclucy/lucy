@@ -131,12 +131,12 @@ tasks:
   coverage:xml:
     desc: Convert the Go coverage profile to Cobertura XML
     cmds:
-      - go tool gocover-cobertura < cover.out > coverage.xml
+      - go tool -modfile=scripts/go.mod gocover-cobertura < cover.out > coverage.xml
 
   lint:
     desc: Run static analysis and enforce package dependency boundaries
     cmds:
-      - go tool golangci-lint run --config .golangci.yml {{default "./..." .CLI_ARGS}}
+      - go tool -modfile=scripts/go.mod golangci-lint run --config .golangci.yml {{default "./..." .CLI_ARGS}}
 
   check:
     desc: Run the default local verification tasks
@@ -166,26 +166,38 @@ tasks:
     cmds:
       - rm -rf .sandboxes
 
+  genlogo:build:
+    desc: Build the status logo generator under .build/bin
+    run: once
+    cmds:
+      - mkdir -p .build/bin
+      - go -C scripts build -o ../.build/bin/ ./genlogo
+
   logos:gen:
     desc: "Generate the status logos from terminal/assets/logos.yaml (args: -- -only papermc -preview _scratch/logos)"
+    deps:
+      - genlogo:build
     cmds:
-      - go run ./tools/genlogo {{.CLI_ARGS}}
+      - .build/bin/genlogo {{.CLI_ARGS}}
 
   logos:check:
     desc: Fail when the committed status logos differ from what terminal/assets/logos.yaml generates
+    deps:
+      - genlogo:build
     cmds:
-      - go run ./tools/genlogo -check
+      - .build/bin/genlogo -check
+
   docs:pack:
     desc: "Pack the site pages into docs/docs.tar.gz"
     dir: "{{.TASKFILE_DIR}}"
     cmds:
-      - go run ./tools/gendocs {{.CLI_ARGS}}
+      - go run scripts/gendocs.go {{.CLI_ARGS}}
 
   docs:wiki:
     desc: "Render the GitHub wiki mirror into dist/wiki"
     dir: "{{.TASKFILE_DIR}}"
     cmds:
-      - go run ./tools/genwiki -out dist/wiki
+      - go run scripts/genwiki.go -out dist/wiki
 
   perf:compare:
     desc: "Compare offline install latency between Git commits (args: [base-ref [head-ref]])"
@@ -257,7 +269,7 @@ tasks:
   release:check:
     desc: Validate .goreleaser.yaml without building or publishing
     cmds:
-      - go tool goreleaser check
+      - go tool -modfile=scripts/go.mod goreleaser check
 
   release:snapshot:
     desc: Build a local GoReleaser snapshot without publishing (unbound cipher identity)

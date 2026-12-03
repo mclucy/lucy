@@ -46,10 +46,14 @@ func run() error {
 	mainBins := "/tmp/main-bins"
 	report := "/tmp/report.md"
 
-	if err := buildCheckout(prRoot, prBins); err != nil {
+	gendocs, err := buildDocsTool(prRoot)
+	if err != nil {
 		return err
 	}
-	if err := buildCheckout(mainRoot, mainBins); err != nil {
+	if err := buildCheckout(prRoot, prBins, gendocs); err != nil {
+		return err
+	}
+	if err := buildCheckout(mainRoot, mainBins, gendocs); err != nil {
 		return err
 	}
 
@@ -117,8 +121,30 @@ func run() error {
 	return nil
 }
 
-func buildCheckout(root, out string) error {
-	docs := exec.Command("go", "run", "./tools/gendocs")
+// buildDocsTool builds the docs generator from the PR checkout. Both
+// checkouts reuse it because the base can predate the scripts layout.
+func buildDocsTool(root string) (string, error) {
+	toolsDir := filepath.Join(os.TempDir(), "lucy-bin-size-tools")
+	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+		return "", fmt.Errorf("create %s: %w", toolsDir, err)
+	}
+	gendocs := filepath.Join(toolsDir, "gendocs")
+	build := exec.Command("go", "build", "-o", gendocs, "scripts/gendocs.go")
+	build.Dir = root
+	build.Stdout = os.Stdout
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		return "", fmt.Errorf("build docs generator in %s: %w", root, err)
+	}
+	return gendocs, nil
+}
+
+func buildCheckout(root, out, gendocs string) error {
+	docs := exec.Command(
+		gendocs,
+		"-docs", filepath.Join(root, "docs"),
+		"-out", filepath.Join(root, "docs", "docs.tar.gz"),
+	)
 	docs.Dir = root
 	docs.Stdout = os.Stdout
 	docs.Stderr = os.Stderr

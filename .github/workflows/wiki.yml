@@ -32,7 +32,7 @@ jobs:
           cache: false
 
       - name: Render wiki pages
-        run: go run ./tools/genwiki -out "$RUNNER_TEMP/wiki"
+        run: go run scripts/genwiki.go -out "$RUNNER_TEMP/wiki"
 
       - name: Publish wiki mirror
         if: >-

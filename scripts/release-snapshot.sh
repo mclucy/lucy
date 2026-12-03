@@ -19,4 +19,4 @@ export CIPHER_KEY_B="${CIPHER_KEY_B:-${cipher_key_b:-}}"
 export CIPHER_CIPHERTEXT_A="${CIPHER_CIPHERTEXT_A:-${cipher_ciphertext_a:-}}"
 export CIPHER_CIPHERTEXT_B="${CIPHER_CIPHERTEXT_B:-${cipher_ciphertext_b:-}}"
 
-go tool goreleaser release --snapshot --clean --skip=publish
+go tool -modfile=scripts/go.mod goreleaser release --snapshot --clean --skip=publish

@@ -98,7 +98,7 @@ jobs:
       - name: Resolve GoReleaser version
         if: github.event_name == 'push'
         id: goreleaser
-        run: echo "version=$(go list -m -f '{{.Version}}' github.com/goreleaser/goreleaser/v2)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(go -C scripts list -m -f '{{.Version}}' github.com/goreleaser/goreleaser/v2)" >> "$GITHUB_OUTPUT"
 
       - name: Run GoReleaser
         if: github.event_name == 'push'
