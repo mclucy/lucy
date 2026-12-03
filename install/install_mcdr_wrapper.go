@@ -24,14 +24,14 @@ func preparePython(
 	python *PythonHost,
 	useVenv bool,
 ) error {
-	runtime, err := provisionMCDR(ctx, root, d, store, python, useVenv)
+	runtimeInfo, err := provisionMCDR(ctx, root, d, store, python, useVenv)
 	if err != nil {
 		return err
 	}
 	if d.MCDR == nil {
 		return nil
 	}
-	return writeMCDRWrapper(stage, d, runtime, true, python.GOOS)
+	return writeMCDRWrapper(stage, d, runtimeInfo, true, python.GOOS)
 }
 
 func writeMCDRWrapper(

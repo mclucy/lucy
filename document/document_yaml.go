@@ -356,12 +356,12 @@ func replaceNode(existing, incoming *yaml.Node) {
 }
 
 func cloneYAMLNode(node *yaml.Node) *yaml.Node {
-	copy := *node
-	copy.Content = make([]*yaml.Node, len(node.Content))
+	cloned := *node
+	cloned.Content = make([]*yaml.Node, len(node.Content))
 	for i, child := range node.Content {
-		copy.Content[i] = cloneYAMLNode(child)
+		cloned.Content[i] = cloneYAMLNode(child)
 	}
-	return &copy
+	return &cloned
 }
 
 func dumpYAMLNode(node *yaml.Node) ([]byte, error) {

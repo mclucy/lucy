@@ -144,8 +144,8 @@ func parseMavenSingleRange(raw string) ([]SubExpr, error) {
 		out = append(out, SubExpr{Value: upper, Operator: operator})
 	}
 	if lower != nil && upper != nil {
-		comparison, comparable := lower.Compare(upper)
-		if !comparable {
+		comparison, canCompare := lower.Compare(upper)
+		if !canCompare {
 			return nil, fmt.Errorf("incomparable Maven bounds in %q", raw)
 		}
 		if comparison > 0 {

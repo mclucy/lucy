@@ -83,7 +83,7 @@ func (s *Service) upgradeVersions(
 			withoutDowngrades = append(withoutDowngrades, candidate)
 			continue
 		}
-		if atLeast, comparable := upgradeVersionAtLeast(candidate.Version, lockedCandidate.Version, dialect); comparable {
+		if atLeast, canCompare := upgradeVersionAtLeast(candidate.Version, lockedCandidate.Version, dialect); canCompare {
 			if !atLeast {
 				continue
 			}
@@ -313,8 +313,8 @@ func upgradeVersionAtLeast(
 	if err != nil {
 		return false, false
 	}
-	comparison, comparable := versionpkg.Compare(parsedCandidate, parsedLocked)
-	if !comparable {
+	comparison, canCompare := versionpkg.Compare(parsedCandidate, parsedLocked)
+	if !canCompare {
 		return false, false
 	}
 	return comparison >= 0, true

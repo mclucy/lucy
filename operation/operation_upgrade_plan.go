@@ -95,11 +95,11 @@ func (s *Service) resolveUpgradeOption(
 		if selected == nil {
 			return UpgradeOption{}, fmt.Errorf("resolution did not select %s", root.Reference)
 		}
-		if atLeast, comparable := upgradeVersionAtLeast(
+		if atLeast, canCompare := upgradeVersionAtLeast(
 			selected.Version,
 			root.Previous.Version,
 			upgradeArtifactDialect(root.Ecosystem),
-		); comparable && !atLeast {
+		); canCompare && !atLeast {
 			return UpgradeOption{}, fmt.Errorf(
 				"selected %s %s downgrades locked %s",
 				root.Reference,

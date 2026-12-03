@@ -47,8 +47,8 @@ func newerMinecraft(
 	if candidateScheme != currentScheme {
 		return candidateScheme > currentScheme
 	}
-	comparison, comparable := Compare(currentParsed, candidateParsed)
-	return comparable && comparison < 0
+	comparison, canCompare := Compare(currentParsed, candidateParsed)
+	return canCompare && comparison < 0
 }
 
 // minecraftSchemeRank orders the release schemes: 1.x releases rank 0 and

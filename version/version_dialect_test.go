@@ -203,7 +203,7 @@ func TestConstraintErrorsAndNegation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse mcdr: %v", err)
 	}
-	if _, comparable := Compare(fabricVersion, mcdrVersion); comparable {
+	if _, canCompare := Compare(fabricVersion, mcdrVersion); canCompare {
 		t.Fatal("cross-dialect versions must be incomparable")
 	}
 
@@ -236,7 +236,7 @@ func TestOpaqueVersionsAreEqualityOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse second: %v", err)
 	}
-	if _, comparable := Compare(first, second); comparable {
+	if _, canCompare := Compare(first, second); canCompare {
 		t.Fatal("opaque versions must not be ordered")
 	}
 
@@ -286,7 +286,7 @@ func TestNegatedIncomparablePredicates(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse actual %q: %v", testCase.actual, err)
 			}
-			if _, comparable := dialect.Compare(actual, actual); !comparable {
+			if _, canCompare := dialect.Compare(actual, actual); !canCompare {
 				t.Fatalf("%q must be comparable with itself", testCase.actual)
 			}
 			expr, err := dialect.ParseConstraint(testCase.constraint)

@@ -199,8 +199,8 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 		index := slices.IndexFunc(nextFiles, func(file documentpkg.TrackedFile) bool { return file.Path == path })
 		var previous *documentpkg.TrackedFile
 		if index >= 0 {
-			copy := nextFiles[index]
-			previous = &copy
+			previousCopy := nextFiles[index]
+			previous = &previousCopy
 		}
 		change, after, err := prepare(ctx, s.client, store, events, event.Sequence, request, path, previous, before)
 		if err != nil {
