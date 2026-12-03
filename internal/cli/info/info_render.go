@@ -12,11 +12,51 @@ import (
 	"github.com/mclucy/lucy/terminal/style"
 )
 
-// Markdown renderers emit OSC 8 links for arbitrary targets. Prose keeps its
-// styled text, but hyperlinks stay exclusive to the vetted Links fact.
+// Markdown renderers emit OSC 8 links for every parsed link. Keep only HTTP(S)
+// targets clickable and expose rejected targets as text.
 var infoRenderHyperlink = regexp.MustCompile(
 	"\x1b\\]8;[^\x07\x1b]*(?:\x07|\x1b\\\\)",
 )
+
+func infoRenderFilterHyperlinks(rendered string, tty bool) string {
+	if !tty {
+		return infoRenderHyperlink.ReplaceAllString(rendered, "")
+	}
+
+	var pending string
+	var kept bool
+	return infoRenderHyperlink.ReplaceAllStringFunc(rendered, func(seq string) string {
+		target := infoRenderHyperlinkTarget(seq)
+		if target == "" {
+			if pending != "" {
+				url := pending
+				pending = ""
+				return " " + url
+			}
+			if kept {
+				kept = false
+				return seq
+			}
+			return ""
+		}
+		if _, safe := infoRenderSafeURL(target); safe {
+			kept = true
+			return seq
+		}
+		pending = target
+		return ""
+	})
+}
+
+func infoRenderHyperlinkTarget(seq string) string {
+	body := strings.TrimSuffix(seq, "\x07")
+	body = strings.TrimSuffix(body, "\x1b\\")
+	_, target, ok := strings.Cut(strings.TrimPrefix(body, "\x1b]8;"), ";")
+	if !ok {
+		return ""
+	}
+	return target
+}
 
 // infoRenderContext carries the presentation state of one info rendering.
 type infoRenderContext struct {
@@ -814,7 +854,7 @@ func infoRenderDescription(
 			contentWidth,
 			presentation.terminal,
 		)
-		rendered = infoRenderHyperlink.ReplaceAllString(rendered, "")
+		rendered = infoRenderFilterHyperlinks(rendered, presentation.terminal.IsTTY)
 	default:
 		rendered = lipgloss.Wrap(description, contentWidth, "")
 	}
