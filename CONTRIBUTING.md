@@ -8,7 +8,9 @@
 
 1. Install the latest `go` on your system. See <https://go.dev/dl>.
 2. `go-task`. See <https://taskfile.dev/docs/installation> or install natively with Go: `go install github.com/go-task/task/v3/cmd/task@latest`.
-3. We use `gofumpt` for code formatting. Install by `go install mvdan.cc/gofumpt@latest`, and run `gofumpt -w .` to format the codebase. Always run this before making commits.
+3. Run `task prepare` once. It enables the repository Git configuration, which installs the pre-commit hook; installs `gofumpt` and `gotestsum`; and downloads modules.
+
+We use `gofumpt` for code formatting. Run `gofumpt -w .` to format the codebase. Always run this before making commits.
 
 ### Building and testing
 

@@ -14,6 +14,7 @@ task build:watch        # Rebuild on Go and docs changes (file watcher)
 task check              # build + test:race + lint
 task clean              # Remove dist/ and release/ directories
 task lint               # golangci-lint with the package dependency rules
+task prepare            # Install dev tools, enable Git hooks, download modules
 task run -- [args]      # go run from repo root with CLI args
 task test               # go test ./...
 task test:race          # go test -race -count=1 with a coverage profile

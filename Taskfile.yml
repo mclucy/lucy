@@ -32,6 +32,31 @@ tasks:
       - "{{.GLAMOUR_BUILD_DIR}}/build.sum"
       - "{{.GLAMOUR_BUILD_DIR}}/module/go.mod"
 
+  prepare:
+    desc: Install the development tools and enable the repository Git configuration
+    silent: true
+    cmds:
+      - git config --local --replace-all include.path ../.gitconfig
+      - go mod download
+      - |
+        gobin="$(go env GOBIN)"
+        [ -n "$gobin" ] || gobin="$(go env GOPATH)/bin"
+        for module in mvdan.cc/gofumpt@latest gotest.tools/gotestsum@latest; do
+          tool="${module%@*}"
+          tool="${tool##*/}"
+          if command -v "$tool" >/dev/null 2>&1 || [ -x "$gobin/$tool" ]; then
+            continue
+          fi
+          printf 'prepare: installing %s\n' "$tool"
+          go install "$module"
+        done
+        case ":$PATH:" in
+          *":$gobin:"*) ;;
+          *)
+            printf 'prepare: %s is not on PATH, so the pre-commit hook cannot find the tools\n' "$gobin" >&2
+            ;;
+        esac
+
   build:
     desc: Build the local development binary for the host platform
     deps:

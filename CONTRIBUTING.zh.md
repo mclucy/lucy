@@ -8,7 +8,9 @@
 
 1. 在系统中安装最新版 `go`。参见 <https://go.dev/dl>。
 2. 安装 `go-task`。参见 <https://taskfile.dev/docs/installation>，或通过 Go 原生安装：`go install github.com/go-task/task/v3/cmd/task@latest`。
-3. 我们使用 `gofumpt` 进行代码格式化。通过 `go install mvdan.cc/gofumpt@latest` 安装，并运行 `gofumpt -w .` 格式化代码库。提交前请务必运行。
+3. 运行一次 `task prepare`。它会启用仓库的 Git 配置（从而启用 pre-commit 钩子）、安装 `gofumpt` 与 `gotestsum`，并下载模块。
+
+我们使用 `gofumpt` 进行代码格式化。运行 `gofumpt -w .` 格式化代码库。提交前请务必运行。
 
 ### 构建与测试
 
