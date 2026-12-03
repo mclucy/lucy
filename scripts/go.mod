@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/NimbleMarkets/oksvg v0.1.7
-	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
+	github.com/srwiley/rasterx v0.0.0-20261128054241-78f2104be592
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/image v0.48.0
 )
