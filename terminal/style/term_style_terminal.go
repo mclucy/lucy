@@ -1,6 +1,7 @@
 package style
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -15,6 +16,43 @@ const (
 	DefaultTerminalHeight = 24
 )
 
+// ImageProtocol selects the graphics protocol for inline Markdown images.
+type ImageProtocol int
+
+const (
+	// ImagesOff keeps images as styled text and links.
+	ImagesOff ImageProtocol = iota
+	// ImagesKitty uses the Kitty graphics protocol.
+	ImagesKitty
+	// ImagesSixel uses the Sixel graphics format.
+	ImagesSixel
+)
+
+// ParseImageProtocol reads the protocol named by a flag value.
+func ParseImageProtocol(raw string) (ImageProtocol, error) {
+	switch raw {
+	case "off":
+		return ImagesOff, nil
+	case "kitty":
+		return ImagesKitty, nil
+	case "sixel":
+		return ImagesSixel, nil
+	default:
+		return ImagesOff, fmt.Errorf("want off, kitty, or sixel, got %q", raw)
+	}
+}
+
+func (p ImageProtocol) String() string {
+	switch p {
+	case ImagesKitty:
+		return "kitty"
+	case ImagesSixel:
+		return "sixel"
+	default:
+		return "off"
+	}
+}
+
 // Terminal describes the capabilities of one output stream. Presentation that
 // renders to a stream derives its geometry and terminal state from that
 // stream alone, never from a package-level snapshot.
@@ -23,6 +61,7 @@ type Terminal struct {
 	Height     int
 	IsTTY      bool
 	Dark       bool
+	Images     ImageProtocol
 	background func() bool
 }
 

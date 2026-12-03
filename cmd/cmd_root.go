@@ -171,6 +171,7 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, de
 		"Same as --no-color --no-interactive",
 	)
 	cli.AddPagerFlag(root, invocation)
+	cli.AddImagesFlag(root, invocation)
 
 	displayVersion, displayCommit := buildVersion()
 	docs := docscli.NewCommand(invocation)
@@ -284,6 +285,8 @@ func (r *Runner) configurePresentation(cmd *cobra.Command) {
 			input = r.stdin
 		}
 		r.invocation.Stdout, r.invocation.Stderr = style.DetectTerminals(input, r.stdout, r.stderr)
+		r.invocation.Stdout.Images = r.invocation.Images
+		r.invocation.Stderr.Images = r.invocation.Images
 	}
 }
 

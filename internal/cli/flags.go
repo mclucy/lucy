@@ -20,6 +20,7 @@ const (
 	FlagPrintLogs     = "print-logs"
 	FlagLogLevel      = "log-level"
 	FlagEcosystem     = "ecosystem"
+	FlagImages        = "images"
 )
 
 // JSONRendering names the machine-readable rendering of a command result.
