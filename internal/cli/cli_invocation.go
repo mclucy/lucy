@@ -32,7 +32,7 @@ type Invocation struct {
 	ASCII bool
 	// Pager selects when long human documents go through the pager.
 	Pager pager.Mode
-	// Images selects the graphics protocol for inline Markdown images.
+	// Images selects or detects the graphics protocol for inline Markdown images.
 	Images style.ImageProtocol
 	// TelemetryEnabled permits projections of facts already observed by a command.
 	TelemetryEnabled bool

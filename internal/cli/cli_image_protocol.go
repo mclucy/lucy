@@ -5,18 +5,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// AddImagesFlag registers the image protocol on the root command. Choosing a
-// protocol also permits image URLs in Markdown to be fetched.
-func AddImagesFlag(root *cobra.Command, inv *Invocation) {
+// AddImageProtocolFlag registers the image protocol on the root command. The
+// default detects it from the terminal; a protocol also permits remote URLs.
+func AddImageProtocolFlag(root *cobra.Command, inv *Invocation) {
 	root.PersistentFlags().Var(
 		imageProtocolValue{protocol: &inv.Images},
-		FlagImages,
-		"Render Markdown images inline: off, kitty, or sixel; a protocol permits remote images",
+		FlagImageProtocol,
+		"Render Markdown images inline: auto, off, kitty, or sixel; a protocol permits remote images",
 	)
 	_ = root.RegisterFlagCompletionFunc(
-		FlagImages,
+		FlagImageProtocol,
 		func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-			return []string{"off", "kitty", "sixel"}, cobra.ShellCompDirectiveNoFileComp
+			return []string{"auto", "off", "kitty", "sixel"}, cobra.ShellCompDirectiveNoFileComp
 		},
 	)
 }
@@ -27,7 +27,7 @@ type imageProtocolValue struct {
 
 func (v imageProtocolValue) String() string {
 	if v.protocol == nil {
-		return style.ImagesOff.String()
+		return style.ImagesAuto.String()
 	}
 	return v.protocol.String()
 }

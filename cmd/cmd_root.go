@@ -171,7 +171,7 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, de
 		"Same as --no-color --no-interactive",
 	)
 	cli.AddPagerFlag(root, invocation)
-	cli.AddImagesFlag(root, invocation)
+	cli.AddImageProtocolFlag(root, invocation)
 
 	displayVersion, displayCommit := buildVersion()
 	docs := docscli.NewCommand(invocation)

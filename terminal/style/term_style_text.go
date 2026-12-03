@@ -33,17 +33,18 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	}
 	if terminal.IsTTY {
 		options = append(options, glamour.WithHyperlinkMode(ansi.HyperlinkModeInline))
-	}
-	if terminal.IsTTY && terminal.Images != ImagesOff {
-		protocol := ansi.ImageProtocolKitty
-		if terminal.Images == ImagesSixel {
-			protocol = ansi.ImageProtocolSixel
+		protocol := ResolveImageProtocol(terminal.Images, true)
+		if protocol != ImagesOff {
+			graphics := ansi.ImageProtocolKitty
+			if protocol == ImagesSixel {
+				graphics = ansi.ImageProtocolSixel
+			}
+			options = append(
+				options,
+				glamour.WithImageProtocol(graphics),
+				glamour.WithRemoteImages(),
+			)
 		}
-		options = append(
-			options,
-			glamour.WithImageProtocol(protocol),
-			glamour.WithRemoteImages(),
-		)
 	}
 	if t.colors {
 		dark := terminal.Dark
