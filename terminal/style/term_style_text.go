@@ -43,10 +43,17 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 			if protocol == ImagesSixel {
 				graphics = ansi.ImageProtocolSixel
 			}
+			// An image taller than the screen cannot be seen whole, and an
+			// extreme aspect ratio would otherwise reserve millions of rows.
+			rows := terminal.Height
+			if rows <= 0 {
+				rows = DefaultTerminalHeight
+			}
 			options = append(
 				options,
 				glamour.WithImageProtocol(graphics),
 				glamour.WithMaxImagePixels(markdownImagePixels),
+				glamour.WithMaxImageSize(0, rows),
 				glamour.WithRemoteImageNotLoadedNote(""),
 			)
 		}
