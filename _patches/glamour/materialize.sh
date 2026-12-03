@@ -6,7 +6,7 @@
 # using the upstream module, so the patch never hides what a dependency does.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 
 out=.build/glamour
