@@ -17,7 +17,7 @@ a runtime library, not an entry point.
 
 | Sandbox          | Pack                                        | Loader           | Server files |
 | ---------------- | ------------------------------------------- | ---------------- | ------------ |
-| cobblemon-1211   | Cobblemon Official Modpack [Fabric] 1.8.2   | Fabric 0.19.5    | 34 mods      |
+| cobblemon-1211   | Cobblemon Official Modpack \[Fabric\] 1.8.2 | Fabric 0.19.5    | 34 mods      |
 | create-plus-1211 | Create+ 6.0.0 Alpha f                       | NeoForge 21.1.233 | 105 mods    |
 | quilt-modpack-1201 | Quilt Minims 1.0.0                        | Quilt 0.20.0     | 26 mods      |
 
