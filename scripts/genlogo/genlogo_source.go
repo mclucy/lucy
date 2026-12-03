@@ -125,8 +125,7 @@ func downloadSource(url, path, want string) error {
 		if lastErr == nil {
 			return nil
 		}
-		var bad digestError
-		if errors.As(lastErr, &bad) {
+		if _, ok := errors.AsType[digestError](lastErr); ok {
 			break
 		}
 	}
@@ -226,11 +225,11 @@ func isSVG(data []byte) bool {
 
 // skipPast returns the content after the first delim, and false when absent.
 func skipPast(data, delim []byte) ([]byte, bool) {
-	idx := bytes.Index(data, delim)
-	if idx < 0 {
+	_, after, found := bytes.Cut(data, delim)
+	if !found {
 		return nil, false
 	}
-	return data[idx+len(delim):], true
+	return after, true
 }
 
 // rasterizeSVG draws data with a transparent background. oksvg and rasterx
