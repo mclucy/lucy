@@ -3,7 +3,9 @@
 package javainstall
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,8 +13,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/ProtonMail/gopenpgp/v3/armor"
-	"github.com/ProtonMail/gopenpgp/v3/crypto"
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
 )
 
 // repositoryKeyMaxBytes is the largest key file Lucy accepts. A vendor key is
@@ -44,7 +46,7 @@ func fetchRepositoryKey(
 	ctx context.Context,
 	key *RepositoryKey,
 	host *Host,
-) (*crypto.Key, error) {
+) (*openpgp.Entity, error) {
 	address, err := url.Parse(key.URL)
 	if err != nil {
 		return nil, fmt.Errorf("parse repository key URL: %w", err)
@@ -87,7 +89,7 @@ func fetchRepositoryKey(
 
 // verifyRepositoryKey returns the key whose primary fingerprint matches pin.
 // The comparison ignores case and whitespace.
-func verifyRepositoryKey(data []byte, pin string) (*crypto.Key, error) {
+func verifyRepositoryKey(data []byte, pin string) (*openpgp.Entity, error) {
 	keys, err := repositoryKeys(data)
 	if err != nil {
 		return nil, err
@@ -97,7 +99,8 @@ func verifyRepositoryKey(data []byte, pin string) (*crypto.Key, error) {
 		return nil, errors.New("repository key has no pinned fingerprint")
 	}
 	for _, key := range keys {
-		if strings.ToUpper(key.GetFingerprint()) == want {
+		fingerprint := strings.ToUpper(hex.EncodeToString(key.PrimaryKey.Fingerprint))
+		if fingerprint == want {
 			return key, nil
 		}
 	}
@@ -107,22 +110,19 @@ func verifyRepositoryKey(data []byte, pin string) (*crypto.Key, error) {
 	)
 }
 
-func repositoryKeys(data []byte) ([]*crypto.Key, error) {
-	binary, armorErr := armor.UnarmorBytes(data)
+func repositoryKeys(data []byte) (openpgp.EntityList, error) {
+	armored, armorErr := openpgp.ReadArmoredKeyRing(bytes.NewReader(data))
 	if armorErr == nil {
-		ring, err := crypto.NewKeyRingFromBinary(binary)
-		if err == nil {
-			return ring.GetKeys(), nil
-		}
+		return armored, nil
 	}
-	ring, binaryErr := crypto.NewKeyRingFromBinary(data)
+	ring, binaryErr := openpgp.ReadKeyRing(bytes.NewReader(data))
 	if binaryErr != nil {
 		return nil, fmt.Errorf(
 			"parse OpenPGP key: %w",
 			errors.Join(armorErr, binaryErr),
 		)
 	}
-	return ring.GetKeys(), nil
+	return ring, nil
 }
 
 func normalizeFingerprint(fingerprint string) string {
@@ -130,19 +130,25 @@ func normalizeFingerprint(fingerprint string) string {
 }
 
 func serializeRepositoryKey(
-	key *crypto.Key,
+	key *openpgp.Entity,
 	armored bool,
 ) ([]byte, error) {
-	data, err := key.GetPublicKey()
-	if err != nil {
+	var buffer bytes.Buffer
+	if armored {
+		writer, err := armor.Encode(&buffer, "PGP PUBLIC KEY BLOCK", nil)
+		if err != nil {
+			return nil, fmt.Errorf("armor repository key: %w", err)
+		}
+		if err := key.Serialize(writer); err != nil {
+			return nil, fmt.Errorf("serialize repository key: %w", err)
+		}
+		if err := writer.Close(); err != nil {
+			return nil, fmt.Errorf("armor repository key: %w", err)
+		}
+		return buffer.Bytes(), nil
+	}
+	if err := key.Serialize(&buffer); err != nil {
 		return nil, fmt.Errorf("serialize repository key: %w", err)
 	}
-	if !armored {
-		return data, nil
-	}
-	text, err := armor.ArmorWithTypeBytes(data, "PGP PUBLIC KEY BLOCK")
-	if err != nil {
-		return nil, fmt.Errorf("armor repository key: %w", err)
-	}
-	return text, nil
+	return buffer.Bytes(), nil
 }

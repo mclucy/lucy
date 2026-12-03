@@ -64,7 +64,7 @@ jobs:
         if: github.event_name == 'push'
         env:
           CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
-        run: bash scripts/ci-cipher-export.sh
+        run: bash scripts/ci/cipher-export.sh
 
       - name: Check Homebrew tap credentials
         if: github.event_name == 'push'
@@ -81,7 +81,7 @@ jobs:
         if: github.event_name == 'push' || github.event.inputs.announce == 'true'
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: bash scripts/ci-check-discord-webhook.sh
+        run: bash scripts/ci/check-discord-webhook.sh
 
       - name: Set up Docker Buildx
         if: github.event_name == 'push'
@@ -98,7 +98,7 @@ jobs:
       - name: Resolve GoReleaser version
         if: github.event_name == 'push'
         id: goreleaser
-        run: echo "version=$(go list -m -f '{{.Version}}' github.com/goreleaser/goreleaser/v2)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(go -C scripts list -m -f '{{.Version}}' github.com/goreleaser/goreleaser/v2)" >> "$GITHUB_OUTPUT"
 
       - name: Run GoReleaser
         if: github.event_name == 'push'
@@ -123,7 +123,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
-        run: bash scripts/release-mirror-r2.sh
+        run: bash scripts/release/mirror-r2.sh
 
       # It runs after the R2 mirror, so the install command in the message
       # already resolves. A transient Discord failure must not turn a published
@@ -136,7 +136,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
-        run: go run ./scripts/release-announce-discord.go
+        run: go run ./scripts/release/announce-discord.go
 
   revoke:
     if: github.event_name == 'workflow_dispatch' && (github.event.inputs.revoke == 'true' || github.event.inputs.unrevoke == 'true')
@@ -164,4 +164,4 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           INPUT_UNREVOKE: ${{ github.event.inputs.unrevoke }}
           INPUT_REASON: ${{ github.event.inputs.reason }}
-        run: bash scripts/release-revoke-r2.sh
+        run: bash scripts/release/revoke-r2.sh

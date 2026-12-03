@@ -5,7 +5,7 @@ set -euo pipefail
 # CIPHER_* environment, and bound material would tie a snapshot to a tag.
 
 # shellcheck source=scripts/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/../lib.sh"
 cd "$(repo_root)"
 
 load_cipher_key
@@ -19,4 +19,4 @@ export CIPHER_KEY_B="${CIPHER_KEY_B:-${cipher_key_b:-}}"
 export CIPHER_CIPHERTEXT_A="${CIPHER_CIPHERTEXT_A:-${cipher_ciphertext_a:-}}"
 export CIPHER_CIPHERTEXT_B="${CIPHER_CIPHERTEXT_B:-${cipher_ciphertext_b:-}}"
 
-go tool goreleaser release --snapshot --clean --skip=publish
+go tool -modfile=scripts/go.mod goreleaser release --snapshot --clean --skip=publish

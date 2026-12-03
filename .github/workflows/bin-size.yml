@@ -52,7 +52,7 @@ jobs:
       - name: Compare binary sizes
         if: steps.check_gomod.outputs.changed == 'true'
         working-directory: pr
-        run: go run ./scripts/ci-bin-size-report.go
+        run: go run ./scripts/ci/bin-size-report.go
 
       - name: Publish report to pull request
         if: steps.check_gomod.outputs.changed == 'true' && github.event.pull_request.number != ''
@@ -60,4 +60,4 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: bash pr/scripts/ci-publish-bin-size-report.sh
+        run: bash pr/scripts/ci/publish-bin-size-report.sh

@@ -4,7 +4,7 @@ set -euo pipefail
 # Excludes a published release from latest selection without deleting its
 # immutable artifacts. Removing the marker restores it.
 
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/../.." || exit 1
 
 : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN is not set}"
 : "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is not set}"

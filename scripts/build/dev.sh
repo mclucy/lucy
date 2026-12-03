@@ -4,7 +4,7 @@ set -euo pipefail
 # Builds the host-platform development binary and its stable dist/lucy symlink.
 
 # shellcheck source=scripts/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/../lib.sh"
 cd "$(repo_root)"
 
 goos="$(go env GOOS)"

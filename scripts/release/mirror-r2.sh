@@ -6,7 +6,7 @@ set -euo pipefail
 # that have one. Existing metadata or artifacts are never replaced with
 # different content.
 
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/../.." || exit 1
 
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN is not set}"
@@ -37,7 +37,7 @@ published_at="$(
   gh release view "$tag" --repo "${GITHUB_REPOSITORY}" --json publishedAt --jq .publishedAt
 )"
 
-go run ./scripts/release-manifest.go \
+go run ./scripts/release/manifest.go \
   --dir release-assets \
   --out "release-meta/${version}.json" \
   --tag "$tag" \

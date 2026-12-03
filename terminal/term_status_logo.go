@@ -23,7 +23,7 @@ const (
 	LogoSmallColored
 )
 
-// The logo assets are generated from assets/logos.yaml by tools/genlogo.
+// The logo assets are generated from terminal/assets/logos.yaml by scripts/genlogo.
 // Colored assets carry their own SGR escapes.
 //
 //go:embed assets/large_plain/*.txt assets/small_plain/*.txt assets/large_colored/*.txt assets/small_colored/*.txt

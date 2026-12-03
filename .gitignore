@@ -41,7 +41,7 @@ launch.json
 # Compiled files
 .build
 dist
-release
+/release
 .sandboxes
 /docs/docs.tar.gz
 

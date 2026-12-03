@@ -5,7 +5,7 @@ set -euo pipefail
 # and exports the four CIPHER_* variables for GoReleaser.
 
 # shellcheck source=scripts/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/../lib.sh"
 cd "$(repo_root)"
 
 : "${GITHUB_ENV:?GITHUB_ENV is not set}"

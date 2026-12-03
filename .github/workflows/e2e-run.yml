@@ -129,7 +129,7 @@ jobs:
           JDK17: ${{ steps.java17.outputs.path }}
           JDK21: ${{ steps.java21.outputs.path }}
           JDK25: ${{ steps.java25.outputs.path }}
-        run: bash scripts/ci-gradle-inventory.sh
+        run: bash scripts/ci/gradle-inventory.sh
 
       - name: Cache sandbox downloads
         if: ${{ inputs.sandboxes != '' }}
