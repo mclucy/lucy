@@ -356,9 +356,9 @@ func errorDetail(err error) *report.Detail {
 
 // joinedDetails keeps secondary failures, such as a log file that fails to
 // close, inside the primary failure's document instead of dropping them or
-// writing a second document. It skips the first child that carries a detail,
-// which is the primary already rendered, and children that only wrap the
-// primary's cause.
+// writing a second document. It skips the child that supplied the primary
+// detail, so a second wrapper of that detail keeps its own text, and children
+// that only wrap the primary's cause.
 func joinedDetails(err error, primary *report.Detail) []string {
 	joined, ok := err.(interface{ Unwrap() []error })
 	if !ok {
@@ -367,11 +367,10 @@ func joinedDetails(err error, primary *report.Detail) []string {
 	skipPrimary := true
 	var lines []string
 	for _, child := range joined.Unwrap() {
-		if skipPrimary {
-			if errorDetail(child) != nil {
-				skipPrimary = false
-				continue
-			}
+		var detail *report.Detail
+		if skipPrimary && errors.As(child, &detail) && detail == primary {
+			skipPrimary = false
+			continue
 		}
 		if primary.Cause != nil && errors.Is(child, primary.Cause) {
 			continue

@@ -116,6 +116,18 @@ func TestErrorDocumentJoinedDetails(t *testing.T) {
 			wantDetail: []string{"project: demo", "release lock"},
 		},
 		{
+			name: "failure before the primary detail",
+			err: errors.Join(
+				&resolve.Failure{
+					Aborted: true,
+					Cause:   errors.New("registry unavailable"),
+				},
+				primary,
+			),
+			wantJoined: []string{"registry unavailable"},
+			wantDetail: []string{"project: demo", "registry unavailable"},
+		},
+		{
 			name:       "not joined",
 			err:        fmt.Errorf("close log: %w", primary),
 			wantJoined: nil,
