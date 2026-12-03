@@ -137,7 +137,7 @@ jobs:
           key: ${{ steps.cache-generation.outputs.key }}
 
       - name: Build container image
-        run: bash scripts/ci-image.sh
+        run: bash scripts/ci/image.sh
 
       - name: Upload linux-amd64
         uses: actions/upload-artifact@v7

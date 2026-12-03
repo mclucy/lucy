@@ -4,7 +4,7 @@ set -euo pipefail
 # Builds the linux/amd64 container image from the release artifact and proves the
 # binary starts inside it. GoReleaser stages the same layout for publishing.
 
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/../.." || exit 1
 
 mkdir -p image/linux/amd64
 gunzip -c release/lucy-linux-amd64.gz > image/linux/amd64/lucy

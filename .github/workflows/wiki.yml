@@ -32,7 +32,7 @@ jobs:
           cache: false
 
       - name: Render wiki pages
-        run: go run scripts/genwiki.go -out "$RUNNER_TEMP/wiki"
+        run: go run scripts/ci/wiki.go -out "$RUNNER_TEMP/wiki"
 
       - name: Publish wiki mirror
         if: >-
@@ -40,4 +40,4 @@ jobs:
           || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'main' || github.ref_name == 'master'))
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/ci-publish-wiki.sh
+        run: bash scripts/ci/publish-wiki.sh

@@ -129,7 +129,7 @@ func buildDocsTool(root string) (string, error) {
 		return "", fmt.Errorf("create %s: %w", toolsDir, err)
 	}
 	gendocs := filepath.Join(toolsDir, "gendocs")
-	build := exec.Command("go", "build", "-o", gendocs, "scripts/gendocs.go")
+	build := exec.Command("go", "build", "-o", gendocs, "scripts/build/docs.go")
 	build.Dir = root
 	build.Stdout = os.Stdout
 	build.Stderr = os.Stderr

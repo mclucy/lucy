@@ -5,7 +5,7 @@ set -euo pipefail
 # The CurseForge key travels on stdin only, so it never reaches a process argv
 # and no fragment value is printed.
 
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/../.." || exit 1
 
 if [ -z "${CURSEFORGE_API_KEY:-}" ]; then
   printf "[ERROR] CURSEFORGE_API_KEY is not set\n" >&2

@@ -5,7 +5,7 @@ set -euo pipefail
 # CIPHER_* environment, and bound material would tie a snapshot to a tag.
 
 # shellcheck source=scripts/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/../lib.sh"
 cd "$(repo_root)"
 
 load_cipher_key

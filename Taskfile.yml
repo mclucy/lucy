@@ -37,13 +37,13 @@ tasks:
     deps:
       - glamour:patch
     cmds:
-      - bash scripts/build-dev.sh
+      - bash scripts/build/dev.sh
     sources: &build_sources
       - "./**/*.go"
       - "./internal/cli/compile/*.gradle"
       - "./docs/**/*.mdx"
       - "./_patches/glamour/*"
-      - "./scripts/*.sh"
+      - "./scripts/**/*.sh"
       - "./go.mod"
       - "./go.sum"
     generates:
@@ -71,7 +71,7 @@ tasks:
       - docs:pack
       - glamour:patch
     cmds:
-      - bash scripts/build-release.sh
+      - bash scripts/build/release.sh
 
   clean:
     desc: Remove all generated build artifacts
@@ -108,7 +108,7 @@ tasks:
     silent: true
     desc: Generate cipher material from CURSEFORGE_API_KEY (bound when CIPHER_RELEASE_VERSION and CIPHER_RELEASE_COMMIT are set)
     cmds:
-      - bash scripts/cipher-generate.sh
+      - bash scripts/release/cipher-generate.sh
     generates:
       - .cipher_key
 
@@ -116,7 +116,7 @@ tasks:
     silent: true
     desc: Report whether CURSEFORGE_API_KEY is accepted by the CurseForge API
     cmds:
-      - bash scripts/cipher-verify-key.sh
+      - bash scripts/release/cipher-verify-key.sh
 
   test:
     desc: Run the Go test suite
@@ -191,13 +191,13 @@ tasks:
     desc: "Pack the site pages into docs/docs.tar.gz"
     dir: "{{.TASKFILE_DIR}}"
     cmds:
-      - go run scripts/gendocs.go {{.CLI_ARGS}}
+      - go run scripts/build/docs.go {{.CLI_ARGS}}
 
   docs:wiki:
     desc: "Render the GitHub wiki mirror into dist/wiki"
     dir: "{{.TASKFILE_DIR}}"
     cmds:
-      - go run scripts/genwiki.go -out dist/wiki
+      - go run scripts/ci/wiki.go -out dist/wiki
 
   perf:compare:
     desc: "Compare offline install latency between Git commits (args: [base-ref [head-ref]])"
@@ -205,7 +205,7 @@ tasks:
       GOTOOLCHAIN: local
       GOWORK: "off"
     cmds:
-      - go run scripts/perf-compare.go scripts/perf-fixture.go {{.CLI_ARGS}}
+      - go run scripts/perf/compare.go scripts/perf/fixture.go {{.CLI_ARGS}}
 
   e2e:init:
     desc: "Initialize modpack manifests from sandboxes (args: -run 'TestInitialize/<modpack id>')"
@@ -274,4 +274,4 @@ tasks:
   release:snapshot:
     desc: Build a local GoReleaser snapshot without publishing (unbound cipher identity)
     cmds:
-      - bash scripts/release-snapshot.sh
+      - bash scripts/release/snapshot.sh

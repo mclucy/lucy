@@ -4,7 +4,7 @@ set -euo pipefail
 # Cross-builds the published release binaries under release/.
 
 # shellcheck source=scripts/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/../lib.sh"
 cd "$(repo_root)"
 
 load_cipher_key

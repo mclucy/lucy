@@ -175,7 +175,7 @@ jobs:
         env:
           DOMAINS: ${{ inputs.force && '["heuristic","init","compile"]' || steps.filter.outputs.changes }}
           COMPILE_FULL: ${{ inputs.compile-full || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:compile-full')) }}
-        run: go run ./scripts/e2e-plan.go
+        run: go run ./scripts/ci/e2e-plan.go
 
   build:
     name: Build Lucy
@@ -202,7 +202,7 @@ jobs:
       - name: Build Lucy
         env:
           CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
-        run: bash scripts/ci-build-lucy.sh
+        run: bash scripts/ci/build-lucy.sh
 
       - name: Stage binary
         run: cp "dist/lucy-$(go env GOOS)-$(go env GOARCH)" dist/lucy-e2e-binary
