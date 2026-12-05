@@ -13,8 +13,8 @@ import (
 )
 
 // Markdown renderers emit OSC 8 links for every parsed link. Keep only HTTP(S)
-// targets clickable and expose rejected targets as text. Embedded images are
-// links to their data URIs, which are dropped because they carry the payload.
+// targets clickable and expose rejected targets as text. Images that render as
+// links to data URIs are dropped, because the target carries the payload.
 var infoRenderHyperlink = regexp.MustCompile(
 	"\x1b\\]8;[^\x07\x1b]*(?:\x07|\x1b\\\\)",
 )

@@ -11,6 +11,10 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
+// markdownImagePixels bounds the memory that decoding one Markdown image
+// takes. It is above the size of a full-screen image on a 4K display.
+const markdownImagePixels = 16_000_000
+
 // DrawsInlineImage reports whether a rendered line carries an inline image
 // sequence. Such a line has no printable width, so line-oriented cleanup must
 // keep it rather than treat it as blank.
@@ -38,7 +42,7 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	if terminal.IsTTY {
 		options = append(options, glamour.WithHyperlinkMode(ansi.HyperlinkModeInline))
 		protocol := ResolveImageProtocol(terminal.Images, true)
-		if protocol != ImagesOff && ImageSourcesSafe(trimmed) {
+		if protocol != ImagesOff {
 			graphics := ansi.ImageProtocolKitty
 			if protocol == ImagesSixel {
 				graphics = ansi.ImageProtocolSixel
@@ -49,12 +53,18 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 			if rows <= 0 {
 				rows = DefaultTerminalHeight
 			}
+			// Remote image loading lets a hostile description request a local
+			// address. The risk is low: descriptions come from public package
+			// registries, requests carry no credentials, and the response is
+			// only decoded as an image for the user's terminal, never executed
+			// or sent back to the author. A blind request to a local service
+			// remains possible, which this project accepts.
 			options = append(
 				options,
 				glamour.WithImageProtocol(graphics),
+				glamour.WithRemoteImages(),
 				glamour.WithMaxImagePixels(markdownImagePixels),
 				glamour.WithMaxImageSize(0, rows),
-				glamour.WithRemoteImageNotLoadedNote(""),
 			)
 		}
 	}
