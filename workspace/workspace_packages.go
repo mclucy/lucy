@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,9 @@ import (
 // the server selects. It returns the discovered packages together with the
 // sorted, deduplicated paths of jar files whose descriptor could not be read.
 // Identifying those packages is a separate step.
+//
+// A package directory that does not exist holds no packages and is not a
+// warning. Only a directory that exists but cannot be read reports one.
 func discoverPackages(
 	searchPaths []string,
 	mcdrPluginDirs []string,
@@ -38,7 +42,9 @@ func discoverPackages(
 	for _, searchPath := range searchPaths {
 		jarFiles, err := findJar(searchPath)
 		if err != nil {
-			warnings = append(warnings, fmt.Errorf("cannot read the mod directory: %w", err))
+			if !errors.Is(err, os.ErrNotExist) {
+				warnings = append(warnings, fmt.Errorf("cannot read the package directory: %w", err))
+			}
 			continue
 		}
 
@@ -68,7 +74,9 @@ func discoverPackages(
 	for _, dir := range mcdrPluginDirs {
 		pluginFiles, err := findFileWithExt([]string{dir}, ".pyz", ".mcdr")
 		if err != nil {
-			warnings = append(warnings, fmt.Errorf("cannot read the MCDR plugin directory: %w", err))
+			if !errors.Is(err, os.ErrNotExist) {
+				warnings = append(warnings, fmt.Errorf("cannot read the MCDR plugin directory: %w", err))
+			}
 			continue
 		}
 		for _, pluginFile := range pluginFiles {
