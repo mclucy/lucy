@@ -74,6 +74,7 @@ type Runner struct {
 	stderr            io.Writer
 	executing         *cobra.Command
 	loggingReady      bool
+	logPath           string
 	selectedJSON      cli.JSONRendering
 	machineResult     bytes.Buffer
 	resultWriter      io.Writer
@@ -400,6 +401,7 @@ func (r *Runner) configureLogging(cmd *cobra.Command) error {
 	if path != "" && !filepath.IsAbs(path) {
 		path = filepath.Join(r.directory, path)
 	}
+	r.logPath = path
 	if err := r.invocation.Logger.Close(); err != nil {
 		return err
 	}
