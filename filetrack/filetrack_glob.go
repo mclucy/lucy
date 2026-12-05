@@ -9,18 +9,17 @@ import (
 	"github.com/mclucy/lucy/internal/fileglob"
 )
 
-// expandFilePaths resolves shell-style workspace patterns into the entries
-// they select. Literal paths pass through normalization. A path in exact
-// selects itself even when the workspace entry is gone, so a deleted
-// declaration stays addressable by name. Directories are reported separately
-// because a tracked entry is always a regular file. A pattern that matches
-// neither a file nor a directory fails, so a typo cannot silently select
-// nothing.
-func expandFilePaths(root *os.Root, paths []string, exact map[string]struct{}) (selected, skippedDirectories []string, resultErr error) {
-	selected = make([]string, 0, len(paths))
-	skippedDirectories = make([]string, 0)
+// expandFilePaths resolves shell-style workspace patterns into the files they
+// select. Literal paths pass through normalization. A path in exact selects
+// itself even when the workspace entry is gone, so a deleted declaration stays
+// addressable by name. A directory named directly is rejected because a
+// tracked entry is always a regular file, while a pattern that matches a
+// directory skips it. A pattern that matches no file fails, so a typo cannot
+// silently select nothing.
+func expandFilePaths(root *os.Root, paths []string, exact map[string]struct{}) ([]string, error) {
+	selected := make([]string, 0, len(paths))
 	seen := make(map[string]struct{}, len(paths))
-	add := func(name string, directory bool) bool {
+	add := func(name string) bool {
 		normalized, err := input.TrackedPath(name)
 		if err != nil {
 			return false
@@ -29,61 +28,72 @@ func expandFilePaths(root *os.Root, paths []string, exact map[string]struct{}) (
 			return true
 		}
 		seen[normalized] = struct{}{}
-		if directory {
-			skippedDirectories = append(skippedDirectories, normalized)
-		} else {
-			selected = append(selected, normalized)
-		}
+		selected = append(selected, normalized)
 		return true
+	}
+	rejectDirectory := func(name string) error {
+		return fmt.Errorf(
+			"%s is a directory; pass files or a glob pattern instead",
+			name,
+		)
 	}
 	for _, raw := range paths {
 		normalized, err := input.TrackedPath(raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if _, ok := exact[normalized]; ok {
-			add(normalized, false)
+			add(normalized)
 			continue
 		}
 		if !fileglob.IsPattern(normalized) {
 			info, statErr := root.Lstat(normalized)
 			switch {
 			case statErr == nil:
-				add(normalized, info.IsDir())
+				if info.IsDir() {
+					return nil, rejectDirectory(normalized)
+				}
+				add(normalized)
 			case errors.Is(statErr, os.ErrNotExist):
-				add(normalized, false)
+				add(normalized)
 			default:
-				return nil, nil, statErr
+				return nil, statErr
 			}
 			continue
 		}
 		info, statErr := root.Lstat(normalized)
 		if statErr == nil {
-			add(normalized, info.IsDir())
+			if info.IsDir() {
+				return nil, rejectDirectory(normalized)
+			}
+			add(normalized)
 			continue
 		}
 		if !errors.Is(statErr, os.ErrNotExist) {
-			return nil, nil, statErr
+			return nil, statErr
 		}
 		entries, matchErr := fileglob.Match(root.FS(), normalized)
 		if errors.Is(matchErr, fileglob.ErrInvalidPattern) {
-			return nil, nil, fmt.Errorf("invalid pattern %q", raw)
+			return nil, fmt.Errorf("invalid pattern %q", raw)
 		}
 		if matchErr != nil {
-			return nil, nil, matchErr
+			return nil, matchErr
 		}
 		matched := false
 		for _, entry := range entries {
-			if add(entry.Path, entry.Dir) {
+			if entry.Dir {
+				continue
+			}
+			if add(entry.Path) {
 				matched = true
 			}
 		}
 		if !matched {
-			return nil, nil, fmt.Errorf(
-				"pattern %q matches no files or directories in this workspace",
+			return nil, fmt.Errorf(
+				"pattern %q matches no files in this workspace",
 				raw,
 			)
 		}
 	}
-	return selected, skippedDirectories, nil
+	return selected, nil
 }

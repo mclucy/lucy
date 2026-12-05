@@ -154,7 +154,7 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 				exact[file.Path] = struct{}{}
 			}
 		}
-		request.Paths, result.SkippedDirectories, err = expandFilePaths(
+		request.Paths, err = expandFilePaths(
 			files,
 			request.Paths,
 			exact,
