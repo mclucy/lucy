@@ -1078,10 +1078,16 @@ func (a *packageAdopter) reportMissingModules(
 	for _, id := range slices.Sorted(maps.Keys(required)) {
 		paths := required[id]
 		reported[id] = struct{}{}
+		noun, verb := "files", "require"
+		if len(paths) == 1 {
+			noun, verb = "file", "requires"
+		}
 		a.warn(
-			"module %s is required by %d installed files but no installed file provides it (%s)",
-			id,
+			"%d installed %s %s module %s, but no installed file provides it (%s)",
 			len(paths),
+			noun,
+			verb,
+			id,
 			strings.Join(firstExamples(paths, 3), ", "),
 		)
 	}
@@ -1203,4 +1209,5 @@ func (a *packageAdopter) warn(format string, args ...any) {
 	message := fmt.Sprintf(format, args...)
 	message = strings.ReplaceAll(message, a.root+string(filepath.Separator), "")
 	a.observed.Warnings = append(a.observed.Warnings, errors.New(message))
+	a.service.logger.Debug("package adoption warning", "message", message)
 }
