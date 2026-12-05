@@ -1538,7 +1538,7 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 		requireQuiltProblems(t, problems, 1)
 		if problems[0].Selected != "" ||
 			problems[0].Server ||
-			!strings.Contains(problems[0].Message, "no selected package") {
+			!strings.Contains(problems[0].Message, "no package provides it") {
 			t.Fatalf("problem = %+v", problems[0])
 		}
 	})

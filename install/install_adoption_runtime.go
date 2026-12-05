@@ -92,8 +92,8 @@ func adoptRuntime(
 	}
 	if len(otherPermissions) > 0 {
 		ledger.warnings = append(ledger.warnings, fmt.Errorf(
-			"runtime files have other permissions than the runtime image: %s; the next lucy install restores them",
-			strings.Join(otherPermissions, ", "),
+			"some server files have different permissions than Lucy installed: %s; the next lucy install restores them",
+			examplesWithMore(otherPermissions, 3),
 		))
 	}
 
@@ -292,4 +292,17 @@ func observedSeedPaths(root string, outputs []bootstrap.Output, tracked map[stri
 	}
 	slices.Sort(paths)
 	return paths
+}
+
+// examplesWithMore names at most limit values and counts the rest, so a
+// warning about many files stays short.
+func examplesWithMore(values []string, limit int) string {
+	if len(values) <= limit {
+		return strings.Join(values, ", ")
+	}
+	return fmt.Sprintf(
+		"%s, and %d more",
+		strings.Join(values[:limit], ", "),
+		len(values)-limit,
+	)
 }

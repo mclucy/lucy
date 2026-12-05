@@ -269,7 +269,7 @@ func (e *MissingModuleError) Error() string {
 		requirement = e.Required
 	}
 	return fmt.Sprintf(
-		"module %s requires %s, which no selected package provides",
+		"module %s requires %s, but no package provides it",
 		e.Requiring,
 		requirement,
 	)

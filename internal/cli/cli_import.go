@@ -322,9 +322,7 @@ func importWorkspace(
 		return output.Failure(err)
 	}
 	output.EndProgress()
-	for _, warning := range result.Warnings {
-		output.Warn(warning)
-	}
+	reportSetupWarnings(output.Output, result.Warnings)
 	reportDiscoveryFindings(&result.Discovery, output.Output)
 	if output.JSON() {
 		return importJSON.Write(output.Output, result)

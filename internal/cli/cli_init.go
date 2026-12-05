@@ -147,9 +147,7 @@ func initializeWorkspace(
 		return output.Failure(initializationFailure(err, result))
 	}
 	output.Close()
-	for _, warning := range result.Warnings {
-		output.Warn(warning)
-	}
+	reportSetupWarnings(output.Output, result.Warnings)
 	reportDiscoveryFindings(&result.Discovery, output.Output)
 	if output.JSON() {
 		return initJSON.Write(output.Output, &initResult{

@@ -381,7 +381,11 @@ func (s *Service) applyDetectedVersions(
 			// The lock needs a concrete version, so resolution records the
 			// latest published release. The warning keeps this substitution
 			// visible to the user.
-			observed.Warnings = append(observed.Warnings, fmt.Errorf("failed to detect the system's MCDReforged version"))
+			observed.Warnings = append(observed.Warnings, errors.New(
+				"could not detect the global MCDReforged version; "+
+					"the lock records the latest release instead. "+
+					"Pass --mcdr-version to choose the version the server runs",
+			))
 		} else {
 			mcdrVersion = observedVersion
 			s.logger.Debug(
@@ -594,7 +598,7 @@ func (s *Service) publishInitialization(
 	}
 	for _, duplicate := range duplicates {
 		result.Warnings = append(result.Warnings, fmt.Errorf(
-			"server name %q is also registered at %s; --server cannot select an ambiguous name",
+			"server name %q is already used by %s; --server cannot choose between them",
 			duplicate.Name,
 			duplicate.Path,
 		))

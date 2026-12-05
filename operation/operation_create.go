@@ -314,7 +314,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 	}
 	for _, duplicate := range duplicates {
 		result.Warnings = append(result.Warnings, fmt.Errorf(
-			"server name %q is also registered at %s; --server cannot select an ambiguous name",
+			"server name %q is already used by %s; --server cannot choose between them",
 			duplicate.Name,
 			duplicate.Path,
 		))

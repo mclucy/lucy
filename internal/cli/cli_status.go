@@ -103,7 +103,7 @@ func actionStatusLive(
 	}
 	reportObservationFindings(observed, output)
 	for _, warning := range identifyWarnings {
-		output.Warn(warning)
+		inv.Logger.Debug("could not identify a package", "error", warning)
 	}
 	if failure := statusSelectionFailure(observed); failure != nil {
 		recordWorkspaceTelemetryFailure(inv)

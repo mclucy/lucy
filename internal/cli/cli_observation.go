@@ -25,7 +25,8 @@ func reportObservationFindings(observed *workspace.Workspace, output *Output) {
 
 // reportDiscoveryFindings presents one discovery result. A resolved layout
 // never reports a failure: automatic choices are warnings, and unmanaged or
-// alternative entry points stay informational.
+// alternative entry points stay informational. Machine output keeps one entry
+// per finding; human output summarizes repeated per-file findings.
 func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 	if observed == nil {
 		return
@@ -36,6 +37,8 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 		selection.Source == discovery.SourceCoverage
 	unresolvedReported := false
 	unreadableReported := map[string]bool{}
+	modified := make([]string, 0, 4)
+	ownership := newOwnershipFailures()
 	for finding := range observed.Findings() {
 		switch finding.Kind {
 		case discovery.FindingAutomaticSelection:
@@ -56,27 +59,28 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 			}
 		case discovery.FindingMissingDeclaredInstallation:
 			output.Warn(errors.New(
-				"declared server installation is missing; run lucy install --locked",
+				"the declared server installation is missing; run lucy install --locked",
 			))
 		case discovery.FindingOwnershipError:
-			output.Warn(fmt.Errorf(
-				"cannot verify ownership of %s: %w",
-				finding.Path,
-				finding.Cause,
-			))
+			if output.JSON() {
+				output.Warn(ownershipFindingError(finding))
+			} else {
+				ownership.add(finding)
+			}
 		case discovery.FindingModifiedFile:
-			output.Warn(fmt.Errorf(
-				"managed file %s was modified",
-				finding.Path,
-			))
+			if output.JSON() {
+				output.Warn(modifiedFilesWarning([]string{finding.Path}))
+			} else {
+				modified = append(modified, finding.Path)
+			}
 		case discovery.FindingReceiptError:
 			if finding.Cause != nil {
 				output.Warn(fmt.Errorf(
-					"cannot verify installation ownership: %w",
+					"cannot verify the files Lucy installed: %w",
 					finding.Cause,
 				))
 			} else {
-				output.Warn(errors.New("cannot verify installation ownership"))
+				output.Warn(errors.New("cannot verify the files Lucy installed"))
 			}
 		case discovery.FindingInvalidIdentity:
 			output.Warn(fmt.Errorf(
@@ -98,6 +102,114 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 			unresolvedReported = true
 		}
 	}
+	ownership.report(output)
+	if warning := modifiedFilesWarning(modified); warning != nil {
+		output.Warn(warning)
+	}
+}
+
+// ownershipFindingError names one file whose recorded digest cannot be checked.
+func ownershipFindingError(finding discovery.Finding) error {
+	if finding.Cause != nil {
+		return fmt.Errorf(
+			"cannot verify the installed file %s: %w",
+			finding.Path,
+			finding.Cause,
+		)
+	}
+	return fmt.Errorf("cannot verify the installed file %s", finding.Path)
+}
+
+// ownershipFailureGroup collects the files of one installation that share one
+// read failure, so a single cause reports once instead of once per file.
+type ownershipFailureGroup struct {
+	label string
+	cause string
+	paths []string
+}
+
+type ownershipFailures struct {
+	groups map[string]*ownershipFailureGroup
+	order  []string
+}
+
+func newOwnershipFailures() *ownershipFailures {
+	return &ownershipFailures{groups: map[string]*ownershipFailureGroup{}}
+}
+
+func (f *ownershipFailures) add(finding discovery.Finding) {
+	label := installationIdentityLabel(finding.Identity)
+	if !finding.Identity.IsValid() {
+		label = "the server"
+	}
+	cause := ""
+	if finding.Cause != nil {
+		cause = finding.Cause.Error()
+	}
+	key := label + "\x00" + cause
+	group, known := f.groups[key]
+	if !known {
+		group = &ownershipFailureGroup{label: label, cause: cause}
+		f.groups[key] = group
+		f.order = append(f.order, key)
+	}
+	group.paths = append(group.paths, finding.Path)
+}
+
+func (f *ownershipFailures) report(output *Output) {
+	for _, key := range f.order {
+		group := f.groups[key]
+		message := fmt.Sprintf(
+			"cannot verify %d %s of %s",
+			len(group.paths),
+			fileNoun(len(group.paths)),
+			group.label,
+		)
+		if group.cause != "" {
+			message += ": " + group.cause
+		}
+		if len(group.paths) > 1 {
+			message += " (" + summarizePaths(group.paths, 3) + ")"
+		}
+		output.Warn(errors.New(message))
+	}
+}
+
+func modifiedFilesWarning(paths []string) error {
+	switch len(paths) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf(
+			"file %s was changed after Lucy installed it",
+			paths[0],
+		)
+	default:
+		return fmt.Errorf(
+			"%d files were changed after Lucy installed them: %s",
+			len(paths),
+			summarizePaths(paths, 3),
+		)
+	}
+}
+
+func fileNoun(count int) string {
+	if count == 1 {
+		return "file"
+	}
+	return "files"
+}
+
+// summarizePaths names at most limit paths and counts the rest.
+func summarizePaths(paths []string, limit int) string {
+	if len(paths) <= limit {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf(
+		"%s, and %d more",
+		strings.Join(paths[:limit], ", "),
+		len(paths)-limit,
+	)
 }
 
 // unreadableFindingKey identifies one underlying read failure. Recognizers
@@ -147,15 +259,15 @@ func unreadableFindingLines(result *discovery.Result) []string {
 }
 
 func installationFindingMessage(finding discovery.Finding) string {
-	label := "unmanaged server"
+	label := "server Lucy does not manage"
 	switch finding.Ownership {
 	case discovery.OwnershipModified:
-		label = "modified server"
+		label = "server Lucy manages, but its files changed"
 	case discovery.OwnershipUnreadable, discovery.OwnershipUnknown:
-		label = "unreadable server"
+		label = "server Lucy cannot read"
 	}
 	return fmt.Sprintf(
-		"%s %s; left unchanged",
+		"%s: %s; left unchanged",
 		label,
 		installationIdentityLabel(finding.Identity),
 	)

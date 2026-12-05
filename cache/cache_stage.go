@@ -57,7 +57,7 @@ func (s *downloadStage) fallback() error {
 	}
 	if s.writer != nil {
 		if err := s.writer.Abort(); err != nil {
-			s.logger.Warn(fmt.Errorf("remove failed cache stage: %w", err))
+			s.logger.Debug(fmt.Errorf("could not remove the failed cache stage: %w", err))
 		}
 	}
 	s.writer = writer

@@ -654,10 +654,10 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 				return nil
 			}
 			if err := os.RemoveAll(stage); err != nil {
-				logger.Warn(fmt.Errorf(
-					"remove staged installation before verification: %w",
-					err,
-				))
+				logger.Debug(
+					"could not remove the staged installation before verification",
+					"error", err,
+				)
 			}
 			return nil
 		},

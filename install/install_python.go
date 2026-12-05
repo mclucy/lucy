@@ -169,13 +169,11 @@ func (h *PythonHost) discoverInterpreter(
 		)
 	}
 	if major > 3 || minor > 13 {
-		h.Logger.Warn(fmt.Errorf(
-			"MCDReforged is tested through Python 3.13; %s is Python %d.%d and "+
-				"some dependencies may not publish wheels for it",
-			path,
-			major,
-			minor,
-		))
+		h.Logger.Info(
+			"MCDReforged was tested with Python up to 3.13; this environment uses Python " +
+				strconv.Itoa(major) + "." + strconv.Itoa(minor) +
+				", so some dependencies may lack prebuilt packages",
+		)
 	}
 	return path, value, nil
 }

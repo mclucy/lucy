@@ -178,7 +178,7 @@ func createMCDREnvironment(
 			return "uv", nil
 		}
 		uvError = fmt.Errorf("uv venv: %w", err)
-		python.Logger.Warn(uvError)
+		python.Logger.Debug(uvError)
 	}
 	interpreter, _, err := python.Interpreter(ctx, store.trace.processOutput())
 	if err != nil {

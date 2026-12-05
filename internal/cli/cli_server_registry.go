@@ -81,34 +81,34 @@ func registerWorkspace(
 	deps *Dependencies,
 ) {
 	if err := workspacewrite.SafePath(root, ".lucy/"+workspacewrite.LockFileName); err != nil {
-		output.Warn(fmt.Errorf("server registration failed: %w", err))
+		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
 		return
 	}
 	// Do not recreate .lucy if deinit removed it after the operation returned.
 	writer, err := fsutil.TryLockFile(filepath.Join(root, ".lucy", workspacewrite.LockFileName))
 	if err != nil {
-		output.Warn(fmt.Errorf("server registration failed: %w", err))
+		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
 		return
 	}
 	defer func() {
 		if err := writer.Close(); err != nil {
-			output.Warn(fmt.Errorf("release server registration lock: %w", err))
+			inv.Logger.Debug("could not release the server registration lock", "error", err)
 		}
 	}()
 	registry, err := deps.ServerRegistry()
 	if err != nil {
-		output.Warn(fmt.Errorf("server registration skipped: %w", err))
+		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
 		return
 	}
 	duplicates, err := registry.Register(root)
 	if err != nil {
-		output.Warn(fmt.Errorf("server registration failed: %w", err))
+		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
 		return
 	}
 	inv.Logger.Debug("server registration checked", "directory", root)
 	for _, duplicate := range duplicates {
 		output.Warn(fmt.Errorf(
-			"server name %q is also registered at %s; --server cannot select an ambiguous name",
+			"server name %q is already used by %s; --server cannot choose between them",
 			duplicate.Name,
 			duplicate.Path,
 		))
