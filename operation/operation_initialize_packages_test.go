@@ -347,11 +347,11 @@ func TestInitializeLeavesPackageUnmanagedWhenHashLookupFails(t *testing.T) {
 		count := 0
 		for _, warning := range result.Warnings {
 			message := warning.Error()
-			if !strings.Contains(message, "mods/"+filename+" left unmanaged") {
+			if !strings.Contains(message, "mods/"+filename+" is not managed by Lucy") {
 				continue
 			}
 			count++
-			if !strings.Contains(message, "provider hash lookup incomplete") ||
+			if !strings.Contains(message, "provider hash lookup did not finish") ||
 				!strings.Contains(message, "modrinth unavailable") {
 				t.Errorf("warning for %s = %q, want the provider failure", filename, message)
 			}

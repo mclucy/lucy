@@ -28,8 +28,7 @@ func isArtifactPath(root, path string) (bool, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return true, &report.Detail{
-			Title: "artifact is not a regular file: " +
-				infoDisplayPath(root, path),
+			Title: infoDisplayPath(root, path) + " is not a regular file",
 			Lines: []string{"A directory or special file cannot be inspected."},
 			Hint:  "Pass a packaged JAR, ZIP, PYZ, or MCDR file.",
 			Code:  infoErrorArtifactRead,
@@ -105,7 +104,7 @@ func lookupArtifactUpstream(
 
 	for _, providerErr := range hashLookup.Errors {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"could not look up this artifact on %s: %v",
+			"could not look up this file on %s: %v",
 			providerErr.Provider.Title(),
 			providerErr.Err,
 		))
@@ -114,12 +113,12 @@ func lookupArtifactUpstream(
 		if hashLookup.Complete() {
 			result.Warnings = append(
 				result.Warnings,
-				"no upstream project matched this artifact hash",
+				"no upstream project publishes a file with this hash",
 			)
 		} else {
 			result.Warnings = append(
 				result.Warnings,
-				"could not determine whether this artifact exists upstream",
+				"could not check whether this file exists upstream",
 			)
 		}
 		return result, nil
@@ -201,7 +200,7 @@ func buildArtifactDocument(
 	}
 	if lookup.Ref != nil && !single && attributed == 0 {
 		warnings = append(warnings, fmt.Sprintf(
-			"the upstream hash match %s does not name any package in this archive; upstream details were not applied",
+			"the upstream match %s names no package in this archive; upstream details were left out",
 			lookup.Ref.String(),
 		))
 	}
@@ -212,7 +211,7 @@ func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 	label := infoDisplayPath(root, path)
 	if errors.Is(err, os.ErrNotExist) {
 		return &report.Detail{
-			Title: "artifact not found: " + label,
+			Title: "file not found: " + label,
 			Lines: []string{infoCleanLine(err.Error())},
 			Hint:  "Check the path, or pass a package reference instead.",
 			Code:  infoErrorArtifactMiss,
@@ -220,7 +219,7 @@ func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 		}
 	}
 	return &report.Detail{
-		Title: "cannot inspect artifact: " + label,
+		Title: "cannot inspect file: " + label,
 		Lines: []string{infoCleanLine(err.Error())},
 		Hint:  "Check that the file is readable.",
 		Code:  infoErrorArtifactRead,
@@ -230,7 +229,7 @@ func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 
 func infoArtifactReadFailure(root, path string, err error) *report.Detail {
 	return &report.Detail{
-		Title: "cannot read artifact: " + infoDisplayPath(root, path),
+		Title: "cannot read file: " + infoDisplayPath(root, path),
 		Lines: []string{infoCleanLine(err.Error())},
 		Hint:  "Pass a readable JAR, ZIP, PYZ, or MCDR file.",
 		Code:  infoErrorArtifactRead,
