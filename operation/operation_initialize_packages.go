@@ -1132,7 +1132,7 @@ func runtimeModuleIdentity(id string) bool {
 		"bungeecord",
 		"velocity",
 		"sponge",
-		"mcdr":
+		"mcdreforged":
 		return true
 	default:
 		return false
