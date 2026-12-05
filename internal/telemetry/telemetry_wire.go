@@ -93,62 +93,87 @@ func (c *Client) checkHealth(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) uploadRecords(ctx context.Context, body []byte, state *persistedState) (uploadResult, error) {
+// transportDelta carries one upload run's transport counters so the caller can
+// merge them into freshly loaded state after the network work finishes.
+type transportDelta struct {
+	Requests             int64
+	Succeeded            int64
+	RejectedRequests     int64
+	Uncertain            int64
+	Throttles            int64
+	RequestBodyBytes     int64
+	LastRequestBodyBytes int64
+}
+
+func (delta *transportDelta) recordAttempt(outcome attemptOutcome) {
+	delta.Requests++
+	delta.RequestBodyBytes += outcome.requestBytes
+	delta.LastRequestBodyBytes = outcome.requestBytes
+	switch outcome.kind {
+	case attemptSucceeded:
+		delta.Succeeded++
+	case attemptRejected:
+		delta.RejectedRequests++
+	case attemptUncertain:
+		delta.Uncertain++
+	}
+}
+
+// recordThrottledAttempt counts one retryable delivery attempt the server
+// identified as intake-limited, by HTTP 429 or an intake_limited rejection.
+func (delta *transportDelta) recordThrottledAttempt() {
+	delta.Throttles++
+}
+
+func (delta transportDelta) applyTo(state *persistedState) {
+	state.Transport.Requests += delta.Requests
+	state.Transport.RequestBodyBytes += delta.RequestBodyBytes
+	if delta.Requests > 0 {
+		state.Transport.LastRequestBodyBytes = delta.LastRequestBodyBytes
+	}
+	state.Transport.Succeeded += delta.Succeeded
+	state.Transport.RejectedRequests += delta.RejectedRequests
+	state.Transport.Uncertain += delta.Uncertain
+	if delta.Throttles > 0 {
+		state.Transport.Throttles = min(math.MaxInt64, state.Transport.Throttles+delta.Throttles)
+	}
+}
+
+func (c *Client) uploadRecords(ctx context.Context, body []byte) (uploadResult, transportDelta, error) {
+	var delta transportDelta
 	var lastErr error
 	for attempt := 1; attempt <= c.limits.MaxAttempts; attempt++ {
 		outcome, err := c.postOnce(ctx, body)
 		if outcome.attempted {
-			c.recordAttempt(state, outcome)
+			delta.recordAttempt(outcome)
 		}
 		if failure, isHTTP := errors.AsType[*httpError](err); isHTTP && failure.throttled {
-			recordThrottledAttempt(state)
+			delta.recordThrottledAttempt()
 		}
 		if err == nil {
 			return uploadResult{
 				accepted: outcome.accepted,
 				rejected: outcome.rejected,
-			}, nil
+			}, delta, nil
 		}
 		lastErr = err
 		failure, isHTTP := errors.AsType[*httpError](err)
 		retryable := isHTTP && failure.retryable
 		if !retryable || attempt == c.limits.MaxAttempts || ctx.Err() != nil {
 			if isHTTP {
-				return uploadResult{batchInvalid: failure.batchInvalid}, err
+				return uploadResult{batchInvalid: failure.batchInvalid}, delta, err
 			}
-			return uploadResult{}, err
+			return uploadResult{}, delta, err
 		}
 		delay := c.limits.RetryBackoff
 		for step := 1; step < attempt; step++ {
 			delay = min(delay*2, 2*time.Second)
 		}
 		if err := sleepContext(ctx, delay); err != nil {
-			return uploadResult{}, err
+			return uploadResult{}, delta, err
 		}
 	}
-	return uploadResult{}, lastErr
-}
-
-// recordThrottledAttempt counts one retryable delivery attempt the server
-// identified as intake-limited, by HTTP 429 or an intake_limited rejection.
-func recordThrottledAttempt(state *persistedState) {
-	if state.Transport.Throttles < math.MaxInt64 {
-		state.Transport.Throttles++
-	}
-}
-
-func (c *Client) recordAttempt(state *persistedState, outcome attemptOutcome) {
-	state.Transport.Requests++
-	state.Transport.RequestBodyBytes += outcome.requestBytes
-	state.Transport.LastRequestBodyBytes = outcome.requestBytes
-	switch outcome.kind {
-	case attemptSucceeded:
-		state.Transport.Succeeded++
-	case attemptRejected:
-		state.Transport.RejectedRequests++
-	case attemptUncertain:
-		state.Transport.Uncertain++
-	}
+	return uploadResult{}, delta, lastErr
 }
 
 func (c *Client) postOnce(ctx context.Context, body []byte) (attemptOutcome, error) {

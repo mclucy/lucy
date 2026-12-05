@@ -10,11 +10,11 @@ import (
 
 var errLockBusy = errors.New("telemetry: state is busy")
 
-type stateLock struct {
+type fileLock struct {
 	file *os.File
 }
 
-func (lock *stateLock) release() {
+func (lock *fileLock) release() {
 	unlockFile(lock.file)
 	_ = lock.file.Close()
 }
@@ -24,6 +24,18 @@ func (lock *stateLock) release() {
 // duration is one budget shared by both layers, and a negative duration waits
 // until ctx ends.
 func (c *Client) enterOperation(ctx context.Context, wait time.Duration) (func(), error) {
+	return c.enterLocked(ctx, wait, c.sem, c.lockPath())
+}
+
+// enterUpload serializes upload runs without holding the state lock across
+// network calls. It shares the wait semantics of enterOperation.
+func (c *Client) enterUpload(ctx context.Context, wait time.Duration) (func(), error) {
+	return c.enterLocked(ctx, wait, c.uploadSem, c.uploadLockPath())
+}
+
+// enterLocked claims the in-process slot and the file lock under one wait
+// budget. Lock order is always the caller's slot first, then the file lock.
+func (c *Client) enterLocked(ctx context.Context, wait time.Duration, slot chan struct{}, path string) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -31,26 +43,26 @@ func (c *Client) enterOperation(ctx context.Context, wait time.Duration) (func()
 	if wait > 0 {
 		deadline = time.Now().Add(wait)
 	}
-	if err := c.acquireProcessSlot(ctx, wait, deadline); err != nil {
+	if err := acquireProcessSlot(ctx, slot, wait, deadline); err != nil {
 		return nil, err
 	}
-	lock, err := c.lockState(ctx, remainingWait(wait, deadline))
+	lock, err := c.lockFile(ctx, path, remainingWait(wait, deadline))
 	if err != nil {
-		<-c.sem
+		<-slot
 		return nil, err
 	}
 	return func() {
 		lock.release()
-		<-c.sem
+		<-slot
 	}, nil
 }
 
-// acquireProcessSlot claims the in-process slot under the same wait budget as
+// acquireProcessSlot claims an in-process slot under the same wait budget as
 // the file lock.
-func (c *Client) acquireProcessSlot(ctx context.Context, wait time.Duration, deadline time.Time) error {
+func acquireProcessSlot(ctx context.Context, slot chan struct{}, wait time.Duration, deadline time.Time) error {
 	if wait == 0 {
 		select {
-		case c.sem <- struct{}{}:
+		case slot <- struct{}{}:
 			return nil
 		default:
 			return errLockBusy
@@ -63,7 +75,7 @@ func (c *Client) acquireProcessSlot(ctx context.Context, wait time.Duration, dea
 		expired = timer.C
 	}
 	select {
-	case c.sem <- struct{}{}:
+	case slot <- struct{}{}:
 		return nil
 	case <-expired:
 		return errLockBusy
@@ -81,11 +93,11 @@ func remainingWait(wait time.Duration, deadline time.Time) time.Duration {
 	return max(time.Until(deadline), 0)
 }
 
-func (c *Client) lockState(ctx context.Context, wait time.Duration) (*stateLock, error) {
+func (c *Client) lockFile(ctx context.Context, path string, wait time.Duration) (*fileLock, error) {
 	if err := c.ensureDirectories(); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(c.lockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: open lock: %w", err)
 	}
@@ -104,7 +116,7 @@ func (c *Client) lockState(ctx context.Context, wait time.Duration) (*stateLock,
 			return nil, fmt.Errorf("telemetry: lock state: %w", lockErr)
 		}
 		if locked {
-			return &stateLock{file: file}, nil
+			return &fileLock{file: file}, nil
 		}
 		if wait == 0 {
 			_ = file.Close()
