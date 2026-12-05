@@ -25,7 +25,8 @@ func reportObservationFindings(observed *workspace.Workspace, output *Output) {
 
 // reportDiscoveryFindings presents one discovery result. A resolved layout
 // never reports a failure: automatic choices are warnings, and unmanaged or
-// alternative entry points stay informational.
+// alternative entry points stay informational. Machine output keeps one entry
+// per finding; human output summarizes repeated per-file findings.
 func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 	if observed == nil {
 		return
@@ -61,9 +62,17 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 				"the declared server installation is missing; run lucy install --locked",
 			))
 		case discovery.FindingOwnershipError:
-			ownership.add(finding)
+			if output.JSON() {
+				output.Warn(ownershipFindingError(finding))
+			} else {
+				ownership.add(finding)
+			}
 		case discovery.FindingModifiedFile:
-			modified = append(modified, finding.Path)
+			if output.JSON() {
+				output.Warn(modifiedFilesWarning([]string{finding.Path}))
+			} else {
+				modified = append(modified, finding.Path)
+			}
 		case discovery.FindingReceiptError:
 			if finding.Cause != nil {
 				output.Warn(fmt.Errorf(
@@ -99,6 +108,18 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 	}
 }
 
+// ownershipFindingError names one file whose recorded digest cannot be checked.
+func ownershipFindingError(finding discovery.Finding) error {
+	if finding.Cause != nil {
+		return fmt.Errorf(
+			"cannot verify the installed file %s: %w",
+			finding.Path,
+			finding.Cause,
+		)
+	}
+	return fmt.Errorf("cannot verify the installed file %s", finding.Path)
+}
+
 // ownershipFailureGroup collects the files of one installation that share one
 // read failure, so a single cause reports once instead of once per file.
 type ownershipFailureGroup struct {
@@ -118,6 +139,9 @@ func newOwnershipFailures() *ownershipFailures {
 
 func (f *ownershipFailures) add(finding discovery.Finding) {
 	label := installationIdentityLabel(finding.Identity)
+	if !finding.Identity.IsValid() {
+		label = "the server"
+	}
 	cause := ""
 	if finding.Cause != nil {
 		cause = finding.Cause.Error()
