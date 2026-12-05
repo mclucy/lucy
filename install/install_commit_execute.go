@@ -142,11 +142,11 @@ func executeCommit(
 			return
 		}
 		if err := os.RemoveAll(backup); err != nil {
-			logger.Warn(fmt.Errorf(
-				"remove unused %s backup: %w",
-				request.label,
-				err,
-			))
+			logger.Debug(
+				"could not remove the unused installation backup",
+				"label", request.label,
+				"error", err,
+			)
 		}
 	}()
 	journal := workspacewrite.InstallJournal{

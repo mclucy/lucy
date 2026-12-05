@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,11 +56,10 @@ func detectMCDRWrapper(dir string, wrappers *WrapperInfo) []error {
 	version := versionpkg.Unknown
 	// MCDReforged is provisioned by install, so absence from PATH is normal.
 	if output, err := exec.CommandContext(ctx, "mcdreforged", "--version").Output(); err == nil {
+		// An unparsable reply leaves the version unknown, which the
+		// observation already records. No user action can change it.
 		if fields := strings.Fields(string(output)); len(fields) > 1 {
 			version = versionpkg.Version(fields[1])
-		} else {
-			warnErr := fmt.Errorf("cannot parse mcdr version output")
-			warnings = append(warnings, warnErr)
 		}
 	}
 

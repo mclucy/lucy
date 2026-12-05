@@ -480,10 +480,11 @@ func (s *Service) restoreServerSnapshot(
 	started := time.Now()
 	snap, restored, err := restoreBootstrapSnapshot(ctx, snapStore, key, stage, server, s.link, trace)
 	if err != nil {
-		s.logger.Warn(fmt.Errorf(
-			"bootstrap snapshot restore failed for %s; staging from scratch: %w",
-			key.Hex(), err,
-		))
+		s.logger.Info(
+			"could not restore the bootstrap snapshot; building the runtime again",
+			"key", key.Hex(),
+			"error", err,
+		)
 		return nil, false, clearServerRoot(stage, server)
 	}
 	if !restored {
@@ -499,10 +500,11 @@ func (s *Service) restoreServerSnapshot(
 		})
 		return outputs, true, nil
 	}
-	s.logger.Warn(fmt.Errorf(
-		"restored bootstrap snapshot for %s failed verification; staging from scratch: %w",
-		key.Hex(), err,
-	))
+	s.logger.Info(
+		"the restored bootstrap snapshot failed verification; building the runtime again",
+		"key", key.Hex(),
+		"error", err,
+	)
 	if err := clearServerRoot(stage, server); err != nil {
 		return nil, false, err
 	}
