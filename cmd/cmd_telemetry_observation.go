@@ -324,8 +324,7 @@ func (r *Runner) logTelemetrySubmission(kind string, submission telemetry.Submis
 	}
 }
 
-func (r *Runner) logTelemetryFlush(result telemetry.FlushResult, err error) {
-	logger := r.invocation.Logger
+func logTelemetryFlush(logger telemetry.Logger, result telemetry.FlushResult, err error) {
 	if logger == nil {
 		return
 	}

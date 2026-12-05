@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/mclucy/lucy/internal/cli"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
 	"github.com/mclucy/lucy/internal/telemetry"
+	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/spf13/cobra"
 )
@@ -20,10 +20,25 @@ import (
 // commands. Telemetry initialization stays with the runner: the commands read
 // the state this method publishes through a live handle.
 func (r *Runner) registerTelemetryCommands() {
+	status := telemetrycli.NewCommand(r.contracts, r.invocation, &r.telemetryState)
+	status.AddCommand(telemetrycli.NewUploadCommand(r.uploadDetachedTelemetry))
 	r.root.AddCommand(
-		telemetrycli.NewCommand(r.contracts, r.invocation, &r.telemetryState),
+		status,
 		telemetrycli.NewAgentReportCommand(r.contracts, r.invocation, &r.telemetryState),
 	)
+}
+
+func telemetryClientConfig() telemetry.Config {
+	version, commit := buildVersion()
+	return telemetry.Config{
+		Disabled:    !isTelemetryRelease(),
+		Endpoint:    os.Getenv("LUCY_TELEMETRY_ENDPOINT"),
+		Channel:     telemetryChannel(version),
+		LucyVersion: version,
+		LucyCommit:  commit,
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+	}
 }
 
 func (r *Runner) startTelemetry() time.Time {
@@ -31,18 +46,10 @@ func (r *Runner) startTelemetry() time.Time {
 	r.invocation.TelemetryEnabled = false
 	r.invocation.TelemetryObservation = nil
 	r.invocation.TelemetryContexts = nil
-	version, commit := buildVersion()
 	local := !isTelemetryRelease()
-	client, err := telemetry.New(telemetry.Config{
-		Disabled:    local,
-		Endpoint:    os.Getenv("LUCY_TELEMETRY_ENDPOINT"),
-		Channel:     telemetryChannel(version),
-		LucyVersion: version,
-		LucyCommit:  commit,
-		OS:          runtime.GOOS,
-		Arch:        runtime.GOARCH,
-		HTTPClient:  r.httpClient,
-	})
+	config := telemetryClientConfig()
+	config.HTTPClient = r.httpClient
+	client, err := telemetry.New(config)
 	r.telemetryState = telemetrycli.State{Client: client, Err: err, Local: local}
 	return started
 }
@@ -84,11 +91,51 @@ func (r *Runner) finishTelemetry(started time.Time, commandErr error) {
 		r.invocation.Logger.Debug("telemetry flush skipped", "reason", "offline")
 		return
 	}
-	flush, flushErr := client.Flush(ctx)
-	r.logTelemetryFlush(flush, flushErr)
-	if flushErr == nil && flush.Attempted > 0 && !r.JSONSelected() && r.stderr != nil {
-		fmt.Fprintln(r.stderr, "Telemetry upload attempted; run `lucy telemetry stats` for local totals.")
+	if !r.telemetryUploadWanted(client) {
+		r.invocation.Logger.Debug("telemetry upload skipped", "reason", "inactive")
+		return
 	}
+	r.spawnTelemetryUpload()
+}
+
+// telemetryUploadWanted reports whether a detached uploader has any work to
+// consider. The startup projection answers this for ordinary commands;
+// commands that fail before or outside it consult the persisted policy.
+func (r *Runner) telemetryUploadWanted(client *telemetry.Client) bool {
+	if r.invocation.TelemetryEnabled {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	enabled, err := client.Enabled(ctx)
+	return err == nil && enabled
+}
+
+// uploadDetachedTelemetry drains the outbox in the detached child. Failures
+// stay silent: they cannot change a command result, and the parent has exited.
+func (r *Runner) uploadDetachedTelemetry(ctx context.Context) error {
+	logger, _ := log.New(os.Getenv(telemetryLogFileEnv), "debug", nil)
+	if logger != nil {
+		defer logger.Close()
+		logger.Debug("telemetry upload child started")
+	}
+	config := telemetryClientConfig()
+	if logger != nil {
+		config.Logger = logger
+	}
+	client, err := telemetry.New(config)
+	if err != nil {
+		if logger != nil {
+			logger.Warn(err)
+		}
+		return nil
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(ctx, telemetryUploadTimeout)
+	defer cancel()
+	result, flushErr := client.Flush(ctx)
+	logTelemetryFlush(logger, result, flushErr)
+	return nil
 }
 
 type telemetryInvocationPolicy struct {

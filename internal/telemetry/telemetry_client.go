@@ -25,6 +25,7 @@ type Client struct {
 	now       func() time.Time
 	limits    Limits
 	sem       chan struct{}
+	uploadSem chan struct{}
 }
 
 // New validates config and builds a client. The first event or explicit
@@ -76,6 +77,7 @@ func New(config Config) (*Client, error) {
 		now:       config.Now,
 		limits:    config.Limits,
 		sem:       make(chan struct{}, 1),
+		uploadSem: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -147,6 +149,13 @@ func (c *Client) SubmitReport(ctx context.Context, report Report) (Submission, e
 // records and waits for any in-flight upload in this process or another
 // cooperating process.
 func (c *Client) SetEnabled(ctx context.Context, enabled bool) error {
+	if !enabled {
+		releaseUpload, err := c.enterUpload(ctx, -1)
+		if err != nil {
+			return err
+		}
+		defer releaseUpload()
+	}
 	release, err := c.enterOperation(ctx, -1)
 	if err != nil {
 		return err

@@ -60,6 +60,7 @@ func NewStatusCommand(
 			return ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
 		},
 	)
+	MarkTelemetryExempt(statusCmd)
 	return statusCmd
 }
 
