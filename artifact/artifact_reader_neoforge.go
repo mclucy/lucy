@@ -14,40 +14,13 @@ const (
 	legacyNeoforgeModsTomlPath = "META-INF/mods.toml"
 )
 
-type neoforgeReader struct{}
-
-var _ Reader = (*neoforgeReader)(nil)
-
-func newNeoforgeReader() Reader {
-	return &neoforgeReader{}
-}
-
-func (r *neoforgeReader) Read(
-	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
-	return r.readWithInputs(zipRdr, filePath, nil)
-}
-
-func (r *neoforgeReader) readWithInputs(zipRdr *zip.Reader, filePath string, inputs *descriptorInputs) ([]PackageInfo, error) {
-	decoded, err := decodeNeoForgeDescriptor(zipRdr, "", true, "", inputs)
-	if err != nil {
-		return nil, err
-	}
-	return packageInfosFromDecoded(filePath, decoded)
-}
-
 // decodeNeoForgeDescriptor reads the NeoForge descriptor and its JarJar
-// containers. requireMarker restricts the legacy shared mods.toml to files
-// that name the NeoForge loader.
+// containers.
 func decodeNeoForgeDescriptor(
 	zipRdr *zip.Reader,
-	member string,
-	packageView bool,
-	minecraft string,
-	inputs *descriptorInputs,
+	request descriptorRead,
 ) (*decodedDescriptor, error) {
-	descriptor, err := readNeoforgeDescriptor(zipRdr, minecraft, inputs)
+	descriptor, err := readNeoforgeDescriptor(zipRdr, request.minecraft, request.inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +54,12 @@ func decodeNeoForgeDescriptor(
 
 	var embeddedModIDs map[string]bool
 	var embeddedDependencies []catalog.Dependency
-	if packageView {
+	if request.view == packageDescriptors {
 		embeddedModIDs = jarjarEmbeddedModIDs(
 			zipRdr,
 			jarjarMeta,
 			func(nested *zip.Reader) (*decodedModsToml, error) {
-				return readNeoforgeDescriptor(nested, minecraft, nil)
+				return readNeoforgeDescriptor(nested, request.minecraft, nil)
 			},
 		)
 		embeddedDependencies, err = jarjarEmbeddedDependencies(jarjarMeta)
@@ -96,11 +69,11 @@ func decodeNeoForgeDescriptor(
 	}
 
 	decoded, err := forgeDecodedDescriptor(
-		zipRdr,
 		descriptor,
-		member,
+		attributes,
+		request.member,
 		catalog.EcosystemNeoForge,
-		packageView,
+		request.view,
 		embeddedModIDs,
 		embeddedDependencies,
 	)

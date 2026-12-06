@@ -1,4 +1,4 @@
-// Package artifact provides types and interfaces for extracting metadata from
+// Package artifact provides types and readers for extracting metadata from
 // package artifact files (JAR, ZIP, PYZ, MCDR plugin archives).
 package artifact
 

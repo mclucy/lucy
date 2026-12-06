@@ -4,14 +4,9 @@ import (
 	"archive/zip"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/version"
 	"go.yaml.in/yaml/v4"
 )
-
-type velocityReader struct{}
-
-type bungeeCordReader struct{}
 
 type velocityPluginDescriptor struct {
 	ID          string   `json:"id"`
@@ -31,18 +26,15 @@ type bungeeCordPluginDescriptor struct {
 	Website     string   `yaml:"website"`
 }
 
-func newVelocityReader() Reader {
-	return &velocityReader{}
-}
-
-func newBungeeCordReader() Reader {
-	return &bungeeCordReader{}
-}
-
-func (r *velocityReader) Read(
+// decodeVelocityDescriptor reads velocity-plugin.json. The descriptor carries
+// package metadata only.
+func decodeVelocityDescriptor(
 	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
+	request descriptorRead,
+) (*decodedDescriptor, error) {
+	if request.view != packageDescriptors {
+		return nil, nil
+	}
 	for _, f := range zipRdr.File {
 		if f.Name != "velocity-plugin.json" {
 			continue
@@ -79,27 +71,34 @@ func (r *velocityReader) Read(
 			)
 		}
 
-		return []PackageInfo{
-			{
-				Ref:      catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(descriptor.ID), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemVelocity, Version: version.Version(descriptor.Version)},
-				FilePath: filePath,
-				Metadata: catalog.Metadata{
-					Title:       descriptor.Name,
-					Description: descriptor.Description,
-					Authors:     authors,
-					URLs:        urls,
-				},
+		return &decodedDescriptor{Modules: []decodedModule{packageView{
+			Module: catalog.DescriptorModule{
+				ID:             descriptor.ID,
+				Version:        version.Version(descriptor.Version),
+				Ecosystem:      catalog.EcosystemVelocity,
+				DescriptorPath: "velocity-plugin.json",
 			},
-		}, nil
+			Metadata: catalog.Metadata{
+				Title:       descriptor.Name,
+				Description: descriptor.Description,
+				Authors:     authors,
+				URLs:        urls,
+			},
+		}}}, nil
 	}
 
 	return nil, nil
 }
 
-func (r *bungeeCordReader) Read(
+// decodeBungeeCordDescriptor reads bungee.yml. The descriptor carries package
+// metadata only.
+func decodeBungeeCordDescriptor(
 	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
+	request descriptorRead,
+) (*decodedDescriptor, error) {
+	if request.view != packageDescriptors {
+		return nil, nil
+	}
 	for _, f := range zipRdr.File {
 		if f.Name != "bungee.yml" {
 			continue
@@ -143,18 +142,20 @@ func (r *bungeeCordReader) Read(
 			)
 		}
 
-		return []PackageInfo{
-			{
-				Ref:      catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(descriptor.Name), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemBungeeCord, Version: version.Version(descriptor.Version)},
-				FilePath: filePath,
-				Metadata: catalog.Metadata{
-					Title:       descriptor.Name,
-					Description: descriptor.Description,
-					Authors:     authors,
-					URLs:        urls,
-				},
+		return &decodedDescriptor{Modules: []decodedModule{packageView{
+			Module: catalog.DescriptorModule{
+				ID:             descriptor.Name,
+				Version:        version.Version(descriptor.Version),
+				Ecosystem:      catalog.EcosystemBungeeCord,
+				DescriptorPath: "bungee.yml",
 			},
-		}, nil
+			Metadata: catalog.Metadata{
+				Title:       descriptor.Name,
+				Description: descriptor.Description,
+				Authors:     authors,
+				URLs:        urls,
+			},
+		}}}, nil
 	}
 
 	return nil, nil

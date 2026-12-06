@@ -14,16 +14,15 @@ import (
 
 const spongePluginMetadataPath = "META-INF/sponge_plugins.json"
 
-type spongeReader struct{}
-
-func newSpongeReader() Reader {
-	return &spongeReader{}
-}
-
-func (r *spongeReader) Read(
+// decodeSpongeDescriptor reads META-INF/sponge_plugins.json. The descriptor
+// carries package metadata only.
+func decodeSpongeDescriptor(
 	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
+	request descriptorRead,
+) (*decodedDescriptor, error) {
+	if request.view != packageDescriptors {
+		return nil, nil
+	}
 	for _, f := range zipRdr.File {
 		if f.Name != spongePluginMetadataPath {
 			continue
@@ -41,25 +40,20 @@ func (r *spongeReader) Read(
 		}
 
 		if !validSpongeMetadata(&metadata) {
-			return []PackageInfo{}, nil
+			return &decodedDescriptor{}, nil
 		}
 
-		infos := make([]PackageInfo, 0, len(metadata.Plugins))
+		modules := make([]decodedModule, 0, len(metadata.Plugins))
 		for _, plugin := range metadata.Plugins {
-			info, ok, err := translateSpongePlugin(&metadata, plugin, filePath)
+			view, ok, err := translateSpongePlugin(&metadata, plugin)
 			if err != nil {
 				return nil, err
 			}
-			if !ok {
-				continue
+			if ok {
+				modules = append(modules, view)
 			}
-			infos = append(infos, info)
 		}
-
-		if len(infos) == 0 {
-			return []PackageInfo{}, nil
-		}
-		return infos, nil
+		return &decodedDescriptor{Modules: modules}, nil
 	}
 
 	return nil, nil
@@ -94,16 +88,19 @@ func hasConcreteSpongePluginIdentity(
 func translateSpongePlugin(
 	metadata *fileschema.FileSpongePluginsIdentifier,
 	plugin fileschema.FileSpongePluginMetadata,
-	localPath string,
-) (PackageInfo, bool, error) {
+) (packageView, bool, error) {
 	if !hasConcreteSpongePluginIdentity(metadata, plugin) {
-		return PackageInfo{}, false, nil
+		return packageView{}, false, nil
 	}
 
-	v := resolveSpongePluginVersion(metadata, plugin)
-	info := PackageInfo{
-		Ref:      catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(plugin.ID), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemSponge, Version: version.Version(v)},
-		FilePath: localPath,
+	pluginVersion := resolveSpongePluginVersion(metadata, plugin)
+	view := packageView{
+		Module: catalog.DescriptorModule{
+			ID:             plugin.ID,
+			Version:        version.Version(pluginVersion),
+			Ecosystem:      catalog.EcosystemSponge,
+			DescriptorPath: spongePluginMetadataPath,
+		},
 		Metadata: catalog.Metadata{
 			Title:       cmp.Or(plugin.Name, plugin.ID),
 			Description: plugin.Description,
@@ -121,13 +118,13 @@ func translateSpongePlugin(
 		resolveSpongePluginDependencies(metadata, plugin),
 	)
 	if err != nil {
-		return PackageInfo{}, false, err
+		return packageView{}, false, err
 	}
 	if len(deps) > 0 {
-		info.Dependencies = deps
+		view.Dependencies = deps
 	}
 
-	return info, true, nil
+	return view, true, nil
 }
 
 func resolveSpongePluginVersion(

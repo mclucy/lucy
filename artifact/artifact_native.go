@@ -2,7 +2,6 @@ package artifact
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -16,7 +15,7 @@ import (
 )
 
 // ReadModules keeps each descriptor identity and nested container location
-// intact. Without a server version it reads the descriptor an inventory reader
+// intact. Without a server version it reads the descriptor an inventory read
 // reports; callers that select for a server use ReadModulesFor.
 func ReadModules(ctx context.Context, filename string, loader catalog.Ecosystem) ([]catalog.DescriptorModule, error) {
 	return ReadModulesFor(ctx, filename, loader, "")
@@ -201,73 +200,6 @@ func compareDescriptorDependency(a, b catalog.DescriptorDependency) int {
 	return strings.Compare(a.ModuleID, b.ModuleID)
 }
 
-func nativeEntry(z *zip.Reader, name string) ([]byte, error) {
-	raw, _, err := fsutil.ReadZipEntry(
-		z,
-		name,
-		fsutil.MaxNestedZipEntryBytes,
-	)
-	return raw, err
-}
-
-// descriptorDecoders maps each descriptor ecosystem to its decoder.
-var descriptorDecoders = map[catalog.Ecosystem]func(
-	*zip.Reader,
-	string,
-	string,
-	*descriptorInputs,
-) (*decodedDescriptor, error){
-	catalog.EcosystemQuilt: func(
-		z *zip.Reader,
-		member, _ string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeQuiltDescriptor(z, member, false, inputs)
-	},
-	catalog.EcosystemFabric: func(
-		z *zip.Reader,
-		member, _ string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeFabricDescriptor(z, member, false, inputs)
-	},
-	catalog.EcosystemForge: func(
-		z *zip.Reader,
-		member, _ string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeForgeDescriptor(z, member, false, inputs)
-	},
-	catalog.EcosystemNeoForge: func(
-		z *zip.Reader,
-		member, minecraft string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeNeoForgeDescriptor(z, member, false, minecraft, inputs)
-	},
-	catalog.EcosystemBukkit: func(
-		z *zip.Reader,
-		member, _ string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeBukkitDescriptor(z, member, inputs)
-	},
-	catalog.EcosystemPaper: func(
-		z *zip.Reader,
-		member, _ string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeBukkitDescriptor(z, member, inputs)
-	},
-	catalog.EcosystemMCDR: func(
-		z *zip.Reader,
-		member, _ string,
-		inputs *descriptorInputs,
-	) (*decodedDescriptor, error) {
-		return decodeMCDRDescriptor(z, member, inputs)
-	},
-}
-
 // inspectArchive reads one archive with the descriptor precedence of loader
 // and decodes every nested archive the descriptor bundles.
 func inspectArchive(
@@ -281,7 +213,13 @@ func inspectArchive(
 	if depth > 16 {
 		return nil, fmt.Errorf("nested archive depth exceeds 16")
 	}
-	decoded, err := decodeArchiveDescriptor(z, loader, member, minecraft, inputs)
+	decoded, err := decodeArchiveDescriptor(
+		z,
+		loader,
+		member,
+		minecraft,
+		inputs,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -293,34 +231,38 @@ func inspectArchive(
 	if decoded.SkipNested {
 		return modules, nil
 	}
-	for _, jar := range decoded.Nested {
-		raw, err := nativeEntry(z, jar)
-		if err != nil {
-			return nil, err
-		}
-		if raw == nil {
-			return nil, fmt.Errorf("missing nested JAR %s", jar)
-		}
-		nested, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-		if err != nil {
-			return nil, err
-		}
-		path := jar
-		if member != "" {
-			path = member + "/" + path
-		}
-		nestedModules, err := inspectArchive(
-			nested,
-			loader,
-			path,
-			depth+1,
-			minecraft,
-			nil,
-		)
-		if err != nil {
-			return nil, err
-		}
-		modules = append(modules, nestedModules...)
+	err = nestedArchives(
+		z,
+		decoded.Nested,
+		fsutil.MaxNestedZipEntryBytes,
+		func(jar string, nested *zip.Reader, err error) error {
+			if err != nil {
+				return err
+			}
+			if nested == nil {
+				return fmt.Errorf("missing nested JAR %s", jar)
+			}
+			path := jar
+			if member != "" {
+				path = member + "/" + path
+			}
+			nestedModules, err := inspectArchive(
+				nested,
+				loader,
+				path,
+				depth+1,
+				minecraft,
+				nil,
+			)
+			if err != nil {
+				return err
+			}
+			modules = append(modules, nestedModules...)
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, err
 	}
 	return modules, nil
 }
@@ -334,20 +276,16 @@ func decodeArchiveDescriptor(
 	minecraft string,
 	inputs *descriptorInputs,
 ) (*decodedDescriptor, error) {
-	for _, ecosystem := range loader.Loads() {
-		decoder, ok := descriptorDecoders[ecosystem]
-		if !ok {
-			continue
-		}
-		decoded, err := decoder(z, member, minecraft, inputs)
-		if err != nil {
-			return nil, err
-		}
-		if decoded != nil {
-			return decoded, nil
-		}
+	decoded, err := readDescriptors(z, loader, descriptorRead{
+		member:    member,
+		minecraft: minecraft,
+		view:      moduleDescriptors,
+		inputs:    inputs,
+	})
+	if err != nil || len(decoded) == 0 {
+		return nil, err
 	}
-	return nil, nil
+	return decoded[0], nil
 }
 
 func inspectPython(
@@ -368,7 +306,7 @@ else: raise ValueError("missing static PLUGIN_METADATA")`
 	if err != nil {
 		return nil, err
 	}
-	decoded, err := mcdrDecodedDescriptor(nil, descriptor, "")
+	decoded, err := mcdrDecodedDescriptor(nil, descriptor, "", moduleDescriptors)
 	if err != nil {
 		return nil, err
 	}

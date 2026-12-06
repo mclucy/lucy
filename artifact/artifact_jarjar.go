@@ -2,7 +2,6 @@ package artifact
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json/v2"
 	"fmt"
 
@@ -58,47 +57,27 @@ func jarjarEmbeddedModIDs(
 		return nil
 	}
 
-	byName := make(map[string]*zip.File, len(zipRdr.File))
-	for _, file := range zipRdr.File {
-		byName[file.Name] = file
-	}
-
 	modIDs := make(map[string]bool)
-	for _, entry := range meta.Jars {
-		file, ok := byName[entry.Path]
-		if !ok {
-			continue
-		}
-
-		reader, err := file.Open()
-		if err != nil {
-			continue
-		}
-		jarBytes, err := fsutil.CopyBytes(reader, fsutil.MaxZipEntryBytes)
-		_ = reader.Close()
-		if err != nil {
-			continue
-		}
-
-		nested, err := zip.NewReader(
-			bytes.NewReader(jarBytes),
-			int64(len(jarBytes)),
-		)
-		if err != nil {
-			continue
-		}
-
-		descriptor, err := readDescriptor(nested)
-		if err != nil || descriptor == nil {
-			continue
-		}
-		for _, mod := range descriptor.Identifier.Mods {
-			if mod.ModID != "" {
-				modIDs[mod.ModID] = true
+	_ = nestedArchives(
+		zipRdr,
+		jarjarNestedPaths(meta),
+		fsutil.MaxZipEntryBytes,
+		func(_ string, nested *zip.Reader, err error) error {
+			if err != nil || nested == nil {
+				return nil
 			}
-		}
-	}
-
+			descriptor, err := readDescriptor(nested)
+			if err != nil || descriptor == nil {
+				return nil
+			}
+			for _, mod := range descriptor.Identifier.Mods {
+				if mod.ModID != "" {
+					modIDs[mod.ModID] = true
+				}
+			}
+			return nil
+		},
+	)
 	return modIDs
 }
 

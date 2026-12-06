@@ -9,28 +9,41 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// decodedModule is one descriptor module with both views of one parse. Module
-// feeds the resolver, and the remaining fields feed ReadInfo.
-type decodedModule struct {
+// decodedModule is one descriptor module in either the resolver view or the
+// reader view.
+//
+//sumtype:decl
+type decodedModule interface{ isDecodedModule() }
+
+// moduleOnly is the resolver view of one descriptor module.
+type moduleOnly struct {
 	Module catalog.DescriptorModule
-	// PackageEcosystem is the identity ReadInfo reports. Empty means the
-	// module ecosystem.
-	PackageEcosystem catalog.Ecosystem
-	Metadata         catalog.Metadata
-	// PackageVersion overrides the version ReadInfo reports. Empty keeps the
-	// module version.
-	PackageVersion version.Version
-	// PackageDependencies replaces the dependencies ReadInfo derives from
-	// Module. A non-nil empty slice means the descriptor declares none.
-	PackageDependencies []catalog.Dependency
-	// PackageRoles maps dependencies satisfied by the server or artifact.
-	PackageRoles map[string]catalog.DependencyRole
-	// PackageNames maps a module dependency ID to the identity ReadInfo
-	// reports.
-	PackageNames map[string]string
-	// SkipPackage keeps the module in the resolver inventory while ReadInfo
-	// omits it.
-	SkipPackage bool
+}
+
+// packageView is the reader view of one descriptor module.
+type packageView struct {
+	Module catalog.DescriptorModule
+	// Ecosystem is the identity ReadInfo reports. Empty keeps the module's.
+	Ecosystem catalog.Ecosystem
+	// Version overrides the version ReadInfo reports. Empty keeps the module's.
+	Version      version.Version
+	Metadata     catalog.Metadata
+	Dependencies []catalog.Dependency
+	// Skip keeps the module in the resolver inventory while ReadInfo omits it.
+	Skip bool
+}
+
+func (moduleOnly) isDecodedModule()  {}
+func (packageView) isDecodedModule() {}
+
+func descriptorModule(module decodedModule) catalog.DescriptorModule {
+	switch module := module.(type) {
+	case moduleOnly:
+		return module.Module
+	case packageView:
+		return module.Module
+	}
+	return catalog.DescriptorModule{}
 }
 
 // decodedDescriptor is one descriptor file together with the archive entries
@@ -46,70 +59,64 @@ type decodedDescriptor struct {
 func (d decodedDescriptor) catalogModules() []catalog.DescriptorModule {
 	modules := make([]catalog.DescriptorModule, 0, len(d.Modules))
 	for _, decoded := range d.Modules {
-		modules = append(modules, decoded.Module)
+		modules = append(modules, descriptorModule(decoded))
 	}
 	return modules
 }
 
-// packageInfoFromDecoded projects one decoded module into the reader view.
-func packageInfoFromDecoded(
-	filePath string,
-	decoded decodedModule,
-) (PackageInfo, error) {
-	ecosystem := decoded.PackageEcosystem
+// packageInfo projects the reader view into a discovered package.
+func (view packageView) packageInfo(filePath string) PackageInfo {
+	ecosystem := view.Ecosystem
 	if ecosystem == "" {
-		ecosystem = decoded.Module.Ecosystem
+		ecosystem = view.Module.Ecosystem
 	}
-	dependencies := decoded.PackageDependencies
-	if dependencies == nil {
-		var err error
-		dependencies, err = packageDependenciesFromModule(decoded, ecosystem)
-		if err != nil {
-			return PackageInfo{}, err
-		}
-	}
-	packageVersion := decoded.PackageVersion
+	packageVersion := view.Version
 	if packageVersion == "" {
-		packageVersion = decoded.Module.Version
+		packageVersion = view.Module.Version
 	}
 	return PackageInfo{
 		Ref: catalog.VersionedRef{
 			Ref: catalog.Ref{
-				Name:     input.ToProjectName(decoded.Module.ID),
+				Name:     input.ToProjectName(view.Module.ID),
 				Provider: catalog.ProviderUnknown,
 			},
 			Ecosystem: ecosystem,
 			Version:   packageVersion,
 		},
 		FilePath:     filePath,
-		Dependencies: dependencies,
-		Metadata:     decoded.Metadata,
-	}, nil
+		Dependencies: view.Dependencies,
+		Metadata:     view.Metadata,
+	}
 }
 
+// packageDependenciesFromModule converts module dependencies into the reader
+// view. roles and names override the module reading for the dependencies the
+// loader satisfies locally or identifies differently; both may be nil.
 func packageDependenciesFromModule(
-	decoded decodedModule,
+	module catalog.DescriptorModule,
 	ecosystem catalog.Ecosystem,
+	roles map[string]catalog.DependencyRole,
+	names map[string]string,
 ) ([]catalog.Dependency, error) {
 	dependencies := make(
 		[]catalog.Dependency,
 		0,
-		len(decoded.Module.Dependencies),
+		len(module.Dependencies),
 	)
-	for _, dependency := range decoded.Module.Dependencies {
+	for _, dependency := range module.Dependencies {
 		if dependency.Role == catalog.DependencyPython {
 			continue
 		}
 		constraint, err := dependencyExpr(
 			dependency,
-			decoded.Module.VersionDialect,
+			module.VersionDialect,
 		)
 		if err != nil {
 			return nil, err
 		}
 		role := dependency.Role
 		mandatory := role == catalog.DependencyRequired
-		delivery := decoded.PackageRoles[dependency.ID]
+		delivery := roles[dependency.ID]
 		switch role {
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			constraint = constraint.Negate()
@@ -118,7 +125,7 @@ func packageDependenciesFromModule(
 		}
 
 		name := dependency.ID
-		if mapped, ok := decoded.PackageNames[dependency.ID]; ok {
+		if mapped, ok := names[dependency.ID]; ok {
 			name = mapped
 		}
 		dependencies = append(dependencies, catalog.Dependency{
@@ -201,20 +208,17 @@ func conjunctionExpr(left, right version.Expr) version.Expr {
 func packageInfosFromDecoded(
 	filePath string,
 	decoded *decodedDescriptor,
-) ([]PackageInfo, error) {
+) []PackageInfo {
 	if decoded == nil {
-		return nil, nil
+		return nil
 	}
 	infos := make([]PackageInfo, 0, len(decoded.Modules))
 	for _, module := range decoded.Modules {
-		if module.SkipPackage {
+		view, ok := module.(packageView)
+		if !ok || view.Skip {
 			continue
 		}
-		info, err := packageInfoFromDecoded(filePath, module)
-		if err != nil {
-			return nil, err
-		}
-		infos = append(infos, info)
+		infos = append(infos, view.packageInfo(filePath))
 	}
-	return infos, nil
+	return infos
 }

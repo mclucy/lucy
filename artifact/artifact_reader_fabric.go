@@ -2,7 +2,6 @@ package artifact
 
 import (
 	"archive/zip"
-	"bytes"
 	"slices"
 	"strings"
 
@@ -10,39 +9,18 @@ import (
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/internal/fn"
+	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/version"
 )
 
-type fabricReader struct{}
-
-var _ Reader = (*fabricReader)(nil)
-
-func newFabricReader() Reader { return &fabricReader{} }
-
-func (r *fabricReader) Read(
-	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
-	return r.readWithInputs(zipRdr, filePath, nil)
-}
-
-func (r *fabricReader) readWithInputs(zipRdr *zip.Reader, filePath string, inputs *descriptorInputs) ([]PackageInfo, error) {
-	decoded, err := decodeFabricDescriptor(zipRdr, "", true, inputs)
-	if err != nil {
-		return nil, err
-	}
-	return packageInfosFromDecoded(filePath, decoded)
-}
-
 // decodeFabricDescriptor reads fabric.mod.json and returns nil when the
-// archive does not carry it. packageView adds the metadata ReadInfo reports.
+// archive does not carry it. A package read adds the metadata ReadInfo
+// reports.
 func decodeFabricDescriptor(
 	zipRdr *zip.Reader,
-	member string,
-	packageView bool,
-	inputs *descriptorInputs,
+	request descriptorRead,
 ) (*decodedDescriptor, error) {
-	modInfo, err := descriptorInput(inputs, "fabric.mod.json", func() (*fileschema.FileFabricModIdentifier, error) {
+	modInfo, err := descriptorInput(request.inputs, "fabric.mod.json", func() (*fileschema.FileFabricModIdentifier, error) {
 		return readFabricDescriptor(zipRdr)
 	})
 	if err != nil || modInfo == nil {
@@ -54,22 +32,13 @@ func decodeFabricDescriptor(
 		Version:        version.Version(modInfo.Version),
 		Ecosystem:      catalog.EcosystemFabric,
 		VersionDialect: version.DialectFabric,
-		NestedPath:     member,
+		NestedPath:     request.member,
 		DescriptorPath: "fabric.mod.json",
 		Provides:       modInfo.Provides,
 		ClientSideOnly: clientSideOnly(string(modInfo.Environment)),
 	}
-	if inputs != nil {
+	if request.inputs != nil {
 		module.Provides = slices.Clone(module.Provides)
-	}
-	var packageRoles map[string]catalog.DependencyRole
-	var embeddedNames map[string]struct{}
-	if packageView {
-		embeddedNames, err = fabricEmbeddedModNames(zipRdr, modInfo)
-		if err != nil {
-			return nil, err
-		}
-		packageRoles = make(map[string]catalog.DependencyRole)
 	}
 	for _, group := range []struct {
 		dependencies map[string]fn.SingleOrSlice[string]
@@ -90,11 +59,6 @@ func decodeFabricDescriptor(
 					Constraint: strings.Join(ranges, " || "),
 				},
 			)
-			if packageView {
-				if role := fabricPackageRole(id, embeddedNames); role != catalog.DependencyUnknown {
-					packageRoles[id] = role
-				}
-			}
 		}
 	}
 
@@ -102,13 +66,26 @@ func decodeFabricDescriptor(
 	for _, jar := range modInfo.Jars {
 		nested = append(nested, jar.File)
 	}
-	decoded := decodedModule{
-		Module:       module,
-		PackageRoles: packageRoles,
-	}
-	if packageView {
-		decoded.Metadata = fabricArtifactMetadata(modInfo)
-		decoded.PackageEcosystem = catalog.EcosystemFabric
+	var decoded decodedModule = moduleOnly{Module: module}
+	if request.view == packageDescriptors {
+		embeddedNames, err := fabricEmbeddedModNames(zipRdr, modInfo)
+		if err != nil {
+			return nil, err
+		}
+		dependencies, err := packageDependenciesFromModule(
+			module,
+			catalog.EcosystemFabric,
+			fabricPackageRoles(module.Dependencies, embeddedNames),
+			nil,
+		)
+		if err != nil {
+			return nil, err
+		}
+		decoded = packageView{
+			Module:       module,
+			Metadata:     fabricArtifactMetadata(modInfo),
+			Dependencies: dependencies,
+		}
 	}
 	return &decodedDescriptor{
 		Modules:    []decodedModule{decoded},
@@ -129,6 +106,20 @@ func readFabricDescriptor(
 		return nil, err
 	}
 	return modInfo, nil
+}
+
+func fabricPackageRoles(
+	dependencies []catalog.DescriptorDependency,
+	embeddedNames map[string]struct{},
+) map[string]catalog.DependencyRole {
+	roles := make(map[string]catalog.DependencyRole)
+	for _, dependency := range dependencies {
+		role := fabricPackageRole(dependency.ID, embeddedNames)
+		if role != catalog.DependencyUnknown {
+			roles[dependency.ID] = role
+		}
+	}
+	return roles
 }
 
 func fabricPackageRole(
@@ -167,51 +158,38 @@ func fabricEmbeddedModNames(
 	}
 
 	names := make(map[string]struct{}, len(modInfo.Jars))
+	paths := make([]string, 0, len(modInfo.Jars))
 	for _, jar := range modInfo.Jars {
-		nestedInfo, err := fabricNestedModInfo(zipRdr, jar.File)
-		if err != nil {
-			return nil, err
-		}
-		if nestedInfo != nil {
-			fabricRecordEmbeddedName(names, nestedInfo.ID)
-			for _, provided := range nestedInfo.Provides {
-				fabricRecordEmbeddedName(names, provided)
+		paths = append(paths, jar.File)
+	}
+	err := nestedArchives(
+		zipRdr,
+		paths,
+		fsutil.MaxZipEntryBytes,
+		func(path string, nested *zip.Reader, err error) error {
+			if err != nil {
+				return err
 			}
-			continue
-		}
-
-		base := jar.File
-		if _, tail, ok := strings.CutLast(base, "/"); ok {
-			base = tail
-		}
-		base = strings.TrimSuffix(base, ".jar")
-		for _, dep := range depNames {
-			if base == dep || strings.HasPrefix(base, dep+"-") {
-				names[dep] = struct{}{}
-				break
+			if nested != nil {
+				nestedInfo, err := readFabricDescriptor(nested)
+				if err != nil {
+					return err
+				}
+				if nestedInfo != nil {
+					fabricRecordEmbeddedName(names, nestedInfo.ID)
+					for _, provided := range nestedInfo.Provides {
+						fabricRecordEmbeddedName(names, provided)
+					}
+					return nil
+				}
 			}
-		}
-	}
-	return names, nil
-}
-
-func fabricNestedModInfo(
-	zipRdr *zip.Reader,
-	filePath string,
-) (*fileschema.FileFabricModIdentifier, error) {
-	raw, err := readZipEntryBytes(zipRdr, filePath)
-	if err != nil {
-		return nil, err
-	}
-	if raw == nil {
-		return nil, nil
-	}
-
-	nestedZip, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		return nil, err
-	}
-	return readFabricDescriptor(nestedZip)
+			if name := nestedFilenameName(path, depNames); name != "" {
+				names[name] = struct{}{}
+			}
+			return nil
+		},
+	)
+	return names, err
 }
 
 func fabricRecordEmbeddedName(names map[string]struct{}, id string) {

@@ -11,35 +11,11 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-type mcdrReader struct{}
-
-var _ Reader = (*mcdrReader)(nil)
-
-func newMcdrReader() Reader {
-	return &mcdrReader{}
-}
-
-func (r *mcdrReader) Read(
-	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
-	return r.readWithInputs(zipRdr, filePath, nil)
-}
-
-func (r *mcdrReader) readWithInputs(zipRdr *zip.Reader, filePath string, inputs *descriptorInputs) ([]PackageInfo, error) {
-	decoded, err := decodeMCDRDescriptor(zipRdr, "", inputs)
-	if err != nil {
-		return nil, err
-	}
-	return packageInfosFromDecoded(filePath, decoded)
-}
-
 func decodeMCDRDescriptor(
 	zipRdr *zip.Reader,
-	member string,
-	inputs *descriptorInputs,
+	request descriptorRead,
 ) (*decodedDescriptor, error) {
-	descriptor, err := descriptorInput(inputs, "mcdreforged.plugin.json", func() (*fileschema.FileMcdrPluginIdentifier, error) {
+	descriptor, err := descriptorInput(request.inputs, "mcdreforged.plugin.json", func() (*fileschema.FileMcdrPluginIdentifier, error) {
 		raw, err := readZipEntryBytes(zipRdr, "mcdreforged.plugin.json")
 		if err != nil || raw == nil {
 			return nil, err
@@ -49,7 +25,7 @@ func decodeMCDRDescriptor(
 	if err != nil || descriptor == nil {
 		return nil, err
 	}
-	return mcdrDecodedDescriptor(zipRdr, descriptor, member)
+	return mcdrDecodedDescriptor(zipRdr, descriptor, request.member, request.view)
 }
 
 func parseMCDRPluginFile(raw []byte) (*fileschema.FileMcdrPluginIdentifier, error) {
@@ -60,7 +36,12 @@ func parseMCDRPluginFile(raw []byte) (*fileschema.FileMcdrPluginIdentifier, erro
 	return descriptor, nil
 }
 
-func mcdrDecodedDescriptor(zipRdr *zip.Reader, descriptor *fileschema.FileMcdrPluginIdentifier, member string) (*decodedDescriptor, error) {
+func mcdrDecodedDescriptor(
+	zipRdr *zip.Reader,
+	descriptor *fileschema.FileMcdrPluginIdentifier,
+	member string,
+	view descriptorView,
+) (*decodedDescriptor, error) {
 	module := catalog.DescriptorModule{
 		ID:             descriptor.ID,
 		Version:        version.Version(descriptor.Version),
@@ -111,10 +92,22 @@ func mcdrDecodedDescriptor(zipRdr *zip.Reader, descriptor *fileschema.FileMcdrPl
 		}
 	}
 
-	decoded := decodedModule{
-		Module:           module,
-		PackageEcosystem: catalog.EcosystemMCDR,
-		Metadata:         mcdrMetadata(descriptor),
+	var decoded decodedModule = moduleOnly{Module: module}
+	if view == packageDescriptors {
+		dependencies, err := packageDependenciesFromModule(
+			module,
+			catalog.EcosystemMCDR,
+			nil,
+			nil,
+		)
+		if err != nil {
+			return nil, err
+		}
+		decoded = packageView{
+			Module:       module,
+			Metadata:     mcdrMetadata(descriptor),
+			Dependencies: dependencies,
+		}
 	}
 	return &decodedDescriptor{Modules: []decodedModule{decoded}}, nil
 }
