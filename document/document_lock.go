@@ -2,9 +2,6 @@ package document
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"slices"
@@ -220,12 +217,7 @@ func (l *Lock) Fingerprint() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(canonical, json.Deterministic(true))
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return fingerprint(canonical)
 }
 
 func (l *Lock) canonical() (*Lock, error) {

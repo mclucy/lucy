@@ -2,9 +2,6 @@ package document
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -272,12 +269,7 @@ func (m *Manifest) Fingerprint() (string, error) {
 	// dependency resolution. Copy shallowly so normalization still applies.
 	canonical := *m
 	canonical.Name = ""
-	data, err := json.Marshal(&canonical, json.Deterministic(true))
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return fingerprint(&canonical)
 }
 
 // ManifestSchemaURL is the hosted manifest schema. Lucy writes it into the
