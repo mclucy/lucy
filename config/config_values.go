@@ -14,26 +14,26 @@ import (
 // previous layer; an explicit empty value selects that setting's automatic
 // behavior and masks an inherited value.
 type Values struct {
-	Java       Java       `yaml:"java,omitempty" json:"java" description:"Java runtime selection."`
-	GitHub     GitHub     `yaml:"github,omitempty" json:"github" description:"GitHub access."`
-	CurseForge CurseForge `yaml:"curseforge,omitempty" json:"curseforge" description:"CurseForge access."`
-	Store      Store      `yaml:"store,omitempty" json:"store" description:"Artifact store use."`
+	Java       Java       `yaml:"java,omitempty" json:"java"`
+	GitHub     GitHub     `yaml:"github,omitempty" json:"github"`
+	CurseForge CurseForge `yaml:"curseforge,omitempty" json:"curseforge"`
+	Store      Store      `yaml:"store,omitempty" json:"store"`
 }
 
 type Java struct {
-	Home *string `yaml:"home,omitempty" json:"home" description:"Java home or executable. An empty value lets Lucy choose a runtime." example:"/path/to/java-home"`
+	Home *string `yaml:"home,omitempty" json:"home"`
 }
 
 type GitHub struct {
-	Proxy *string `yaml:"proxy,omitempty" json:"proxy" description:"Prefix proxy for GitHub release downloads. An empty value downloads directly." example:"https://ghfast.top/"`
+	Proxy *string `yaml:"proxy,omitempty" json:"proxy"`
 }
 
 type CurseForge struct {
-	APIKey *string `yaml:"api_key,omitempty" json:"api_key" secret:"true" description:"CurseForge API key. An empty value uses the key built into this Lucy build." example:"$2a$10$example"`
+	APIKey *string `yaml:"api_key,omitempty" json:"api_key"`
 }
 
 type Store struct {
-	Link *string `yaml:"link,omitempty" json:"link" description:"How installed files share content with the artifact store: clone (copy-on-write; a plain copy where the filesystem cannot clone) or hardlink (installed files share the stored copy and are read-only; a server that must rewrite a runtime file fails). An empty value selects clone. Windows installs plain copies with write bits because it cannot share a stored inode." example:"hardlink"`
+	Link *string `yaml:"link,omitempty" json:"link"`
 }
 
 // setting is one configuration leaf. Every setting exists in both scopes, and
@@ -147,7 +147,7 @@ func decodeValues(reader io.Reader) (*Values, error) {
 }
 
 func encodeValues(values *Values) ([]byte, error) {
-	return document.NewCommenter(document.YAMLOptions{NoComments: true}).Render(values)
+	return yaml.Dump(values)
 }
 
 // mergeConfigBytes writes values into the configuration the file already
@@ -159,7 +159,7 @@ func mergeConfigBytes(existing []byte, values *Values) ([]byte, error) {
 	if _, err := decodeValues(bytes.NewReader(existing)); err != nil {
 		return nil, err
 	}
-	return document.NewCommenter(document.YAMLOptions{}).Merge(existing, values)
+	return document.MergeYAML(existing, values)
 }
 
 // checkStringScalars rejects non-string scalars for configuration settings,

@@ -34,7 +34,7 @@ Init records the server name, software, Minecraft version, server directory, and
 
 The name is metadata. Init registers the workspace so the artifact store can retain the lock's artifacts; a registration failure fails the command. Registration warns when another registered server already uses the name, and `--server` cannot select an ambiguous name until one manifest is renamed.
 
-The generated `lucy.yaml` explains each field inline. Pass `--no-comments` to omit those comments and the schema header. Init also creates `.lucy/config.yaml` with every setting commented out, unless that file already exists; see [`lucy config`](/commands/config).
+Init creates `lucy.yaml` and `.lucy/config.yaml`. An existing configuration file is preserved. See [`lucy config`](/commands/config).
 
 ## MCDReforged
 
@@ -68,10 +68,6 @@ The Minecraft version and the server version are validated together. A combinati
 
 <ParamField query="--force, -f" type="boolean" default="false">
   Replace an existing `lucy.yaml`.
-</ParamField>
-
-<ParamField query="--no-comments" type="boolean" default="false">
-  Omit generated comments and examples from `lucy.yaml` and any new `.lucy/config.yaml`.
 </ParamField>
 
 See also [Global Flags](/commands/global-flags), [known servers](/commands/install#known-servers), [`lucy create`](/commands/create), and [`lucy install`](/commands/install).

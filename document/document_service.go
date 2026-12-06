@@ -41,21 +41,6 @@ func (s Service[T]) WithMode(mode os.FileMode) Service[T] {
 	return s
 }
 
-// WithEncoder replaces the encoder. The encoder also replaces any existing
-// document, because a caller that chooses its own bytes, such as a plain
-// comment-free write, does not ask to preserve the previous document.
-func (s Service[T]) WithEncoder(encode func(*T) ([]byte, error)) Service[T] {
-	s.codec.Encode = encode
-	s.codec.Merge = nil
-	return s
-}
-
-// WithoutMerge returns a copy that always writes a fresh document.
-func (s Service[T]) WithoutMerge() Service[T] {
-	s.codec.Merge = nil
-	return s
-}
-
 func (s Service[T]) Path() string { return s.path }
 
 func (s Service[T]) Read() (*T, error) {
@@ -80,6 +65,15 @@ func (s Service[T]) Write(value *T) error {
 		return err
 	}
 	return nil
+}
+
+// Replace writes a fresh document without merging the previous contents.
+func (s Service[T]) Replace(value *T) error {
+	data, err := s.Snapshot(value)
+	if err != nil {
+		return err
+	}
+	return fsutil.AtomicWrite(s.path, data, s.mode)
 }
 
 // writeBytes merges value into the document the path already holds. A missing
@@ -160,28 +154,35 @@ func (s Service[T]) ReadRoot(root *os.Root, relative string) (*T, error) {
 // WriteRoot replaces relative inside root with value and retains the
 // permissions of the file it replaces.
 func (s Service[T]) WriteRoot(root *os.Root, relative string, value *T) error {
-	return s.publishRoot(root, relative, value, true)
+	data, err := s.writeRootBytes(root, relative, value)
+	if err != nil {
+		return err
+	}
+	return s.publishRoot(root, relative, data, true)
+}
+
+// ReplaceRoot writes a fresh document at relative without merging.
+func (s Service[T]) ReplaceRoot(root *os.Root, relative string, value *T) error {
+	data, err := s.Snapshot(value)
+	if err != nil {
+		return err
+	}
+	return s.publishRoot(root, relative, data, true)
 }
 
 // CreateRoot publishes value at relative inside root only while the name is
 // absent. A file that appears after the caller's check survives.
 func (s Service[T]) CreateRoot(root *os.Root, relative string, value *T) error {
-	return s.publishRoot(root, relative, value, false)
+	data, err := s.Snapshot(value)
+	if err != nil {
+		return err
+	}
+	return s.publishRoot(root, relative, data, false)
 }
 
 // publishRoot keeps every operation of one publish on the same root handle.
 // Callers use it while they hold the writer lock that SafePath checked.
-func (s Service[T]) publishRoot(root *os.Root, relative string, value *T, replace bool) error {
-	var data []byte
-	var err error
-	if replace {
-		data, err = s.writeRootBytes(root, relative, value)
-	} else {
-		data, err = s.Snapshot(value)
-	}
-	if err != nil {
-		return err
-	}
+func (s Service[T]) publishRoot(root *os.Root, relative string, data []byte, replace bool) error {
 	mode := s.mode
 	info, statErr := root.Lstat(relative)
 	switch {
@@ -193,14 +194,10 @@ func (s Service[T]) publishRoot(root *os.Root, relative string, value *T, replac
 	case !errors.Is(statErr, os.ErrNotExist):
 		return statErr
 	}
-	err = fsutil.WriteRoot(root, relative, bytes.NewReader(data), fsutil.WriteOptions{
+	return fsutil.WriteRoot(root, relative, bytes.NewReader(data), fsutil.WriteOptions{
 		Mode:    mode,
 		Replace: replace,
 	})
-	if err != nil {
-		return err
-	}
-	return nil
 }
 
 // ManifestFile returns the service for lucy.yaml in root.

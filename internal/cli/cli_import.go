@@ -76,11 +76,6 @@ func NewImportCommand(
 		"",
 		"MCDReforged version to record",
 	)
-	cmd.Flags().Bool(
-		flagInitNoCommentsName,
-		false,
-		"Write generated manifests and configuration without explanatory comments",
-	)
 	cmd.Flags().String(
 		flagImportSHA256Name,
 		"",
@@ -189,7 +184,6 @@ func importOptions(
 		Directory:   target,
 		Name:        name,
 		MCDRVersion: flagStringInit(cmd, flagInitMCDRVersionName),
-		NoComments:  flagBoolInit(cmd, flagInitNoCommentsName),
 		SHA256:      sha,
 		Expectation: expectation,
 	}, nil

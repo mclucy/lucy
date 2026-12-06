@@ -239,7 +239,7 @@ func (l *Lock) Snapshot() ([]byte, error) {
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	return NewCommenter(YAMLOptions{NoComments: true}).Render(l)
+	return yaml.Dump(l)
 }
 
 // MergeBytes writes l into existing and keeps the comments the existing lock
@@ -254,7 +254,7 @@ func (l *Lock) MergeBytes(existing []byte) ([]byte, error) {
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	return NewCommenter(YAMLOptions{NoComments: true}).Merge(existing, l)
+	return MergeYAML(existing, l)
 }
 
 // LookupReference expands a bare name against the package names in this lock.

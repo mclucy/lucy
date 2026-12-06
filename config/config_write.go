@@ -100,9 +100,9 @@ func createFile(file document.Service[Values], root *os.Root, values *Values) er
 // replaceFile publishes values without merging the previous document.
 func replaceFile(file document.Service[Values], root *os.Root, values *Values) error {
 	if root == nil {
-		return file.WithoutMerge().Write(values)
+		return file.Replace(values)
 	}
-	return file.WithoutMerge().WriteRoot(root, WorkspaceFilename, values)
+	return file.ReplaceRoot(root, WorkspaceFilename, values)
 }
 
 // CreateWorkspace publishes a fresh workspace configuration when the file is

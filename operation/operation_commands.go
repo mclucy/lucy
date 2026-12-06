@@ -29,7 +29,6 @@ type InitOptions struct {
 	Name        string
 	MCDRVersion string
 	Force       bool
-	NoComments  bool
 	// Expectation narrows the observed installations by product and version
 	// for this initialization only; it is never persisted.
 	Expectation *discovery.Expectation

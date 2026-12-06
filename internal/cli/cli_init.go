@@ -26,7 +26,6 @@ const (
 	flagInitCoreName        = "core"
 	flagInitCoreVersionName = "core-version"
 	flagInitMinecraftName   = "minecraft"
-	flagInitNoCommentsName  = "no-comments"
 )
 
 func NewInitCommand(
@@ -74,11 +73,6 @@ func NewInitCommand(
 		"",
 		"Expect this exact Minecraft version",
 	)
-	cmd.Flags().Bool(
-		flagInitNoCommentsName,
-		false,
-		"Write generated manifests and configuration without explanatory comments",
-	)
 	return cmd
 }
 
@@ -115,7 +109,6 @@ func actionInit(
 		MCDRVersion: flagStringInit(cmd, flagInitMCDRVersionName),
 		Expectation: expectation,
 		Force:       flagBoolInit(cmd, flagInitForceName),
-		NoComments:  flagBoolInit(cmd, flagInitNoCommentsName),
 	}
 	return initializeWorkspace(ctx, cmd, inv, deps, opts)
 }

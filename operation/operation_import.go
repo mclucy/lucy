@@ -368,7 +368,6 @@ func (s *Service) importSource(
 		Name:          name,
 		MCDRVersion:   opts.MCDRVersion,
 		Force:         force,
-		NoComments:    opts.NoComments,
 		Expectation:   opts.Expectation,
 		PromptRuntime: opts.PromptRuntime,
 		Trace:         opts.Trace,
