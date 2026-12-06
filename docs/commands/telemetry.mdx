@@ -17,22 +17,16 @@ lucy telemetry reset-id # generate a new client ID and reset local statistics
 
 Turning telemetry off deletes pending local records but keeps the client ID and upload statistics. It does not delete data already received by the service. Resetting the ID does not change or delete remote data or pending records; pending records retain the ID under which they were collected. Uploads of those records count in the new statistics period. Statistics cover this local client only; they are not a statement of what the service still stores.
 
-The service retains command events and their structured snapshots, plus diagnostic reports, for 30 days from receipt. Retention starts when the service receives a record, not when the command ran, so a record queued for a week still receives the full window. Locally queued records expire after 7 days if they cannot be uploaded.
+The service retains command events and diagnostic reports for 30 days from receipt. Retention starts when the service receives a record, not when the command ran, so a record queued for a week still receives the full window. Locally queued records expire after 7 days if they cannot be uploaded.
 
 Set `DO_NOT_TRACK=1` to disable collection and uploads for a process, such as a CI job. This does not change the saved preference or clear the queue.
 Local development builds skip telemetry collection and uploads, including queued records from release builds. `LUCY_TELEMETRY_ENDPOINT` overrides the upload destination for release builds. Use a trusted HTTPS endpoint; reserve HTTP for loopback testing. `lucy telemetry stats` shows the configured destination.
 
 ## What lucy collects
 
-A command event contains the command path, `lucy` version and build, operating system and architecture, duration when measured, outcome, an error category, and whether lucy detected a coding agent. It does not contain raw command lines, arbitrary argument text, typed input, paths, URLs, environment values, search text, or file contents. A randomly generated client ID links events from this installation; it is not derived from hardware or a workspace path, and lucy does not create a cross-process session identifier. The invocation ID joins one event, its snapshots, a local diagnostic log, and any automatic failure or panic report from the same run.
+A command event contains the command path, `lucy` version and build, operating system and architecture, duration when measured, outcome, and an error category. It does not contain raw command lines, arbitrary argument text, typed input, paths, URLs, environment values, search text, or file contents. A randomly generated client ID links events from this installation; it is not derived from hardware or a workspace path, and lucy does not create a cross-process session identifier. The invocation ID joins one event, a local diagnostic log, and any automatic failure or panic report from the same run.
 
-Lucy may attach small typed snapshots that describe:
-
-- Invocation intent: whether the command line was accepted.
-- Execution: coarse phase timings for stages lucy already tracks, such as setup, resolution, downloads, installation, and identification, plus the active phase, a cancellation reason, a failure kind, cumulative time spent waiting for interactive input, the largest file count observed, and cumulative time waiting for its file locks and for the package service to respond. These samples can overlap each other and the phase timings.
-- Workspace and runtime: when already observed, the product, product version, Minecraft version, and package count; the Java major version, version, and distribution; and whether an agent tool was detected.
-
-Each snapshot records whether lucy observed the data, did not observe it, or failed to observe it, and a reason for a missing snapshot. A missing value is not a zero count. Snapshots are short markers, not report bodies. Operational failures can trigger a private diagnostic report with invocation-scoped, filtered lucy diagnostic information; a report can carry captured stage messages and a stack, while the event carries only bounded markers. Only product failures and panics trigger automatic reports. Lucy does not trigger discovery, network probes, or workspace scans to fill a snapshot. It does not upload Minecraft server logs, configuration files, full package inventories, or complete command lines.
+Operational failures can trigger a private diagnostic report with invocation-scoped, filtered lucy diagnostic information; a report can carry a stack and structured error facts. Only product failures and panics trigger automatic reports. Lucy does not trigger discovery, network probes, or workspace scans to fill an event. It does not upload Minecraft server logs, configuration files, full package inventories, or complete command lines.
 
 Diagnostic reports are private: their metadata and body go to maintainers, and the service retains them for 30 days from receipt. The local diagnostic log stays on your machine.
 

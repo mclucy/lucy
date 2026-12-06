@@ -1,9 +1,9 @@
 ---
 title: "Telemetry client"
-description: "Local collection state, structured invocation contexts, bounded outbox delivery, and diagnostic report rules"
+description: "Local collection state, bounded outbox delivery, and diagnostic report rules"
 ---
 
-Lucy's telemetry subsystem is a self-contained client. It owns identity, policy, counters, an on-disk outbox, and HTTP transport to the ingestion service. The command entry point manages the invocation lifecycle: it initializes the client and records the terminal event. The CLI collects invocation contexts, formats diagnostic reports, and renders user-facing telemetry output. Collection failure never changes a command's exit status.
+Lucy's telemetry subsystem is a self-contained client. It owns identity, policy, counters, an on-disk outbox, and HTTP transport to the ingestion service. The command entry point initializes the client, records the terminal event, formats diagnostic reports, and starts the detached uploader. Collection failure never changes a command's exit status.
 
 ## Local state
 
@@ -19,39 +19,21 @@ The effective decision is: local development builds disable collection and uploa
 
 The installation UUID is created lazily by the first record or by the first `telemetry on`. Read-only commands still create one when they queue an event; this is not an opt-out. `reset-id` rotates the UUID and starts a new statistics window; queued records keep their original IDs and payloads, and remote data is untouched. Runtime uploads count in the new window. `off` records the opt-out and clears the outbox index in one state replacement, then deletes the queue directory.
 
-## Invocation events and contexts
+## Invocation events
 
-An event carries invocation ID, installation ID, occurrence time, `operation` (the trusted command path without the `lucy ` prefix), build version and commit, channel, OS, architecture, measured duration, outcome, error code, schema version, and up to 16 typed contexts; the client emits at most 15. `duration_ms` appears only when the invocation measured it; a present zero is a real measurement. The client has no cross-process session identifier: `invocation_id` identifies one event and joins its automatic failure or panic report and local diagnostic log. Context data is bounded at 8 KiB per context. Contexts come only from state a command already observed. Telemetry never triggers discovery, network probes, or workspace reads of its own.
+An event carries invocation ID, installation ID, occurrence time, `operation` (the trusted command path without the `lucy ` prefix), build version and commit, channel, OS, architecture, duration, outcome, error code, and schema version. `duration_ms` appears only when the invocation measured it; a present zero is a real measurement. The client has no cross-process session identifier: `invocation_id` identifies one event and joins its automatic failure or panic report and local diagnostic log.
 
 `occurred_at` is when the invocation started. The service records `received_at` when it accepts the record, and retention runs from that receipt time. Ingestion-rate questions use receipt time; user timelines use occurrence time.
 
-Every context has `type`, `status`, `version` 1, optional `reason`, and optional `data`. A `present` context carries `data`. An `absent` context carries no data and explains itself with `not_observed`, `not_reached`, `not_applicable`, or `no_result`. A `failed` context carries no data and the reason `observation_failed`. The reason describes the missing observation, not the command's failure. A field that is absent from `data` is unknown, not zero; an observed zero is a real measurement.
-
-| Type | `data` when present |
-|---|---|
-| `workspace` | `product`, `product_version`, `minecraft_version`, and observed `packages` |
-| `java` | `major`, `version`, and `distribution` when a runtime is selected |
-| `agent` | `detected` |
-| `invocation` | `intent` (`command` or `invalid_usage`) |
-| `execution` | optional `phases`, `active_phase`, `cancel_reason`, `failure_kind`, `input_wait_ms`, `files`, `http_ms`, and `lock_ms` |
-
-A `workspace` context describes the selected installation; a missing installation is `absent`, and a selection error is `failed`. A `java` context describes the selected runtime; a check that finds no runtime is `absent`, and a failed check is `failed`. `agent` records whether an agent tool was detected. `workspace.packages` is the largest package count the run observed, capped at 1000000. Each data field appears only when the run observed it.
-
-`execution.phases` holds at most 24 entries of `{name, elapsed_ms, state}`. `state` is `complete` or `active`; `active` means the phase had not finished when the event was recorded. Phase names are normalized ASCII names matching `[a-z0-9][a-z0-9_-]{0,63}`, with spaces replaced by underscores; no fixed vocabulary is imposed. A parent phase and its subphases can overlap, so the entries are not exclusive durations and must not be summed as total elapsed time. `elapsed_ms` is capped at 604800000. `active_phase` names the unfinished phase. `cancel_reason` is `prompt_aborted`, `interrupted`, `deadline`, or `context_canceled`. `failure_kind` is `usage`, `panic`, `handled`, or `command`.
-
-`execution.input_wait_ms` is the cumulative observed time interactive forms were open. It appears only when a form actually ran, is not a share of the command's elapsed time, and records no typed input or abort reason. `execution.files` is the largest file count the run observed, from 0 to 1000000. `http_ms` and `lock_ms` are cumulative observed waits for package-service responses and file locks; they can overlap each other and the phase timings.
-
-Prompt, scale, warnings, collection, and transport are not event contexts. Prompt wait appears only as `execution.input_wait_ms`, file counts as `execution.files`, and package counts as `workspace.packages`. The local diagnostic log, its path, and its contents stay local.
-
-Outcome classification is a CLI-boundary decision: cancellation and deadline become `canceled`; usage errors become `failure` with `usage.invalid_invocation` and invocation intent `invalid_usage`; panics and handled exit errors become `failure` with a diagnostic report. Silent exits record an event without a report. The client treats the offending token as opaque, regardless of whether the error came from a typo, a deliberate test, or a script probe. Invocation policy suppresses automatic collection and upload for telemetry controls, agent reports, generated help and shell integration commands, successful guidance-only invocations, and `lucy status`. An explicit `agent-report` can still submit a report and flush the outbox. Failed guidance invocations remain observable.
+Outcome classification is a CLI-boundary decision: cancellation and deadline become `canceled`; usage errors become `failure` with `usage.invalid_invocation`; panics and handled exit errors become `failure` with a diagnostic report. Silent exits record an event without a report. The client treats the offending token as opaque, regardless of whether the error came from a typo, a deliberate test, or a script probe. Invocation policy suppresses automatic collection and upload for telemetry controls, agent reports, generated help and shell integration commands, successful guidance-only invocations, and `lucy status`. Failed guidance invocations remain observable.
 
 ## Reports
 
-Reports have three kinds: `failure`, `panic`, and `agent_feedback` (from `lucy agent-report`). The failure body is one line of JSON assembled at the command boundary: `command`, `code`, `message`, `stages`, `stack`, and `facts`. `message` is the error text with consecutive duplicate lines collapsed, capped at 512 bytes. `stages` holds each captured stage message with its repetition count rather than one entry per retry. `stack` holds the lucy frames of a panic, capped at 32.
+Reports have three kinds: `failure`, `panic`, and `agent_feedback` (from `lucy agent-report`). The failure body is one line of JSON assembled at the command boundary: `command`, `code`, `message`, `stack`, and `facts`. `message` is the error text with consecutive duplicate lines collapsed, capped at 512 bytes. `stack` holds the lucy frames of a panic, capped at 32.
 
 `facts` is the same evidence the machine-readable error document carries, projected from the typed error chain. A resolution failure contributes its project, provider, project ID, ecosystem, Minecraft version, candidate count, aborted flag, and rejection groups. A rejection group about a module requirement also carries `required_by`, `dependency`, `constraint`, and `selected`, and a requirement the server itself fails arrives with kind `server` first, because no candidate choice can satisfy it. Search-limit exhaustion contributes its attempt count; identical failures collapse into one entry with an occurrence count, and the chain lists the typed errors on the way to the root cause, including joined children. Facts carry identifiers, enum names, counts, and the module-requirement detail the resolver formats from catalogue data — never log fields or free-form state. The whole body is then normalized to printable UTF-8, stripped of ANSI and control bytes, credentials and authorization headers, private keys, common provider tokens, URLs with embedded userinfo, IPv4/IPv6 literals, and Unix, home, Windows, and UNC paths. Over-long bodies are truncated with a marker and the record is fitted to the 64 KiB event and report bounds.
 
-Report metadata and bodies are private and retained for 30 days from receipt, the same horizon as events and their contexts. `created_at` is the client's report time; `received_at` starts retention. A context states whether an observation happened and stays bounded; it never contains the report body. The local diagnostic log never becomes an uploaded record. Automatic reports accompany product failures and panics; successful and canceled commands keep their detailed timings in the execution context. An explicit `lucy agent-report` submission queues an `agent_feedback` body and starts the detached uploader.
+Report metadata and bodies are private and retained for 30 days from receipt, the same horizon as events. `created_at` is the client's report time; `received_at` starts retention. The local diagnostic log never becomes an uploaded record. Automatic reports accompany product failures and panics. An explicit `lucy agent-report` submission queues an `agent_feedback` body and starts the detached uploader.
 
 ## Outbox and delivery
 

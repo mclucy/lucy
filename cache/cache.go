@@ -67,10 +67,7 @@ func (c *Client) Do(request *http.Request) (*http.Response, error) {
 	if c.httpClient == nil {
 		return nil, ErrNoHTTPClient
 	}
-	start := c.logger.WaitStart()
-	response, err := c.httpClient.Do(request)
-	c.logger.WaitDone(log.WaitHTTP, start)
-	return response, err
+	return c.httpClient.Do(request)
 }
 
 // Close waits for cache operations and closes the store if it was opened.

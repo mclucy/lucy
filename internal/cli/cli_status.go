@@ -107,7 +107,6 @@ func actionStatusLive(
 		inv.Logger.Debug("could not identify a package", "error", warning)
 	}
 	if failure := statusSelectionFailure(observed); failure != nil {
-		recordWorkspaceTelemetryFailure(inv)
 		return failure
 	}
 
@@ -134,7 +133,6 @@ func actionStatusLive(
 		}
 	}
 	document.Name = statusNameFromManifest(root)
-	recordWorkspaceTelemetry(inv, observed, document)
 	document.Warnings = append(document.Warnings, output.Warnings()...)
 	return writeStatusDocument(ctx, output, inv, document, long, logoMode)
 }

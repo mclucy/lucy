@@ -92,10 +92,7 @@ func (h *handler) initialize(cfg Config) (resultErr error) {
 }
 
 func (h *handler) acquireIndexLock() (*fsutil.FileLock, error) {
-	start := h.logger.WaitStart()
-	lock, err := fsutil.LockFile(h.dir + ".lock")
-	h.logger.WaitDone(log.WaitFileLock, start)
-	return lock, err
+	return fsutil.LockFile(h.dir + ".lock")
 }
 
 func (h *handler) lockIndex() (*fsutil.FileLock, error) {

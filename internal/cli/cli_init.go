@@ -142,7 +142,6 @@ func initializeWorkspace(
 		return promptRuntime(ctx, cmd, inv, observed)
 	}
 	result, err := deps.Operations.Initialize(ctx, inv.Directory, opts)
-	recordInitWorkspaceTelemetry(inv, result)
 	if err != nil {
 		return output.Failure(initializationFailure(err, result))
 	}

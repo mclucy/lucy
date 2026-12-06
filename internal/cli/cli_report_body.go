@@ -9,19 +9,9 @@ import (
 
 const (
 	maxReportMessageBytes = 512
-	maxReportStages       = 32
 	maxReportStack        = 32
 	maxReportCommandBytes = 256
 )
-
-// StageCount is one captured diagnostic stage and how often it repeated.
-// Stages repeat because a command retries work, such as one resolution per
-// candidate combination, so the count carries the retry width that the plain
-// message loses.
-type StageCount struct {
-	Code  string `json:"code"`
-	Count int    `json:"count"`
-}
 
 // ReportBody is the machine-readable body of a submitted failure report. It
 // carries the failure code and the projected facts of the error tree, the same
@@ -31,7 +21,6 @@ type ReportBody struct {
 	Command string         `json:"command"`
 	Code    string         `json:"code"`
 	Message string         `json:"message,omitempty"`
-	Stages  []StageCount   `json:"stages,omitempty"`
 	Facts   map[string]any `json:"facts,omitempty"`
 	Stack   []string       `json:"stack,omitempty"`
 }
@@ -43,9 +32,6 @@ func (b ReportBody) Encode() string {
 	b.Command = truncateFactText(b.Command, maxReportCommandBytes)
 	b.Code = truncateFactText(b.Code, 64)
 	b.Message = truncateFactText(collapseRepeatedLines(b.Message), maxReportMessageBytes)
-	if len(b.Stages) > maxReportStages {
-		b.Stages = b.Stages[:maxReportStages]
-	}
 	if len(b.Stack) > maxReportStack {
 		b.Stack = b.Stack[:maxReportStack]
 	}
@@ -72,23 +58,4 @@ func collapseRepeatedLines(text string) string {
 		collapsed = append(collapsed, line)
 	}
 	return strings.Join(collapsed, "\n")
-}
-
-// StageCounts groups captured stage messages by identity, keeping the order in
-// which each first appeared.
-func StageCounts(stages []string) []StageCount {
-	if len(stages) == 0 {
-		return nil
-	}
-	counts := make([]StageCount, 0, len(stages))
-	indexes := make(map[string]int, len(stages))
-	for _, stage := range stages {
-		if position, found := indexes[stage]; found {
-			counts[position].Count++
-			continue
-		}
-		indexes[stage] = len(counts)
-		counts = append(counts, StageCount{Code: stage, Count: 1})
-	}
-	return counts
 }

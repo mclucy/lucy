@@ -3,17 +3,24 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/internal/cli"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
+	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/telemetry"
 	"github.com/mclucy/lucy/log"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/terminal/report"
+	"github.com/mclucy/lucy/workspace/discovery"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // registerTelemetryCommands attaches the telemetry control and agent report
@@ -49,8 +56,6 @@ func telemetryClientConfig() telemetry.Config {
 func (r *Runner) startTelemetry() time.Time {
 	started := time.Now()
 	r.invocation.TelemetryEnabled = false
-	r.invocation.TelemetryObservation = nil
-	r.invocation.TelemetryContexts = nil
 	local := !isTelemetryRelease()
 	config := telemetryClientConfig()
 	config.HTTPClient = r.httpClient
@@ -225,10 +230,7 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 		}
 	}
 
-	r.completeCommandObservation(ended, commandErr)
 	localLog := r.telemetryLocalLog()
-	failureKind := r.telemetryFailureKind(commandErr, usageError)
-	cancelReason := r.telemetryCancelReason(commandErr)
 	id := telemetry.NewUUID()
 	if localLog {
 		r.invocation.Logger.Debug("telemetry invocation", "invocation_id", id)
@@ -241,12 +243,6 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 		Outcome:          outcome,
 		ErrorCode:        code,
 		OccurredAt:       started,
-		Contexts: r.buildTelemetryContexts(
-			usageError,
-			failureKind,
-			cancelReason,
-			ended,
-		),
 	}
 	submission, enqueueErr := client.RecordEvent(ctx, event)
 	r.logTelemetrySubmission("event", submission, enqueueErr)
@@ -254,7 +250,6 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 		body := cli.ReportBody{
 			Command: command.CommandPath(),
 			Code:    code,
-			Stages:  cli.StageCounts(r.invocation.Logger.Stages()),
 			Facts:   cli.FailureFacts(commandErr),
 		}
 		if commandErr != nil {
@@ -291,4 +286,122 @@ func telemetryPanicFunctions(stack []byte) []string {
 		}
 	}
 	return functions
+}
+
+// telemetryUsageError recognizes framework rejections and structured usage
+// documents, including schema's invalid command path and unsupported output.
+func (r *Runner) telemetryUsageError(err error) bool {
+	if r.flagParsingFailed || cli.IsUsageError(err) {
+		return true
+	}
+	detail, ok := errors.AsType[*report.Detail](err)
+	return ok && detail != nil && telemetryUsageCode(detail.Code)
+}
+
+func telemetryUsageCode(code string) bool {
+	return code == cli.CodeInvalidInvocation ||
+		code == "usage.unsupported_output" ||
+		strings.HasPrefix(code, "usage.")
+}
+
+// telemetryFailureCode maps typed failure causes to the fixed event codes used
+// by durable aggregation. An explicit report.Detail code is applied later and
+// keeps precedence.
+func telemetryFailureCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if selection, ok := errors.AsType[*discovery.SelectionError](err); ok && selection != nil {
+		switch selection.State {
+		case discovery.SelectionAmbiguous:
+			return "workspace.selection_ambiguous"
+		case discovery.SelectionUnmatched:
+			return "workspace.selection_unmatched"
+		case discovery.SelectionMissingDeclared:
+			return "workspace.missing_declared"
+		case discovery.SelectionInvalid, discovery.SelectionNone:
+			return "workspace.no_launchable_server"
+		}
+	}
+	if errors.Is(err, fsutil.ErrLocked) {
+		return "workspace.lock_busy"
+	}
+	if errors.Is(err, bootstrap.ErrNoJava) {
+		return "runtime.no_java"
+	}
+	if _, ok := errors.AsType[*resolve.SearchLimitError](err); ok {
+		return "resolve.search_limit"
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return "io.permission_denied"
+	}
+	return ""
+}
+
+func telemetryFlagSource(command *cobra.Command, name string) *pflag.Flag {
+	if command == nil {
+		return nil
+	}
+	if flag := command.Flags().Lookup(name); flag != nil {
+		return flag
+	}
+	if flag := command.InheritedFlags().Lookup(name); flag != nil {
+		return flag
+	}
+	if root := command.Root(); root != nil {
+		return root.PersistentFlags().Lookup(name)
+	}
+	return nil
+}
+
+func telemetryBoolFlag(command *cobra.Command, name string) bool {
+	flag := telemetryFlagSource(command, name)
+	if flag == nil {
+		return false
+	}
+	value, err := strconv.ParseBool(flag.Value.String())
+	return err == nil && value
+}
+
+func (r *Runner) telemetryLocalLog() bool {
+	return r.invocation.Logger != nil && r.invocation.Logger.FilePath() != ""
+}
+
+func (r *Runner) logTelemetrySubmission(kind string, submission telemetry.Submission, err error) {
+	logger := r.invocation.Logger
+	if logger == nil {
+		return
+	}
+	switch {
+	case err != nil:
+		logger.Debug("telemetry " + kind + " enqueue failed")
+	case submission.Queued:
+		logger.Debug("telemetry " + kind + " queued")
+	case submission.Reason == telemetry.SkipDisabled,
+		submission.Reason == telemetry.SkipEnvironment:
+		logger.Debug("telemetry "+kind+" skipped", "reason", string(submission.Reason))
+	default:
+		logger.Debug("telemetry "+kind+" not queued", "reason", string(submission.Reason))
+	}
+}
+
+func logTelemetryFlush(logger telemetry.Logger, result telemetry.FlushResult, err error) {
+	if logger == nil {
+		return
+	}
+	if err != nil {
+		logger.Debug("telemetry flush failed")
+		return
+	}
+	if result.Skipped {
+		logger.Debug("telemetry flush skipped", "reason", string(result.Reason))
+		return
+	}
+	logger.Debug(
+		"telemetry flush completed",
+		"attempted", result.Attempted,
+		"accepted", result.Accepted,
+		"rejected", result.Rejected,
+		"remaining", result.Remaining,
+	)
 }

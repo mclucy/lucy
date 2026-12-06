@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"github.com/mclucy/lucy/internal/telemetry"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/terminal/style"
 )
@@ -29,14 +28,9 @@ type Invocation struct {
 	Interactive bool
 	// ASCII selects plain-glyph output when styling is disabled.
 	ASCII bool
-	// TelemetryEnabled permits projections of facts already observed by a command.
+	// TelemetryEnabled reports whether this invocation may record and upload
+	// telemetry.
 	TelemetryEnabled bool
-	// TelemetryObservation accumulates bounded execution and observed workload
-	// facts for this run when telemetry is enabled. A nil observation records
-	// nothing.
-	TelemetryObservation *TelemetryObservation
-	// TelemetryContexts holds only explicitly projected, bounded observations.
-	TelemetryContexts []telemetry.Context
 }
 
 // NewInvocation prepares the per-run state for directory. Presentation

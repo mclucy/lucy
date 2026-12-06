@@ -106,9 +106,7 @@ func Lock(root string, logger *log.Logger) (*fsutil.FileLock, error) {
 	if err := SafePath(root, ".lucy/"+LockFileName); err != nil {
 		return nil, err
 	}
-	start := logger.WaitStart()
 	lock, err := fsutil.TryLockFile(filepath.Join(root, ".lucy", LockFileName))
-	logger.WaitDone(log.WaitFileLock, start)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrLocked) {
 			return nil, fmt.Errorf("another Lucy operation owns this workspace: %w", err)
@@ -735,8 +733,7 @@ func InstallImagesMatch(
 // absent. A present non-regular path is an error because installation images
 // describe files.
 func ObserveInstallImage(files *os.Root, relative string) (*InstallImage, error) {
-	image, _, _, err := ObserveInstallImageEvidence(files, relative, nil)
-	return image, err
+	return ObserveInstallImageCached(files, relative, nil)
 }
 
 // ObserveInstallImageCached observes relative through memo, so a file whose
@@ -746,8 +743,23 @@ func ObserveInstallImageCached(
 	relative string,
 	memo *fileidentity.Memo,
 ) (*InstallImage, error) {
-	image, _, _, err := ObserveInstallImageEvidence(files, relative, memo)
-	return image, err
+	observation, err := memo.ObserveRoot(files, relative, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !observation.Exists {
+		return nil, nil
+	}
+	if !observation.Regular {
+		return nil, fmt.Errorf(
+			"installation path %s is not a regular file",
+			relative,
+		)
+	}
+	return &InstallImage{
+		SHA256: observation.Hashes["sha256"],
+		Mode:   EffectiveInstallMode(observation.Mode.Perm()),
+	}, nil
 }
 
 // ObserveInstallImageEvidence observes relative and also returns the identity
