@@ -31,6 +31,8 @@ type ModuleProblem struct {
 	// change it, so it explains the failure better than any package rejection.
 	Server  bool
 	Message string
+	// fixedRuntime rules out this native module regardless of other modules.
+	fixedRuntime bool
 	// cause keeps the typed cause, so callers can tell an absent module from
 	// a version mismatch without reading Message.
 	cause error

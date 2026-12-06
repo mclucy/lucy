@@ -362,6 +362,9 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	prefetch.prefetchRequests(requests, previous, pinPolicy)
 	native := make(map[moduleKey]nativeOwner)
 	nonPrimary := make(map[projectKey]bool)
+	// Bound selections cannot be superseded. Their order lets a backjump
+	// skip later selections when an earlier one has a fixed runtime conflict.
+	boundChoices := make(map[projectKey]int, len(requests))
 	// Non-nil when the named decisions suffice to explain a failure.
 	var blockers map[projectKey]bool
 	var settled []document.Package
@@ -482,6 +485,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				"reason", rejected[0],
 			)
 			lastErr = errors.Join(reasons...)
+			var fixedOwner projectKey
+			var firstChoice int
 			for _, problem := range rejected {
 				key := projectKey{
 					problem.Environment,
@@ -496,6 +501,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				}
 				ledger.recordModule(key, display, version, problem)
 				ledger.markFailed(key)
+				if choice := boundChoices[key]; problem.fixedRuntime && choice > 0 &&
+					(firstChoice == 0 || choice < firstChoice) {
+					fixedOwner, firstChoice = key, choice
+				}
+			}
+			if firstChoice != 0 {
+				blockers = map[projectKey]bool{fixedOwner: true}
 			}
 			return branchFailed
 		}
@@ -903,8 +915,14 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				}
 			}
 			prefetch.prefetchRequests(learned, previous, pinPolicy)
+			if len(requirements) != 0 {
+				boundChoices[r.key] = attempts
+			}
 			if outcome := descend(next); outcome != branchFailed {
 				return outcome
+			}
+			if len(requirements) != 0 {
+				delete(boundChoices, r.key)
 			}
 			if wasNonPrimary {
 				nonPrimary[r.key] = true

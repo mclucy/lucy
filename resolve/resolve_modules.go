@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -462,6 +463,12 @@ func runtimeModules(target Target) map[string]catalog.DescriptorModule {
 			ID:        "mcdreforged",
 			Version:   versionpkg.Version(target.MCDRVersion),
 			Ecosystem: catalog.EcosystemMCDR,
+		})
+	}
+	if target.JavaMajor != 0 {
+		add(catalog.DescriptorModule{
+			ID:      "java",
+			Version: versionpkg.Version(strconv.Itoa(target.JavaMajor)),
 		})
 	}
 	for _, module := range target.CoreModules {

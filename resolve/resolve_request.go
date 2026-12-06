@@ -65,6 +65,8 @@ type Target struct {
 	Minecraft   versionpkg.Version
 	CoreVersion versionpkg.Version
 	MCDRVersion string
+	// JavaMajor is nonzero only when the runtime's Java version cannot change.
+	JavaMajor int
 	// CoreModules are the descriptor modules the server core artifact ships.
 	// Fabric's loader bundles mods as nested jars, so these satisfy package
 	// requirements that no package provides.
