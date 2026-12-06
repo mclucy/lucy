@@ -247,8 +247,12 @@ func checkSpongePackage(
 	if dependency.Ref.Ecosystem != catalog.EcosystemSponge {
 		t.Fatalf("package %q dependency ecosystem = %q, want sponge", id, dependency.Ref.Ecosystem)
 	}
-	if dependency.Mandatory != !optional {
-		t.Fatalf("package %q dependency mandatory = %v, want %v", id, dependency.Mandatory, !optional)
+	wantRole := catalog.DependencyRequired
+	if optional {
+		wantRole = catalog.DependencyOptional
+	}
+	if dependency.Role != wantRole {
+		t.Fatalf("package %q dependency role = %q, want %q", id, dependency.Role, wantRole)
 	}
 	for _, rawProbe := range []version.Version{"0.9.0", "1.0.0", "1.2.3", "1.5.0", "2.0.0", "3.0.0"} {
 		probe, err := engine.ParseVersion(rawProbe)

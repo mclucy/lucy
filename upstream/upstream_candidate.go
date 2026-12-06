@@ -31,5 +31,5 @@ type ProjectDependency struct {
 	Provider  catalog.Provider       `json:"provider"`
 	ProjectID string                 `json:"project_id"`
 	ReleaseID string                 `json:"release_id,omitempty"`
-	Kind      catalog.DependencyKind `json:"kind"`
+	Role      catalog.DependencyRole `json:"role"`
 }

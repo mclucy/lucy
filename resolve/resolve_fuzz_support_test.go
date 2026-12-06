@@ -260,7 +260,7 @@ func (f *catalogueFixture) candidates(
 				candidate.Dependencies = append(candidate.Dependencies, upstream.ProjectDependency{
 					Provider:  catalog.ProviderModrinth,
 					ProjectID: dependency.ProjectID,
-					Kind:      catalog.ParseDependencyKind(dependency.DependencyType),
+					Role:      catalog.ParseDependencyRole(dependency.DependencyType),
 				})
 			}
 			out = append(out, candidate)

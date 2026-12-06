@@ -292,7 +292,7 @@ func infoLinkLabel(kind string) string {
 }
 
 func infoArtifactDependencies(
-	dependencies []artifact.Dependency,
+	dependencies []catalog.Dependency,
 ) ([]infoDependency, []infoDependency, []infoDependency) {
 	all := make([]infoDependency, 0, len(dependencies))
 	needs := make([]infoDependency, 0, len(dependencies))
@@ -304,24 +304,30 @@ func infoArtifactDependencies(
 		}
 		constraint := dependency.Constraint
 		relationship := ""
-		switch dependency.Kind {
-		case catalog.DependencyKindIncompatible, catalog.DependencyKindConflict:
-			relationship = string(dependency.Kind)
+		distribution := infoDistributionSeparate
+		required := false
+		switch dependency.Role {
+		case catalog.DependencyRequired:
+			required = true
+		case catalog.DependencyEmbedded:
+			distribution = infoDistributionBundled
+			required = true
+		case catalog.DependencyServerProvided:
+			distribution = infoDistributionServer
+			required = true
+		case catalog.DependencyIncompatible, catalog.DependencyConflict:
+			relationship = string(dependency.Role)
 			constraint = constraint.Negate()
 		}
 		projected := infoDependency{
 			Ref:          ref,
 			Constraint:   infoConstraintText(constraint),
-			Distribution: infoDependencyDistribution(dependency.Origin),
-			Required:     dependency.Mandatory,
+			Distribution: distribution,
+			Required:     required,
 			Relationship: relationship,
 		}
 		all = append(all, projected)
-		if relationship != "" {
-			continue
-		}
-		switch projected.Distribution {
-		case infoDistributionBundled, infoDistributionServer:
+		if relationship != "" || distribution != infoDistributionSeparate {
 			continue
 		}
 		if projected.Required {
@@ -331,19 +337,6 @@ func infoArtifactDependencies(
 		}
 	}
 	return needs, optional, all
-}
-
-func infoDependencyDistribution(
-	origin catalog.DependencyOrigin,
-) string {
-	switch catalog.NormalizeDependencyOrigin(origin) {
-	case catalog.DependencyEmbedded:
-		return infoDistributionBundled
-	case catalog.DependencyServerProvided:
-		return infoDistributionServer
-	default:
-		return infoDistributionSeparate
-	}
 }
 
 // infoConstraintText renders a descriptor constraint as an actionable string.

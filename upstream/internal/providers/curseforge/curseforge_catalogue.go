@@ -82,20 +82,20 @@ func candidateFromCurseForgeFile(
 		Dependencies: []upstream.ProjectDependency{},
 	}
 	for _, d := range f.Dependencies {
-		var kind catalog.DependencyKind
+		var kind catalog.DependencyRole
 		switch d.RelationType {
 		case 3:
-			kind = catalog.DependencyKindRequired
+			kind = catalog.DependencyRequired
 		case 2:
-			kind = catalog.DependencyKindOptional
+			kind = catalog.DependencyOptional
 		case 5:
-			kind = catalog.DependencyKindIncompatible
+			kind = catalog.DependencyIncompatible
 		}
-		if kind != catalog.DependencyKindUnknown {
+		if kind != catalog.DependencyUnknown {
 			c.Dependencies = append(c.Dependencies, upstream.ProjectDependency{
 				Provider:  catalog.ProviderCurseForge,
 				ProjectID: strconv.Itoa(int(d.ModId)),
-				Kind:      kind,
+				Role:      kind,
 			})
 		}
 	}

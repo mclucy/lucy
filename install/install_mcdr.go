@@ -73,7 +73,7 @@ func mcdrPythonRequirements(d *documentpkg.Lock) []string {
 	for _, p := range d.Packages {
 		for _, m := range p.Modules {
 			for _, dependency := range m.Dependencies {
-				if dependency.Kind != catalog.DependencyKindPython {
+				if dependency.Role != catalog.DependencyPython {
 					continue
 				}
 				id := strings.TrimSpace(dependency.ID)

@@ -137,30 +137,11 @@ func artifactInfoToDiscoveredPackage(infos []artifact.PackageInfo) []DiscoveredP
 	}
 	pkgs := make([]DiscoveredPackage, 0, len(infos))
 	for _, info := range infos {
-		pkg := DiscoveredPackage{
-			ID: catalog.VersionedRef{
-				Ref:       info.Ref.Ref,
-				Ecosystem: info.Ref.Ecosystem,
-				Version:   info.Ref.Version,
-			},
-			Path: info.FilePath,
-		}
-		if len(info.Dependencies) > 0 {
-			deps := make([]catalog.Dependency, 0, len(info.Dependencies))
-			for _, dep := range info.Dependencies {
-				deps = append(deps, catalog.Dependency{
-					ID: catalog.VersionedRef{
-						Ref:       dep.Ref.Ref,
-						Ecosystem: dep.Ref.Ecosystem,
-					},
-					Constraint: dep.Constraint,
-					Mandatory:  dep.Mandatory,
-					Origin:     catalog.NormalizeDependencyOrigin(dep.Origin),
-				})
-			}
-			pkg.Dependencies = deps
-		}
-		pkgs = append(pkgs, pkg)
+		pkgs = append(pkgs, DiscoveredPackage{
+			ID:           info.Ref,
+			Path:         info.FilePath,
+			Dependencies: info.Dependencies,
+		})
 	}
 	return pkgs
 }

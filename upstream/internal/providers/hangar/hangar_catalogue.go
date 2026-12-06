@@ -180,14 +180,14 @@ func (v *hangarVersion) candidateDependencies(
 			complete = false
 			continue
 		}
-		kind := catalog.DependencyKindOptional
+		kind := catalog.DependencyOptional
 		if dependency.Required {
-			kind = catalog.DependencyKindRequired
+			kind = catalog.DependencyRequired
 		}
 		dependencies = append(dependencies, upstream.ProjectDependency{
 			Provider:  catalog.ProviderHangar,
 			ProjectID: strconv.FormatInt(*dependency.ProjectID, 10),
-			Kind:      kind,
+			Role:      kind,
 		})
 	}
 	return dependencies, complete

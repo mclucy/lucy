@@ -279,12 +279,12 @@ func acceptsVersions(
 			if err != nil {
 				return false
 			}
-			switch dep.Kind {
-			case catalog.DependencyKindRequired, catalog.DependencyKindOptional:
+			switch dep.Role {
+			case catalog.DependencyRequired, catalog.DependencyOptional:
 				if !matched {
 					return false
 				}
-			case catalog.DependencyKindIncompatible:
+			case catalog.DependencyIncompatible:
 				if matched {
 					return false
 				}

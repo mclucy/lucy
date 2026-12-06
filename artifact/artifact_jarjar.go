@@ -105,12 +105,12 @@ func jarjarEmbeddedModIDs(
 // jarjarEmbeddedDependencies lists the Maven coordinates JarJar resolves.
 func jarjarEmbeddedDependencies(
 	meta *fileschema.FileJarjar,
-) ([]Dependency, error) {
+) ([]catalog.Dependency, error) {
 	if meta == nil {
 		return nil, nil
 	}
 
-	dependencies := make([]Dependency, 0, len(meta.Jars))
+	dependencies := make([]catalog.Dependency, 0, len(meta.Jars))
 	for _, entry := range meta.Jars {
 		constraint, err := version.ParseConstraint(
 			entry.Version.Range,
@@ -121,7 +121,7 @@ func jarjarEmbeddedDependencies(
 		}
 		dependencies = append(
 			dependencies,
-			Dependency{
+			catalog.Dependency{
 				Ref: catalog.VersionedRef{
 					Ref: catalog.Ref{
 						Name: input.ToProjectName(
@@ -133,8 +133,7 @@ func jarjarEmbeddedDependencies(
 					Ecosystem: catalog.EcosystemUnspecified,
 				},
 				Constraint: constraint,
-				Mandatory:  true,
-				Origin:     catalog.DependencyEmbedded,
+				Role:       catalog.DependencyEmbedded,
 			},
 		)
 	}

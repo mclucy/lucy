@@ -75,7 +75,7 @@ func (s moduleScope) evaluate(
 		return requirementOutcome{}, err
 	}
 	if exempt {
-		holds := dep.Kind != catalog.DependencyKindIncompatible
+		holds := dep.Role != catalog.DependencyIncompatible
 		return requirementOutcome{matched: holds, waived: holds}, nil
 	}
 	outcome, err := s.leaf(dep, grouped || len(dep.AnyOf) > 0)
@@ -142,11 +142,11 @@ func (s moduleScope) leaf(
 		outcome.matchedID = dep.ID
 		return outcome, nil
 	}
-	if value != "" || dep.Kind == catalog.DependencyKindIncompatible {
+	if value != "" || dep.Role == catalog.DependencyIncompatible {
 		return outcome, nil
 	}
 	if _, clientOnly := s.clientOnly[s.key(dep.ID)]; clientOnly ||
-		(grouped && dep.Kind == catalog.DependencyKindOptional) {
+		(grouped && dep.Role == catalog.DependencyOptional) {
 		// The loader filters a client-only candidate out of a dedicated
 		// server, and an absent optional alternative satisfies its group.
 		return requirementOutcome{matched: true, waived: true}, nil
@@ -208,7 +208,7 @@ func checkModuleDependencies(
 		dep := &m.Dependencies[di]
 		// A Java requirement is checked against the Java runtime that runs
 		// the server, and only warns.
-		if dep.Kind == catalog.DependencyKindPython || dep.ID == "java" {
+		if dep.Role == catalog.DependencyPython || dep.ID == "java" {
 			continue
 		}
 		outcome, err := scope.evaluate(dep, false)
@@ -285,7 +285,7 @@ func dependencyProblem(
 ) error {
 	requirement := dependencyRequirementText(dep)
 	switch {
-	case dep.Kind == catalog.DependencyKindIncompatible:
+	case dep.Role == catalog.DependencyIncompatible:
 		if outcome.matched {
 			breaks := dep.ID
 			if outcome.matchedID != "" {
@@ -298,8 +298,8 @@ func dependencyProblem(
 				outcome.value,
 			)
 		}
-	case dep.Kind == catalog.DependencyKindRequired ||
-		(dep.Kind == catalog.DependencyKindOptional && len(dep.AnyOf) > 0):
+	case dep.Role == catalog.DependencyRequired ||
+		(dep.Role == catalog.DependencyOptional && len(dep.AnyOf) > 0):
 		if outcome.matched {
 			return nil
 		}
@@ -316,7 +316,7 @@ func dependencyProblem(
 			requirement,
 			outcome.value,
 		)
-	case dep.Kind == catalog.DependencyKindOptional:
+	case dep.Role == catalog.DependencyOptional:
 		if outcome.present && !outcome.matched {
 			return fmt.Errorf(
 				"module %s optionally requires %s (selected %s)",

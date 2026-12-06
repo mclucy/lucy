@@ -49,16 +49,16 @@ func (r *forgeLegacyReader) Read(
 			}
 
 			if len(m.Dependencies) > 0 {
-				deps := make([]Dependency, 0, len(m.Dependencies))
+				deps := make([]catalog.Dependency, 0, len(m.Dependencies))
 				for _, rawDep := range m.Dependencies {
 					depStr, ok := rawDep.(string)
 					if !ok || depStr == "" {
 						continue
 					}
 					deps = append(
-						deps, Dependency{
-							Ref:       catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(depStr), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemForge},
-							Mandatory: true,
+						deps, catalog.Dependency{
+							Ref:  catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(depStr), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemForge},
+							Role: catalog.DependencyRequired,
 						},
 					)
 				}

@@ -57,41 +57,43 @@ func decodeFabricDescriptor(
 		NestedPath:     member,
 		DescriptorPath: "fabric.mod.json",
 		Provides:       modInfo.Provides,
-		Side:           catalog.ParseSide(string(modInfo.Environment)),
+		ClientSideOnly: clientSideOnly(string(modInfo.Environment)),
 	}
 	if inputs != nil {
 		module.Provides = slices.Clone(module.Provides)
 	}
-	var origins map[string]catalog.DependencyOrigin
+	var packageRoles map[string]catalog.DependencyRole
 	var embeddedNames map[string]struct{}
 	if packageView {
 		embeddedNames, err = fabricEmbeddedModNames(zipRdr, modInfo)
 		if err != nil {
 			return nil, err
 		}
-		origins = make(map[string]catalog.DependencyOrigin)
+		packageRoles = make(map[string]catalog.DependencyRole)
 	}
 	for _, group := range []struct {
 		dependencies map[string]fn.SingleOrSlice[string]
-		kind         catalog.DependencyKind
+		kind         catalog.DependencyRole
 	}{
-		{modInfo.Depends, catalog.DependencyKindRequired},
-		{modInfo.Recommends, catalog.DependencyKindRecommended},
-		{modInfo.Suggests, catalog.DependencyKindSuggested},
-		{modInfo.Breaks, catalog.DependencyKindIncompatible},
-		{modInfo.Conflicts, catalog.DependencyKindConflict},
+		{modInfo.Depends, catalog.DependencyRequired},
+		{modInfo.Recommends, catalog.DependencyRecommended},
+		{modInfo.Suggests, catalog.DependencySuggested},
+		{modInfo.Breaks, catalog.DependencyIncompatible},
+		{modInfo.Conflicts, catalog.DependencyConflict},
 	} {
 		for id, ranges := range group.dependencies {
 			module.Dependencies = append(
 				module.Dependencies,
 				catalog.DescriptorDependency{
 					ID:         id,
-					Kind:       group.kind,
+					Role:       group.kind,
 					Constraint: strings.Join(ranges, " || "),
 				},
 			)
 			if packageView {
-				origins[id] = fabricDependencyOrigin(id, embeddedNames)
+				if role := fabricPackageRole(id, embeddedNames); role != catalog.DependencyUnknown {
+					packageRoles[id] = role
+				}
 			}
 		}
 	}
@@ -101,8 +103,8 @@ func decodeFabricDescriptor(
 		nested = append(nested, jar.File)
 	}
 	decoded := decodedModule{
-		Module:  module,
-		Origins: origins,
+		Module:       module,
+		PackageRoles: packageRoles,
 	}
 	if packageView {
 		decoded.Metadata = fabricArtifactMetadata(modInfo)
@@ -111,7 +113,7 @@ func decodeFabricDescriptor(
 	return &decodedDescriptor{
 		Modules:    []decodedModule{decoded},
 		Nested:     nested,
-		SkipNested: module.Side == catalog.SideClient,
+		SkipNested: module.ClientSideOnly,
 	}, nil
 }
 
@@ -129,10 +131,10 @@ func readFabricDescriptor(
 	return modInfo, nil
 }
 
-func fabricDependencyOrigin(
+func fabricPackageRole(
 	id string,
 	embeddedNames map[string]struct{},
-) catalog.DependencyOrigin {
+) catalog.DependencyRole {
 	switch id {
 	case "minecraft", "java", "fabricloader":
 		return catalog.DependencyServerProvided
@@ -140,7 +142,7 @@ func fabricDependencyOrigin(
 	if _, embedded := embeddedNames[string(input.ToProjectName(id))]; embedded {
 		return catalog.DependencyEmbedded
 	}
-	return catalog.DependencyRegular
+	return catalog.DependencyUnknown
 }
 
 func fabricArtifactMetadata(

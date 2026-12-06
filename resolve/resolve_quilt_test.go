@@ -62,12 +62,12 @@ func quiltTestTarget(coreModules ...catalog.DescriptorModule) Target {
 func quiltTestDependency(
 	id string,
 	constraint string,
-	kind catalog.DependencyKind,
+	kind catalog.DependencyRole,
 ) catalog.DescriptorDependency {
 	return catalog.DescriptorDependency{
 		ID:         id,
 		Constraint: constraint,
-		Kind:       kind,
+		Role:       kind,
 	}
 }
 
@@ -109,7 +109,7 @@ func quiltCrossPackages() []document.Package {
 				quiltTestDependency(
 					"fabric-lib",
 					"",
-					catalog.DependencyKindRequired,
+					catalog.DependencyRequired,
 				),
 			),
 		),
@@ -128,7 +128,7 @@ func quiltCrossPackages() []document.Package {
 				quiltTestDependency(
 					"quilt-core",
 					"",
-					catalog.DependencyKindRequired,
+					catalog.DependencyRequired,
 				),
 			),
 		),
@@ -217,7 +217,7 @@ func TestFinalizeModulesQuiltOptionalPresence(t *testing.T) {
 			optional := quiltTestDependency(
 				"lib",
 				">=2.0.0",
-				catalog.DependencyKindOptional,
+				catalog.DependencyOptional,
 			)
 			packages := []document.Package{
 				quiltTestPackage(
@@ -277,13 +277,13 @@ func TestFinalizeModulesQuiltAnyOf(t *testing.T) {
 		dependency := quiltTestDependency(
 			"alt-a",
 			">=2.0.0",
-			catalog.DependencyKindRequired,
+			catalog.DependencyRequired,
 		)
 		dependency.AnyOf = []catalog.DescriptorDependency{
 			quiltTestDependency(
 				"alt-b",
 				">=1.0.0",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		}
 		return dependency
@@ -388,20 +388,20 @@ func TestFinalizeModulesQuiltAnyOfUnless(t *testing.T) {
 			quiltTestDependency(
 				"indium",
 				"",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		}
 		dependency := quiltTestDependency(
 			"alt-a",
 			"",
-			catalog.DependencyKindRequired,
+			catalog.DependencyRequired,
 		)
 		dependency.Unless = unless
 		dependency.AnyOf = []catalog.DescriptorDependency{
 			quiltTestDependency(
 				"alt-b",
 				"",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		}
 		out := []document.Package{
@@ -448,13 +448,13 @@ func TestFinalizeModulesQuiltAnyOfMixedOptional(t *testing.T) {
 		dependency := quiltTestDependency(
 			"alt-a",
 			">=2.0.0",
-			catalog.DependencyKindOptional,
+			catalog.DependencyOptional,
 		)
 		dependency.AnyOf = []catalog.DescriptorDependency{
 			quiltTestDependency(
 				"alt-b",
 				"",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		}
 		return dependency
@@ -549,32 +549,32 @@ func TestFinalizeModulesQuiltAnyOfMixedOptional(t *testing.T) {
 func TestFinalizeModulesAdvisoryKindsAreNotEnforced(t *testing.T) {
 	tests := []struct {
 		name    string
-		kind    catalog.DependencyKind
+		kind    catalog.DependencyRole
 		version string
 	}{
 		{
 			name:    "conflict",
-			kind:    catalog.DependencyKindConflict,
+			kind:    catalog.DependencyConflict,
 			version: "1.0.0",
 		},
 		{
 			name:    "suggested",
-			kind:    catalog.DependencyKindSuggested,
+			kind:    catalog.DependencySuggested,
 			version: "1.0.0",
 		},
 		{
 			name:    "recommended",
-			kind:    catalog.DependencyKindRecommended,
+			kind:    catalog.DependencyRecommended,
 			version: "1.0.0",
 		},
 		{
 			name:    "conflict without a provider",
-			kind:    catalog.DependencyKindConflict,
+			kind:    catalog.DependencyConflict,
 			version: "",
 		},
 		{
 			name:    "suggested without a provider",
-			kind:    catalog.DependencyKindSuggested,
+			kind:    catalog.DependencySuggested,
 			version: "",
 		},
 	}
@@ -627,7 +627,7 @@ func TestFinalizeModulesAdvisoryKindsAreNotEnforced(t *testing.T) {
 					quiltTestDependency(
 						"missing",
 						"",
-						catalog.DependencyKindRequired,
+						catalog.DependencyRequired,
 					),
 				),
 			),
@@ -887,7 +887,7 @@ func quiltBreakConsumer(constraint string) document.Package {
 			quiltTestDependency(
 				"fabric-api",
 				constraint,
-				catalog.DependencyKindIncompatible,
+				catalog.DependencyIncompatible,
 			),
 		),
 	)
@@ -919,7 +919,7 @@ func TestProvidesFor(t *testing.T) {
 			quiltTestDependency(
 				"fabric-api",
 				">=0.85.0",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		),
 	)
@@ -1145,7 +1145,7 @@ func TestProvidedDependencyReplacesStandaloneModule(t *testing.T) {
 			quiltTestDependency(
 				"fabric-api",
 				">=0.83.0",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		),
 	)
@@ -1198,13 +1198,13 @@ func TestFinalizeModulesQuiltBreakAllOf(t *testing.T) {
 		dependency := quiltTestDependency(
 			"old-a",
 			"<2.0.0",
-			catalog.DependencyKindIncompatible,
+			catalog.DependencyIncompatible,
 		)
 		dependency.AllOf = []catalog.DescriptorDependency{
 			quiltTestDependency(
 				"old-b",
 				"<2.0.0",
-				catalog.DependencyKindIncompatible,
+				catalog.DependencyIncompatible,
 			),
 		}
 		return dependency
@@ -1291,13 +1291,13 @@ func TestFinalizeModulesQuiltUnless(t *testing.T) {
 			dependency := quiltTestDependency(
 				"sodium",
 				"<2.0.0",
-				catalog.DependencyKindIncompatible,
+				catalog.DependencyIncompatible,
 			)
 			dependency.Unless = []catalog.DescriptorDependency{
 				quiltTestDependency(
 					"indium",
 					"",
-					catalog.DependencyKindRequired,
+					catalog.DependencyRequired,
 				),
 			}
 			out := []document.Package{
@@ -1352,13 +1352,13 @@ func TestFinalizeModulesQuiltUnless(t *testing.T) {
 		dependency := quiltTestDependency(
 			"ghost",
 			"",
-			catalog.DependencyKindRequired,
+			catalog.DependencyRequired,
 		)
 		dependency.Unless = []catalog.DescriptorDependency{
 			quiltTestDependency(
 				"indium",
 				">=2.0.0",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		}
 		packages := []document.Package{
@@ -1441,7 +1441,7 @@ func TestFinalizeModulesQuiltProvidedAliasVersion(t *testing.T) {
 						quiltTestDependency(
 							"legacy-api",
 							">=2.0.0",
-							catalog.DependencyKindRequired,
+							catalog.DependencyRequired,
 						),
 					),
 				),
@@ -1494,7 +1494,7 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 					quiltTestDependency(
 						"quilt_loader",
 						">=0.20.0",
-						catalog.DependencyKindRequired,
+						catalog.DependencyRequired,
 					),
 				),
 			),
@@ -1526,7 +1526,7 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 					quiltTestDependency(
 						"fabricloader",
 						">=0.19.0 <0.20.0",
-						catalog.DependencyKindRequired,
+						catalog.DependencyRequired,
 					),
 				),
 			),
@@ -1574,7 +1574,7 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 					quiltTestDependency(
 						"fabricloader",
 						">=0.19.0 <0.20.0",
-						catalog.DependencyKindRequired,
+						catalog.DependencyRequired,
 					),
 				),
 			),

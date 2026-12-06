@@ -135,9 +135,9 @@ func packageConstraint(
 		return Constraint{}, false
 	}
 	kind := constraintPackage
-	switch dep.Kind {
-	case catalog.DependencyKindRequired:
-	case catalog.DependencyKindIncompatible:
+	switch dep.Role {
+	case catalog.DependencyRequired:
+	case catalog.DependencyIncompatible:
 		kind = constraintIncompatible
 	default:
 		return Constraint{}, false

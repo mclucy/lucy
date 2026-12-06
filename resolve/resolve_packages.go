@@ -213,7 +213,7 @@ func releaseDependencies(
 			Provider:  dep.Provider,
 			ProjectID: dep.ProjectID,
 			ReleaseID: dep.ReleaseID,
-			Kind:      dep.Kind,
+			Role:      dep.Role,
 		}
 	}
 	return out
@@ -232,7 +232,7 @@ func candidateDependencies(
 			Provider:  dep.Provider,
 			ProjectID: dep.ProjectID,
 			ReleaseID: dep.ReleaseID,
-			Kind:      dep.Kind,
+			Role:      dep.Role,
 		}
 	}
 	return out
@@ -860,7 +860,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				learned = pinnedEdges[r.key]
 			} else if expandDependencies {
 				for _, dep := range candidate.Dependencies {
-					if dep.Kind == catalog.DependencyKindRequired || (withOptional && dep.Kind == catalog.DependencyKindOptional) {
+					if dep.Role == catalog.DependencyRequired || (withOptional && dep.Role == catalog.DependencyOptional) {
 						var hints []releaseHint
 						if dep.ReleaseID != "" {
 							hints = append(hints, releaseHint{releaseID: dep.ReleaseID})
@@ -875,13 +875,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 							origin:       originDependency,
 							releaseHints: hints,
 						}
-						if dep.Kind == catalog.DependencyKindRequired {
+						if dep.Role == catalog.DependencyRequired {
 							dependency.dependencyOf = catalog.Ref{
 								Provider: r.key.provider,
 								Name:     catalog.Name(r.key.project),
 							}
 						}
-						if dep.Kind == catalog.DependencyKindOptional {
+						if dep.Role == catalog.DependencyOptional {
 							dependency.requirements = []document.RequirementBinding{
 								{
 									Reference: dep.Provider.String() + ":" + dep.ProjectID,

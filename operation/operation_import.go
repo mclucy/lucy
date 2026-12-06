@@ -1306,7 +1306,7 @@ func requiredProjectIDs(files []importModFile) map[string]bool {
 			continue
 		}
 		for _, dependency := range file.dependencies {
-			if dependency.Kind != catalog.DependencyKindRequired {
+			if dependency.Role != catalog.DependencyRequired {
 				continue
 			}
 			if key := projectKey(dependency.Provider, dependency.ProjectID); key != "" {
@@ -1318,7 +1318,7 @@ func requiredProjectIDs(files []importModFile) map[string]bool {
 }
 
 func addDependencyIDs(ids map[string]bool, dependency catalog.DescriptorDependency) {
-	if dependency.Kind != catalog.DependencyKindRequired {
+	if dependency.Role != catalog.DependencyRequired {
 		return
 	}
 	if dependency.ID != "" {

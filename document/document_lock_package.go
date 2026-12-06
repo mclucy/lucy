@@ -25,7 +25,7 @@ type PackageDependency struct {
 	Provider  catalog.Provider       `yaml:"provider" json:"provider"`
 	ProjectID string                 `yaml:"project_id" json:"project_id"`
 	ReleaseID string                 `yaml:"release_id,omitempty" json:"release_id,omitempty"`
-	Kind      catalog.DependencyKind `yaml:"kind" json:"kind"`
+	Role      catalog.DependencyRole `yaml:"role" json:"role"`
 }
 
 // Package records an artifact pin and its requirement bindings, not installed state.

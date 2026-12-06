@@ -44,7 +44,7 @@ func descriptorSideResult(modules []catalog.DescriptorModule) (clientOnly, known
 		return false, false
 	}
 	for _, module := range modules {
-		if module.Side != catalog.SideClient {
+		if !module.ClientSideOnly {
 			// Forge and NeoForge descriptors carry no mod-level side, and a
 			// Fabric or Quilt parent without an environment stays server-side.
 			return false, true
@@ -104,7 +104,7 @@ func applyClientOnlyIdentities(
 	var kept []catalog.DescriptorModule
 	var clientOnly []string
 	for _, module := range modules {
-		if module.Side != catalog.SideClient {
+		if !module.ClientSideOnly {
 			kept = append(kept, module)
 			continue
 		}
@@ -168,7 +168,7 @@ func compareDescriptorModule(a, b catalog.DescriptorModule) int {
 }
 
 func compareDescriptorDependency(a, b catalog.DescriptorDependency) int {
-	if n := strings.Compare(string(a.Kind), string(b.Kind)); n != 0 {
+	if n := strings.Compare(string(a.Role), string(b.Role)); n != 0 {
 		return n
 	}
 	if n := strings.Compare(a.ID, b.ID); n != 0 {

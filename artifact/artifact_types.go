@@ -2,20 +2,7 @@
 // package artifact files (JAR, ZIP, PYZ, MCDR plugin archives).
 package artifact
 
-import (
-	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/version"
-)
-
-// Dependency represents a platform-qualified dependency detected from an
-// artifact file. Artifact metadata does not establish upstream provenance.
-type Dependency struct {
-	Ref        catalog.VersionedRef
-	Constraint version.Expr
-	Mandatory  bool
-	Kind       catalog.DependencyKind
-	Origin     catalog.DependencyOrigin
-}
+import "github.com/mclucy/lucy/catalog"
 
 type Compatibility struct {
 	FoliaSupported bool
@@ -26,7 +13,7 @@ type Compatibility struct {
 type PackageInfo struct {
 	Ref           catalog.VersionedRef
 	FilePath      string
-	Dependencies  []Dependency
+	Dependencies  []catalog.Dependency
 	Metadata      catalog.Metadata
 	Compatibility Compatibility
 }

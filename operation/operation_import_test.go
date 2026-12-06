@@ -1133,11 +1133,11 @@ func TestImportReviewPropertyMetadata(t *testing.T) {
 // promoted candidate keeps its own requirement, and that an incompatible
 // relation keeps nothing.
 func TestKeepRequiredModsKeepsProviderRequirements(t *testing.T) {
-	dependency := func(id string, kind catalog.DependencyKind) upstream.ProjectDependency {
+	dependency := func(id string, kind catalog.DependencyRole) upstream.ProjectDependency {
 		return upstream.ProjectDependency{
 			Provider:  catalog.ProviderModrinth,
 			ProjectID: id,
-			Kind:      kind,
+			Role:      kind,
 		}
 	}
 	clientMod := projectKey(catalog.ProviderModrinth, "client-mod")
@@ -1147,15 +1147,15 @@ func TestKeepRequiredModsKeepsProviderRequirements(t *testing.T) {
 			kept:    true,
 			project: projectKey(catalog.ProviderModrinth, "server"),
 			dependencies: []upstream.ProjectDependency{
-				dependency("library", catalog.DependencyKindRequired),
-				dependency("client-mod", catalog.DependencyKindIncompatible),
+				dependency("library", catalog.DependencyRequired),
+				dependency("client-mod", catalog.DependencyIncompatible),
 			},
 		},
 		{
 			path:    "mods/library.jar",
 			project: projectKey(catalog.ProviderModrinth, "library"),
 			dependencies: []upstream.ProjectDependency{
-				dependency("nested", catalog.DependencyKindRequired),
+				dependency("nested", catalog.DependencyRequired),
 			},
 		},
 		{

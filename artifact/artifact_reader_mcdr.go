@@ -108,14 +108,14 @@ func mcdrDecodedDescriptor(zipRdr *zip.Reader, descriptor *mcdrPluginFile, membe
 	for id, rangeText := range descriptor.Dependencies {
 		module.Dependencies = append(module.Dependencies, catalog.DescriptorDependency{
 			ID:         id,
-			Kind:       catalog.DependencyKindRequired,
+			Role:       catalog.DependencyRequired,
 			Constraint: rangeText,
 		})
 	}
 	for _, requirement := range descriptor.Requirements {
 		module.Dependencies = append(module.Dependencies, catalog.DescriptorDependency{
 			ID:   requirement,
-			Kind: catalog.DependencyKindPython,
+			Role: catalog.DependencyPython,
 		})
 	}
 	if zipRdr != nil {
@@ -139,7 +139,7 @@ func mcdrDecodedDescriptor(zipRdr *zip.Reader, descriptor *mcdrPluginFile, membe
 					module.Dependencies,
 					catalog.DescriptorDependency{
 						ID:   requirement,
-						Kind: catalog.DependencyKindPython,
+						Role: catalog.DependencyPython,
 					},
 				)
 			}

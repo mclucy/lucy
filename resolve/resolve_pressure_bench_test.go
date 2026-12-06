@@ -83,14 +83,14 @@ func BenchmarkPackageSearch(b *testing.B) {
 						c.Dependencies = []upstream.ProjectDependency{{
 							Provider:  catalog.ProviderModrinth,
 							ProjectID: fmt.Sprintf("pkg%04d", i+1),
-							Kind:      catalog.DependencyKindRequired,
+							Role:      catalog.DependencyRequired,
 						}}
 					}
 					if shape == "locked-add" && i == 463 {
 						c.Dependencies = []upstream.ProjectDependency{{
 							Provider:  catalog.ProviderModrinth,
 							ProjectID: "pkg0462",
-							Kind:      catalog.DependencyKindRequired,
+							Role:      catalog.DependencyRequired,
 						}}
 					}
 				}

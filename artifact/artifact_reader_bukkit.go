@@ -193,33 +193,33 @@ func bukkitModuleDependencies(
 	dependencies = appendBukkitModuleDependencies(
 		dependencies,
 		descriptor.Depend,
-		catalog.DependencyKindRequired,
+		catalog.DependencyRequired,
 		"AFTER",
 	)
 	dependencies = appendBukkitModuleDependencies(
 		dependencies,
 		descriptor.SoftDepend,
-		catalog.DependencyKindOptional,
+		catalog.DependencyOptional,
 		"AFTER",
 	)
 	dependencies = appendBukkitModuleDependencies(
 		dependencies,
 		descriptor.LoadBefore,
-		catalog.DependencyKindOptional,
+		catalog.DependencyOptional,
 		"BEFORE",
 	)
 	for phase, deps := range descriptor.Dependencies {
 		for id, dep := range deps {
-			kind := catalog.DependencyKindRequired
+			kind := catalog.DependencyRequired
 			if dep.Required != nil && !*dep.Required {
-				kind = catalog.DependencyKindOptional
+				kind = catalog.DependencyOptional
 			}
 			join := dep.JoinClasspath == nil || *dep.JoinClasspath
 			dependencies = append(
 				dependencies,
 				catalog.DescriptorDependency{
 					ID:            id,
-					Kind:          kind,
+					Role:          kind,
 					Phase:         phase,
 					Load:          dep.Load,
 					JoinClasspath: join,
@@ -233,7 +233,7 @@ func bukkitModuleDependencies(
 func appendBukkitModuleDependencies(
 	dependencies []catalog.DescriptorDependency,
 	names []string,
-	kind catalog.DependencyKind,
+	kind catalog.DependencyRole,
 	ordering string,
 ) []catalog.DescriptorDependency {
 	for _, name := range names {
@@ -245,7 +245,7 @@ func appendBukkitModuleDependencies(
 			dependencies,
 			catalog.DescriptorDependency{
 				ID:       name,
-				Kind:     kind,
+				Role:     kind,
 				Ordering: ordering,
 			},
 		)
@@ -258,9 +258,9 @@ func appendBukkitModuleDependencies(
 func bukkitPackageDependencies(
 	descriptor *bukkitPluginDescriptor,
 	platform catalog.Ecosystem,
-) []Dependency {
+) []catalog.Dependency {
 	dependencies := make(
-		[]Dependency,
+		[]catalog.Dependency,
 		0,
 		len(descriptor.Depend)+len(descriptor.SoftDepend),
 	)
@@ -268,23 +268,23 @@ func bukkitPackageDependencies(
 		dependencies,
 		platform,
 		descriptor.Depend,
-		true,
+		catalog.DependencyRequired,
 	)
 	dependencies = appendBukkitPackageDependencies(
 		dependencies,
 		platform,
 		descriptor.SoftDepend,
-		false,
+		catalog.DependencyOptional,
 	)
 	return dependencies
 }
 
 func appendBukkitPackageDependencies(
-	dependencies []Dependency,
+	dependencies []catalog.Dependency,
 	platform catalog.Ecosystem,
 	names []string,
-	mandatory bool,
-) []Dependency {
+	role catalog.DependencyRole,
+) []catalog.Dependency {
 	for _, name := range names {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -292,7 +292,7 @@ func appendBukkitPackageDependencies(
 		}
 		dependencies = append(
 			dependencies,
-			Dependency{
+			catalog.Dependency{
 				Ref: catalog.VersionedRef{
 					Ref: catalog.Ref{
 						Name:     input.ToProjectName(name),
@@ -300,7 +300,7 @@ func appendBukkitPackageDependencies(
 					},
 					Ecosystem: platform,
 				},
-				Mandatory: mandatory,
+				Role: role,
 			},
 		)
 	}

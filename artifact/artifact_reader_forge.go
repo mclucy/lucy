@@ -110,20 +110,16 @@ func decodeForgeDescriptor(
 		return &decodedDescriptor{Nested: nested}, nil
 	}
 
-	var origins map[string]catalog.DependencyOrigin
-	var embeddedDependencies []Dependency
+	var embeddedModIDs map[string]bool
+	var embeddedDependencies []catalog.Dependency
 	if packageView {
-		embeddedModIDs := jarjarEmbeddedModIDs(
+		embeddedModIDs = jarjarEmbeddedModIDs(
 			zipRdr,
 			jarjarMeta,
 			func(nested *zip.Reader) (*decodedModsToml, error) {
 				return readModsToml(nested, forgeModsTomlPath, nil)
 			},
 		)
-		origins = make(map[string]catalog.DependencyOrigin, len(embeddedModIDs))
-		for id := range embeddedModIDs {
-			origins[id] = catalog.DependencyEmbedded
-		}
 		embeddedDependencies, err = jarjarEmbeddedDependencies(jarjarMeta)
 		if err != nil {
 			return nil, err
@@ -136,7 +132,7 @@ func decodeForgeDescriptor(
 		member,
 		catalog.EcosystemForge,
 		packageView,
-		origins,
+		embeddedModIDs,
 		embeddedDependencies,
 	)
 	if err != nil {
@@ -182,8 +178,8 @@ func forgeDecodedDescriptor(
 	member string,
 	ecosystem catalog.Ecosystem,
 	packageView bool,
-	packageOrigins map[string]catalog.DependencyOrigin,
-	extras []Dependency,
+	embeddedModIDs map[string]bool,
+	extras []catalog.Dependency,
 ) (*decodedDescriptor, error) {
 	modules := make([]decodedModule, 0, len(descriptor.Identifier.Mods))
 	for _, mod := range descriptor.Identifier.Mods {
@@ -206,10 +202,8 @@ func forgeDecodedDescriptor(
 			VersionDialect: version.DialectMaven,
 			NestedPath:     member,
 			DescriptorPath: descriptor.Path,
-			Side: forgeModuleSide(
-				descriptor.Identifier.ClientSideOnly || mod.ClientSideOnly,
-			),
-			Dependencies: []catalog.DescriptorDependency{},
+			ClientSideOnly: descriptor.Identifier.ClientSideOnly || mod.ClientSideOnly,
+			Dependencies:   []catalog.DescriptorDependency{},
 		}
 		var metadata catalog.Metadata
 		if packageView {
@@ -237,7 +231,7 @@ func forgeDecodedDescriptor(
 			mod.ModID,
 			ecosystem,
 			packageView,
-			packageOrigins,
+			embeddedModIDs,
 		)
 		if err != nil {
 			return nil, err
@@ -266,18 +260,6 @@ func forgeLoaderModID(ecosystem catalog.Ecosystem) string {
 	return "forge"
 }
 
-// forgeModuleSide maps a descriptor's clientSideOnly flag. Forge skips a
-// client-only mod on a dedicated server, so its dependencies do not apply.
-func forgeModuleSide(clientSideOnly bool) catalog.Side {
-	if clientSideOnly {
-		return catalog.SideClient
-	}
-	return catalog.SideUnknown
-}
-
-// forgeDependencies translates one mod's dependency list into the resolver
-// view and, when requested, the reader view. Client-only entries do not
-// constrain a dedicated server.
 // forgeAuthors keeps every declared author. FML does not read the field, but
 // package metadata presents it.
 func forgeAuthors(authors fileschema.FileModLoaderAuthors) []catalog.Person {
@@ -295,26 +277,27 @@ func forgeDependencies(
 	modID string,
 	ecosystem catalog.Ecosystem,
 	packageView bool,
-	origins map[string]catalog.DependencyOrigin,
-) ([]catalog.DescriptorDependency, []Dependency, error) {
+	embeddedModIDs map[string]bool,
+) ([]catalog.DescriptorDependency, []catalog.Dependency, error) {
 	deps := identifier.Dependencies[modID]
 	moduleDependencies := make([]catalog.DescriptorDependency, 0, len(deps))
-	packageDependencies := make([]Dependency, 0, len(deps))
+	packageDependencies := make([]catalog.Dependency, 0, len(deps))
 	for _, dep := range deps {
-		if catalog.ParseSide(dep.Side) != catalog.SideClient {
-			kind := catalog.ParseDependencyKind(dep.Type)
-			if kind == catalog.DependencyKindUnknown {
-				kind = catalog.DependencyKindOptional
-				if dep.Mandatory {
-					kind = catalog.DependencyKindRequired
-				}
+		isClientOnly := clientSideOnly(dep.Side)
+		role := catalog.ParseDependencyRole(dep.Type)
+		if role == catalog.DependencyUnknown {
+			role = catalog.DependencyOptional
+			if dep.Mandatory {
+				role = catalog.DependencyRequired
 			}
+		}
+		if !isClientOnly {
 			moduleDependencies = append(
 				moduleDependencies,
 				catalog.DescriptorDependency{
 					ID:         dep.ModID,
 					Constraint: dep.VersionRange,
-					Kind:       kind,
+					Role:       role,
 					Ordering:   dep.Ordering,
 				},
 			)
@@ -325,7 +308,7 @@ func forgeDependencies(
 		}
 		if ecosystem == catalog.EcosystemNeoForge {
 			if dep.Type == "incompatible" ||
-				catalog.ParseSide(dep.Side) == catalog.SideClient ||
+				isClientOnly ||
 				isLoaderDependencyID(dep.ModID) {
 				continue
 			}
@@ -337,15 +320,13 @@ func forgeDependencies(
 		if err != nil {
 			return nil, nil, err
 		}
-		mandatory := dep.Mandatory
-		if ecosystem == catalog.EcosystemNeoForge {
-			mandatory = dep.Type == "required" || dep.Mandatory
+		if _, embedded := embeddedModIDs[dep.ModID]; embedded && role != catalog.DependencyConflict && role != catalog.DependencyIncompatible {
+			role = catalog.DependencyEmbedded
 		}
-		origin := catalog.DependencyRegular
-		if mapped, ok := origins[dep.ModID]; ok {
-			origin = mapped
+		if role == catalog.DependencyConflict || role == catalog.DependencyIncompatible {
+			constraint = constraint.Negate()
 		}
-		packageDependencies = append(packageDependencies, Dependency{
+		packageDependencies = append(packageDependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
 					Name:     input.ToProjectName(dep.ModID),
@@ -354,8 +335,7 @@ func forgeDependencies(
 				Ecosystem: ecosystem,
 			},
 			Constraint: constraint,
-			Mandatory:  mandatory,
-			Origin:     origin,
+			Role:       role,
 		})
 	}
 	return moduleDependencies, packageDependencies, nil

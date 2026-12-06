@@ -167,7 +167,7 @@ func TestObserveSelectsDescriptorOfSelectedRuntime(t *testing.T) {
 	}
 	dependencies := make([]string, 0, len(pkg.Dependencies))
 	for _, dependency := range pkg.Dependencies {
-		dependencies = append(dependencies, dependency.ID.Name.String())
+		dependencies = append(dependencies, dependency.Ref.Name.String())
 	}
 	if !slices.Equal(dependencies, []string{"fabric-api"}) {
 		t.Fatalf(

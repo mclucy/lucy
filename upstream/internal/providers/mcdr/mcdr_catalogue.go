@@ -51,7 +51,7 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 				c.Dependencies = append(c.Dependencies, upstream.ProjectDependency{
 					Provider:  catalog.ProviderMCDR,
 					ProjectID: id,
-					Kind:      catalog.DependencyKindRequired,
+					Role:      catalog.DependencyRequired,
 				})
 			}
 		}

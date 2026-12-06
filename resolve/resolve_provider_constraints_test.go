@@ -39,7 +39,7 @@ func TestProvidesForScopesConstraintsByNamespace(t *testing.T) {
 	requiresSharedID := quiltTestDependency(
 		"shared_id",
 		">=2.0.0",
-		catalog.DependencyKindRequired,
+		catalog.DependencyRequired,
 	)
 	tests := []struct {
 		name      string

@@ -60,7 +60,7 @@ func TestReadModulesFabricOrderIsStable(t *testing.T) {
 	}
 	var required []string
 	for _, dependency := range first[0].Dependencies {
-		if dependency.Kind == catalog.DependencyKindRequired {
+		if dependency.Role == catalog.DependencyRequired {
 			required = append(required, dependency.ID)
 		}
 	}

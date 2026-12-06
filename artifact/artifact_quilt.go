@@ -216,7 +216,7 @@ func quiltDependencyAppliesToServer(entry quiltDependencyEntry) bool {
 func quiltVersionNode(
 	raw any,
 	id string,
-	kind catalog.DependencyKind,
+	kind catalog.DependencyRole,
 ) (catalog.DescriptorDependency, error) {
 	clauses, err := quiltVersionClauses(raw)
 	if err != nil {
@@ -224,7 +224,7 @@ func quiltVersionNode(
 	}
 	return catalog.DescriptorDependency{
 		ID:         id,
-		Kind:       kind,
+		Role:       kind,
 		Constraint: quiltConstraint(clauses),
 	}, nil
 }
