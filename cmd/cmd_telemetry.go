@@ -237,7 +237,6 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 		ErrorCode:        code,
 		OccurredAt:       started,
 		Contexts: r.buildTelemetryContexts(
-			command,
 			usageError,
 			failureKind,
 			cancelReason,

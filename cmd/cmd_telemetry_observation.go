@@ -21,8 +21,7 @@ import (
 )
 
 type telemetryInvocation struct {
-	Intent    string              `json:"intent"`
-	Arguments []telemetryArgument `json:"arguments,omitempty"`
+	Intent string `json:"intent"`
 }
 
 // beginTelemetryObservation starts the bounded observation only after the
@@ -185,15 +184,12 @@ func telemetryFailureCode(err error) string {
 	return ""
 }
 
-func (r *Runner) invocationContext(command *cobra.Command, usageError bool) telemetry.Context {
+func invocationContext(usageError bool) telemetry.Context {
 	intent := "command"
 	if usageError {
 		intent = "invalid_usage"
 	}
 	data := telemetryInvocation{Intent: intent}
-	if command != nil && command.Flags().Parsed() && !r.flagParsingFailed {
-		data.Arguments = telemetryArguments(command)
-	}
 	return telemetry.Context{
 		Kind:   "invocation",
 		Status: telemetry.ContextPresent,
@@ -230,14 +226,13 @@ func telemetryBoolFlag(command *cobra.Command, name string) bool {
 // did not observe are explicit, and observation gaps are distinct from a
 // failed observation.
 func (r *Runner) buildTelemetryContexts(
-	command *cobra.Command,
 	usageError bool,
 	failureKind, cancelReason string,
 	ended time.Time,
 ) []telemetry.Context {
 	observation := r.invocation.TelemetryObservation
 	contexts := make([]telemetry.Context, 0, 8)
-	contexts = append(contexts, r.invocationContext(command, usageError))
+	contexts = append(contexts, invocationContext(usageError))
 	if observation != nil {
 		if cancelReason != "" {
 			observation.SetCancelReason(cancelReason)

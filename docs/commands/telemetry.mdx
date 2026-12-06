@@ -30,7 +30,7 @@ A command event contains the command path, `lucy` version and build, operating s
 
 Lucy may attach small typed snapshots that describe:
 
-- The invocation shape: whether the command line was accepted; the flags this execution changed and the positional slots it used, recorded as bounded names with a kind. Only inputs the command declares as a boolean, a number, a normalized version, or a selector from a fixed vocabulary contribute a value. A text input is never promoted because its spelling matches, and text and list values are omitted.
+- Invocation intent: whether the command line was accepted.
 - Execution: coarse phase timings for stages lucy already tracks, such as setup, resolution, downloads, installation, and identification, plus the active phase, a cancellation reason, a failure kind, cumulative time spent waiting for interactive input, the largest file count observed, and cumulative time waiting for its file locks and for the package service to respond. These samples can overlap each other and the phase timings.
 - Workspace and runtime: when already observed, the product, product version, Minecraft version, and package count; the Java major version, version, and distribution; and whether an agent tool was detected.
 
