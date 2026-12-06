@@ -2,7 +2,6 @@ package resolve
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -387,96 +386,6 @@ func servesTarget(
 		}
 	}
 	return true, true
-}
-
-// runtimeModules reports the modules the runtime itself provides. They answer
-// requirements before any package does, the same way a loader resolves its own
-// modules before the package graph.
-func runtimeModules(target Target) map[string]catalog.DescriptorModule {
-	modules := map[string]catalog.DescriptorModule{}
-	add := func(module catalog.DescriptorModule) {
-		id := normalizeModuleID(module.Ecosystem, module.ID)
-		if id != "" {
-			if _, ok := modules[id]; !ok {
-				modules[id] = module
-			}
-		}
-		if module.Group != "" && id != "" {
-			groupID := module.Group + ":" + id
-			if _, ok := modules[groupID]; !ok {
-				alias := module
-				alias.ID = groupID
-				alias.Provides = nil
-				alias.ProvidedVersions = nil
-				modules[groupID] = alias
-			}
-		}
-		for _, name := range module.Provides {
-			key := normalizeModuleID(module.Ecosystem, name)
-			if key == "" {
-				continue
-			}
-			if _, ok := modules[key]; ok {
-				continue
-			}
-			alias := module
-			alias.ID = name
-			alias.Version = module.ProvidedVersion(name)
-			alias.Group = ""
-			alias.Provides = nil
-			alias.ProvidedVersions = nil
-			alias.Dependencies = nil
-			modules[key] = alias
-		}
-	}
-	add(catalog.DescriptorModule{
-		ID:        "minecraft",
-		Version:   target.Minecraft,
-		Ecosystem: catalog.EcosystemMinecraft,
-	})
-	switch target.Product {
-	case serverpkg.ProductFabric:
-		add(catalog.DescriptorModule{
-			ID:        "fabricloader",
-			Version:   target.CoreVersion,
-			Ecosystem: catalog.EcosystemFabric,
-		})
-	case serverpkg.ProductQuilt:
-		add(catalog.DescriptorModule{
-			ID:        "quilt_loader",
-			Version:   target.CoreVersion,
-			Ecosystem: catalog.EcosystemQuilt,
-		})
-	case serverpkg.ProductForge:
-		add(catalog.DescriptorModule{
-			ID:        "forge",
-			Version:   target.CoreVersion,
-			Ecosystem: catalog.EcosystemForge,
-		})
-	case serverpkg.ProductNeoForge:
-		add(catalog.DescriptorModule{
-			ID:        "neoforge",
-			Version:   target.CoreVersion,
-			Ecosystem: catalog.EcosystemNeoForge,
-		})
-	}
-	if target.MCDRVersion != "" {
-		add(catalog.DescriptorModule{
-			ID:        "mcdreforged",
-			Version:   versionpkg.Version(target.MCDRVersion),
-			Ecosystem: catalog.EcosystemMCDR,
-		})
-	}
-	if target.JavaMajor != 0 {
-		add(catalog.DescriptorModule{
-			ID:      "java",
-			Version: versionpkg.Version(strconv.Itoa(target.JavaMajor)),
-		})
-	}
-	for _, module := range target.CoreModules {
-		add(module)
-	}
-	return modules
 }
 
 func normalizeModuleID(ecosystem catalog.Ecosystem, id string) string {
