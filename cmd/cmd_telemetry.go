@@ -24,7 +24,12 @@ func (r *Runner) registerTelemetryCommands() {
 	status.AddCommand(telemetrycli.NewUploadCommand(r.uploadDetachedTelemetry))
 	r.root.AddCommand(
 		status,
-		telemetrycli.NewAgentReportCommand(r.contracts, r.invocation, &r.telemetryState),
+		telemetrycli.NewAgentReportCommand(
+			r.contracts,
+			r.invocation,
+			&r.telemetryState,
+			r.spawnTelemetryUpload,
+		),
 	)
 }
 

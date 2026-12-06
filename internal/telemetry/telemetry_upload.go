@@ -118,8 +118,6 @@ func (c *Client) Flush(ctx context.Context) (FlushResult, error) {
 		}
 		result.Accepted += len(accepted)
 		result.Rejected += len(rejected)
-		result.AcceptedIDs = append(result.AcceptedIDs, entryIDs(accepted)...)
-		result.RejectedIDs = append(result.RejectedIDs, entryIDs(rejected)...)
 		result.Remaining = remaining
 		if stop {
 			result.Detail = detail
@@ -418,12 +416,4 @@ func (c *Client) removeQueueIDs(state *persistedState, remove map[string]struct{
 	}
 	state.Queue = kept
 	state.QueueBytes = queueBytes
-}
-
-func entryIDs(entries []queueEntry) []string {
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		ids = append(ids, entry.ID)
-	}
-	return ids
 }

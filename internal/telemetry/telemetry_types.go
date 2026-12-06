@@ -2,7 +2,6 @@ package telemetry
 
 import (
 	"errors"
-	"slices"
 	"time"
 )
 
@@ -151,31 +150,16 @@ type Submission struct {
 	QueuedRecords int        `json:"queued_records"`
 }
 
-// FlushResult describes one bounded upload run. AcceptedIDs and RejectedIDs
-// contain record IDs the server permanently accepted or rejected in this run,
-// so a caller can check the fate of a specific report's Submission.RecordID.
-// Details are diagnostic text with no effect on CLI outcomes.
+// FlushResult describes one bounded upload run. Details are diagnostic text
+// with no effect on CLI outcomes.
 type FlushResult struct {
-	Attempted   int        `json:"attempted"`
-	Accepted    int        `json:"accepted"`
-	Rejected    int        `json:"rejected"`
-	Remaining   int        `json:"remaining"`
-	Skipped     bool       `json:"skipped"`
-	Reason      SkipReason `json:"reason,omitempty"`
-	Detail      string     `json:"detail,omitempty"`
-	AcceptedIDs []string   `json:"accepted_ids,omitempty"`
-	RejectedIDs []string   `json:"rejected_ids,omitempty"`
-}
-
-// WasAccepted reports whether the server durably accepted id during this run.
-func (result FlushResult) WasAccepted(id string) bool {
-	return slices.Contains(result.AcceptedIDs, id)
-}
-
-// WasRejected reports whether the server permanently rejected id during this
-// run. Rejected records are removed from the queue without a retry.
-func (result FlushResult) WasRejected(id string) bool {
-	return slices.Contains(result.RejectedIDs, id)
+	Attempted int        `json:"attempted"`
+	Accepted  int        `json:"accepted"`
+	Rejected  int        `json:"rejected"`
+	Remaining int        `json:"remaining"`
+	Skipped   bool       `json:"skipped"`
+	Reason    SkipReason `json:"reason,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
 }
 
 // AcceptedStats counts records the server durably accepted in the current
