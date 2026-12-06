@@ -1043,7 +1043,7 @@ func (a *packageAdopter) reportMissingModules(
 					continue
 				}
 				id := dependency.ID
-				if id == "" || runtimeModuleIdentity(id) {
+				if id == "" || resolve.IsRuntimeModule(id) {
 					continue
 				}
 				if _, skip := clientOnly[id]; skip {
@@ -1096,34 +1096,6 @@ func addProvidedIdentity(
 		if module.Group != "" {
 			add(module.Group + ":" + id)
 		}
-	}
-}
-
-// runtimeModuleIdentity reports a module the server loader itself provides, so
-// an installed file is not expected to ship it.
-func runtimeModuleIdentity(id string) bool {
-	switch strings.ToLower(id) {
-	case "minecraft",
-		"java",
-		"forge",
-		"neoforge",
-		"fml",
-		"fabric",
-		"fabricloader",
-		"fabric-loader",
-		"quilt",
-		"quilt_loader",
-		"quilt-loader",
-		"bukkit",
-		"paper",
-		"spigot",
-		"bungeecord",
-		"velocity",
-		"sponge",
-		"mcdreforged":
-		return true
-	default:
-		return false
 	}
 }
 
