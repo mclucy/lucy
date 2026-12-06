@@ -189,7 +189,7 @@ func lockWorkspace(root string) (*fsutil.FileLock, error) {
 }
 
 func sameRegistrySet(expected, current []serverregistry.Entry) bool {
-	currentByPath := make(map[string]string, len(current))
+	currentByPath := make(map[string]serverregistry.State, len(current))
 	for _, entry := range current {
 		currentByPath[entry.Path] = entry.State
 	}

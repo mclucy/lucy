@@ -134,7 +134,7 @@ func writeServerList(
 		if name == "" {
 			name = "-"
 		}
-		value := entry.State + "  " + entry.Path
+		value := string(entry.State) + "  " + entry.Path
 		if entry.Problem != "" {
 			value += "\n" + theme.Muted(entry.Problem)
 		}

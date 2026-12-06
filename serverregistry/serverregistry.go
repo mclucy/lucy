@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,12 +20,15 @@ import (
 	"github.com/mclucy/lucy/internal/fsutil"
 )
 
+// State reports how a registered workspace looks when its entry is read.
+type State string
+
 const (
-	StateAvailable  = "available"
-	StateLockOnly   = "lock-only"
-	StateMissing    = "missing"
-	StateUnreadable = "unreadable"
-	StateInvalid    = "invalid"
+	StateAvailable  State = "available"
+	StateLockOnly   State = "lock-only"
+	StateMissing    State = "missing"
+	StateUnreadable State = "unreadable"
+	StateInvalid    State = "invalid"
 )
 
 // Entry describes a registered path and its current declaration. Unavailable
@@ -32,7 +36,7 @@ const (
 type Entry struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
-	State   string `json:"state"`
+	State   State  `json:"state"`
 	Problem string `json:"problem,omitempty"`
 }
 
@@ -50,6 +54,9 @@ type record struct {
 
 const registryLockName = "registry.lock"
 
+// registryDirectoryName is the registry's directory inside Lucy's data root.
+const registryDirectoryName = "servers"
+
 const (
 	// entryTempPrefix names the staged file a registration publishes. List
 	// ignores it, so an abandoned stage is inert debris rather than an entry.
@@ -58,13 +65,19 @@ const (
 	maxEntrySize = 64 << 10
 )
 
-// New locates durable per-user data without creating or changing the registry.
+// New locates the platform-default registry without creating or changing it.
 func New() (*Registry, error) {
 	root, err := appdata.Root()
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{directory: filepath.Join(root, "servers")}, nil
+	return NewAt(root), nil
+}
+
+// NewAt locates a registry under an explicit Lucy data root without creating
+// or changing it.
+func NewAt(dataRoot string) *Registry {
+	return &Registry{directory: filepath.Join(dataRoot, registryDirectoryName)}
 }
 
 // List checks every target on each call. It does not prune entries: a missing
@@ -380,7 +393,7 @@ func confirmMissing(target string) error {
 // forgetting use the same lock, so a caller can observe a stable registered
 // set while it holds this lock. The lock file lives beside the entries and is
 // skipped by List.
-func (r *Registry) Lock() (*fsutil.FileLock, error) {
+func (r *Registry) Lock() (io.Closer, error) {
 	return r.lock()
 }
 
