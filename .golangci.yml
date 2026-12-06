@@ -97,6 +97,14 @@ linters:
           allow:
             - $gostd
 
+        linkmode-leaf:
+          list-mode: strict
+          files:
+            - "**/linkmode/*.go"
+            - "**/linkmode/**/*.go"
+          allow:
+            - $gostd
+
         fsutil-leaf:
           list-mode: strict
           files:
@@ -105,6 +113,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/
+            - github.com/mclucy/lucy/linkmode$
 
         fileglob-leaf:
           list-mode: strict

@@ -24,8 +24,8 @@ import (
 	"github.com/mclucy/lucy/internal/cli/info"
 	"github.com/mclucy/lucy/internal/cli/search"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
-	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/javainstall"
+	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/operation"
 	"github.com/mclucy/lucy/serverregistry"
@@ -312,14 +312,14 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 // configuredLinkMode reads store.link and names the key in a value the
 // installer cannot use, so the command fails before it stages anything.
 // Machine settings that cannot be read leave the default in place.
-func configuredLinkMode(settings *config.Service) (fsutil.LinkMode, error) {
+func configuredLinkMode(settings *config.Service) (linkmode.Mode, error) {
 	value, err := settings.Setting("store.link")
 	if err != nil {
-		return fsutil.LinkClone, err
+		return linkmode.Clone, err
 	}
-	link, err := fsutil.ParseLinkMode(strings.TrimSpace(value))
+	link, err := linkmode.Parse(strings.TrimSpace(value))
 	if err != nil {
-		return fsutil.LinkClone, fmt.Errorf("config store.link: %w", err)
+		return linkmode.Clone, fmt.Errorf("config store.link: %w", err)
 	}
 	return link, nil
 }

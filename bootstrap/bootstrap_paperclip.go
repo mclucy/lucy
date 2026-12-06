@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 // preparePaperclip copies the locked core and lets the Paperclip patcher
@@ -16,7 +16,7 @@ func preparePaperclip(
 	ctx context.Context,
 	root string,
 	corePath string,
-	link fsutil.LinkMode,
+	link linkmode.Mode,
 	java string,
 	output io.Writer,
 ) error {

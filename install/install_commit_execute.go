@@ -14,6 +14,7 @@ import (
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/workspaceguard"
 	"github.com/mclucy/lucy/internal/workspacewrite"
+	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
 	"go.yaml.in/yaml/v4"
 )
@@ -299,7 +300,7 @@ func executeCommit(
 				files,
 				change.path,
 				change.source,
-				fsutil.LinkHardlink,
+				linkmode.Hardlink,
 				fsutil.WriteOptions{
 					Mode:    os.FileMode(entry.After.Mode),
 					Replace: true,

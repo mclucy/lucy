@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 const (
@@ -18,7 +18,7 @@ const (
 
 // prepareQuilt places the Quilt loader on the launcher classpath and generates
 // the launcher JAR and the properties that select the vanilla server JAR.
-func prepareQuilt(root string, server document.LockedServer, corePath string, link fsutil.LinkMode) error {
+func prepareQuilt(root string, server document.LockedServer, corePath string, link linkmode.Mode) error {
 	loaderPath, err := quiltLoaderPath(server.CoreVersion.String())
 	if err != nil {
 		return err

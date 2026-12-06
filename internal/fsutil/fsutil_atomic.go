@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/mclucy/lucy/linkmode"
 )
 
 // WorkspaceMarker names the directory that marks a lucy workspace root.
@@ -151,7 +153,7 @@ func WriteRoot(root *os.Root, relative string, reader io.Reader, opts WriteOptio
 func WriteFileRoot(
 	root *os.Root,
 	relative, src string,
-	link LinkMode,
+	link linkmode.Mode,
 	opts WriteOptions,
 ) error {
 	if !filepath.IsLocal(relative) {
@@ -182,7 +184,7 @@ func WriteFileRoot(
 // carries mode; a clone takes mode; a byte copy writes the bytes. The staged
 // directory is opened through root, so a path change cannot move the write
 // outside root. The staged name stays unpublished until the caller renames it.
-func stageFile(root *os.Root, stage, src string, mode os.FileMode, link LinkMode) (resultErr error) {
+func stageFile(root *os.Root, stage, src string, mode os.FileMode, link linkmode.Mode) (resultErr error) {
 	dir, err := root.Open(filepath.Dir(stage))
 	if err != nil {
 		return fmt.Errorf("open staging directory: %w", err)

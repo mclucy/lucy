@@ -14,6 +14,7 @@ import (
 	"github.com/mclucy/lucy/bootstrap/snapshot"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 const (
@@ -114,7 +115,7 @@ func (s *Store) RestoreSnapshot(
 	ctx context.Context,
 	snap snapshot.Snapshot,
 	destination string,
-	link fsutil.LinkMode,
+	link linkmode.Mode,
 ) error {
 	if err := snap.Validate(); err != nil {
 		return err
@@ -152,7 +153,7 @@ func (s *Store) restoreEntry(
 	digest cas.Digest,
 	entry snapshot.Entry,
 	destination string,
-	link fsutil.LinkMode,
+	link linkmode.Mode,
 ) error {
 	if err := s.verifyObject(digest); err != nil {
 		return err
