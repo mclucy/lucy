@@ -5,8 +5,8 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/depgraph"
 	documentpkg "github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/depgraph"
 	serverpkg "github.com/mclucy/lucy/server"
 	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
@@ -140,7 +140,7 @@ func statusServerFromObservation(
 		Product:              statusProductFromSelection(selection),
 		Minecraft:            selection.MinecraftVersion().String(),
 		Activity:             activity,
-		Components:           statusComponents(depgraph.RuntimeComponents(selection)),
+		Components:           statusComponents(statusRuntimeComponents(selection)),
 		CompatibleEcosystems: statusCompatibleEcosystems(observed.ServedEcosystems()),
 		PackageDirectories:   statusRelativePaths(root, observed.PackageDirs()),
 	}
@@ -173,6 +173,74 @@ func statusProductFromSelection(
 		Version:   primary.Version.String(),
 		Ecosystem: ecosystem.String(),
 	}
+}
+
+// statusRuntimeComponents normalizes the selected runtime identity into the
+// versioned components it declares, including the primary runtime and
+// Minecraft.
+func statusRuntimeComponents(
+	selection *discovery.Selection,
+) []catalog.VersionedRef {
+	if selection == nil || !selection.IsValid() {
+		return []catalog.VersionedRef{}
+	}
+	identity := selection.Installation.Identity
+	components := make([]catalog.VersionedRef, 0, len(identity.Components)+2)
+	components = append(components, identity.Components...)
+
+	primary := identity.Primary
+	switch strings.ToLower(primary.Name.String()) {
+	case "minecraft":
+		components = ensureStatusComponent(components, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemMinecraft,
+			Name:      "minecraft",
+			Version:   primary.Version,
+		})
+	default:
+		if product, ok := serverpkg.ParseProduct(primary.Name.String()); ok {
+			if component := product.LoaderComponent(); component != "" {
+				components = ensureStatusComponent(components, catalog.VersionedRef{
+					Ecosystem: product.Ecosystem(),
+					Name:      component,
+					Version:   primary.Version,
+				})
+			}
+		}
+	}
+	if !hasStatusComponent(components, catalog.EcosystemMinecraft, "minecraft") {
+		components = ensureStatusComponent(components, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemMinecraft,
+			Name:      "minecraft",
+			Version:   identity.MinecraftVersion(),
+		})
+	}
+	return components
+}
+
+func ensureStatusComponent(
+	components []catalog.VersionedRef,
+	component catalog.VersionedRef,
+) []catalog.VersionedRef {
+	if component.Version == "" || component.Version == versionpkg.Unknown {
+		return components
+	}
+	if hasStatusComponent(components, component.Ecosystem, component.Name.String()) {
+		return components
+	}
+	return append(components, component)
+}
+
+func hasStatusComponent(
+	components []catalog.VersionedRef,
+	ecosystem catalog.Ecosystem,
+	name string,
+) bool {
+	for _, component := range components {
+		if component.Ecosystem == ecosystem && component.Name == catalog.Name(name) {
+			return true
+		}
+	}
+	return false
 }
 
 func statusComponents(
@@ -214,7 +282,7 @@ func statusPackagesFromObservation(
 	result := make([]statusPackage, 0, len(packages))
 	runtimeComponents := map[string]struct{}{}
 	if selection != nil {
-		for _, component := range depgraph.RuntimeComponents(selection) {
+		for _, component := range statusRuntimeComponents(selection) {
 			runtimeComponents[component.StringBase()] = struct{}{}
 		}
 	}
