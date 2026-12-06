@@ -75,18 +75,18 @@ type mrpackFile struct {
 func parseMrpackIndex(data []byte) (*mrpackIndex, error) {
 	var index mrpackIndex
 	if err := json.Unmarshal(data, &index); err != nil {
-		return nil, newFormatError(kindInvalidModpack, "%s is not valid JSON: %v", modrinthIndexName, err)
+		return nil, newFormatError(RejectionInvalidModpack, "%s is not valid JSON: %v", modrinthIndexName, err)
 	}
 	if index.FormatVersion != 1 {
 		return nil, newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"unsupported %s formatVersion %d; lucy reads version 1",
 			modrinthIndexName,
 			index.FormatVersion,
 		)
 	}
 	if index.Game != "minecraft" {
-		return nil, newFormatError(kindInvalidModpack, "game %q is not minecraft", index.Game)
+		return nil, newFormatError(RejectionInvalidModpack, "game %q is not minecraft", index.Game)
 	}
 	if len(index.Files) > maxEntries {
 		return nil, limitError("%s lists %d files, above the %d entry limit", modrinthIndexName, len(index.Files), maxEntries)
@@ -101,7 +101,7 @@ func mapDependencies(deps map[string]string) (string, server.Product, string, er
 	minecraft := strings.TrimSpace(deps["minecraft"])
 	if minecraft == "" {
 		return "", server.ProductUnknown, "", newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"dependencies do not name a minecraft version",
 		)
 	}
@@ -118,7 +118,7 @@ func mapDependencies(deps map[string]string) (string, server.Product, string, er
 	case 1:
 	default:
 		return "", server.ProductUnknown, "", newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"dependencies name several loaders (%s); a server runs one loader",
 			strings.Join(loaders, ", "),
 		)
@@ -127,7 +127,7 @@ func mapDependencies(deps map[string]string) (string, server.Product, string, er
 	productName, ok := mrpackLoaderProducts[loader]
 	if !ok {
 		return "", server.ProductUnknown, "", newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"unsupported loader %q; supported loaders are fabric-loader, quilt-loader, forge, and neoforge",
 			loader,
 		)
@@ -135,7 +135,7 @@ func mapDependencies(deps map[string]string) (string, server.Product, string, er
 	product, known := server.ParseProduct(productName)
 	if !known {
 		return "", server.ProductUnknown, "", newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"loader %q is not a known server product",
 			loader,
 		)
@@ -143,7 +143,7 @@ func mapDependencies(deps map[string]string) (string, server.Product, string, er
 	core := strings.TrimSpace(deps[loader])
 	if core == "" {
 		return "", server.ProductUnknown, "", newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"loader %q has no version",
 			loader,
 		)
@@ -161,7 +161,7 @@ func serverIncluded(env map[string]string) (bool, error) {
 		return false, nil
 	default:
 		return false, newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"unknown env.server value %q",
 			env["server"],
 		)
@@ -170,14 +170,14 @@ func serverIncluded(env map[string]string) (bool, error) {
 
 func normalizeIndexPath(raw string) (string, error) {
 	if strings.HasSuffix(raw, "/") {
-		return "", newFormatError(kindInvalidModpack, "file path %q names a directory", raw)
+		return "", newFormatError(RejectionInvalidModpack, "file path %q names a directory", raw)
 	}
 	rel, err := normalizeEntryName(raw)
 	if err != nil {
 		return "", fmt.Errorf("file path in %s: %w", modrinthIndexName, err)
 	}
 	if rel == "" {
-		return "", newFormatError(kindInvalidModpack, "file path %q is empty", raw)
+		return "", newFormatError(RejectionInvalidModpack, "file path %q is empty", raw)
 	}
 	if err := checkDestPath(rel); err != nil {
 		return "", err
@@ -203,7 +203,7 @@ func selectDigest(rel string, hashes map[string]string) (cache.HashAlgorithm, st
 		}
 		if len(digest) != c.length {
 			return cache.HashNone, "", newFormatError(
-				kindInvalidModpack,
+				RejectionInvalidModpack,
 				"%s hash for %s has %d hex digits, want %d",
 				c.name,
 				rel,
@@ -213,7 +213,7 @@ func selectDigest(rel string, hashes map[string]string) (cache.HashAlgorithm, st
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
 			return cache.HashNone, "", newFormatError(
-				kindInvalidModpack,
+				RejectionInvalidModpack,
 				"%s hash for %s is not hex",
 				c.name,
 				rel,
@@ -222,7 +222,7 @@ func selectDigest(rel string, hashes map[string]string) (cache.HashAlgorithm, st
 		return c.algorithm, digest, nil
 	}
 	return cache.HashNone, "", newFormatError(
-		kindInvalidModpack,
+		RejectionInvalidModpack,
 		"%s has no sha512 or sha1 hash to verify it against",
 		rel,
 	)
@@ -230,16 +230,7 @@ func selectDigest(rel string, hashes map[string]string) (cache.HashAlgorithm, st
 
 // buildMrpackLayout plans a Modrinth modpack. Override folders take precedence
 // over index downloads, and client-only entries are reported as skipped.
-func buildMrpackLayout(a *archive) (*layout, error) {
-	indexEntry, _ := a.rootFile(modrinthIndexName)
-	data, err := a.readEntry(indexEntry, maxMetadataBytes)
-	if err != nil {
-		return nil, err
-	}
-	index, err := parseMrpackIndex(data)
-	if err != nil {
-		return nil, err
-	}
+func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 	minecraft, product, core, err := mapDependencies(index.Dependencies)
 	if err != nil {
 		return nil, err
@@ -278,10 +269,10 @@ func buildMrpackLayout(a *archive) (*layout, error) {
 			continue
 		}
 		if len(f.Downloads) == 0 {
-			return nil, newFormatError(kindInvalidModpack, "%s has no download URL", rel)
+			return nil, newFormatError(RejectionInvalidModpack, "%s has no download URL", rel)
 		}
 		if f.FileSize < 0 {
-			return nil, newFormatError(kindInvalidModpack, "%s has a negative fileSize", rel)
+			return nil, newFormatError(RejectionInvalidModpack, "%s has a negative fileSize", rel)
 		}
 		algorithm, digest, err := selectDigest(rel, f.Hashes)
 		if err != nil {
@@ -309,9 +300,9 @@ func buildMrpackLayout(a *archive) (*layout, error) {
 		return nil, err
 	}
 	if lay.plan.ServerFiles == 0 {
-		return nil, newFormatError(kindInvalidModpack, "%s contains no server files", filepath.Base(a.path))
+		return nil, newFormatError(RejectionInvalidModpack, "%s contains no server files", filepath.Base(a.path))
 	}
-	lay.plan.Format = FormatMrpack
+	lay.plan.Source = Mrpack{index: index}
 	lay.plan.Name = index.Name
 	lay.plan.VersionID = index.VersionID
 	lay.plan.Minecraft = minecraft
@@ -378,9 +369,9 @@ func (m *materializer) downloadFrom(
 		FileMode:      0o644,
 		MaxBytes:      limit,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
-			m.reportStarted(it.rel, size)
+			m.report(FileStarted{Name: it.rel, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
-				m.reportProgress(it.rel, read, total)
+				m.report(FileProgress{Name: it.rel, Read: read, Total: total})
 			})
 		},
 	})
@@ -401,7 +392,7 @@ func (m *materializer) downloadFrom(
 		_ = os.Remove(staged)
 		return "", closeErr
 	}
-	m.reportDone(it.rel, res.CacheHit)
+	m.report(FileDone{Name: it.rel, FromCache: res.CacheHit})
 	return staged, nil
 }
 

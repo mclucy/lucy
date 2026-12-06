@@ -178,17 +178,33 @@ func importDownloadPhase(source string) string {
 	return ""
 }
 
-// importProgress adapts the operation trace to importpack's download hooks. A
+// importProgress adapts the operation trace to importpack's download events. A
 // nil trace reports nothing.
 func importProgress(trace *install.Trace) importpack.Progress {
 	if trace == nil {
-		return importpack.Progress{}
+		return nil
 	}
-	return importpack.Progress{
-		FileStarted:  trace.ReportFetchStarted,
-		FileProgress: trace.ReportFetchProgress,
-		FileDone:     trace.ReportFetchDone,
+	return func(event importpack.Event) {
+		switch event := event.(type) {
+		case importpack.FileStarted:
+			trace.ReportFetchStarted(event.Name, event.Size)
+		case importpack.FileProgress:
+			trace.ReportFetchProgress(event.Name, event.Read, event.Total)
+		case importpack.FileDone:
+			trace.ReportFetchDone(event.Name, event.FromCache)
+		}
 	}
+}
+
+// importFormat names the source layout for the import result.
+func importFormat(source importpack.Source) string {
+	switch source.(type) {
+	case importpack.Mrpack:
+		return "mrpack"
+	case importpack.ServerTree:
+		return "tree"
+	}
+	return ""
 }
 
 // errImportNotInitialized reports an imported tree with no runtime. The tree
@@ -311,7 +327,8 @@ func (s *Service) importSource(
 	analyses := new(artifact.Analyses)
 	var matches map[string]upstream.Lookup
 	var removalWarnings []error
-	if materialized.Format == importpack.FormatMrpack {
+	switch materialized.Source.(type) {
+	case importpack.Mrpack:
 		// A client modpack marks its client-only files server-required, so the
 		// env declaration alone cannot exclude them from a server.
 		classificationStarted := time.Now()
@@ -336,6 +353,7 @@ func (s *Service) importSource(
 			Count:   classified - len(removed),
 			Total:   classified,
 		})
+	case importpack.ServerTree:
 	}
 	opts.Trace.ReportPhase(install.PhaseInfo{
 		Name:    importFilesPhase,
@@ -345,7 +363,8 @@ func (s *Service) importSource(
 
 	var loaderWarnings []error
 	force := false
-	if materialized.Format == importpack.FormatMrpack {
+	switch materialized.Source.(type) {
+	case importpack.Mrpack:
 		loaderStarted := time.Now()
 		opts.Trace.ReportPhaseStarted(importLoaderPhase)
 		if err := s.installDeclaredLoader(ctx, stage, name, materialized, opts.Trace); err != nil {
@@ -356,7 +375,7 @@ func (s *Service) importSource(
 			Elapsed: time.Since(loaderStarted),
 		})
 		force = true
-	} else {
+	case importpack.ServerTree:
 		loaderWarnings, err = s.runTreeInstaller(ctx, stage, opts.Trace)
 		if err != nil {
 			return nil, err
@@ -385,7 +404,7 @@ func (s *Service) importSource(
 			target,
 			name,
 			source,
-			materialized.Format,
+			materialized.Source,
 			materialized,
 			loaderWarnings,
 			initResult,
@@ -431,7 +450,7 @@ func (s *Service) importSource(
 		Workspace:     target,
 		Initialized:   true,
 		Source:        source,
-		Format:        string(materialized.Format),
+		Format:        importFormat(materialized.Source),
 		Name:          manifest.Name,
 		Minecraft:     string(manifest.Server.Minecraft),
 		Product:       string(manifest.Server.Core.Product),
@@ -509,7 +528,7 @@ func (s *Service) importSource(
 // required.
 func publishUninitializedImport(
 	stage, target, name, source string,
-	format importpack.Format,
+	layout importpack.Source,
 	materialized *importpack.Result,
 	loaderWarnings []error,
 	initResult *InitResult,
@@ -531,7 +550,7 @@ func publishUninitializedImport(
 		Workspace:     target,
 		Initialized:   false,
 		Source:        source,
-		Format:        string(format),
+		Format:        importFormat(layout),
 		Name:          name,
 		ServerFiles:   materialized.ServerFiles,
 		SkippedClient: materialized.SkippedClient,
@@ -881,9 +900,9 @@ func downloadImportSource(
 		FileMode: 0o600,
 		MaxBytes: importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
-			progress.ReportStarted(filename, size)
+			progress.Report(importpack.FileStarted{Name: filename, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
-				progress.ReportProgress(filename, read, total)
+				progress.Report(importpack.FileProgress{Name: filename, Read: read, Total: total})
 			})
 		},
 	})
@@ -900,7 +919,7 @@ func downloadImportSource(
 		release()
 		return "", "", nil, err
 	}
-	progress.ReportDone(filename, download.CacheHit)
+	progress.Report(importpack.FileDone{Name: filename, FromCache: download.CacheHit})
 	return file, source, release, nil
 }
 

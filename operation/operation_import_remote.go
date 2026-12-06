@@ -258,9 +258,9 @@ func downloadImportPack(
 		FileMode:      0o600,
 		MaxBytes:      importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
-			progress.ReportStarted(name, size)
+			progress.Report(importpack.FileStarted{Name: name, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
-				progress.ReportProgress(name, read, total)
+				progress.Report(importpack.FileProgress{Name: name, Read: read, Total: total})
 			})
 		},
 	})
@@ -281,7 +281,7 @@ func downloadImportPack(
 		release()
 		return "", "", nil, err
 	}
-	progress.ReportDone(name, download.CacheHit)
+	progress.Report(importpack.FileDone{Name: name, FromCache: download.CacheHit})
 	return file, source, release, nil
 }
 
