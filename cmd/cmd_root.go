@@ -16,7 +16,6 @@ import (
 	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/agent"
 	"github.com/mclucy/lucy/internal/cipher"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/compile"
@@ -379,7 +378,7 @@ func (r *Runner) configureLogging(cmd *cobra.Command) error {
 func (r *Runner) applyAgentDefaults() {
 	r.setPersistentBoolDefault(cli.FlagNoInteractive, false)
 	r.setPersistentBoolDefault(cli.FlagJSONCompact, false)
-	if !agent.Detected() {
+	if !agentDetected() {
 		return
 	}
 	r.setPersistentBoolDefault(cli.FlagNoInteractive, true)
@@ -408,7 +407,7 @@ func (r *Runner) setPersistentBoolDefault(name string, value bool) {
 // injectAgentInstructions adds the agent notice to every help text. Help is
 // rendered from Long, so this works for both fang and Cobra help paths.
 func (r *Runner) injectAgentInstructions() {
-	if r.agentHelpInjected || !agent.Detected() {
+	if r.agentHelpInjected || !agentDetected() {
 		return
 	}
 	r.agentHelpInjected = true
