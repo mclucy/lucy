@@ -33,6 +33,7 @@ import (
 	"github.com/mclucy/lucy/upstream/internal/providers/mojang"
 	"github.com/mclucy/lucy/upstream/internal/providers/neoforge"
 	"github.com/mclucy/lucy/upstream/internal/providers/spiget"
+	"github.com/mclucy/lucy/version"
 )
 
 var (
@@ -344,4 +345,27 @@ func (r *Router) ResolveImportPack(
 		return upstream.ImportPack{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
 	}
 	return resolver.ResolveImportPack(ctx, project, version)
+}
+
+// IdentifyBuild matches an installed core digest against the published builds
+// of its server product.
+func (r *Router) IdentifyBuild(
+	ctx context.Context,
+	product server.Product,
+	minecraft version.Version,
+	digest string,
+) (version.Version, bool, error) {
+	switch product {
+	case server.ProductPaper:
+		return r.IdentifyFillBuild(ctx, "paper", minecraft, digest)
+	case server.ProductFolia:
+		return r.IdentifyFillBuild(ctx, "folia", minecraft, digest)
+	case server.ProductPurpur:
+		return r.IdentifyPurpurBuild(ctx, minecraft, digest)
+	default:
+		return "", false, fmt.Errorf(
+			"server product %q has no build identification",
+			product,
+		)
+	}
 }

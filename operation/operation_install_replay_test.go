@@ -107,17 +107,9 @@ func (s *replaySource) HashLookups() []upstream.HashLookup {
 	return nil
 }
 
-func (s *replaySource) IdentifyFillBuild(
+func (s *replaySource) IdentifyBuild(
 	_ context.Context,
-	_ string,
-	_ version.Version,
-	_ string,
-) (version.Version, bool, error) {
-	return "", false, nil
-}
-
-func (s *replaySource) IdentifyPurpurBuild(
-	_ context.Context,
+	_ serverpkg.Product,
 	_ version.Version,
 	_ string,
 ) (version.Version, bool, error) {

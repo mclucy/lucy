@@ -7,6 +7,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/log"
+	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
@@ -23,16 +24,11 @@ type Source interface {
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error)
 	HashLookups() []upstream.HashLookup
-	IdentifyFillBuild(
+	IdentifyBuild(
 		ctx context.Context,
-		project string,
+		product server.Product,
 		minecraft version.Version,
-		sha256 string,
-	) (version.Version, bool, error)
-	IdentifyPurpurBuild(
-		ctx context.Context,
-		minecraft version.Version,
-		md5 string,
+		digest string,
 	) (version.Version, bool, error)
 	ResolveArtifactsByHash(
 		ctx context.Context,

@@ -160,7 +160,7 @@ func (s *Service) identifyInstalledCoreBuild(
 	if installation == nil || installation.CorePath == "" {
 		return "", false, nil
 	}
-	hasher, flavor, err := buildDigest(product)
+	hasher, err := coreDigestHasher(product)
 	if err != nil {
 		return "", false, err
 	}
@@ -172,40 +172,28 @@ func (s *Service) identifyInstalledCoreBuild(
 	if err != nil {
 		return "", false, fmt.Errorf("read %s jar: %w", product, err)
 	}
-	var build version.Version
-	var found bool
-	if product == serverpkg.ProductPurpur {
-		build, found, err = s.source.IdentifyPurpurBuild(
-			ctx,
-			installation.Identity.MinecraftVersion(),
-			digest,
-		)
-	} else {
-		build, found, err = s.source.IdentifyFillBuild(
-			ctx,
-			flavor,
-			installation.Identity.MinecraftVersion(),
-			digest,
-		)
-	}
+	build, found, err := s.source.IdentifyBuild(
+		ctx,
+		product,
+		installation.Identity.MinecraftVersion(),
+		digest,
+	)
 	if err != nil {
 		return "", false, fmt.Errorf("identify installed %s build: %w", product, err)
 	}
 	return build, found, nil
 }
 
-// buildDigest selects the digest algorithm and Fill flavor that identify one
-// paper-lineage product.
-func buildDigest(product serverpkg.Product) (hash.Hash, string, error) {
+// coreDigestHasher selects the digest algorithm that identifies one
+// paper-lineage product build.
+func coreDigestHasher(product serverpkg.Product) (hash.Hash, error) {
 	switch product {
-	case serverpkg.ProductPaper:
-		return sha256.New(), "paper", nil
-	case serverpkg.ProductFolia:
-		return sha256.New(), "folia", nil
+	case serverpkg.ProductPaper, serverpkg.ProductFolia:
+		return sha256.New(), nil
 	case serverpkg.ProductPurpur:
-		return md5.New(), "", nil
+		return md5.New(), nil
 	default:
-		return nil, "", fmt.Errorf("product %s has no build digest", product)
+		return nil, fmt.Errorf("product %s has no build digest", product)
 	}
 }
 

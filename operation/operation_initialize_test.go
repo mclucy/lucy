@@ -44,17 +44,9 @@ func (initializeTestSource) HashLookups() []upstream.HashLookup {
 	return nil
 }
 
-func (initializeTestSource) IdentifyFillBuild(
+func (initializeTestSource) IdentifyBuild(
 	context.Context,
-	string,
-	versionpkg.Version,
-	string,
-) (versionpkg.Version, bool, error) {
-	return versionpkg.Unknown, false, nil
-}
-
-func (initializeTestSource) IdentifyPurpurBuild(
-	context.Context,
+	serverpkg.Product,
 	versionpkg.Version,
 	string,
 ) (versionpkg.Version, bool, error) {
