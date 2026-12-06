@@ -1,9 +1,6 @@
 package version
 
-import (
-	"encoding/json/jsontext"
-	"strings"
-)
+import "encoding/json/jsontext"
 
 // StringVersion is a version outside the semantic grammar. Fabric Loader
 // compares it as a plain string; the opaque dialect uses it for identifiers.
@@ -19,24 +16,18 @@ func (v *StringVersion) Dialect() Dialect {
 	return v.dialect
 }
 
-func (v *StringVersion) Compare(other ResolvableVersion) (int, bool) {
-	if v == nil || other == nil || other.Dialect() != v.dialect {
+// compareOpaqueVersions treats identifiers as unordered: only identical
+// identifiers are comparable.
+func compareOpaqueVersions(left, right ResolvableVersion) (int, bool) {
+	leftVersion, leftOK := left.(*StringVersion)
+	rightVersion, rightOK := right.(*StringVersion)
+	if !leftOK || !rightOK || leftVersion == nil || rightVersion == nil {
 		return 0, false
 	}
-	switch other := other.(type) {
-	case *StringVersion:
-		if v.dialect == DialectOpaque {
-			if v.original != other.original {
-				return 0, false
-			}
-			return 0, true
-		}
-		return strings.Compare(v.original, other.original), true
-	case *SemverVersion:
-		return strings.Compare(v.original, other.String()), true
-	default:
+	if leftVersion.original != rightVersion.original {
 		return 0, false
 	}
+	return 0, true
 }
 
 func (v *StringVersion) Validate() bool {

@@ -19,23 +19,6 @@ type Pre26MinecraftSnapshotVersion struct {
 	Index     uint8 // the letter, stored as ASCII values directly
 }
 
-func (v1 *Pre26MinecraftSnapshotVersion) Compare(v2 ResolvableVersion) (
-	int,
-	bool,
-) {
-	o, ok := v2.(*Pre26MinecraftSnapshotVersion)
-	if !ok || v1 == nil || o == nil {
-		return 0, false
-	}
-	if cmp := compareUint8(v1.Year, o.Year); cmp != 0 {
-		return cmp, true
-	}
-	if cmp := compareUint8(v1.WorkCycle, o.WorkCycle); cmp != 0 {
-		return cmp, true
-	}
-	return compareUint8(v1.Index, o.Index), true
-}
-
 func (v1 *Pre26MinecraftSnapshotVersion) Validate() bool {
 	if v1 == nil {
 		return false
@@ -55,23 +38,6 @@ type Post26MinecraftSnapshotVersion struct {
 	Year      uint8
 	Update    uint8
 	SnapshotN uint8
-}
-
-func (v1 *Post26MinecraftSnapshotVersion) Compare(v2 ResolvableVersion) (
-	int,
-	bool,
-) {
-	o, ok := v2.(*Post26MinecraftSnapshotVersion)
-	if !ok || v1 == nil || o == nil {
-		return 0, false
-	}
-	if cmp := compareUint8(v1.Year, o.Year); cmp != 0 {
-		return cmp, true
-	}
-	if cmp := compareUint8(v1.Update, o.Update); cmp != 0 {
-		return cmp, true
-	}
-	return compareUint8(v1.SnapshotN, o.SnapshotN), true
 }
 
 func (v1 *Post26MinecraftSnapshotVersion) Validate() bool {
@@ -127,30 +93,79 @@ func (v *MinecraftVersion) Title() string {
 	return base
 }
 
-func (v1 *MinecraftVersion) Compare(v2 ResolvableVersion) (int, bool) {
-	o, ok := v2.(*MinecraftVersion)
-	if !ok || v1 == nil || o == nil {
+// compareMinecraftVersions orders versions of the same Minecraft family.
+// Releases and snapshots from different numbering schemes are incomparable.
+func compareMinecraftVersions(left, right ResolvableVersion) (int, bool) {
+	switch leftVersion := left.(type) {
+	case *Pre26MinecraftSnapshotVersion:
+		rightVersion, ok := right.(*Pre26MinecraftSnapshotVersion)
+		if !ok || leftVersion == nil || rightVersion == nil {
+			return 0, false
+		}
+		if cmp := compareUint8(leftVersion.Year, rightVersion.Year); cmp != 0 {
+			return cmp, true
+		}
+		if cmp := compareUint8(
+			leftVersion.WorkCycle,
+			rightVersion.WorkCycle,
+		); cmp != 0 {
+			return cmp, true
+		}
+		return compareUint8(leftVersion.Index, rightVersion.Index), true
+	case *Post26MinecraftSnapshotVersion:
+		rightVersion, ok := right.(*Post26MinecraftSnapshotVersion)
+		if !ok || leftVersion == nil || rightVersion == nil {
+			return 0, false
+		}
+		if cmp := compareUint8(leftVersion.Year, rightVersion.Year); cmp != 0 {
+			return cmp, true
+		}
+		if cmp := compareUint8(
+			leftVersion.Update,
+			rightVersion.Update,
+		); cmp != 0 {
+			return cmp, true
+		}
+		return compareUint8(
+			leftVersion.SnapshotN,
+			rightVersion.SnapshotN,
+		), true
+	case *MinecraftVersion:
+		rightVersion, ok := right.(*MinecraftVersion)
+		if !ok || leftVersion == nil || rightVersion == nil {
+			return 0, false
+		}
+		if leftVersion.Post26 != rightVersion.Post26 {
+			return 0, false
+		}
+		if cmp := compareUint8(leftVersion.Year, rightVersion.Year); cmp != 0 {
+			return cmp, true
+		}
+		if cmp := compareUint8(
+			leftVersion.Update,
+			rightVersion.Update,
+		); cmp != 0 {
+			return cmp, true
+		}
+		if cmp := compareUint8(
+			leftVersion.Hotfix,
+			rightVersion.Hotfix,
+		); cmp != 0 {
+			return cmp, true
+		}
+		if cmp := compareUint8(
+			prereleaseRank(leftVersion.Prerelease),
+			prereleaseRank(rightVersion.Prerelease),
+		); cmp != 0 {
+			return cmp, true
+		}
+		return compareUint8(
+			leftVersion.PrereleaseNumber,
+			rightVersion.PrereleaseNumber,
+		), true
+	default:
 		return 0, false
 	}
-	if v1.Post26 != o.Post26 {
-		return 0, false
-	}
-	if cmp := compareUint8(v1.Year, o.Year); cmp != 0 {
-		return cmp, true
-	}
-	if cmp := compareUint8(v1.Update, o.Update); cmp != 0 {
-		return cmp, true
-	}
-	if cmp := compareUint8(v1.Hotfix, o.Hotfix); cmp != 0 {
-		return cmp, true
-	}
-	if cmp := compareUint8(
-		prereleaseRank(v1.Prerelease),
-		prereleaseRank(o.Prerelease),
-	); cmp != 0 {
-		return cmp, true
-	}
-	return compareUint8(v1.PrereleaseNumber, o.PrereleaseNumber), true
 }
 
 func (v1 *MinecraftVersion) Validate() bool {

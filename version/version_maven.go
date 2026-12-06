@@ -30,27 +30,26 @@ func parseMavenVersion(raw Version) ResolvableVersion {
 	}
 }
 
-func (v *MavenVersion) Compare(other ResolvableVersion) (int, bool) {
-	if v == nil || other == nil {
+func compareMavenVersions(left, right ResolvableVersion) (int, bool) {
+	leftVersion, leftOK := left.(*MavenVersion)
+	rightVersion, rightOK := right.(*MavenVersion)
+	if !leftOK || !rightOK || leftVersion == nil || rightVersion == nil {
 		return 0, false
 	}
 
-	var o *MavenVersion
-	switch other := other.(type) {
-	case *MavenVersion:
-		o = other
-	default:
-		return 0, false
-	}
-	if o == nil {
-		return 0, false
-	}
-
-	maxLen := max(len(o.tokens), len(v.tokens))
+	maxLen := max(len(leftVersion.tokens), len(rightVersion.tokens))
 	for i := range maxLen {
-		left := mavenTokenAt(v.tokens, i, mavenTokenSeparatorAt(o.tokens, i))
-		right := mavenTokenAt(o.tokens, i, mavenTokenSeparatorAt(v.tokens, i))
-		if cmp := compareMavenToken(left, right); cmp != 0 {
+		leftToken := mavenTokenAt(
+			leftVersion.tokens,
+			i,
+			mavenTokenSeparatorAt(rightVersion.tokens, i),
+		)
+		rightToken := mavenTokenAt(
+			rightVersion.tokens,
+			i,
+			mavenTokenSeparatorAt(leftVersion.tokens, i),
+		)
+		if cmp := compareMavenToken(leftToken, rightToken); cmp != 0 {
 			return cmp, true
 		}
 	}
