@@ -3,13 +3,11 @@ package docs
 import (
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	docscontent "github.com/mclucy/lucy/docs"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -207,69 +205,64 @@ func runGrep(cmd *cobra.Command, inv *cli.Invocation, args []string, opts *grepO
 	showFilename := opts.withFilename ||
 		(!opts.noFilename && len(selected) > 1)
 	success := false
-	if err := cli.PageDocument(cmd, inv, cmd.OutOrStdout(), func(out io.Writer, _ style.Terminal) error {
-		for _, selectedPage := range selected {
-			lines := splitLines(selectedPage.Content)
-			matched := make([]bool, len(lines))
-			anyMatch := false
-			for index, line := range lines {
-				hit := match(line)
-				if opts.invert {
-					hit = !hit
-				}
-				matched[index] = hit
-				if hit {
-					anyMatch = true
-				}
+	out := cmd.OutOrStdout()
+	for _, selectedPage := range selected {
+		lines := splitLines(selectedPage.Content)
+		matched := make([]bool, len(lines))
+		anyMatch := false
+		for index, line := range lines {
+			hit := match(line)
+			if opts.invert {
+				hit = !hit
 			}
-			if opts.quiet {
-				if anyMatch {
-					success = true
-					return nil
-				}
-				continue
+			matched[index] = hit
+			if hit {
+				anyMatch = true
 			}
-			switch {
-			case opts.filesWithMatches:
-				if anyMatch {
-					success = true
-					if _, err := fmt.Fprintln(out, selectedPage.Slug); err != nil {
-						return err
-					}
-				}
-			case opts.filesWithoutMatch:
-				if !anyMatch {
-					success = true
-					if _, err := fmt.Fprintln(out, selectedPage.Slug); err != nil {
-						return err
-					}
-				}
-			case opts.count:
-				if anyMatch {
-					success = true
-				}
-				if err := writeCount(out, selectedPage.Slug, matched, showFilename); err != nil {
+		}
+		if opts.quiet {
+			if anyMatch {
+				return nil
+			}
+			continue
+		}
+		switch {
+		case opts.filesWithMatches:
+			if anyMatch {
+				success = true
+				if _, err := fmt.Fprintln(out, selectedPage.Slug); err != nil {
 					return err
 				}
-			default:
-				if anyMatch {
-					success = true
-					if err := writeMatches(
-						out,
-						selectedPage.Slug,
-						lines,
-						matched,
-						opts,
-						showFilename,
-					); err != nil {
-						return err
-					}
+			}
+		case opts.filesWithoutMatch:
+			if !anyMatch {
+				success = true
+				if _, err := fmt.Fprintln(out, selectedPage.Slug); err != nil {
+					return err
+				}
+			}
+		case opts.count:
+			if anyMatch {
+				success = true
+			}
+			if err := writeCount(out, selectedPage.Slug, matched, showFilename); err != nil {
+				return err
+			}
+		default:
+			if anyMatch {
+				success = true
+				if err := writeMatches(
+					out,
+					selectedPage.Slug,
+					lines,
+					matched,
+					opts,
+					showFilename,
+				); err != nil {
+					return err
 				}
 			}
 		}
-		return nil
-	}); err != nil {
-		return err
 	}
 	if success {
 		return nil

@@ -3,7 +3,6 @@ package cli
 import (
 	"github.com/mclucy/lucy/internal/telemetry"
 	"github.com/mclucy/lucy/log"
-	"github.com/mclucy/lucy/terminal/pager"
 	"github.com/mclucy/lucy/terminal/style"
 )
 
@@ -30,8 +29,6 @@ type Invocation struct {
 	Interactive bool
 	// ASCII selects plain-glyph output when styling is disabled.
 	ASCII bool
-	// Pager selects when long human documents go through the pager.
-	Pager pager.Mode
 	// Images selects or detects the graphics protocol for inline Markdown images.
 	Images style.ImageProtocol
 	// TelemetryEnabled permits projections of facts already observed by a command.
@@ -55,6 +52,5 @@ func NewInvocation(directory string, logger *log.Logger) *Invocation {
 		Stdout:      style.Terminal{Width: 80, Height: 24},
 		Stderr:      style.Terminal{Width: 80, Height: 24},
 		Interactive: false,
-		Pager:       pager.Auto,
 	}
 }

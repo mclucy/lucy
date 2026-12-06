@@ -3,7 +3,6 @@ module github.com/mclucy/lucy
 go 1.27.3
 
 require (
-	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/fang/v2 v2.0.1
 	charm.land/glamour/v2 v2.1.0
@@ -28,6 +27,7 @@ require (
 )
 
 require (
+	charm.land/bubbles/v2 v2.2.2 // indirect
 	github.com/alecthomas/chroma/v2 v2.27.0 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/aymerick/douceur v0.2.0 // indirect
