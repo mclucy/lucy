@@ -622,7 +622,7 @@ func (a *packageAdopter) adoptMapped(
 	proposal.modules = modules
 	if !known {
 		switch {
-		case release.ServerSide == upstream.ServerSideUnsupported:
+		case release.ServerSide == upstream.SideUnsupported:
 			proposal.warnings = append(proposal.warnings, a.importWarning(
 				importWarningRemoteSide,
 				p.Path,

@@ -134,8 +134,8 @@ func (p *Provider) releaseFromVersion(
 		Candidate:         candidate,
 		MinecraftVersions: ver.GameVersions,
 		Loaders:           ver.Loaders,
-		ServerSide:        upstream.ServerSide(project.ServerSide),
-		ClientSide:        project.ClientSide,
+		ServerSide:        sideLabel(project.ServerSide),
+		ClientSide:        sideLabel(project.ClientSide),
 	}
 }
 

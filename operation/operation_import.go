@@ -1183,7 +1183,7 @@ func (s *Service) classifyImportMod(
 		file.dependencies = release.Candidate.Dependencies
 		file.provider = release.Candidate.Provider
 		switch {
-		case release.ServerSide == upstream.ServerSideUnsupported:
+		case release.ServerSide == upstream.SideUnsupported:
 			file.reason = "release does not support a dedicated server"
 			file.remote = true
 		case release.ClientOnly():
@@ -1210,7 +1210,7 @@ func (s *Service) classifyImportMod(
 			mappers,
 		); found {
 			switch {
-			case project.ServerSide == upstream.ServerSideUnsupported:
+			case project.ServerSide == upstream.SideUnsupported:
 				file.reason = "release does not support a dedicated server"
 				file.remote = true
 			case project.IsClientOnly():

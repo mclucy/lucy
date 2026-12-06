@@ -79,10 +79,24 @@ func (p *Provider) ServerSideByName(
 		return upstream.ProjectServerSide{}, false, err
 	}
 	return upstream.ProjectServerSide{
-		ServerSide: upstream.ServerSide(project.ServerSide),
-		ClientSide: project.ClientSide,
+		ServerSide: sideLabel(project.ServerSide),
+		ClientSide: sideLabel(project.ClientSide),
 		Title:      project.Title,
 	}, true, nil
+}
+
+// sideLabel maps a Modrinth side label to the closed side enum.
+func sideLabel(label string) upstream.Side {
+	switch label {
+	case "required":
+		return upstream.SideRequired
+	case "optional":
+		return upstream.SideOptional
+	case "unsupported":
+		return upstream.SideUnsupported
+	default:
+		return upstream.SideUnknown
+	}
 }
 
 // withProjectNameFallback reads the project name as written, then its

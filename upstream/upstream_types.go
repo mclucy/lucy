@@ -47,17 +47,25 @@ type Searcher interface {
 
 type Query struct {
 	Keyword         string
-	IncludeClient   bool
+	Audience        Audience
 	FilterEcosystem catalog.Ecosystem
-	Tags            []string
-	Limit           int
 }
+
+// Audience selects which projects a search may return.
+type Audience uint8
+
+const (
+	// AudienceServer keeps projects that cannot run on a dedicated server out
+	// of the result.
+	AudienceServer Audience = iota
+	// AudienceAny returns projects for either side.
+	AudienceAny
+)
 
 type SearchResponse struct {
 	// Provider labels which upstream provider produced this result set.
 	Provider catalog.Provider `json:"provider"`
 	Items    []SearchResult   `json:"items"`
-	Warnings []error          `json:"warnings,omitempty"`
 }
 
 type Informer interface {
