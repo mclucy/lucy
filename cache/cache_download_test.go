@@ -527,9 +527,21 @@ func TestCachedDownloadUpstreamMismatchPublishesNothing(t *testing.T) {
 				if len(entries) != 1 {
 					t.Fatalf("index holds %d entries, want 1", len(entries))
 				}
-				if entries[0].Integrity.State != IntegrityVerified ||
-					entries[0].Integrity.Expected != expected {
-					t.Fatalf("index integrity %+v, want verified %s", entries[0].Integrity, expected)
+				switch integrity := entries[0].Integrity.(type) {
+				case SHA1:
+					if algorithm != HashSHA1 || integrity.Expected != expected {
+						t.Fatalf("index integrity %+v, want verified %s", integrity, expected)
+					}
+				case SHA256:
+					if algorithm != HashSHA256 || integrity.Expected != expected {
+						t.Fatalf("index integrity %+v, want verified %s", integrity, expected)
+					}
+				case SHA512:
+					if algorithm != HashSHA512 || integrity.Expected != expected {
+						t.Fatalf("index integrity %+v, want verified %s", integrity, expected)
+					}
+				case Unverified:
+					t.Fatalf("index integrity is unverified, want verified %s", expected)
 				}
 				if objects := cacheObjects(t, h); len(objects) != 1 {
 					t.Fatalf("store holds %d objects, want 1", len(objects))

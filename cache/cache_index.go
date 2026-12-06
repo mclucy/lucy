@@ -179,7 +179,8 @@ func validEntry(k key, entry *Entry) bool {
 	digest, err := cas.ParseDigest(entry.ContentHash)
 	return err == nil &&
 		entry.Filename != "" &&
-		sanitizeFilename(entry.Filename, digest.Hex()) == entry.Filename
+		sanitizeFilename(entry.Filename, digest.Hex()) == entry.Filename &&
+		validIntegrity(entry.Integrity)
 }
 
 // replayJournal applies the records published after the snapshot. A torn or

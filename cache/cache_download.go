@@ -444,10 +444,11 @@ func (c *Client) cachedBytesRequest(
 			c.logger.Debug(fmt.Errorf("could not remove the download stage: %w", err))
 		}
 	}()
+	expected := integrityOf(opts.HashAlgorithm, opts.ExpectedHash)
 	writers := []io.Writer{stage}
-	integrityHasher := newIntegrityHasher(opts.HashAlgorithm, opts.ExpectedHash)
-	if integrityHasher != nil {
-		writers = append(writers, integrityHasher)
+	upstreamHasher := integrityHasher(expected)
+	if upstreamHasher != nil {
+		writers = append(writers, upstreamHasher)
 	}
 
 	var bodyBuf bytes.Buffer
@@ -465,19 +466,11 @@ func (c *Client) cachedBytesRequest(
 		)
 	}
 
-	object, err := stage.seal()
+	object, err := stage.Seal()
 	if err != nil {
 		return nil, err
 	}
-	contentDigest := object.Digest
-
-	integrity, _, err := c.verifyIntegrity(
-		integrityActual(opts.HashAlgorithm, contentDigest, integrityHasher),
-		opts.HashAlgorithm,
-		opts.ExpectedHash,
-		url,
-	)
-	if err != nil {
+	if _, err := c.verifyIntegrity(expected, object.Digest, upstreamHasher, url); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -489,11 +482,11 @@ func (c *Client) cachedBytesRequest(
 		}
 	}
 
-	if stage.writer != nil &&
+	if stage.cacheable() &&
 		(cacheStatus == 0 || resp.StatusCode == cacheStatus) {
 		if err := c.cache().commitEntryContext(
 			ctx,
-			stage.writer, "", cacheKey, opts.Kind, integrity, opts.TTL,
+			stage.Writer(), "", cacheKey, opts.Kind, expected, opts.TTL,
 		); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -519,20 +512,16 @@ func (c *Client) verifyCachedBytes(
 	data []byte,
 	digest cas.Digest,
 ) error {
-	if opts.ExpectedHash == "" {
+	expected := integrityOf(opts.HashAlgorithm, opts.ExpectedHash)
+	if _, unverified := expected.(Unverified); unverified {
 		return nil
 	}
 	// The store already verified the content address as it read the bytes.
-	hasher := newIntegrityHasher(opts.HashAlgorithm, opts.ExpectedHash)
+	hasher := integrityHasher(expected)
 	if hasher != nil {
 		hasher.Write(data)
 	}
-	_, _, err := c.verifyIntegrity(
-		integrityActual(opts.HashAlgorithm, digest, hasher),
-		opts.HashAlgorithm,
-		opts.ExpectedHash,
-		url,
-	)
+	_, err := c.verifyIntegrity(expected, digest, hasher, url)
 	return err
 }
 
@@ -591,10 +580,11 @@ func (c *Client) downloadAndCache(
 			c.logger.Debug(fmt.Errorf("could not remove the download stage: %w", err))
 		}
 	}()
+	expected := integrityOf(opts.HashAlgorithm, opts.ExpectedHash)
 	writers := []io.Writer{stage}
-	integrityHasher := newIntegrityHasher(opts.HashAlgorithm, opts.ExpectedHash)
-	if integrityHasher != nil {
-		writers = append(writers, integrityHasher)
+	upstreamHasher := integrityHasher(expected)
+	if upstreamHasher != nil {
+		writers = append(writers, upstreamHasher)
 	}
 
 	var reader io.Reader = resp.Body
@@ -615,18 +605,13 @@ func (c *Client) downloadAndCache(
 		return nil, fmt.Errorf("download stream failed: %w", err)
 	}
 
-	object, err := stage.seal()
+	object, err := stage.Seal()
 	if err != nil {
 		return nil, err
 	}
 	contentDigest := object.Digest
 
-	integrity, verified, err := c.verifyIntegrity(
-		integrityActual(opts.HashAlgorithm, contentDigest, integrityHasher),
-		opts.HashAlgorithm,
-		opts.ExpectedHash,
-		url,
-	)
+	verified, err := c.verifyIntegrity(expected, contentDigest, upstreamHasher, url)
 	if err != nil {
 		return nil, err
 	}
@@ -641,10 +626,10 @@ func (c *Client) downloadAndCache(
 		)
 	}
 
-	if err := stage.writer.Rewind(); err != nil {
+	if err := stage.Rewind(); err != nil {
 		return nil, fmt.Errorf("rewind staged download: %w", err)
 	}
-	destFile, err := copyFileContext(ctx, stage.writer, destPath, opts.FileMode)
+	destFile, err := copyFileContext(ctx, stage.Writer(), destPath, opts.FileMode)
 	if err != nil {
 		return nil, fmt.Errorf("write downloaded file: %w", err)
 	}
@@ -652,10 +637,10 @@ func (c *Client) downloadAndCache(
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, destFile.Close())
 	}
-	if stage.cacheable {
+	if stage.cacheable() {
 		if err := c.cache().commitEntryContext(
 			ctx,
-			stage.writer, filename, url, opts.Kind, integrity, opts.TTL,
+			stage.Writer(), filename, url, opts.Kind, expected, opts.TTL,
 		); err != nil {
 			if ctx.Err() != nil {
 				return nil, errors.Join(ctx.Err(), destFile.Close())
@@ -674,71 +659,57 @@ func (c *Client) downloadAndCache(
 	}, nil
 }
 
-// newIntegrityHasher creates the hasher for an upstream digest, or nil when
-// the content SHA-256 already covers that expectation or none was supplied.
-func newIntegrityHasher(algorithm HashAlgorithm, expectedHash string) hash.Hash {
-	if expectedHash == "" || algorithm == HashNone || algorithm == HashSHA256 {
+// integrityHasher creates the hasher for an upstream digest that is not the
+// content address. SHA-256 and unverified content need none.
+func integrityHasher(expected Integrity) hash.Hash {
+	switch expected.(type) {
+	case Unverified, SHA256:
 		return nil
-	}
-	switch algorithm {
-	case HashSHA1:
+	case SHA1:
 		return sha1.New()
-	case HashSHA512:
+	case SHA512:
 		return sha512.New()
-	default:
-		return nil
 	}
-}
-
-// integrityActual reports the digest compared against the upstream
-// expectation: the content digest for SHA-256, the separate hasher otherwise.
-func integrityActual(
-	algorithm HashAlgorithm,
-	content cas.Digest,
-	hasher hash.Hash,
-) string {
-	if algorithm == HashSHA256 {
-		return content.Hex()
-	}
-	if hasher != nil {
-		return hex.EncodeToString(hasher.Sum(nil))
-	}
-	return ""
+	return nil
 }
 
 func (c *Client) verifyIntegrity(
-	actualHash string,
-	algorithm HashAlgorithm,
-	expectedHash string,
+	expected Integrity,
+	content cas.Digest,
+	hasher hash.Hash,
 	url string,
-) (Integrity, bool, error) {
-	integrity := Integrity{State: IntegrityUnverified}
-	verified := false
+) (bool, error) {
+	switch expected := expected.(type) {
+	case Unverified:
+		return false, nil
+	case SHA1:
+		return c.confirmIntegrity("sha1", expected.Expected, hasherHex(hasher), url)
+	case SHA256:
+		return c.confirmIntegrity("sha256", expected.Expected, content.Hex(), url)
+	case SHA512:
+		return c.confirmIntegrity("sha512", expected.Expected, hasherHex(hasher), url)
+	}
+	return false, nil
+}
 
-	if expectedHash != "" && actualHash != "" {
-		if actualHash != expectedHash {
-			return integrity, false, fmt.Errorf(
-				"integrity verification failed (%s): expected %s, got %s",
-				algorithm, expectedHash, actualHash,
-			)
-		}
-		integrity = Integrity{
-			Algorithm: algorithm,
-			Expected:  expectedHash,
-			Actual:    actualHash,
-			State:     IntegrityVerified,
-		}
-		verified = true
-		c.logger.Debug(
-			fmt.Sprintf(
-				"integrity verified (%s): %s",
-				algorithm,
-				url,
-			),
+func hasherHex(hasher hash.Hash) string {
+	if hasher == nil {
+		return ""
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+func (c *Client) confirmIntegrity(
+	algorithm, expected, actual, url string,
+) (bool, error) {
+	if actual != expected {
+		return false, fmt.Errorf(
+			"integrity verification failed (%s): expected %s, got %s",
+			algorithm, expected, actual,
 		)
 	}
-
-	return integrity, verified, nil
+	c.logger.Debug(fmt.Sprintf("integrity verified (%s): %s", algorithm, url))
+	return true, nil
 }
 
 func validateDownloadURL(rawURL string) error {
