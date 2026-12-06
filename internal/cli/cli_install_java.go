@@ -5,17 +5,18 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/javaruntime"
 	"github.com/mclucy/lucy/terminal/report"
 )
 
 // provisionJava installs the first usable plan, most native first. A configured
 // runtime is the user's choice, so the hook leaves it unchanged. Installation
-// needs network access.
+// needs network access. request carries the command boundary's choices; the
+// hook fills in the runtime the check asks for.
 func (o *installOutput) provisionJava(
 	host *javainstall.Host,
-	policy javainstall.Policy,
+	request javainstall.Request,
 	offline bool,
 ) func(context.Context, javaruntime.Requirement, *javaruntime.Check) (string, error) {
 	return func(ctx context.Context, _ javaruntime.Requirement, check *javaruntime.Check) (string, error) {
@@ -37,19 +38,25 @@ func (o *installOutput) provisionJava(
 				Hint: "Run lucy install --java without --offline, or select a runtime with lucy config set java.home <home>.",
 			}
 		}
-		request := javainstall.Request{Major: check.Target, Distribution: check.Distribution}
-		plans, skipped, err := host.Plans(ctx, request, policy)
+		req := javainstall.Request{
+			Major:           check.Target,
+			Distribution:    check.Distribution,
+			Interactive:     request.Interactive,
+			AllowRepository: request.AllowRepository,
+		}
+		plans, skipped, err := host.Plans(ctx, req)
 		if err != nil {
 			return "", err
 		}
 		if len(plans) == 0 {
-			return "", noJavaPlanDetail(request, skipped)
+			return "", noJavaPlanDetail(req, skipped)
 		}
 		plan := plans[0]
+		summary := plan.Summary()
 		o.inv.Logger.Info(
 			"java install plan selected",
-			"method", plan.Method,
-			"package", plan.Package,
+			"method", summary.Method,
+			"package", summary.Package,
 			"alternatives", len(plans)-1,
 			"skipped", len(skipped),
 		)
@@ -59,20 +66,20 @@ func (o *installOutput) provisionJava(
 				w,
 				"%s Java %d (%s) with %s\n",
 				o.inv.Theme.Accent("Installing"),
-				request.Major,
-				javaDistributionLabel(plan.Distribution),
-				plan.Method,
+				req.Major,
+				javaDistributionLabel(summary.Distribution),
+				summary.Method,
 			)
 			for _, line := range plan.Commands() {
 				fmt.Fprintln(w, "  "+o.inv.Theme.Muted(line))
 			}
-			if plan.Method == javainstall.MethodDownload {
+			if summary.Method == javainstall.MethodDownload {
 				for _, s := range skipped {
 					fmt.Fprintln(w, "  "+o.inv.Theme.Muted(skipText(s)))
 				}
 			}
 			var executeErr error
-			home, executeErr = host.Execute(ctx, plan, policy, o.input, w)
+			home, executeErr = host.Execute(ctx, plan, o.input, w)
 			return executeErr
 		})
 		return home, err
@@ -105,20 +112,23 @@ func noJavaPlanDetail(request javainstall.Request, skipped []javainstall.Skipped
 }
 
 func skipText(s javainstall.Skipped) string {
-	offer := fmt.Sprintf("%s offers %s", s.Plan.Method, s.Plan.Package)
+	summary := s.Plan.Summary()
+	offer := fmt.Sprintf("%s offers %s", summary.Method, summary.Package)
 	switch s.Reason {
 	case javainstall.SkipNeedsRepositoryConsent:
 		return fmt.Sprintf(
 			"%s from %s (%s); rerun with --%s to add the repository",
 			offer,
-			s.Plan.Repository.Name,
-			s.Plan.Repository.URL,
+			s.Repository.Name,
+			s.Repository.URL,
 			flagInstallJavaRepoName,
 		)
 	case javainstall.SkipNeedsTerminal:
 		return offer + ", but it asks for confirmation; rerun in an interactive terminal"
 	case javainstall.SkipNeedsRoot:
 		return offer + ", but it needs root; rerun as root or with sudo access"
+	case javainstall.SkipNeedsInteractive:
+		return offer + ", but it is offered only to interactive runs; rerun in an interactive terminal"
 	default:
 		return offer
 	}

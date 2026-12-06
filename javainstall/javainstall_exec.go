@@ -19,45 +19,66 @@ import (
 // assume that child has stopped.
 var errChildUnconfirmed = errors.New("process exited from an unexpected signal; a child it started may still be running")
 
-// Execute runs plan, using input for interactive steps and out for output.
-// It returns the installed Java home for a managed download.
+// Execute runs plan, using input for interactive steps and out for output. It
+// returns the installed Java home for a managed download.
 func (h *Host) Execute(
 	ctx context.Context,
 	plan Plan,
-	policy Policy,
 	input io.Reader,
 	out io.Writer,
 ) (string, error) {
-	h.logger.Info(
-		"installing java",
-		"method", plan.Method,
-		"package", plan.Package,
-		"major", plan.Major,
-		"distribution", plan.Distribution.String(),
-	)
-	if plan.download != nil {
-		if err := runDownload(ctx, h, plan.download, plan.managedRoot, out); err != nil {
-			return "", err
-		}
-		h.logger.Info("java installed", "method", plan.Method, "package", plan.Package)
-		home := filepath.Join(plan.managedRoot, plan.download.destination)
-		if info, err := os.Stat(filepath.Join(home, "Contents", "Home")); err == nil && info.IsDir() {
-			home = filepath.Join(home, "Contents", "Home")
-		}
-		return home, nil
-	}
-	if plan.Repository != nil {
-		if err := addRepository(ctx, plan.Repository, policy, h, input, out); err != nil {
-			return "", fmt.Errorf("add %s: %w", plan.Repository.Name, err)
+	switch p := plan.(type) {
+	case Managed:
+		return h.executeManaged(ctx, p, out)
+	case System:
+		h.logInstall(p.Summary())
+		err := h.executeSteps(ctx, p.Steps, p.KeepDefault, input, out)
+		h.logInstalled(p.Summary(), err)
+		return "", err
+	case VendorRepo:
+		h.logInstall(p.Summary())
+		if err := addRepository(ctx, &p.Repository, h, input, out); err != nil {
+			return "", fmt.Errorf("add %s: %w", p.Repository.Name, err)
 		}
 		h.logger.Info(
 			"java repository added",
-			"repository", plan.Repository.Name,
-			"url", plan.Repository.URL,
+			"repository", p.Repository.Name,
+			"url", p.Repository.URL,
 		)
+		err := h.executeSteps(ctx, p.Steps, p.KeepDefault, input, out)
+		h.logInstalled(p.Summary(), err)
+		return "", err
 	}
+	return "", nil
+}
+
+func (h *Host) executeManaged(
+	ctx context.Context,
+	plan Managed,
+	out io.Writer,
+) (string, error) {
+	h.logInstall(plan.Summary())
+	if err := runDownload(ctx, h, plan.download, plan.root, out); err != nil {
+		return "", err
+	}
+	h.logInstalled(plan.Summary(), nil)
+	home := filepath.Join(plan.root, plan.download.destination)
+	if info, err := os.Stat(filepath.Join(home, "Contents", "Home")); err == nil && info.IsDir() {
+		home = filepath.Join(home, "Contents", "Home")
+	}
+	return home, nil
+}
+
+// execute runs the steps of a package-manager plan.
+func (h *Host) executeSteps(
+	ctx context.Context,
+	steps []Step,
+	keepDefault bool,
+	input io.Reader,
+	out io.Writer,
+) error {
 	previous := ""
-	if plan.KeepDefault {
+	if keepDefault {
 		previous = systemDefaultJava(h)
 	}
 	var installErr error
@@ -65,23 +86,23 @@ func (h *Host) Execute(
 	// running; do not restore over it.
 	restoreSafe := true
 	run := runStep
-	if plan.KeepDefault && previous != "" {
+	if keepDefault && previous != "" {
 		run = runStepWaitingForStop
 	}
-	for _, step := range plan.Steps {
-		if err := run(ctx, step, policy, h, input, out); err != nil {
+	for _, step := range steps {
+		if err := run(ctx, step, h, input, out); err != nil {
 			installErr = err
 			restoreSafe = !errors.Is(err, errChildUnconfirmed)
 			break
 		}
 	}
-	if plan.KeepDefault && previous != "" && len(plan.Steps) > 0 {
+	if keepDefault && previous != "" && len(steps) > 0 {
 		if !restoreSafe {
 			installErr = errors.Join(installErr, fmt.Errorf(
 				"system default Java %s was not restored because an install process exited from an unexpected signal and its child could not be confirmed stopped",
 				previous,
 			))
-		} else if err := restoreSystemDefault(ctx, previous, policy, h, input, out); err != nil {
+		} else if err := restoreSystemDefault(ctx, previous, h, input, out); err != nil {
 			restoreErr := fmt.Errorf("restore the system default Java %s: %w", previous, err)
 			if installErr == nil {
 				installErr = restoreErr
@@ -90,37 +111,63 @@ func (h *Host) Execute(
 			}
 		}
 	}
-	if installErr != nil {
-		return "", installErr
+	return installErr
+}
+
+func (h *Host) logInstall(summary PlanSummary) {
+	h.logger.Info(
+		"installing java",
+		"method", summary.Method,
+		"package", summary.Package,
+		"major", summary.Major,
+		"distribution", summary.Distribution.String(),
+	)
+}
+
+func (h *Host) logInstalled(summary PlanSummary, err error) {
+	if err != nil {
+		return
 	}
-	h.logger.Info("java installed", "method", plan.Method, "package", plan.Package)
-	return "", nil
+	h.logger.Info("java installed", "method", summary.Method, "package", summary.Package)
 }
 
 // Commands describes what Execute runs, one shell-like line per action, in
 // the order Execute runs them.
-func (p Plan) Commands() []string {
-	if p.download != nil {
-		return p.download.describe(p.managedRoot)
-	}
+func (p System) Commands() []string {
+	return stepCommands(p.Steps, p.root)
+}
+
+// Commands describes what Execute runs, one shell-like line per action, in
+// the order Execute runs them.
+func (p VendorRepo) Commands() []string {
 	var lines []string
-	if r := p.Repository; r != nil {
-		if r.Key != nil {
-			lines = append(
-				lines,
-				fmt.Sprintf("download %s and verify fingerprint %s", r.Key.URL, r.Key.Fingerprint),
-				rootPrefix(p.root)+"write "+r.Key.Path,
-			)
-		}
-		for _, file := range r.Files {
-			lines = append(lines, rootPrefix(p.root)+"write "+file.Path)
-		}
-		for _, step := range r.Steps {
-			lines = append(lines, step.command(p.root))
-		}
+	r := &p.Repository
+	if r.Key != nil {
+		lines = append(
+			lines,
+			fmt.Sprintf("download %s and verify fingerprint %s", r.Key.URL, r.Key.Fingerprint),
+			rootPrefix(p.root)+"write "+r.Key.Path,
+		)
 	}
-	for _, step := range p.Steps {
+	for _, file := range r.Files {
+		lines = append(lines, rootPrefix(p.root)+"write "+file.Path)
+	}
+	for _, step := range r.Steps {
 		lines = append(lines, step.command(p.root))
+	}
+	return append(lines, stepCommands(p.Steps, p.root)...)
+}
+
+// Commands describes what Execute runs, one shell-like line per action, in
+// the order Execute runs them.
+func (p Managed) Commands() []string {
+	return p.download.describe(p.root)
+}
+
+func stepCommands(steps []Step, root bool) []string {
+	lines := make([]string, 0, len(steps))
+	for _, step := range steps {
+		lines = append(lines, step.command(root))
 	}
 	return lines
 }
@@ -151,12 +198,11 @@ func rootPrefix(root bool) string {
 func runStep(
 	ctx context.Context,
 	step Step,
-	policy Policy,
 	host *Host,
 	input io.Reader,
 	out io.Writer,
 ) error {
-	return runStepWithCancel(ctx, step, policy, host, input, out, false)
+	return runStepWithCancel(ctx, step, host, input, out, false)
 }
 
 // runStepWaitingForStop runs a step whose completion gates a restore. A
@@ -165,18 +211,16 @@ func runStep(
 func runStepWaitingForStop(
 	ctx context.Context,
 	step Step,
-	policy Policy,
 	host *Host,
 	input io.Reader,
 	out io.Writer,
 ) error {
-	return runStepWithCancel(ctx, step, policy, host, input, out, true)
+	return runStepWithCancel(ctx, step, host, input, out, true)
 }
 
 func runStepWithCancel(
 	ctx context.Context,
 	step Step,
-	policy Policy,
 	host *Host,
 	input io.Reader,
 	out io.Writer,
@@ -197,11 +241,7 @@ func runStepWithCancel(
 		if err != nil {
 			return fmt.Errorf("%s: %w", step.command(root), err)
 		}
-		prefix := []string{sudo}
-		if !policy.Interactive {
-			prefix = append(prefix, "-n")
-		}
-		args = append(append(prefix, "--"), args...)
+		args = append([]string{sudo, "--"}, args...)
 	}
 	host.logger.Info("running java install step", "command", strings.Join(args, " "))
 	stdin := input
@@ -227,7 +267,6 @@ func writeRootFile(
 	ctx context.Context,
 	path string,
 	data []byte,
-	policy Policy,
 	host *Host,
 	input io.Reader,
 	out io.Writer,
@@ -252,5 +291,5 @@ func writeRootFile(
 	return runStep(ctx, Step{
 		Args:      []string{"install", "-D", "-m", "0644", staged.Name(), path},
 		Elevation: ElevationRoot,
-	}, policy, host, input, out)
+	}, host, input, out)
 }

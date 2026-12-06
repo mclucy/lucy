@@ -120,8 +120,10 @@ linters:
           files:
             - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,serverregistry,upstream,workspace}/*.go"
             - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,serverregistry,upstream,workspace}/**/*.go"
-            - "**/internal/{bisect,buildrepo,depgraph,github,javainstall,toolchain,workspaceguard,workspacewrite}/*.go"
-            - "**/internal/{bisect,buildrepo,depgraph,github,javainstall,toolchain,workspaceguard,workspacewrite}/**/*.go"
+            - "**/internal/{bisect,buildrepo,depgraph,github,toolchain,workspaceguard,workspacewrite}/*.go"
+            - "**/internal/{bisect,buildrepo,depgraph,github,toolchain,workspaceguard,workspacewrite}/**/*.go"
+            - "**/javainstall/*.go"
+            - "**/javainstall/**/*.go"
           deny:
             - pkg: github.com/mclucy/lucy/cmd$
               desc: Return facts to the command boundary instead of importing command wiring.

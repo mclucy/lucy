@@ -5,7 +5,7 @@ import (
 
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
@@ -113,7 +113,6 @@ func actionInstall(
 		PublishManifest:  false,
 		RefreshBootstrap: refreshBootstrap,
 	}
-
 	if acceptBroken || force {
 		opts.Strictness = resolve.StrictnessAcceptBroken
 	}
@@ -124,7 +123,7 @@ func actionInstall(
 	if installJava {
 		opts.ProvisionJava = output.provisionJava(
 			deps.JavaHost,
-			javainstall.Policy{
+			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
 				AllowRepository: addJavaRepository,
 			},

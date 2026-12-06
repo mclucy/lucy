@@ -53,7 +53,7 @@ When the lock includes MCDReforged, install the pinned version and put `mcdrefor
 
 Java version mismatches are warnings, not install errors. If a step needs a runtime and none is installed, the command stops and suggests `--java`. That flag installs a suitable runtime without changing your default Java. If you selected a runtime with `java.home` in [`lucy config`](/commands/config), `--java` keeps your choice. Under `--offline`, `--java` fails instead of downloading.
 
-`--add-java-repository` lets `--java` add the Java vendor's package repository to your system package manager. Under `--no-interactive`, methods that need a password are skipped.
+`--add-java-repository` lets `--java` add the Java vendor's package repository to your system package manager. Under `--no-interactive`, Lucy never elevates: package-manager methods are skipped, and the per-user download is used instead.
 
 ## Known servers
 

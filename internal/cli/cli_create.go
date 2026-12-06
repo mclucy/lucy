@@ -9,7 +9,7 @@ import (
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/operation"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/terminal/report"
@@ -192,7 +192,7 @@ func actionCreate(
 	if choices.Java && choices.Install {
 		opts.InstallOptions.ProvisionJava = output.provisionJava(
 			deps.JavaHost,
-			javainstall.Policy{
+			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
 				AllowRepository: choices.AddJavaRepository,
 			},

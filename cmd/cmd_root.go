@@ -26,7 +26,7 @@ import (
 	"github.com/mclucy/lucy/internal/cli/search"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
 	"github.com/mclucy/lucy/internal/fsutil"
-	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/operation"
 	"github.com/mclucy/lucy/serverregistry"
@@ -306,7 +306,7 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 	r.dependencies.Router = router
 	r.dependencies.Files = files
 	r.dependencies.Operations = operation.NewService(installer, router, registry, r.invocation.Logger)
-	r.dependencies.JavaHost = javainstall.NewHost(network, r.invocation.Logger)
+	r.dependencies.JavaHost = javainstall.NewHost(network, r.invocation.Logger, "")
 	return nil
 }
 
