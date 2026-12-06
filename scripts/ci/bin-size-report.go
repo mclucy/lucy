@@ -46,14 +46,10 @@ func run() error {
 	mainBins := "/tmp/main-bins"
 	report := "/tmp/report.md"
 
-	gendocs, err := buildDocsTool(prRoot)
-	if err != nil {
+	if err := buildCheckout(prRoot, prBins); err != nil {
 		return err
 	}
-	if err := buildCheckout(prRoot, prBins, gendocs); err != nil {
-		return err
-	}
-	if err := buildCheckout(mainRoot, mainBins, gendocs); err != nil {
+	if err := buildCheckout(mainRoot, mainBins); err != nil {
 		return err
 	}
 
@@ -121,44 +117,14 @@ func run() error {
 	return nil
 }
 
-// buildDocsTool builds the docs generator from the PR checkout. Both
-// checkouts reuse it because the base can predate the scripts layout.
-func buildDocsTool(root string) (string, error) {
-	toolsDir := filepath.Join(os.TempDir(), "lucy-bin-size-tools")
-	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
-		return "", fmt.Errorf("create %s: %w", toolsDir, err)
-	}
-	gendocs := filepath.Join(toolsDir, "gendocs")
-	build := exec.Command("go", "build", "-o", gendocs, "scripts/build/docs.go")
-	build.Dir = root
-	build.Stdout = os.Stdout
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		return "", fmt.Errorf("build docs generator in %s: %w", root, err)
-	}
-	return gendocs, nil
-}
-
-func buildCheckout(root, out, gendocs string) error {
-	docs := exec.Command(
-		gendocs,
-		"-docs", filepath.Join(root, "docs"),
-		"-out", filepath.Join(root, "docs", "docs.tar.gz"),
-	)
-	docs.Dir = root
-	docs.Stdout = os.Stdout
-	docs.Stderr = os.Stderr
-	if err := docs.Run(); err != nil {
-		return fmt.Errorf("generate docs in %s: %w", root, err)
-	}
-
+func buildCheckout(root, out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", out, err)
 	}
 	for _, item := range targets {
 		build := exec.Command("go", "build", "-trimpath",
 			"-ldflags", "-w -s",
-			"-tags", "release,docsarchive,nethttpomithttp2",
+			"-tags", "release,nethttpomithttp2",
 			"-o", filepath.Join(out, "lucy-"+item.name+item.ext))
 		build.Dir = root
 		build.Env = append(os.Environ(), "GOOS="+item.goos, "GOARCH="+item.goarch)
