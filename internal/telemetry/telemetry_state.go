@@ -90,6 +90,10 @@ func (c *Client) lockPath() string {
 	return filepath.Join(c.directory, "state.lock")
 }
 
+func (c *Client) uploadLockPath() string {
+	return filepath.Join(c.directory, "upload.lock")
+}
+
 func (c *Client) queueDirectory() string {
 	return filepath.Join(c.directory, "queue")
 }

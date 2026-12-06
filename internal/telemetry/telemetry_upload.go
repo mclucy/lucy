@@ -40,7 +40,7 @@ func (c *Client) Flush(ctx context.Context) (FlushResult, error) {
 		result.Reason = SkipEndpoint
 		return result, nil
 	}
-	release, err := c.enterOperation(ctx, 0)
+	releaseUpload, err := c.enterUpload(ctx, 0)
 	if err != nil {
 		if ignoreLockBusy(err) {
 			result.Skipped = true
@@ -49,137 +49,234 @@ func (c *Client) Flush(ctx context.Context) (FlushResult, error) {
 		}
 		return result, err
 	}
-	defer release()
+	defer releaseUpload()
 
 	flushContext, cancel := context.WithTimeout(ctx, c.limits.FlushTimeout)
 	defer cancel()
 	now := c.now()
-	state, _, err := c.loadState(now)
+	skipped := make(map[string]struct{})
+
+	batch, remaining, skip, err := c.prepareUpload(flushContext, skipped, now)
 	if err != nil {
 		return result, err
 	}
-	enabled, _, reason := c.effective(state)
-	if !enabled {
+	result.Remaining = remaining
+	if skip != nil {
 		result.Skipped = true
-		result.Reason = reason
+		result.Reason = skip.reason
+		result.Detail = skip.detail
 		return result, nil
 	}
-	removed := c.pruneQueue(state, now)
-	if len(state.Queue) == 0 {
-		if len(removed) > 0 {
-			if err := c.saveState(state, now); err != nil {
-				return result, err
-			}
-			c.deleteQueuePayloads(removed)
-		}
-		result.Skipped = true
-		result.Reason = SkipEmpty
-		return result, nil
-	}
-	if !state.CooldownUntil.IsZero() && now.Before(state.CooldownUntil) {
-		if err := c.saveState(state, now); err != nil {
-			return result, err
-		}
-		c.deleteQueuePayloads(removed)
-		result.Skipped = true
-		result.Reason = SkipCooldown
-		result.Detail = "retry after " + state.CooldownUntil.UTC().Format(time.RFC3339)
-		result.Remaining = len(state.Queue)
-		return result, nil
-	}
-	if ctx.Err() != nil {
+	if flushContext.Err() != nil {
 		return result, nil
 	}
 	if err := c.checkHealth(flushContext); err != nil {
 		if errors.Is(flushContext.Err(), context.Canceled) {
 			return result, nil
 		}
-		state.deferRetry(now, c.limits.Cooldown, "health check: "+sanitizeErrorText(err))
-		if saveErr := c.saveState(state, now); saveErr != nil {
-			return result, saveErr
+		detail, remaining, stateErr := c.deferUploadRetry(
+			"health check: "+sanitizeErrorText(err),
+			now,
+		)
+		if stateErr != nil {
+			return result, stateErr
 		}
-		c.deleteQueuePayloads(removed)
-		c.pruneQueueOrphans(state)
 		result.Skipped = true
 		result.Reason = SkipCooldown
-		result.Detail = state.LastError
-		result.Remaining = len(state.Queue)
+		result.Detail = detail
+		result.Remaining = remaining
 		return result, nil
 	}
-	state.CooldownUntil = time.Time{}
-	skipped := make(map[string]struct{})
+
 	for range c.limits.MaxBatches {
 		if flushContext.Err() != nil {
 			break
 		}
-		batch, missing := c.prepareBatch(state, skipped)
-		if len(missing) > 0 {
-			c.dropEntries(state, missing)
-		}
 		if len(batch.records) == 0 {
-			if err := c.saveState(state, now); err != nil {
+			batch, remaining, skip, err = c.prepareUpload(flushContext, skipped, now)
+			if err != nil {
 				return result, err
 			}
-			break
+			result.Remaining = remaining
+			if skip != nil || len(batch.records) == 0 {
+				break
+			}
 		}
-		upload, uploadErr := c.uploadRecords(flushContext, batch.body, state)
+		upload, delta, uploadErr := c.uploadRecords(flushContext, batch.body)
 		result.Attempted += len(batch.records)
-		if uploadErr != nil {
-			if failure, isHTTP := errors.AsType[*httpError](uploadErr); isHTTP && failure.batchInvalid {
-				rejectedEntries := c.applyRejectedBatch(state, batch.records)
-				result.Rejected += len(rejectedEntries)
-				result.RejectedIDs = append(result.RejectedIDs, entryIDs(rejectedEntries)...)
-				state.LastError = sanitizeErrorText(uploadErr)
-				if err := c.saveState(state, now); err != nil {
-					return result, err
-				}
-				c.deleteQueuePayloads(rejectedEntries)
-				continue
-			}
-			message := sanitizeErrorText(uploadErr)
-			if errors.Is(flushContext.Err(), context.Canceled) {
-				state.LastError = message
-			} else {
-				state.deferRetry(now, c.limits.Cooldown, message)
-			}
-			if err := c.saveState(state, now); err != nil {
-				return result, err
-			}
-			result.Remaining = len(state.Queue)
-			result.Detail = state.LastError
+		accepted, rejected, remaining, stop, detail, applyErr := c.applyUploadOutcome(
+			flushContext,
+			batch,
+			upload,
+			delta,
+			uploadErr,
+			skipped,
+			now,
+		)
+		if applyErr != nil {
+			return result, applyErr
+		}
+		result.Accepted += len(accepted)
+		result.Rejected += len(rejected)
+		result.AcceptedIDs = append(result.AcceptedIDs, entryIDs(accepted)...)
+		result.RejectedIDs = append(result.RejectedIDs, entryIDs(rejected)...)
+		result.Remaining = remaining
+		if stop {
+			result.Detail = detail
 			return result, nil
 		}
-		acceptedEntries, rejectedEntries := c.applyUploadResult(state, batch.records, upload, skipped, now)
-		result.Accepted += len(acceptedEntries)
-		result.Rejected += len(rejectedEntries)
-		result.AcceptedIDs = append(result.AcceptedIDs, entryIDs(acceptedEntries)...)
-		result.RejectedIDs = append(result.RejectedIDs, entryIDs(rejectedEntries)...)
-		state.LastError = ""
-		if err := c.saveState(state, now); err != nil {
-			return result, err
-		}
-		c.deleteQueuePayloads(acceptedEntries)
-		c.deleteQueuePayloads(rejectedEntries)
-		classified := len(acceptedEntries) + len(rejectedEntries)
-		if classified == 0 {
-			result.Detail = "server did not acknowledge any record in the batch"
-			break
-		}
-		if classified < len(batch.records) {
-			result.Detail = fmt.Sprintf("server classified %d of %d records in the batch", classified, len(batch.records))
-			break
-		}
+		batch = preparedBatch{}
 	}
-	if err := c.saveState(state, now); err != nil {
-		return result, err
-	}
-	result.Remaining = len(state.Queue)
-	if result.Attempted == 0 && len(state.Queue) == 0 {
+	if result.Attempted == 0 && result.Remaining == 0 {
 		result.Skipped = true
 		result.Reason = SkipEmpty
 	}
-	c.pruneQueueOrphans(state)
 	return result, nil
+}
+
+type uploadSkip struct {
+	reason SkipReason
+	detail string
+}
+
+// prepareUpload runs one short state transaction: it prunes, checks policy and
+// cooldown, and prepares the next batch body. The upload lock is already held,
+// so no other uploader can drain the queue while the batch is in flight.
+func (c *Client) prepareUpload(ctx context.Context, skipped map[string]struct{}, now time.Time) (preparedBatch, int, *uploadSkip, error) {
+	release, err := c.enterOperation(ctx, c.limits.LockWait)
+	if err != nil {
+		return preparedBatch{}, 0, nil, err
+	}
+	defer release()
+	state, _, err := c.loadState(c.now())
+	if err != nil {
+		return preparedBatch{}, 0, nil, err
+	}
+	enabled, _, reason := c.effective(state)
+	if !enabled {
+		return preparedBatch{}, len(state.Queue), &uploadSkip{reason: reason}, nil
+	}
+	removed := c.pruneQueue(state, now)
+	if len(state.Queue) == 0 {
+		if len(removed) > 0 {
+			if err := c.saveState(state, now); err != nil {
+				return preparedBatch{}, 0, nil, err
+			}
+		}
+		c.deleteQueuePayloads(removed)
+		return preparedBatch{}, 0, &uploadSkip{reason: SkipEmpty}, nil
+	}
+	if !state.CooldownUntil.IsZero() && now.Before(state.CooldownUntil) {
+		if len(removed) > 0 {
+			if err := c.saveState(state, now); err != nil {
+				return preparedBatch{}, 0, nil, err
+			}
+		}
+		c.deleteQueuePayloads(removed)
+		return preparedBatch{}, len(state.Queue), &uploadSkip{
+			reason: SkipCooldown,
+			detail: "retry after " + state.CooldownUntil.UTC().Format(time.RFC3339),
+		}, nil
+	}
+	batch, missing := c.prepareBatch(state, skipped)
+	if len(missing) > 0 {
+		c.dropEntries(state, missing)
+	}
+	if len(removed) > 0 || len(missing) > 0 {
+		if err := c.saveState(state, now); err != nil {
+			return preparedBatch{}, 0, nil, err
+		}
+	}
+	c.deleteQueuePayloads(removed)
+	c.deleteQueuePayloads(missing)
+	c.pruneQueueOrphans(state)
+	return batch, len(state.Queue), nil, nil
+}
+
+// applyUploadOutcome merges one upload's result into freshly loaded state. The
+// state lock is held only for this local transaction, never for the request.
+// The transaction uses its own bounded context because the flush deadline may
+// already be exhausted when the last request fails; the outcome still has to
+// be persisted. The original context remains the source of failure
+// classification.
+func (c *Client) applyUploadOutcome(
+	ctx context.Context,
+	batch preparedBatch,
+	upload uploadResult,
+	delta transportDelta,
+	uploadErr error,
+	skipped map[string]struct{},
+	now time.Time,
+) (accepted []queueEntry, rejected []queueEntry, remaining int, stop bool, detail string, err error) {
+	outcomeCtx, cancel := context.WithTimeout(context.Background(), c.limits.LockWait)
+	defer cancel()
+	release, err := c.enterOperation(outcomeCtx, c.limits.LockWait)
+	if err != nil {
+		return nil, nil, 0, false, "", err
+	}
+	defer release()
+	state, _, err := c.loadState(c.now())
+	if err != nil {
+		return nil, nil, 0, false, "", err
+	}
+	delta.applyTo(state)
+	if uploadErr != nil {
+		if failure, isHTTP := errors.AsType[*httpError](uploadErr); isHTTP && failure.batchInvalid {
+			rejected = c.applyRejectedBatch(state, batch.records)
+			state.LastError = sanitizeErrorText(uploadErr)
+			state.CooldownUntil = time.Time{}
+			if err := c.saveState(state, now); err != nil {
+				return nil, nil, 0, false, "", err
+			}
+			c.deleteQueuePayloads(rejected)
+			return nil, rejected, len(state.Queue), false, "", nil
+		}
+		message := sanitizeErrorText(uploadErr)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			state.LastError = message
+		} else {
+			state.deferRetry(now, c.limits.Cooldown, message)
+		}
+		if err := c.saveState(state, now); err != nil {
+			return nil, nil, 0, false, "", err
+		}
+		return nil, nil, len(state.Queue), true, state.LastError, nil
+	}
+	accepted, rejected = c.applyUploadResult(state, batch.records, upload, skipped, now)
+	state.LastError = ""
+	state.CooldownUntil = time.Time{}
+	if err := c.saveState(state, now); err != nil {
+		return nil, nil, 0, false, "", err
+	}
+	c.deleteQueuePayloads(accepted)
+	c.deleteQueuePayloads(rejected)
+	classified := len(accepted) + len(rejected)
+	if classified == 0 {
+		return accepted, rejected, len(state.Queue), true, "server did not acknowledge any record in the batch", nil
+	}
+	if classified < len(batch.records) {
+		return accepted, rejected, len(state.Queue), true, fmt.Sprintf("server classified %d of %d records in the batch", classified, len(batch.records)), nil
+	}
+	return accepted, rejected, len(state.Queue), false, "", nil
+}
+
+func (c *Client) deferUploadRetry(message string, now time.Time) (string, int, error) {
+	retryCtx, cancel := context.WithTimeout(context.Background(), c.limits.LockWait)
+	defer cancel()
+	release, err := c.enterOperation(retryCtx, c.limits.LockWait)
+	if err != nil {
+		return "", 0, err
+	}
+	defer release()
+	state, _, err := c.loadState(c.now())
+	if err != nil {
+		return "", 0, err
+	}
+	state.deferRetry(now, c.limits.Cooldown, message)
+	if err := c.saveState(state, now); err != nil {
+		return "", 0, err
+	}
+	return state.LastError, len(state.Queue), nil
 }
 
 // prepareBatch loads the oldest records that fit both server bounds. Records
