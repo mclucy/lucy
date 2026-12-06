@@ -762,34 +762,6 @@ func ObserveInstallImageCached(
 	}, nil
 }
 
-// ObserveInstallImageEvidence observes relative and also returns the identity
-// read from the same handle as the content, so a caller can record the
-// evidence for a later command. hasIdentity is false when the platform
-// exposes no stat identity.
-func ObserveInstallImageEvidence(
-	files *os.Root,
-	relative string,
-	memo *fileidentity.Memo,
-) (image *InstallImage, identity fileidentity.Identity, hasIdentity bool, err error) {
-	observation, err := memo.ObserveRoot(files, relative, nil)
-	if err != nil {
-		return nil, fileidentity.Identity{}, false, err
-	}
-	if !observation.Exists {
-		return nil, fileidentity.Identity{}, false, nil
-	}
-	if !observation.Regular {
-		return nil, fileidentity.Identity{}, false, fmt.Errorf(
-			"installation path %s is not a regular file",
-			relative,
-		)
-	}
-	return &InstallImage{
-		SHA256: observation.Hashes["sha256"],
-		Mode:   EffectiveInstallMode(observation.Mode.Perm()),
-	}, observation.Identity, observation.HasIdentity, nil
-}
-
 // InstallBytesImage describes the content and effective permission mode that
 // publishing data at mode produces.
 func InstallBytesImage(data []byte, mode os.FileMode) *InstallImage {

@@ -3,7 +3,6 @@ package install
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,68 +15,48 @@ import (
 	"github.com/mclucy/lucy/receipt"
 )
 
-// currentCheck carries the digest evidence of one command. memo avoids a
-// second read of a file this command already hashed, and evidence answers a
-// check from stat identities an earlier command recorded.
-type currentCheck struct {
-	memo     *fileidentity.Memo
-	evidence *currentEvidence
-}
-
 // installationCurrent reports whether the receipt answers the lock and both
-// bootstrap and package convergence are current. It returns the evidence it
-// collected so a caller can record the identities this command proved.
+// bootstrap and package convergence are current.
 func installationCurrent(
 	ctx context.Context,
 	root string,
 	l *document.Lock,
 	memo *fileidentity.Memo,
 	logger *log.Logger,
-) (bootstrapOK, packagesOK bool, evidence *currentEvidence, err error) {
-	evidence = newCurrentEvidence(root, memo, logger)
-	check := currentCheck{memo: memo, evidence: evidence}
+) (bootstrapOK, packagesOK bool, err error) {
 	current, err := receipt.Read(root)
 	if errors.Is(err, os.ErrNotExist) {
 		logger.Debug("installation not current", "reason", "no install receipt")
-		return false, false, evidence, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, false, evidence, err
+		return false, false, err
 	}
-	bCurrent, err := bootstrapCurrentWithCheck(root, l, current, check, logger)
+	bCurrent, err := bootstrapCurrent(ctx, root, l, current, memo, logger)
 	if err != nil || !bCurrent {
-		return false, false, evidence, err
+		return false, false, err
 	}
-	pCurrent, err := packagesCurrent(ctx, root, l, current, check, logger)
+	pCurrent, err := packagesCurrent(ctx, root, l, current, memo, logger)
 	if err != nil || !pCurrent {
-		return true, false, evidence, err
+		return true, false, err
 	}
 	logger.Debug(
 		"installation current",
 		"reason", "receipt satisfies bootstrap contract and package set",
 		"receipt", filepath.Join(root, receipt.Filename),
 	)
-	evidence.write(root, current.Entries, logger)
-	return true, true, evidence, nil
+	return true, true, nil
 }
 
 // bootstrapCurrent reports whether the receipt answers the resolved bootstrap
 // plan: its bootstrap fingerprint matches the lock and every recorded bootstrap
 // output still matches its accepted baseline.
 func bootstrapCurrent(
+	ctx context.Context,
 	root string,
 	l *document.Lock,
 	current *receipt.Receipt,
-	logger *log.Logger,
-) (bool, error) {
-	return bootstrapCurrentWithCheck(root, l, current, currentCheck{}, logger)
-}
-
-func bootstrapCurrentWithCheck(
-	root string,
-	l *document.Lock,
-	current *receipt.Receipt,
-	check currentCheck,
+	memo *fileidentity.Memo,
 	logger *log.Logger,
 ) (bool, error) {
 	if current == nil {
@@ -137,10 +116,10 @@ func bootstrapCurrentWithCheck(
 		return false, nil
 	}
 	currentFiles, err := checkFilesInOrder(
-		context.Background(),
+		ctx,
 		len(targets),
 		func(i int) (bool, error) {
-			return receiptEntryCurrent(root, targets[i], "bootstrap", check, logger)
+			return receiptEntryCurrent(root, targets[i], "bootstrap", memo, logger)
 		},
 	)
 	return currentFiles, err
@@ -153,7 +132,7 @@ func packagesCurrent(
 	root string,
 	l *document.Lock,
 	current *receipt.Receipt,
-	check currentCheck,
+	memo *fileidentity.Memo,
 	logger *log.Logger,
 ) (bool, error) {
 	if current == nil {
@@ -199,7 +178,7 @@ func packagesCurrent(
 			logger.Debug("packages not current", "reason", "package identity mismatch", "path", cleanDest)
 			return false, nil
 		}
-		return receiptEntryCurrent(root, entry, "packages", check, logger)
+		return receiptEntryCurrent(root, entry, "packages", memo, logger)
 	}
 	return checkFilesInOrder(ctx, len(l.Packages), verify)
 }
@@ -247,38 +226,29 @@ func checkFilesInOrder(
 }
 
 // receiptEntryCurrent reports whether the file a receipt entry protects still
-// exists as a regular file with its accepted digest and mode. kind names the
-// entry class in diagnostics. A stat identity the sidecar recorded for the
-// accepted digest answers the check without reading the file.
+// exists as a regular file with its accepted digest and mode.
 func receiptEntryCurrent(
 	root string,
 	entry receipt.Entry,
 	kind string,
-	check currentCheck,
+	memo *fileidentity.Memo,
 	logger *log.Logger,
 ) (bool, error) {
 	if err := workspacewrite.SafePath(root, entry.Path); err != nil {
 		return false, err
 	}
 	target := filepath.Join(root, filepath.FromSlash(entry.Path))
-	info, err := os.Lstat(target)
+	observation, err := memo.ObservePath(target, nil)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case err == nil && !observation.Exists:
 		logger.Debug(kind+" not current", "reason", "managed output missing", "path", entry.Path)
 		return false, nil
 	case err != nil:
 		return false, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if !observation.Regular {
 		logger.Debug(kind+" not current", "reason", "managed output is symlink or non-regular", "path", entry.Path)
 		return false, nil
-	}
-	if check.evidence.trusted(entry, info) {
-		return true, nil
-	}
-	observation, err := check.memo.ObservePath(target, nil)
-	if err != nil {
-		return false, err
 	}
 	actual := observation.Hashes["sha256"]
 	if !strings.EqualFold(actual, entry.SHA256) {
@@ -293,7 +263,6 @@ func receiptEntryCurrent(
 			return false, nil
 		}
 	}
-	check.evidence.observe(entry, observation.Identity, observation.HasIdentity)
 	return true, nil
 }
 

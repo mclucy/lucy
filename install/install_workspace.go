@@ -158,11 +158,10 @@ func (s *Service) stageInstall(
 	}
 	result.Java = check
 	memo := fileidentity.NewMemo()
-	bootstrapOK, current, evidence, err := installationCurrent(ctx, root, resolved, memo, s.logger)
+	bootstrapOK, current, err := installationCurrent(ctx, root, resolved, memo, s.logger)
 	if err != nil {
 		return nil, err
 	}
-	commitCheck := currentCheck{memo: memo, evidence: evidence}
 	// A refresh request executes the bootstrap method again to publish a
 	// fresh snapshot.
 	if opts.RefreshBootstrap {
@@ -193,7 +192,7 @@ func (s *Service) stageInstall(
 			if _, err := applyCommit(
 				root, "", manifest, resolved, opts.PublishManifest,
 				nil, nil, nil, nil, false, installCommitMetadataOnly, documents,
-				commitCheck, s.logger,
+				memo, s.logger,
 			); err != nil {
 				return nil, err
 			}
@@ -227,7 +226,7 @@ func (s *Service) stageInstall(
 		counts, err := applyCommit(
 			root, stage, manifest, resolved, opts.PublishManifest, nil, nil,
 			mcdrOutputs, mcdrOutputs, false, installCommitOverlay, documents,
-			commitCheck, s.logger,
+			memo, s.logger,
 		)
 		if err != nil {
 			return nil, err
@@ -311,7 +310,7 @@ func (s *Service) stageInstall(
 	counts, err := applyCommit(
 		root, stage, d, resolved, opts.PublishManifest,
 		overwritePaths, stagedPackageHashes, stagedOutputs, mcdrOutputs,
-		stagedBootstrap, installCommitReconcile, documents, commitCheck, s.logger,
+		stagedBootstrap, installCommitReconcile, documents, memo, s.logger,
 	)
 	if err != nil {
 		return nil, err

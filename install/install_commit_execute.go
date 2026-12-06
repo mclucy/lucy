@@ -52,11 +52,6 @@ type commitRequest struct {
 	prunes    []commitPrune
 	documents WorkspaceDocuments
 	verify    func(files *os.Root, entries []workspacewrite.InstallJournalEntry) error
-	// beforeVerify releases resources the transaction no longer needs, after
-	// every write published and before the commit-point verification. A
-	// caller uses it to remove staged copies, so the metadata the
-	// verification observes is final.
-	beforeVerify func() error
 }
 
 // executeCommit applies a request and returns the entries it mutated, sorted by
@@ -65,7 +60,7 @@ type commitRequest struct {
 func executeCommit(
 	root string,
 	request commitRequest,
-	check currentCheck,
+	memo *fileidentity.Memo,
 	logger *log.Logger,
 ) (applied []workspacewrite.InstallJournalEntry, resultErr error) {
 	type change struct {
@@ -108,9 +103,9 @@ func executeCommit(
 	}
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
 	if len(changes) == 0 {
-		return nil, runCommitVerify(files, request, nil, check.memo)
+		return nil, runCommitVerify(files, request, nil, memo)
 	}
-	if err := request.documents.verify(files, nil, check.memo); err != nil {
+	if err := request.documents.verify(files, nil, memo); err != nil {
 		return nil, err
 	}
 	names := make([]string, len(changes))
@@ -213,7 +208,7 @@ func executeCommit(
 		)
 	}
 	if len(journal.Entries) == 0 {
-		return nil, runCommitVerify(files, request, nil, check.memo)
+		return nil, runCommitVerify(files, request, nil, memo)
 	}
 	journalBytes, err := yaml.Dump(journal)
 	if err != nil {
@@ -268,7 +263,7 @@ func executeCommit(
 		}
 		if change.prune {
 			current, err := workspacewrite.ObserveInstallImageCached(
-				files, change.path, check.memo,
+				files, change.path, memo,
 			)
 			if err != nil {
 				return nil, err
@@ -308,7 +303,7 @@ func executeCommit(
 				fsutil.WriteOptions{
 					Mode:    os.FileMode(entry.After.Mode),
 					Replace: true,
-					Check:   installBeforeCheck(files, entry, check.memo),
+					Check:   installBeforeCheck(files, entry, memo),
 				},
 			); err != nil {
 				return nil, err
@@ -320,19 +315,14 @@ func executeCommit(
 			fsutil.WriteOptions{
 				Mode:    os.FileMode(entry.After.Mode),
 				Replace: true,
-				Check:   installBeforeCheck(files, entry, check.memo),
+				Check:   installBeforeCheck(files, entry, memo),
 			},
 		); err != nil {
 			return nil, err
 		}
 		applied = append(applied, entry)
 	}
-	if request.beforeVerify != nil {
-		if err := request.beforeVerify(); err != nil {
-			return nil, err
-		}
-	}
-	if err := runCommitVerify(files, request, journal.Entries, check.memo); err != nil {
+	if err := runCommitVerify(files, request, journal.Entries, memo); err != nil {
 		return nil, err
 	}
 	journal.Committed = true

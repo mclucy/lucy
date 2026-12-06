@@ -92,25 +92,20 @@ func AdoptExistingWorkspace(root string, opts AdoptOptions) (warnings []error, r
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
 	tracked := trackedPaths(opts.Lock)
 	memo := fileidentity.NewMemo()
-	check := currentCheck{
-		memo:     memo,
-		evidence: newCurrentEvidence(root, memo, opts.Logger),
-	}
-
 	current, legacy, ledger, err := loadAdoptionReceipt(
 		files,
 		root,
 		opts.Preconditions,
 		tracked,
-		check,
+		memo,
 	)
 	if err != nil {
 		return nil, err
 	}
-	if err := adoptRuntime(files, root, opts, tracked, ledger, check); err != nil {
+	if err := adoptRuntime(files, root, opts, tracked, ledger); err != nil {
 		return nil, err
 	}
-	if err := adoptPackages(files, root, opts, tracked, ledger, check); err != nil {
+	if err := adoptPackages(files, root, opts, tracked, ledger); err != nil {
 		return nil, err
 	}
 	if err := adoptMCDRWrapper(root, opts, tracked, ledger); err != nil {
@@ -130,7 +125,7 @@ func AdoptExistingWorkspace(root string, opts AdoptOptions) (warnings []error, r
 		next,
 		opts.Preconditions.documents[receipt.Filename].image != nil,
 	)
-	return ledger.warnings, publishAdoption(root, opts, next, publishReceipt, ledger.images, ledger.seedPaths, check)
+	return ledger.warnings, publishAdoption(root, opts, next, publishReceipt, ledger.images, ledger.seedPaths, memo)
 }
 
 // adoptionLedger accumulates ownership claims over the receipt read at
@@ -145,16 +140,16 @@ type adoptionLedger struct {
 	// seedPaths names the seed files the fingerprint requires to exist.
 	seedPaths []string
 	warnings  []error
-	check     currentCheck
+	memo      *fileidentity.Memo
 }
 
-func newAdoptionLedger(check currentCheck) *adoptionLedger {
+func newAdoptionLedger(memo *fileidentity.Memo) *adoptionLedger {
 	return &adoptionLedger{
 		previous:        make(map[string]receipt.Entry),
 		entries:         make(map[string]receipt.Entry),
 		images:          make(map[string]*workspacewrite.InstallImage),
 		legacyUnclaimed: make(map[string]struct{}),
-		check:           check,
+		memo:            memo,
 	}
 }
 
@@ -168,7 +163,7 @@ func loadAdoptionReceipt(
 	root string,
 	documents WorkspaceDocuments,
 	tracked map[string]bool,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) (*receipt.Receipt, bool, *adoptionLedger, error) {
 	captured, ok := documents.documents[receipt.Filename]
 	if !ok {
@@ -193,7 +188,7 @@ func loadAdoptionReceipt(
 		}
 	}
 
-	ledger := newAdoptionLedger(check)
+	ledger := newAdoptionLedger(memo)
 	if current == nil {
 		return nil, false, ledger, nil
 	}
@@ -217,7 +212,7 @@ func loadAdoptionReceipt(
 				cleanPath,
 			)
 		}
-		image, err := verifyExistingBaseline(files, cleanPath, entry, check)
+		image, err := verifyExistingBaseline(files, cleanPath, entry, memo)
 		if err != nil {
 			return nil, false, nil, err
 		}
@@ -351,7 +346,7 @@ func (l *adoptionLedger) rejectUnclaimedLegacy() error {
 // rejection, and schema validation.
 func (l *adoptionLedger) build(root string, lock *document.Lock) (receipt.Receipt, error) {
 	var packageFingerprint string
-	if packageSetObserved(root, lock, l.entries, l.check) {
+	if packageSetObserved(root, lock, l.entries, l.memo) {
 		fingerprint, err := receipt.PackageFingerprint(lock)
 		if err != nil {
 			return receipt.Receipt{}, err

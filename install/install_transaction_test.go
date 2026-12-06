@@ -66,7 +66,7 @@ func TestPruneTargetsKeepsAbsentEntryAsPrecondition(t *testing.T) {
 	}
 
 	targets, err := pruneTargets(
-		root, previous, map[string]bool{}, nil, nil, false, currentCheck{},
+		root, previous, map[string]bool{}, nil, nil, false, nil,
 	)
 	if err != nil {
 		t.Fatalf("plan prunes: %v", err)
@@ -151,7 +151,7 @@ func TestApplyCommitRetainedBootstrapDriftAborts(t *testing.T) {
 	// undrifted tree must still commit through the retained path.
 	stage := t.TempDir()
 	if _, err := applyCommit(
-		root, stage, nil, lock, false, nil, nil, nil, nil, false, installCommitOverlay, transactionTestDocuments(t, root), currentCheck{}, nil,
+		root, stage, nil, lock, false, nil, nil, nil, nil, false, installCommitOverlay, transactionTestDocuments(t, root), nil, nil,
 	); err != nil {
 		t.Fatalf("overlay commit over current bootstrap: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestApplyCommitRetainedBootstrapDriftAborts(t *testing.T) {
 		t.Fatalf("remove retained output: %v", err)
 	}
 	_, err = applyCommit(
-		root, stage, nil, lock, false, nil, nil, nil, nil, false, installCommitOverlay, transactionTestDocuments(t, root), currentCheck{}, nil,
+		root, stage, nil, lock, false, nil, nil, nil, nil, false, installCommitOverlay, transactionTestDocuments(t, root), nil, nil,
 	)
 	if err == nil || !strings.Contains(err.Error(), "bootstrap") {
 		t.Fatalf("commit over drifted retained bootstrap outputs: %v", err)
@@ -225,7 +225,7 @@ func TestApplyCommitRecordsStagedSeedPaths(t *testing.T) {
 	}
 	if _, err := applyCommit(
 		root, stage, nil, lock, false, nil, nil, stagedOutputs, nil, true,
-		installCommitReconcile, transactionTestDocuments(t, root), currentCheck{}, nil,
+		installCommitReconcile, transactionTestDocuments(t, root), nil, nil,
 	); err != nil {
 		t.Fatalf("commit staged bootstrap: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestApplyCommitRecordsStagedSeedPaths(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "server", "user_jvm_args.txt")); err != nil {
 		t.Fatalf("remove seed: %v", err)
 	}
-	current, err := bootstrapCurrent(root, lock, committed, nil)
+	current, err := bootstrapCurrent(t.Context(), root, lock, committed, nil, nil)
 	if err != nil {
 		t.Fatalf("bootstrap currentness: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestApplyCommitRefusesNonRegularSeed(t *testing.T) {
 	}
 	_, err := applyCommit(
 		root, stage, nil, lock, false, nil, nil, stagedOutputs, nil, true,
-		installCommitReconcile, transactionTestDocuments(t, root), currentCheck{}, nil,
+		installCommitReconcile, transactionTestDocuments(t, root), nil, nil,
 	)
 	if err == nil || !strings.Contains(err.Error(), "non-regular seed output") {
 		t.Fatalf("applyCommit() error = %v, want non-regular seed refusal", err)
@@ -403,7 +403,7 @@ func TestExecuteCommitRechecksDocumentsAfterVerifier(t *testing.T) {
 			}},
 			documents: documents,
 			verify:    editManifest(root),
-		}, currentCheck{}, nil)
+		}, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), document.ManifestFilename) {
 			t.Fatalf(
 				"executeCommit() error = %v, want a pinned document recheck",
@@ -436,7 +436,7 @@ func TestExecuteCommitRechecksDocumentsAfterVerifier(t *testing.T) {
 			label:     "test",
 			documents: documents,
 			verify:    editManifest(root),
-		}, currentCheck{}, nil)
+		}, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), document.ManifestFilename) {
 			t.Fatalf(
 				"executeCommit() error = %v, want a pinned document recheck for a no-op commit",
@@ -480,13 +480,13 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 			After:  publishedImage,
 		}}
 		if err := verifyInstallOutputs(
-			transactionTestRoot(t, root), entries, staged, nil, nil, currentCheck{},
+			transactionTestRoot(t, root), entries, staged, nil, nil, nil,
 		); err != nil {
 			t.Fatalf("unchanged journaled write rejected: %v", err)
 		}
 		transactionTestWrite(t, root, "mods/edited.jar", []byte("external edit\n"))
 		if err := verifyInstallOutputs(
-			transactionTestRoot(t, root), entries, staged, nil, nil, currentCheck{},
+			transactionTestRoot(t, root), entries, staged, nil, nil, nil,
 		); err == nil || !strings.Contains(err.Error(), "mods/edited.jar") {
 			t.Fatalf("edited journaled write accepted: %v", err)
 		}
@@ -502,13 +502,13 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 			Before: previousImage,
 		}}
 		if err := verifyInstallOutputs(
-			transactionTestRoot(t, root), entries, nil, prunes, nil, currentCheck{},
+			transactionTestRoot(t, root), entries, nil, prunes, nil, nil,
 		); err != nil {
 			t.Fatalf("absent journaled prune rejected: %v", err)
 		}
 		transactionTestWrite(t, root, "mods/pruned.jar", previous)
 		if err := verifyInstallOutputs(
-			transactionTestRoot(t, root), entries, nil, prunes, nil, currentCheck{},
+			transactionTestRoot(t, root), entries, nil, prunes, nil, nil,
 		); err == nil || !strings.Contains(err.Error(), "mods/pruned.jar") {
 			t.Fatalf("reappeared journaled prune accepted: %v", err)
 		}
@@ -525,7 +525,7 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 			},
 		}
 		if err := verifyInstallOutputs(
-			transactionTestRoot(t, root), nil, staged, nil, nil, currentCheck{},
+			transactionTestRoot(t, root), nil, staged, nil, nil, nil,
 		); err != nil {
 			t.Fatalf("unchanged planned output rejected: %v", err)
 		}
@@ -533,7 +533,7 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 			t, root, "mods/unchanged.jar", []byte("external edit\n"),
 		)
 		if err := verifyInstallOutputs(
-			transactionTestRoot(t, root), nil, staged, nil, nil, currentCheck{},
+			transactionTestRoot(t, root), nil, staged, nil, nil, nil,
 		); err == nil || !strings.Contains(err.Error(), "mods/unchanged.jar") {
 			t.Fatalf("edited planned output accepted: %v", err)
 		}
@@ -542,8 +542,8 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 
 // A receipt carried forward keeps claiming the entries it does not restage or
 // prune. The final verifier must check those entries against their accepted
-// baselines, honoring the legacy zero-mode wildcard, while a restaged or
-// pruned path is checked against its planned result instead.
+// baselines, while a restaged or pruned path is checked against its planned
+// result instead.
 func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 	core := []byte("server core\n")
 	entry := receipt.Entry{
@@ -560,7 +560,7 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 			return verifyInstallOutputs(
 				transactionTestRoot(t, root),
 				nil, nil, nil,
-				[]receipt.Entry{entry}, currentCheck{},
+				[]receipt.Entry{entry}, nil,
 			)
 		}
 		if err := check(); err != nil {
@@ -576,22 +576,22 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 		root := t.TempDir()
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), nil, nil, nil,
-			[]receipt.Entry{entry}, currentCheck{},
+			[]receipt.Entry{entry}, nil,
 		); err == nil || !strings.Contains(err.Error(), entry.Path) {
 			t.Fatalf("missing retained output accepted: %v", err)
 		}
 	})
 
-	t.Run("legacy zero mode stays a wildcard", func(t *testing.T) {
+	t.Run("unrecorded mode stays a wildcard", func(t *testing.T) {
 		root := t.TempDir()
 		transactionTestWrite(t, root, entry.Path, core)
-		legacy := entry
-		legacy.Mode = 0
+		withoutMode := entry
+		withoutMode.Mode = 0
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), nil, nil, nil,
-			[]receipt.Entry{legacy}, currentCheck{},
+			[]receipt.Entry{withoutMode}, nil,
 		); err != nil {
-			t.Fatalf("legacy retained output rejected: %v", err)
+			t.Fatalf("retained output without a recorded mode rejected: %v", err)
 		}
 	})
 
@@ -613,7 +613,7 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 		}
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), nil, staged, nil,
-			[]receipt.Entry{stale}, currentCheck{},
+			[]receipt.Entry{stale}, nil,
 		); err != nil {
 			t.Fatalf("restaged path compared with its old baseline: %v", err)
 		}
@@ -637,14 +637,14 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 		}}
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), entries, nil, prunes,
-			[]receipt.Entry{removed}, currentCheck{},
+			[]receipt.Entry{removed}, nil,
 		); err != nil {
 			t.Fatalf("absent pruned path rejected: %v", err)
 		}
 		transactionTestWrite(t, root, removed.Path, previous)
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), entries, nil, prunes,
-			[]receipt.Entry{removed}, currentCheck{},
+			[]receipt.Entry{removed}, nil,
 		); err == nil || !strings.Contains(err.Error(), removed.Path) {
 			t.Fatalf("reappeared pruned path accepted: %v", err)
 		}

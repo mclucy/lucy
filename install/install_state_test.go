@@ -41,7 +41,7 @@ func TestBootstrapCurrentRequiresReceiptOwnershipOfManagedOutput(t *testing.T) {
 
 	partial := receipt.New()
 	partial.BootstrapFingerprint = fingerprint
-	current, err := bootstrapCurrent(root, lock, &partial, nil)
+	current, err := bootstrapCurrent(t.Context(), root, lock, &partial, nil, nil)
 	if err != nil {
 		t.Fatalf("partial receipt check: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestBootstrapCurrentRequiresReceiptOwnershipOfManagedOutput(t *testing.T) {
 		SHA256: transactionTestDigest(core),
 		Origin: receipt.OriginBootstrap,
 	}}
-	current, err = bootstrapCurrent(root, lock, &owned, nil)
+	current, err = bootstrapCurrent(t.Context(), root, lock, &owned, nil, nil)
 	if err != nil {
 		t.Fatalf("owned receipt check: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestBootstrapCurrentRequiresRecordedSeeds(t *testing.T) {
 		SHA256: transactionTestDigest(core),
 		Origin: receipt.OriginBootstrap,
 	}}
-	current, err := bootstrapCurrent(root, lock, &owned, nil)
+	current, err := bootstrapCurrent(t.Context(), root, lock, &owned, nil, nil)
 	if err != nil {
 		t.Fatalf("current seed: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestBootstrapCurrentRequiresRecordedSeeds(t *testing.T) {
 	}
 
 	transactionTestWrite(t, root, "server/user_jvm_args.txt", []byte("-Xmx4G\n"))
-	current, err = bootstrapCurrent(root, lock, &owned, nil)
+	current, err = bootstrapCurrent(t.Context(), root, lock, &owned, nil, nil)
 	if err != nil {
 		t.Fatalf("edited seed: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestBootstrapCurrentRequiresRecordedSeeds(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "server", "user_jvm_args.txt")); err != nil {
 		t.Fatalf("remove seed: %v", err)
 	}
-	current, err = bootstrapCurrent(root, lock, &owned, nil)
+	current, err = bootstrapCurrent(t.Context(), root, lock, &owned, nil, nil)
 	if err != nil {
 		t.Fatalf("missing seed: %v", err)
 	}

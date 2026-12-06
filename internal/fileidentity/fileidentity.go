@@ -27,51 +27,29 @@ const memoRacyWindow = 2 * time.Second
 
 // Identity names one version of a file. Device and inode catch a replacement,
 // size catches an append, and the timestamps catch an in-place write or mode
-// change. YAML tags let a sidecar persist the evidence.
+// change.
 type Identity struct {
-	Device  uint64 `yaml:"device"`
-	Inode   uint64 `yaml:"inode"`
-	Size    int64  `yaml:"size"`
-	MtimeNS int64  `yaml:"mtime_ns"`
-	CtimeNS int64  `yaml:"ctime_ns"`
+	Device  uint64
+	Inode   uint64
+	Size    int64
+	MtimeNS int64
+	CtimeNS int64
 }
 
-// Of extracts a file's stat identity. It reports false on a platform or
-// filesystem that exposes none, and callers then read the content every time.
-func Of(info fs.FileInfo) (Identity, bool) {
-	return identityFromInfo(info)
-}
-
-// Same reports whether two identities describe the same file version.
-func (i Identity) Same(other Identity) bool {
-	return i == other
-}
-
-// Racy reports whether the change time is too recent for the identity to
+// racy reports whether the change time is too recent for the identity to
 // exclude a write in the same timestamp granule.
-func (i Identity) Racy(now time.Time) bool {
+func (i Identity) racy(now time.Time) bool {
 	return !time.Unix(0, i.CtimeNS).Before(now.Add(-memoRacyWindow))
 }
 
-// OlderThan reports whether the file changed strictly before the recorded
-// filesystem timestamp. A coarse timestamp makes the two equal, which refuses
-// the evidence instead of risking a same-granule edit.
-func (i Identity) OlderThan(timestampNS int64) bool {
-	return i.CtimeNS < timestampNS
-}
-
-// Observation is one observation of a path. Exists is false for a missing
-// path; Regular is false for a directory or symbolic link. Identity is
-// recorded even while a file is too recent for the memo, so a caller can
-// persist the evidence once the write is old enough.
+// Observation describes a path. Exists is false for a missing path; Regular
+// is false for a directory or symbolic link.
 type Observation struct {
-	Exists      bool
-	Regular     bool
-	Mode        fs.FileMode
-	Size        int64
-	Hashes      map[string]string
-	Identity    Identity
-	HasIdentity bool
+	Exists  bool
+	Regular bool
+	Mode    fs.FileMode
+	Size    int64
+	Hashes  map[string]string
 }
 
 // Memo caches content digests by stat identity for one command.
@@ -138,15 +116,12 @@ func (m *Memo) observe(
 	algorithms []string,
 ) (Observation, error) {
 	observation := Observation{
-		Exists:      true,
-		Regular:     info.Mode().IsRegular(),
-		Mode:        info.Mode(),
-		Size:        info.Size(),
-		HasIdentity: false,
+		Exists:  true,
+		Regular: info.Mode().IsRegular(),
+		Mode:    info.Mode(),
+		Size:    info.Size(),
 	}
 	if identity, ok := identityFromInfo(info); ok {
-		observation.Identity = identity
-		observation.HasIdentity = true
 		if hashes, hit := m.lookup(key, identity, algorithms); hit {
 			observation.Hashes = hashes
 			return observation, nil
@@ -166,13 +141,10 @@ func (m *Memo) observe(
 	}
 	observation.Hashes = read.hashes
 	// The pre-read stat describes no particular content once the read saw a
-	// change, so the mode, size, and identity come from the handle the bytes
-	// were read through.
+	// change, so the mode and size come from the handle used to read the bytes.
 	observation.Mode = read.mode
 	observation.Size = read.size
-	observation.Identity = read.identity
-	observation.HasIdentity = read.identified
-	if read.identified && !read.identity.Racy(time.Now()) {
+	if read.identified && !read.identity.racy(time.Now()) {
 		m.store(key, read.identity, read.hashes)
 	}
 	return observation, nil
@@ -185,7 +157,7 @@ func (m *Memo) lookup(key string, identity Identity, algorithms []string) (map[s
 	m.mu.Lock()
 	entry, ok := m.files[key]
 	m.mu.Unlock()
-	if !ok || !entry.identity.Same(identity) {
+	if !ok || entry.identity != identity {
 		return nil, false
 	}
 	hashes := make(map[string]string, len(algorithms)+1)
@@ -293,7 +265,7 @@ func digestFile(file *os.File, algorithms []string) (digestResult, error) {
 		if !firstOK || !lastOK {
 			return result, nil
 		}
-		if first.Same(last) {
+		if first == last {
 			result.identity = last
 			result.identified = true
 			return result, nil

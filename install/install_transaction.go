@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -89,7 +90,7 @@ func pruneTargets(
 	staged map[string]commitWrite,
 	stagedOutputs map[string]bootstrap.Output,
 	stagedBootstrap bool,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) (map[string]*workspacewrite.InstallImage, error) {
 	files, err := os.OpenRoot(root)
 	if err != nil {
@@ -111,7 +112,7 @@ func pruneTargets(
 		if !shouldPrune {
 			continue
 		}
-		current, err := workspacewrite.ObserveInstallImageCached(files, old.Path, check.memo)
+		current, err := workspacewrite.ObserveInstallImageCached(files, old.Path, memo)
 		if err != nil {
 			if info, statErr := files.Lstat(old.Path); statErr == nil &&
 				!info.Mode().IsRegular() {
@@ -132,8 +133,7 @@ func pruneTargets(
 }
 
 // installOutputExpectation is the image one path must hold at the commit
-// point. compareMode is false for a legacy receipt entry whose zero mode is a
-// wildcard rather than observed evidence.
+// point. compareMode is false when the receipt does not record permissions.
 type installOutputExpectation struct {
 	image       *workspacewrite.InstallImage
 	compareMode bool
@@ -144,16 +144,15 @@ type installOutputExpectation struct {
 // path edited while the executor wrote another file is not mistaken for the
 // bytes the transaction published. A path the executor skipped because it
 // already matched is checked against its planned image. Entries the published
-// receipt carries forward are checked against their accepted baselines,
-// including legacy entries whose zero mode is a wildcard; a restaged or pruned
-// path is never compared with the baseline it replaced.
+// receipt carries forward are checked against their accepted baselines. A
+// restaged or pruned path is never compared with the baseline it replaced.
 func verifyInstallOutputs(
 	files *os.Root,
 	entries []workspacewrite.InstallJournalEntry,
 	staged map[string]commitWrite,
 	pruneExpected map[string]*workspacewrite.InstallImage,
 	retained []receipt.Entry,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) error {
 	mutated := make(map[string]*workspacewrite.InstallImage, len(entries))
 	for _, entry := range entries {
@@ -191,13 +190,7 @@ func verifyInstallOutputs(
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	type verifiedOutput struct {
-		image       *workspacewrite.InstallImage
-		identity    fileidentity.Identity
-		hasIdentity bool
-		err         error
-	}
-	results := make([]verifiedOutput, len(names))
+	results := make([]error, len(names))
 	workers := min(len(names), installFileWorkers)
 	var next atomic.Int64
 	var group sync.WaitGroup
@@ -213,9 +206,9 @@ func verifyInstallOutputs(
 				if after, journaled := mutated[name]; journaled {
 					want = installOutputExpectation{image: after, compareMode: true}
 				}
-				current, identity, hasIdentity, err := workspacewrite.ObserveInstallImageEvidence(files, name, check.memo)
+				current, err := workspacewrite.ObserveInstallImageCached(files, name, memo)
 				if err != nil {
-					results[index].err = fmt.Errorf(
+					results[index] = fmt.Errorf(
 						"inspect installation output %s before commit: %w",
 						name,
 						err,
@@ -227,34 +220,20 @@ func verifyInstallOutputs(
 					want.image,
 					want.compareMode,
 				) {
-					results[index].err = fmt.Errorf(
+					results[index] = fmt.Errorf(
 						"installation output %s changed before commit",
 						name,
 					)
 					return
 				}
-				results[index] = verifiedOutput{
-					image:       current,
-					identity:    identity,
-					hasIdentity: hasIdentity,
-				}
 			}
 		})
 	}
 	group.Wait()
-	for index, name := range names {
-		result := results[index]
-		if result.err != nil {
-			return result.err
+	for _, err := range results {
+		if err != nil {
+			return err
 		}
-		if result.image == nil {
-			continue
-		}
-		check.evidence.observe(
-			receipt.Entry{Path: name, SHA256: result.image.SHA256},
-			result.identity,
-			result.hasIdentity,
-		)
 	}
 	return nil
 }
@@ -272,7 +251,7 @@ func verifyInstallOutputs(
 // commit aborts before anything is written. The commit never inspects the stage
 // tree against the bootstrap contract, because that tree also contains package
 // and wrapper files that are not bootstrap outputs.
-func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, publish bool, overwritePaths map[string]bool, stagedPackageHashes map[string]string, stagedOutputs, mcdrOutputs map[string]bootstrap.Output, stagedBootstrap bool, mode installCommitMode, documents WorkspaceDocuments, check currentCheck, logger *log.Logger) (FileChanges, error) {
+func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, publish bool, overwritePaths map[string]bool, stagedPackageHashes map[string]string, stagedOutputs, mcdrOutputs map[string]bootstrap.Output, stagedBootstrap bool, mode installCommitMode, documents WorkspaceDocuments, memo *fileidentity.Memo, logger *log.Logger) (FileChanges, error) {
 	reconcile := mode == installCommitReconcile
 	metadataOnly := mode == installCommitMetadataOnly
 	previous := receipt.New()
@@ -293,7 +272,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		// retains are revalidated here: a fingerprint carried forward
 		// over drifted files would leave the receipt reporting a server
 		// tree that no longer satisfies the contract.
-		retained, err := bootstrapCurrentWithCheck(root, l, &previous, check, logger)
+		retained, err := bootstrapCurrent(context.Background(), root, l, &previous, memo, logger)
 		if err != nil {
 			return FileChanges{}, err
 		}
@@ -451,7 +430,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			}
 			var base *workspacewrite.InstallImage
 			displace := false
-			observation, err := check.memo.ObservePath(target, nil)
+			observation, err := memo.ObservePath(target, nil)
 			switch {
 			case err != nil:
 				return err
@@ -584,7 +563,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			staged,
 			stagedOutputs,
 			stagedBootstrap,
-			check,
+			memo,
 		)
 		if err != nil {
 			return FileChanges{}, err
@@ -637,7 +616,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			staged,
 			pruneExpected,
 			next.Entries,
-			check,
+			memo,
 		)
 	}
 	applied, err := executeCommit(root, commitRequest{
@@ -646,26 +625,10 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		prunes:    prunes,
 		documents: documents,
 		verify:    verify,
-		// Every write hardlinks its staged source. Removing the stage before
-		// verification makes the link count final, so the identity the
-		// verification records stays valid for the next command.
-		beforeVerify: func() error {
-			if stage == "" {
-				return nil
-			}
-			if err := os.RemoveAll(stage); err != nil {
-				logger.Debug(
-					"could not remove the staged installation before verification",
-					"error", err,
-				)
-			}
-			return nil
-		},
-	}, check, logger)
+	}, memo, logger)
 	if err != nil {
 		return FileChanges{}, err
 	}
-	check.evidence.write(root, next.Entries, logger)
 	counts := FileChanges{Displaced: []string{}}
 	for _, entry := range applied {
 		if entry.After == nil {

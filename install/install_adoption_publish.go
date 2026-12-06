@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/receipt"
 )
@@ -19,7 +20,7 @@ func publishAdoption(
 	publishReceipt bool,
 	expected map[string]*workspacewrite.InstallImage,
 	seeds []string,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) error {
 	manifestSnapshot := opts.ManifestSnapshot
 	if opts.Manifest != nil && manifestSnapshot == nil {
@@ -60,15 +61,11 @@ func publishAdoption(
 			files *os.Root,
 			_ []workspacewrite.InstallJournalEntry,
 		) error {
-			if err := verifyAdoptedOutputs(files, root, expected, check); err != nil {
+			if err := verifyAdoptedOutputs(files, root, expected, memo); err != nil {
 				return err
 			}
 			return verifyAdoptedSeeds(files, seeds)
 		},
-	}, check, opts.Logger)
-	if err != nil {
-		return err
-	}
-	check.evidence.write(root, next.Entries, opts.Logger)
-	return nil
+	}, memo, opts.Logger)
+	return err
 }
