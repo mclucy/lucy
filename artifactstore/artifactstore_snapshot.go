@@ -100,7 +100,7 @@ func (s *Store) storeObject(digest cas.Digest, source string) error {
 		return err
 	}
 	defer file.Close()
-	if _, err := s.Store.Put(file, &digest); err != nil {
+	if _, err := s.Put(file, &digest); err != nil {
 		return err
 	}
 	return nil
@@ -137,7 +137,7 @@ func (s *Store) RestoreSnapshot(
 			if errors.Is(err, cas.ErrCorrupt) {
 				// Drop every corrupt object in this restore so one cold
 				// prepare can republish all of them from checked output.
-				if _, removeErr := s.Remove(digest); removeErr != nil {
+				if _, removeErr := s.content.Remove(digest); removeErr != nil {
 					return errors.Join(recoverable, failure, removeErr)
 				}
 			} else if !errors.Is(err, os.ErrNotExist) {
@@ -169,12 +169,7 @@ func (s *Store) restoreEntry(
 // verifyObject hashes a stored object before a restore places it, because a
 // clone or a hardlink never reads the bytes it publishes.
 func (s *Store) verifyObject(digest cas.Digest) error {
-	reader, err := s.Open(digest)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(io.Discard, reader)
-	return errors.Join(copyErr, reader.Close())
+	return s.content.Verify(digest)
 }
 
 // SnapshotKeys lists the keys whose manifests are present, in ascending order.

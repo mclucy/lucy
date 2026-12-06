@@ -291,7 +291,7 @@ func (s *downloadStore) materializeFor(
 	if err != nil {
 		return artifact.MaterializedFile{}, err
 	}
-	object, hashes, err := importFile(store.Store, source, a.Filename, a.Hashes)
+	object, hashes, err := importFile(store, source, a.Filename, a.Hashes)
 	if err != nil {
 		return artifact.MaterializedFile{}, err
 	}
@@ -340,7 +340,7 @@ func (s *downloadStore) injectedMaterialize(
 		return artifact.MaterializedFile{}, err
 	}
 	defer store.Close()
-	object, hashes, err := importFile(store.Store, materialized.Path, a.Filename, expected)
+	object, hashes, err := importFile(store, materialized.Path, a.Filename, expected)
 	if err != nil {
 		return artifact.MaterializedFile{}, err
 	}
@@ -353,7 +353,7 @@ func (s *downloadStore) injectedMaterialize(
 // published. Any previous object at the same address is replaced by these
 // verified bytes.
 func importFile(
-	store *cas.Store,
+	store *artifactstore.Store,
 	filename, display string,
 	expected map[string]string,
 ) (object cas.Object, hashes map[string]string, resultErr error) {

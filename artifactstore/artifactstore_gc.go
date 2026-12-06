@@ -92,7 +92,7 @@ func (s *Store) GC(registry *serverregistry.Registry) (Report, error) {
 	}
 	var report Report
 	report.SnapshotsRemoved = snapshotsRemoved
-	removed, err := s.Store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
+	removed, err := s.content.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
 		return referenced, nil, nil
 	})
 	report.Removed = len(removed)
@@ -102,7 +102,7 @@ func (s *Store) GC(registry *serverregistry.Registry) (Report, error) {
 	if err != nil {
 		return report, fmt.Errorf("collect artifact store: %w", err)
 	}
-	if err := s.Cleanup(); err != nil {
+	if err := s.content.Cleanup(); err != nil {
 		return report, fmt.Errorf("clean artifact store staging: %w", err)
 	}
 	return report, nil
