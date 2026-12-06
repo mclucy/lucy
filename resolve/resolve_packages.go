@@ -167,7 +167,7 @@ func indexLock(previous []document.Package) lockIndex {
 		p := &previous[i]
 		key := projectKey{p.Environment, p.Ecosystem, p.Provider, p.ProjectID}
 		index.byProject[key] = p
-		for _, binding := range p.Requirements {
+		for _, binding := range p.Requirements() {
 			key.project = binding.Reference
 			index.byReference[key] = p
 		}
@@ -182,11 +182,11 @@ func LockedCandidate(p *document.Package) (upstream.Candidate, bool) {
 		return upstream.Candidate{}, false
 	}
 	return upstream.Candidate{
-		Artifact:            p.Artifact,
-		PrimaryFile:         true,
-		Channel:             p.Channel,
-		Dependencies:        candidateDependencies(p.Dependencies),
-		DependenciesUnknown: p.DependenciesUnknown,
+		Artifact:     p.Artifact,
+		FileRole:     upstream.FilePrimary,
+		Channel:      p.Channel,
+		Dependencies: candidateDependencies(p.Dependencies),
+		Knowledge:    p.Knowledge,
 	}, true
 }
 
@@ -237,7 +237,7 @@ func appendLockedCandidate(
 	if !ok {
 		return list
 	}
-	locked.CompatibilityUnknown = true
+	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	if slices.ContainsFunc(list, func(candidate upstream.Candidate) bool {
 		if locked.FileID != "" && candidate.FileID != "" {
 			return candidate.FileID == locked.FileID
@@ -319,9 +319,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			requirements: []document.RequirementBinding{
 				{
 					Reference:   ref,
-					Selector:    r.Selector,
-					FilePattern: r.FilePattern,
-					Enabled:     r.State == document.RequirementEnabled,
+					Requirement: r,
 				},
 			},
 		})
@@ -360,7 +358,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		if r.key.environment == serverpkg.EnvironmentServer {
 			if !SupportsPackages(target, r.key.ecosystem) {
 				for _, req := range r.requirements {
-					if req.Enabled {
+					if req.State == document.RequirementEnabled {
 						return nil, nil, fmt.Errorf("product %s cannot load %s packages", target.Product, r.key.ecosystem)
 					}
 				}
@@ -368,7 +366,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 	}
 	candidates := map[projectKey][]upstream.Candidate{}
-	provenance := map[string]candidateProvenance{}
 	canonical := map[projectKey]projectKey{}
 	state := newSelectionState()
 	cache := request.Cache
@@ -440,7 +437,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				"project", r.key.project,
 				"reason", err,
 			)
-			locked.CompatibilityUnknown = true
+			locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 			list = []upstream.Candidate{locked}
 		} else if pinPolicy != PinIgnore {
 			list = appendLockedCandidate(list, prior)
@@ -488,7 +485,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				if len(problems) != 0 {
 					warnings = append(warnings, problemErrors(problems)...)
 				}
-				warnings = append(warnings, provenanceWarnings(all, provenance, target, expandDependencies)...)
+				warnings = append(warnings, provenanceWarnings(all, target, expandDependencies)...)
 				return graphSettled
 			}
 			reasons := problemErrors(rejected)
@@ -498,12 +495,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				// Later branches may overwrite the backing arrays of these bindings.
 				for i := range all {
 					p := &all[i]
-					p.Requirements = slices.Clone(p.Requirements)
-					p.DependencyOf = slices.Clone(p.DependencyOf)
+					p.CloneBinding()
 					p.Modules = cloneModules(p.Modules)
 				}
 				settled = all
-				warnings = append(reasons, provenanceWarnings(all, provenance, target, expandDependencies)...)
+				warnings = append(reasons, provenanceWarnings(all, target, expandDependencies)...)
 			}
 			logger.Debug(
 				"resolve: settled graph has module problems",
@@ -554,7 +550,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		dependencyDemand := r.dependencyOf.Name != ""
 		active := len(r.requirements) == 0
 		for _, req := range r.requirements {
-			active = active || req.Enabled
+			active = active || (req.State == document.RequirementEnabled)
 		}
 		// An artifact-less entry records only a disabled direct binding. When
 		// something else in the graph needs the package, that demand outranks
@@ -563,10 +559,14 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		if previous, ok := state.selection(r.key); ok &&
 			(!active || previous.Artifact.Filename != "") {
 			if active && len(r.requirements) != 0 {
+				role := upstream.FilePrimary
+				if nonPrimary[r.key] {
+					role = upstream.FileAdditional
+				}
 				selected := upstream.Candidate{
-					Artifact:    previous.Artifact,
-					Channel:     previous.Channel,
-					PrimaryFile: !nonPrimary[r.key],
+					Artifact: previous.Artifact,
+					Channel:  previous.Channel,
+					FileRole: role,
 				}
 				decision, err := decideCandidate(selected, r)
 				if err != nil {
@@ -579,11 +579,15 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					return branchFailed
 				}
 			}
-			previous.Requirements = append(previous.Requirements, r.requirements...)
-			previous.Dependency = previous.Dependency || dependencyDemand
-			if dependencyDemand && !slices.Contains(previous.DependencyOf, r.dependencyOf) {
-				previous.DependencyOf = append(previous.DependencyOf, r.dependencyOf)
+			requirements := append(previous.Requirements(), r.requirements...)
+			sources, demand := previous.Dependents(), previous.Demand()
+			if dependencyDemand {
+				demand = document.DependencyRequired
+				if !slices.Contains(sources, r.dependencyOf) {
+					sources = append(sources, r.dependencyOf)
+				}
 			}
+			previous.Binding = document.BindPackage(requirements, sources, demand)
 			branch := state.extend(
 				r.key,
 				previous,
@@ -603,11 +607,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 		if !active {
 			p := document.Package{
-				Environment:  r.key.environment,
-				Ecosystem:    r.key.ecosystem,
-				Provider:     r.key.provider,
-				ProjectID:    r.key.project,
-				Requirements: r.requirements,
+				Environment: r.key.environment,
+				Ecosystem:   r.key.ecosystem,
+				Provider:    r.key.provider,
+				ProjectID:   r.key.project,
+				Binding:     document.BindPackage(r.requirements, nil, document.DependencyDormant),
 			}
 			branch := state.install(r.key, p, nil, false)
 			if outcome := backtrack(rest); outcome != branchFailed {
@@ -799,22 +803,20 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			a.Modules = modules
 			requirements := r.requirements
 			if replacingArtifactless {
-				requirements = append(slices.Clone(artifactless.Requirements), r.requirements...)
+				requirements = append(slices.Clone(artifactless.Requirements()), r.requirements...)
 			}
 			var dependencyOf []catalog.Ref
 			if dependencyDemand {
 				dependencyOf = []catalog.Ref{r.dependencyOf}
 			}
 			pkg := document.Package{
-				Environment:         r.key.environment,
-				Ecosystem:           r.key.ecosystem,
-				Artifact:            a,
-				Requirements:        requirements,
-				Dependency:          dependencyDemand,
-				DependencyOf:        dependencyOf,
-				Dependencies:        releaseDependencies(candidate.Dependencies),
-				DependenciesUnknown: candidate.DependenciesUnknown,
-				Channel:             candidate.Channel,
+				Environment:  r.key.environment,
+				Ecosystem:    r.key.ecosystem,
+				Artifact:     a,
+				Binding:      document.BindPackage(requirements, dependencyOf, document.DependencyRequired),
+				Dependencies: releaseDependencies(candidate.Dependencies),
+				Knowledge:    candidate.Knowledge,
+				Channel:      candidate.Channel,
 			}
 			// Direct selections cannot be superseded. A duplicate between
 			// two of them cannot be repaired by any remaining request.
@@ -883,16 +885,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				),
 			}
 			branches = append(branches, state.supersede(target, r.key)...)
-			var provenanceID string
-			var priorProvenance candidateProvenance
-			if candidate.DependenciesUnknown || candidate.CompatibilityUnknown {
-				provenanceID = packageProvenanceKey(pkg)
-				priorProvenance = provenance[provenanceID]
-				provenance[provenanceID] = candidateProvenance{
-					dependenciesUnknown:  candidate.DependenciesUnknown,
-					compatibilityUnknown: candidate.CompatibilityUnknown,
-				}
-			}
 			logger.Debug(
 				"resolve: candidate selected",
 				"provider", r.key.provider,
@@ -905,8 +897,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			next := rest
 			var learned []projectRequest
 			wasNonPrimary := nonPrimary[r.key]
-			if !candidate.PrimaryFile || wasNonPrimary {
-				nonPrimary[r.key] = !candidate.PrimaryFile
+			if candidate.FileRole != upstream.FilePrimary || wasNonPrimary {
+				nonPrimary[r.key] = candidate.FileRole != upstream.FilePrimary
 			}
 			if isPin && pinnedEdges != nil {
 				next = append(next, pinnedEdges[r.key]...)
@@ -937,9 +929,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 						if dep.Role == catalog.DependencyOptional {
 							dependency.requirements = []document.RequirementBinding{
 								{
-									Reference: dep.Provider.String() + ":" + dep.ProjectID,
-									Selector:  versionpkg.Stable,
-									Enabled:   true,
+									Reference:   dep.Provider.String() + ":" + dep.ProjectID,
+									Requirement: document.Requirement{Selector: versionpkg.Stable},
 								},
 							}
 						}
@@ -964,13 +955,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				delete(nonPrimary, r.key)
 			}
 			state.restoreAll(branches)
-			if provenanceID != "" {
-				if priorProvenance == (candidateProvenance{}) {
-					delete(provenance, provenanceID)
-				} else {
-					provenance[provenanceID] = priorProvenance
-				}
-			}
 			for _, key := range claims {
 				delete(native, key)
 			}
@@ -1038,7 +1022,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	}
 	out := settled
 	for i := range out {
-		slices.SortFunc(out[i].DependencyOf, func(a, b catalog.Ref) int {
+		slices.SortFunc(out[i].Dependents(), func(a, b catalog.Ref) int {
 			return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Name, b.Name))
 		})
 	}
@@ -1081,13 +1065,18 @@ func mergeArtifactSelections(packages []document.Package) []document.Package {
 			p.FileID,
 		}
 		if i, ok := index[k]; ok {
-			out[i].Requirements = append(out[i].Requirements, p.Requirements...)
-			out[i].Dependency = out[i].Dependency || p.Dependency
-			for _, source := range p.DependencyOf {
-				if !slices.Contains(out[i].DependencyOf, source) {
-					out[i].DependencyOf = append(out[i].DependencyOf, source)
+			requirements := append(out[i].Requirements(), p.Requirements()...)
+			sources, demand := out[i].Dependents(), out[i].Demand()
+			if p.Demand() == document.DependencyRequired {
+				demand = document.DependencyRequired
+			}
+			out[i].Knowledge |= p.Knowledge
+			for _, source := range p.Dependents() {
+				if !slices.Contains(sources, source) {
+					sources = append(sources, source)
 				}
 			}
+			out[i].Binding = document.BindPackage(requirements, sources, demand)
 			continue
 		}
 		index[k] = len(out)

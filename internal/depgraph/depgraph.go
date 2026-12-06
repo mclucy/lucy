@@ -135,14 +135,14 @@ func BuildFromLock(lock *document.Lock) (*Graph, error) {
 			dependencies[moduleKey] = module.Dependencies
 		}
 
-		for _, binding := range pkg.Requirements {
+		for _, binding := range pkg.Requirements() {
 			if binding.Reference != "" &&
 				!slices.Contains(node.Requirements, binding.Reference) {
 				node.Requirements = append(node.Requirements, binding.Reference)
 			}
 		}
-		for _, binding := range pkg.Requirements {
-			if !binding.Enabled {
+		for _, binding := range pkg.Requirements() {
+			if binding.State == document.RequirementDisabled {
 				continue
 			}
 			node.Root = true

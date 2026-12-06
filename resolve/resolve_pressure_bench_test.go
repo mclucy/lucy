@@ -74,8 +74,8 @@ func BenchmarkPackageSearch(b *testing.B) {
 						FileID:    name,
 						Filename:  name + ".jar",
 					},
-					PrimaryFile: true,
-					Channel:     upstream.ReleaseChannelRelease,
+					FileRole: upstream.FilePrimary,
+					Channel:  upstream.ReleaseChannelRelease,
 				}
 				if (shape != "dependencies" || i%2 == 0) && !(shape == "locked-add" && (i == 462 || i == 464)) {
 					roots["modrinth:"+name] = document.Requirement{Selector: "any"}
@@ -148,10 +148,10 @@ func BenchmarkPackageSearch(b *testing.B) {
 				}
 				transitive := false
 				for _, p := range r.Previous {
-					if p.Artifact.FileID != "pkg0462" || !p.Dependency {
+					if p.Artifact.FileID != "pkg0462" || p.Demand() != document.DependencyRequired {
 						continue
 					}
-					for _, dep := range p.DependencyOf {
+					for _, dep := range p.Dependents() {
 						if dep.Provider == catalog.ProviderModrinth && dep.Name == "pkg0463" {
 							transitive = true
 						}
@@ -203,10 +203,10 @@ func BenchmarkPackageSearch(b *testing.B) {
 					// edge: pkg0462 stays a dependency of pkg0463.
 					transitive := false
 					for _, p := range pkgs {
-						if p.Artifact.FileID != "pkg0462" || !p.Dependency {
+						if p.Artifact.FileID != "pkg0462" || p.Demand() != document.DependencyRequired {
 							continue
 						}
-						for _, dep := range p.DependencyOf {
+						for _, dep := range p.Dependents() {
 							if dep.Provider == catalog.ProviderModrinth && dep.Name == "pkg0463" {
 								transitive = true
 							}

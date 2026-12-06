@@ -25,8 +25,10 @@ type Manifest struct {
 	SchemaVersion int            `yaml:"manifest_version" json:"manifest_version"`
 	Name          string         `yaml:"name,omitempty" json:"name,omitempty"`
 	Server        ManifestServer `yaml:"server" json:"server"`
-	MCDR          *ManifestMCDR  `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
-	Files         []TrackedFile  `yaml:"files,omitempty" json:"files,omitempty"`
+	// MCDR wraps the server runtime instead of replacing it, so the layer
+	// stays an optional field rather than a runtime union variant.
+	MCDR  *ManifestMCDR `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
+	Files []TrackedFile `yaml:"files,omitempty" json:"files,omitempty"`
 }
 
 type ManifestCore struct {

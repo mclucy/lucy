@@ -86,14 +86,12 @@ func TestMutateLockBindsEachDeclarationToLocation(t *testing.T) {
 
 	want := map[catalog.Ecosystem]document.RequirementBinding{
 		catalog.EcosystemFabric: {
-			Reference: "modrinth:shared",
-			Selector:  fabricSelector,
-			Enabled:   true,
+			Reference:   "modrinth:shared",
+			Requirement: document.Requirement{Selector: fabricSelector},
 		},
 		catalog.EcosystemPaper: {
-			Reference: "modrinth:shared",
-			Selector:  versionpkg.Any,
-			Enabled:   false,
+			Reference:   "modrinth:shared",
+			Requirement: document.Requirement{Selector: versionpkg.Any, State: document.RequirementDisabled},
 		},
 	}
 	if len(resolved.Packages) != len(want) {
@@ -112,20 +110,20 @@ func TestMutateLockBindsEachDeclarationToLocation(t *testing.T) {
 				serverpkg.EnvironmentServer,
 			)
 		}
-		if !reflect.DeepEqual(pkg.Requirements, []document.RequirementBinding{wantBinding}) {
+		if !reflect.DeepEqual(pkg.Requirements(), []document.RequirementBinding{wantBinding}) {
 			t.Fatalf(
 				"resolved %s requirements = %#v, want %#v",
 				pkg.Ecosystem,
-				pkg.Requirements,
+				pkg.Requirements(),
 				[]document.RequirementBinding{wantBinding},
 			)
 		}
-		if pkg.Enabled() != wantBinding.Enabled {
+		if pkg.Enabled() != (wantBinding.State == document.RequirementEnabled) {
 			t.Fatalf(
 				"resolved %s Enabled() = %v, want %v",
 				pkg.Ecosystem,
 				pkg.Enabled(),
-				wantBinding.Enabled,
+				(wantBinding.State == document.RequirementEnabled),
 			)
 		}
 	}
@@ -160,11 +158,10 @@ func TestMutateLockBindsRecordedRequirement(t *testing.T) {
 		Ecosystem:      catalog.EcosystemFabric,
 		VersionDialect: versionpkg.DialectFabric,
 	}}
-	pkg.Requirements = []document.RequirementBinding{{
-		Reference: reference,
-		Selector:  selector,
-		Enabled:   true,
-	}}
+	pkg.Binding = document.BindPackage([]document.RequirementBinding{{
+		Reference:   reference,
+		Requirement: document.Requirement{Selector: selector},
+	}}, nil, document.DependencyDormant)
 	lock := &document.Lock{
 		SchemaVersion:       document.LockSchemaVersion,
 		ManifestFingerprint: initialFingerprint,
@@ -198,12 +195,11 @@ func TestMutateLockBindsRecordedRequirement(t *testing.T) {
 		t.Fatalf("resolved project ID = %q, want the opaque pin", got.ProjectID)
 	}
 	want := []document.RequirementBinding{{
-		Reference: reference,
-		Selector:  selector,
-		Enabled:   true,
+		Reference:   reference,
+		Requirement: document.Requirement{Selector: selector},
 	}}
-	if !reflect.DeepEqual(got.Requirements, want) {
-		t.Fatalf("resolved requirements = %#v, want %#v", got.Requirements, want)
+	if !reflect.DeepEqual(got.Requirements(), want) {
+		t.Fatalf("resolved requirements = %#v, want %#v", got.Requirements(), want)
 	}
 	if !got.Enabled() {
 		t.Fatal("resolved package lost its enabled declaration")
@@ -223,10 +219,16 @@ func TestLockPackageForRequirementBinding(t *testing.T) {
 				Ecosystem: catalog.EcosystemFabric,
 			}},
 		},
-		Requirements: []document.RequirementBinding{
-			{Reference: "modrinth:ferrite-core", Selector: versionpkg.Any, Enabled: true},
-			{Reference: "curseforge:other", Selector: versionpkg.Any, Enabled: true},
-		},
+		Binding: document.BindPackage([]document.RequirementBinding{
+			{
+				Reference:   "modrinth:ferrite-core",
+				Requirement: document.Requirement{Selector: versionpkg.Any},
+			},
+			{
+				Reference:   "curseforge:other",
+				Requirement: document.Requirement{Selector: versionpkg.Any},
+			},
+		}, nil, document.DependencyDormant),
 	}
 	tests := []struct {
 		name string
@@ -277,6 +279,10 @@ func lockedMutationPackage(
 	selector versionpkg.Version,
 	enabled bool,
 ) document.Package {
+	state := document.RequirementEnabled
+	if !enabled {
+		state = document.RequirementDisabled
+	}
 	return document.Package{
 		Environment: serverpkg.EnvironmentServer,
 		Ecosystem:   ecosystem,
@@ -289,16 +295,15 @@ func lockedMutationPackage(
 			Filename:  "shared-" + string(ecosystem) + ".jar",
 			Hashes:    map[string]string{"sha256": fmt.Sprintf("%064x", len(ecosystem))},
 		},
-		Requirements: []document.RequirementBinding{{
-			Reference: "modrinth:shared",
-			Selector:  selector,
-			Enabled:   enabled,
-		}},
+		Binding: document.BindPackage([]document.RequirementBinding{{
+			Reference:   "modrinth:shared",
+			Requirement: document.Requirement{Selector: selector, State: state},
+		}}, nil, document.DependencyDormant),
 	}
 }
 
 // TestMutateLockRetainsProviderThroughCrossEcosystemDependent covers a Quilt
-// provider that replaced a Fabric dependency. Its transferred DependencyOf
+// provider that replaced a Fabric dependency. Its transferred Dependents
 // reference names the Fabric dependent, but the reference carries no ecosystem,
 // so reachability must find that dependent across the shared Quilt module
 // namespace. A locked removal of the provider's direct requirement keeps the
@@ -347,14 +352,12 @@ func TestMutateLockRetainsProviderThroughCrossEcosystemDependent(t *testing.T) {
 					tt.dependency,
 					provider,
 					[]document.RequirementBinding{{
-						Reference: "modrinth:" + provider,
-						Selector:  versionpkg.Any,
-						Enabled:   true,
+						Reference:   "modrinth:" + provider,
+						Requirement: document.Requirement{Selector: versionpkg.Any},
 					}},
 					consumerRef,
 				),
 			}
-			packages[0].Dependency = true
 			if tt.dependentDeclared {
 				final.Server.Packages[tt.dependent] = map[string]document.Requirement{
 					"modrinth:" + consumer: {Selector: versionpkg.Any},
@@ -363,9 +366,8 @@ func TestMutateLockRetainsProviderThroughCrossEcosystemDependent(t *testing.T) {
 					tt.dependent,
 					consumer,
 					[]document.RequirementBinding{{
-						Reference: "modrinth:" + consumer,
-						Selector:  versionpkg.Any,
-						Enabled:   true,
+						Reference:   "modrinth:" + consumer,
+						Requirement: document.Requirement{Selector: versionpkg.Any},
 					}},
 				))
 			}
@@ -415,13 +417,13 @@ func TestMutateLockRetainsProviderThroughCrossEcosystemDependent(t *testing.T) {
 			if got.Ecosystem != tt.dependency {
 				t.Fatalf("resolved %s ecosystem = %q, want %q", provider, got.Ecosystem, tt.dependency)
 			}
-			if len(got.Requirements) != 0 {
-				t.Fatalf("resolved %s requirements = %#v, want none", provider, got.Requirements)
+			if len(got.Requirements()) != 0 {
+				t.Fatalf("resolved %s requirements = %#v, want none", provider, got.Requirements())
 			}
-			if !reflect.DeepEqual(got.DependencyOf, []catalog.Ref{consumerRef}) {
-				t.Fatalf("resolved %s DependencyOf = %#v, want %#v", provider, got.DependencyOf, []catalog.Ref{consumerRef})
+			if !reflect.DeepEqual(got.Dependents(), []catalog.Ref{consumerRef}) {
+				t.Fatalf("resolved %s Dependents = %#v, want %#v", provider, got.Dependents(), []catalog.Ref{consumerRef})
 			}
-			if !got.Dependency {
+			if got.Demand() != document.DependencyRequired {
 				t.Fatalf("resolved %s lost its dependency role", provider)
 			}
 		})
@@ -446,7 +448,6 @@ func crossEcosystemLockPackage(
 			Filename:  projectID + ".jar",
 			Hashes:    map[string]string{"sha256": fmt.Sprintf("%064x", len(projectID))},
 		},
-		Requirements: requirements,
-		DependencyOf: dependencyOf,
+		Binding: document.BindPackage(requirements, dependencyOf, document.DependencyRequired),
 	}
 }

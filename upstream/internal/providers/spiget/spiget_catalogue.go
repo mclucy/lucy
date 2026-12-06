@@ -97,11 +97,11 @@ func (p *Provider) Candidates(
 				),
 				URL: downloadURL,
 			},
-			Channel:              upstream.ReleaseChannelUnknown,
-			PublishedAt:          releaseTime(version.ReleaseDate),
-			PrimaryFile:          true,
-			DependenciesUnknown:  true,
-			CompatibilityUnknown: true,
+			Channel:     upstream.ReleaseChannelUnknown,
+			PublishedAt: releaseTime(version.ReleaseDate),
+			FileRole:    upstream.FilePrimary,
+			Knowledge: upstream.KnowledgeDependenciesUnknown |
+				upstream.KnowledgeCompatibilityUnknown,
 		}}, nil
 	}
 

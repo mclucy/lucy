@@ -53,7 +53,7 @@ func adoptedCandidate(
 		}
 		if name == project || release.Candidate.ProjectID == project {
 			candidate := release.Candidate
-			candidate.PrimaryFile = true
+			candidate.FileRole = upstream.FilePrimary
 			return candidate, true
 		}
 	}
@@ -68,7 +68,7 @@ func supersededByAdoption(pkg document.Package, adopted []AdoptedRelease) bool {
 		if release.Candidate.ProjectID == pkg.ProjectID {
 			return true
 		}
-		for _, req := range pkg.Requirements {
+		for _, req := range pkg.Requirements() {
 			if req.Reference == release.Reference {
 				return true
 			}

@@ -174,13 +174,22 @@ func validateLockedPackage(pkg *Package) error {
 			)
 		}
 	}
-	for j := range pkg.Requirements {
-		requirement := &pkg.Requirements[j]
+	if pkg.ModuleCoverage != ModuleCoverageComplete && pkg.ModuleCoverage != ModuleCoverageFiltered {
+		return fmt.Errorf(
+			"package %s has invalid module coverage %q",
+			pkg.Artifact.ProjectID,
+			pkg.ModuleCoverage,
+		)
+	}
+	for _, requirement := range pkg.Requirements() {
 		if requirement.Reference == "" {
 			return fmt.Errorf("package %s has an empty requirement reference", pkg.Artifact.ProjectID)
 		}
 		if requirement.Selector == "" {
 			return fmt.Errorf("package %s has an empty requirement selector", pkg.Artifact.ProjectID)
+		}
+		if requirement.State != RequirementEnabled && requirement.State != RequirementDisabled {
+			return fmt.Errorf("package %s has an invalid requirement state %q", pkg.Artifact.ProjectID, requirement.State)
 		}
 	}
 	return nil

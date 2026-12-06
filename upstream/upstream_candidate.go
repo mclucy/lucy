@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
@@ -11,19 +12,55 @@ type Candidate struct {
 	catalog.Artifact
 	Channel      ReleaseChannel
 	PublishedAt  time.Time
-	PrimaryFile  bool
+	FileRole     FileRole
 	Dependencies []ProjectDependency
+	Knowledge    Knowledge
+}
 
-	// DependenciesUnknown reports that the provider could not obtain
-	// dependency metadata for this build. An empty Dependencies slice then
-	// means the provider did not report dependencies, not that the artifact
-	// declares none. Resolution reports the gap instead of claiming the build
-	// has no dependencies.
-	DependenciesUnknown bool
-	// CompatibilityUnknown reports that the provider could not verify this
-	// build against the requested Minecraft version and ecosystem. Resolution
-	// reports the gap instead of claiming the build is compatible.
-	CompatibilityUnknown bool
+type FileRole uint8
+
+const (
+	FileAdditional FileRole = iota
+	FilePrimary
+)
+
+// Knowledge records which claims the provider could not verify.
+type Knowledge uint8
+
+const (
+	KnowledgeKnown                Knowledge = 0
+	KnowledgeDependenciesUnknown  Knowledge = 1 << 0
+	KnowledgeCompatibilityUnknown Knowledge = 1 << 1
+)
+
+func (k Knowledge) MarshalText() ([]byte, error) {
+	switch k {
+	case KnowledgeKnown:
+		return []byte("known"), nil
+	case KnowledgeDependenciesUnknown:
+		return []byte("dependencies-unknown"), nil
+	case KnowledgeCompatibilityUnknown:
+		return []byte("compatibility-unknown"), nil
+	case KnowledgeDependenciesUnknown | KnowledgeCompatibilityUnknown:
+		return []byte("unknown"), nil
+	}
+	return nil, fmt.Errorf("invalid metadata knowledge %d", k)
+}
+
+func (k *Knowledge) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "known":
+		*k = KnowledgeKnown
+	case "dependencies-unknown":
+		*k = KnowledgeDependenciesUnknown
+	case "compatibility-unknown":
+		*k = KnowledgeCompatibilityUnknown
+	case "unknown":
+		*k = KnowledgeDependenciesUnknown | KnowledgeCompatibilityUnknown
+	default:
+		return fmt.Errorf("invalid metadata knowledge %q", text)
+	}
+	return nil
 }
 
 // ProjectDependency identifies one upstream project that a candidate declares.

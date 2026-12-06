@@ -12,6 +12,7 @@ import (
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/upstream"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -94,7 +95,7 @@ func TestPinnedVersionLookupRetriesFailedBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("candidate from version: %v", err)
 	}
-	if candidate.DependenciesUnknown {
+	if candidate.Knowledge&upstream.KnowledgeDependenciesUnknown != 0 {
 		t.Fatal("dependency metadata marked unknown after a successful fallback")
 	}
 	if len(candidate.Dependencies) != 2 {

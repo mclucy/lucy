@@ -245,22 +245,14 @@ func (s *Service) resolveInstall(
 	resolved.Packages = packages
 	if opts.WithOptional {
 		for _, p := range packages {
-			for _, request := range p.Requirements {
+			for _, request := range p.Requirements() {
 				if p.Environment == server.EnvironmentMCDR {
-					d.MCDR.Packages[request.Reference] = document.Requirement{
-						Selector:    request.Selector,
-						FilePattern: request.FilePattern,
-						State:       requirementState(request.Enabled),
-					}
+					d.MCDR.Packages[request.Reference] = request.Requirement
 				} else {
 					if d.Server.Packages[p.Ecosystem] == nil {
 						d.Server.Packages[p.Ecosystem] = map[string]document.Requirement{}
 					}
-					d.Server.Packages[p.Ecosystem][request.Reference] = document.Requirement{
-						Selector:    request.Selector,
-						FilePattern: request.FilePattern,
-						State:       requirementState(request.Enabled),
-					}
+					d.Server.Packages[p.Ecosystem][request.Reference] = request.Requirement
 				}
 			}
 		}
@@ -271,12 +263,4 @@ func (s *Service) resolveInstall(
 		opts.PublishManifest = true
 	}
 	return resolved, nil
-}
-
-// requirementState converts a recorded enabled flag to a declaration state.
-func requirementState(enabled bool) document.RequirementState {
-	if enabled {
-		return document.RequirementEnabled
-	}
-	return document.RequirementDisabled
 }

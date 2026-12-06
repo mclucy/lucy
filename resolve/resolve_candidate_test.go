@@ -18,6 +18,10 @@ func testCandidate(
 	channel upstream.ReleaseChannel,
 	primary bool,
 ) upstream.Candidate {
+	role := upstream.FileAdditional
+	if primary {
+		role = upstream.FilePrimary
+	}
 	return upstream.Candidate{
 		Artifact: catalog.Artifact{
 			Version:   versionpkg.Version(version),
@@ -27,7 +31,7 @@ func testCandidate(
 		},
 		Channel:     channel,
 		PublishedAt: published,
-		PrimaryFile: primary,
+		FileRole:    role,
 	}
 }
 
@@ -43,9 +47,7 @@ func testRequest(selector versionpkg.Version, pattern string) projectRequest {
 		origin:  originManifest,
 		requirements: []document.RequirementBinding{{
 			Reference:   "modrinth:demo",
-			Selector:    selector,
-			FilePattern: pattern,
-			Enabled:     true,
+			Requirement: document.Requirement{Selector: selector, FilePattern: pattern},
 		}},
 	}
 }
@@ -159,9 +161,8 @@ func TestDecideCandidate(t *testing.T) {
 			request: projectRequest{
 				origin: originManifest,
 				requirements: []document.RequirementBinding{{
-					Reference: "modrinth:demo",
-					Selector:  "9.9.9",
-					Enabled:   false,
+					Reference:   "modrinth:demo",
+					Requirement: document.Requirement{Selector: "9.9.9", State: document.RequirementDisabled},
 				}},
 			},
 			want: true,

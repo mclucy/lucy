@@ -285,11 +285,10 @@ func TestLockedReplayInstallsEmptyWorkspaceWithoutRewritingIntent(t *testing.T) 
 				URL:       "https://example.invalid/alpha.jar",
 				Hashes:    map[string]string{"sha256": installTestDigest(pkg)},
 			},
-			Requirements: []document.RequirementBinding{{
-				Reference: "modrinth:alpha",
-				Selector:  "1.0.0",
-				Enabled:   true,
-			}},
+			Binding: document.BindPackage([]document.RequirementBinding{{
+				Reference:   "modrinth:alpha",
+				Requirement: document.Requirement{Selector: "1.0.0"},
+			}}, nil, document.DependencyDormant),
 		}},
 	}
 	if err := document.LockFile(root).Write(lock); err != nil {
@@ -426,11 +425,10 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 				URL:       "https://example.invalid/ambient.jar",
 				Hashes:    map[string]string{"sha256": installTestDigest(ambient)},
 			},
-			Requirements: []document.RequirementBinding{{
-				Reference: "modrinth:ambient",
-				Selector:  "1.0.0",
-				Enabled:   true,
-			}},
+			Binding: document.BindPackage([]document.RequirementBinding{{
+				Reference:   "modrinth:ambient",
+				Requirement: document.Requirement{Selector: "1.0.0"},
+			}}, nil, document.DependencyDormant),
 		}},
 	}
 	sources := t.TempDir()
@@ -666,11 +664,10 @@ func TestLockedRequirementChangesConvergeWorkspace(t *testing.T) {
 					URL:       "https://example.invalid/beta.jar",
 					Hashes:    map[string]string{"sha256": installTestDigest(beta)},
 				},
-				Requirements: []document.RequirementBinding{{
-					Reference: "modrinth:beta",
-					Selector:  "1.0.0",
-					Enabled:   true,
-				}},
+				Binding: document.BindPackage([]document.RequirementBinding{{
+					Reference:   "modrinth:beta",
+					Requirement: document.Requirement{Selector: "1.0.0"},
+				}}, nil, document.DependencyDormant),
 			},
 		},
 	}
@@ -704,7 +701,7 @@ func TestLockedRequirementChangesConvergeWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read added declaration: %v", err)
 	}
-	if requirement, ok := declared.Server.Packages[catalog.EcosystemFabric]["modrinth:alpha"]; !ok || requirement.State != document.RequirementEnabled {
+	if requirement, ok := declared.Server.Packages[catalog.EcosystemFabric]["modrinth:alpha"]; !ok || requirement.State == document.RequirementDisabled {
 		t.Fatal("added package has no enabled declaration")
 	}
 	locked, err := document.LockFile(root).Read()
@@ -716,8 +713,8 @@ func TestLockedRequirementChangesConvergeWorkspace(t *testing.T) {
 		if pkg.ProjectID != "alpha" {
 			continue
 		}
-		for _, requirement := range pkg.Requirements {
-			if requirement.Reference == "modrinth:alpha" && requirement.Enabled {
+		for _, requirement := range pkg.Requirements() {
+			if requirement.Reference == "modrinth:alpha" && (requirement.State == document.RequirementEnabled) {
 				bound = true
 			}
 		}

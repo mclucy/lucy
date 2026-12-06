@@ -1310,11 +1310,10 @@ func TestDisabledPackageLeavesFolderAvailable(t *testing.T) {
 			URL:       "https://example.invalid/sodium.jar",
 			Hashes:    map[string]string{"sha256": behaviorHex([]byte("disabled sodium"))},
 		},
-		Requirements: []documentpkg.RequirementBinding{{
-			Reference: "modrinth:sodium",
-			Selector:  "stable",
-			Enabled:   false,
-		}},
+		Binding: documentpkg.BindPackage([]documentpkg.RequirementBinding{{
+			Reference:   "modrinth:sodium",
+			Requirement: documentpkg.Requirement{Selector: "stable", State: documentpkg.RequirementDisabled},
+		}}, nil, documentpkg.DependencyDormant),
 	}}
 	if err := documentpkg.LockFile(root).Write(lock); err != nil {
 		t.Fatalf("write lock: %v", err)

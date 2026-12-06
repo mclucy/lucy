@@ -43,7 +43,7 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 			Hashes:       hashes,
 			Channel:      channel,
 			PublishedAt:  rel.CreatedAt,
-			PrimaryFile:  true,
+			FileRole:     upstream.FilePrimary,
 			Dependencies: []upstream.ProjectDependency{},
 		}
 		for id := range rel.Meta.Dependencies {

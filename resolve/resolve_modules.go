@@ -135,7 +135,9 @@ func finalizeModules(packages []document.Package, target Target) ([]ModuleProble
 			continue
 		}
 		dropped := len(surviving[pi]) < len(packages[pi].Modules)
-		packages[pi].ModulesSuperseded = packages[pi].ModulesSuperseded || dropped
+		if dropped {
+			packages[pi].ModuleCoverage = document.ModuleCoverageFiltered
+		}
 		packages[pi].Modules = surviving[pi]
 	}
 	return problems, nil

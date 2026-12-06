@@ -457,12 +457,12 @@ func statusLockPackageDestination(
 // binding reference is readable.
 func statusLockPackageName(pkg *documentpkg.Package) string {
 	var fallback string
-	for _, binding := range pkg.Requirements {
+	for _, binding := range pkg.Requirements() {
 		_, project, err := documentpkg.ParseReference(binding.Reference)
 		if err != nil || project == "" {
 			continue
 		}
-		if binding.Enabled {
+		if binding.State == documentpkg.RequirementEnabled {
 			return project
 		}
 		if fallback == "" {

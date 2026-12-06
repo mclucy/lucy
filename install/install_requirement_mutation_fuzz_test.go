@@ -331,13 +331,10 @@ func initialLock(scenario mutationScenario, fingerprint string) *document.Lock {
 			Environment: serverpkg.EnvironmentServer,
 			Ecosystem:   catalog.EcosystemFabric,
 			Artifact:    mutationArtifact(index),
-			Requirements: []document.RequirementBinding{{
-				Reference: "modrinth:" + name,
-				Selector:  versionpkg.Any,
-				Enabled:   true,
-			}},
-			Dependency:   len(incoming[index]) > 0,
-			DependencyOf: sources,
+			Binding: document.BindPackage([]document.RequirementBinding{{
+				Reference:   "modrinth:" + name,
+				Requirement: document.Requirement{Selector: versionpkg.Any},
+			}}, sources, document.DependencyRequired),
 		})
 	}
 	return &document.Lock{
@@ -439,7 +436,7 @@ func checkMutationLock(
 				pkg.ProjectID,
 				got,
 				want,
-				pkg.Requirements,
+				pkg.Requirements(),
 				description,
 				states,
 			)
@@ -448,11 +445,11 @@ func checkMutationLock(
 			t.Fatalf("selected %s changed its artifact pin: %#v; %s", pkg.ProjectID, pkg.Artifact, description)
 		}
 		parents := retainedParents(scenario, retained, index)
-		if want := mutationSources(parents); !sameSources(pkg.DependencyOf, want) {
+		if want := mutationSources(parents); !sameSources(pkg.Dependents(), want) {
 			t.Fatalf(
-				"selected %s DependencyOf = %#v, want %#v; %s states=%v",
+				"selected %s Dependents = %#v, want %#v; %s states=%v",
 				pkg.ProjectID,
-				pkg.DependencyOf,
+				pkg.Dependents(),
 				want,
 				description,
 				states,
@@ -462,11 +459,11 @@ func checkMutationLock(
 		for _, parent := range parents {
 			wantDependency = wantDependency || active[parent]
 		}
-		if pkg.Dependency != wantDependency {
+		if (pkg.Demand() == document.DependencyRequired) != wantDependency {
 			t.Fatalf(
 				"selected %s Dependency = %v, want %v; parents=%v; %s states=%v",
 				pkg.ProjectID,
-				pkg.Dependency,
+				pkg.Demand(),
 				wantDependency,
 				parents,
 				description,
@@ -475,7 +472,7 @@ func checkMutationLock(
 		}
 		ownReference := "modrinth:" + pkg.ProjectID
 		ownBindings := 0
-		for _, binding := range pkg.Requirements {
+		for _, binding := range pkg.Requirements() {
 			if !declared[binding.Reference] {
 				t.Fatalf(
 					"selected %s has a stale binding %#v; %s states=%v",
@@ -498,11 +495,11 @@ func checkMutationLock(
 				)
 			}
 			wantEnabled := states[index] == mutationEnabled
-			if binding.Enabled != wantEnabled {
+			if (binding.State == document.RequirementEnabled) != wantEnabled {
 				t.Fatalf(
 					"selected %s direct binding Enabled = %v, want %v; %s states=%v",
 					pkg.ProjectID,
-					binding.Enabled,
+					(binding.State == document.RequirementEnabled),
 					wantEnabled,
 					description,
 					states,
@@ -514,7 +511,7 @@ func checkMutationLock(
 				t.Fatalf(
 					"selected %s kept the removed direct binding; requirements=%#v; %s",
 					pkg.ProjectID,
-					pkg.Requirements,
+					pkg.Requirements(),
 					description,
 				)
 			}
@@ -525,7 +522,7 @@ func checkMutationLock(
 				"selected %s direct bindings = %d, want 1; requirements=%#v; %s states=%v",
 				pkg.ProjectID,
 				ownBindings,
-				pkg.Requirements,
+				pkg.Requirements(),
 				description,
 				states,
 			)

@@ -92,11 +92,10 @@ func seed(root string) (resultErr error) {
 				Filename:  project + ".jar",
 				Hashes:    map[string]string{"sha256": artifact.Digest.Hex()},
 			},
-			Requirements: []document.RequirementBinding{{
-				Reference: ref,
-				Selector:  modVersion,
-				Enabled:   true,
-			}},
+			Binding: document.BindPackage([]document.RequirementBinding{{
+				Reference:   ref,
+				Requirement: document.Requirement{Selector: modVersion},
+			}}, nil, document.DependencyDormant),
 		})
 	}
 	lock.ManifestFingerprint, err = manifest.Fingerprint()

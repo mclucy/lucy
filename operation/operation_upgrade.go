@@ -283,7 +283,7 @@ func selectedRootPackage(packages []document.Package, root upgradeRoot) *documen
 		if p.Environment != root.Environment || p.Ecosystem != root.Ecosystem {
 			continue
 		}
-		for _, binding := range p.Requirements {
+		for _, binding := range p.Requirements() {
 			if binding.Reference == root.Reference {
 				return p
 			}

@@ -175,7 +175,7 @@ func releaseCandidate(
 			Version:   versionpkg.Version(version),
 			Filename:  "example.jar",
 		},
-		PrimaryFile: true,
+		FileRole: upstream.FilePrimary,
 	}
 }
 

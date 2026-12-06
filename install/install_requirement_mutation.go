@@ -72,7 +72,7 @@ func lockPackageFor(ref string, p document.Package) bool {
 	if p.Provider != provider {
 		return false
 	}
-	for _, binding := range p.Requirements {
+	for _, binding := range p.Requirements() {
 		if binding.Reference == ref {
 			return true
 		}
@@ -111,21 +111,17 @@ func lockedSelectorSatisfied(
 // the package that satisfies it. A requirement the lock has never seen is
 // added, so a package resolved only as a dependency becomes declared.
 func bindRequirement(p *document.Package, ref string, requirement document.Requirement) {
-	binding := document.RequirementBinding{
-		Reference:   ref,
-		Selector:    requirement.Selector,
-		FilePattern: requirement.FilePattern,
-		Enabled:     requirement.State == document.RequirementEnabled,
-	}
-	for i := range p.Requirements {
-		if p.Requirements[i].Reference != ref {
+	binding := document.RequirementBinding{Reference: ref, Requirement: requirement}
+	requirements := p.Requirements()
+	for i := range requirements {
+		if requirements[i].Reference != ref {
 			continue
 		}
-		p.Requirements[i] = binding
+		requirements[i] = binding
 		return
 	}
-	if binding.Enabled || len(p.DependencyOf) > 0 {
-		p.Requirements = append(p.Requirements, binding)
+	if binding.State == document.RequirementEnabled || len(p.Dependents()) > 0 {
+		p.Binding = document.BindPackage(append(requirements, binding), p.Dependents(), p.Demand())
 	}
 }
 
@@ -198,7 +194,7 @@ func retainDeclared(
 	}
 	indices := make(map[identity]int, len(packages))
 
-	// dependents lists the packages a DependencyOf reference of p names. The
+	// dependents lists the packages a dependency edge of p names. The
 	// reference carries no ecosystem, so the named dependent may be recorded
 	// under any ecosystem that can share p's module namespace.
 	dependents := func(p *document.Package, source catalog.Ref) []int {
@@ -218,23 +214,23 @@ func retainDeclared(
 	for i := range packages {
 		p := &packages[i]
 		indices[identityOf(p)] = i
-		ambient := len(p.Requirements) == 0 && len(p.DependencyOf) == 0
+		ambient := p.Binding.IsZero()
 		retained[i], enabled[i] = ambient, ambient
-		bindings := p.Requirements[:0]
-		for _, binding := range p.Requirements {
+		bindings := p.Requirements()[:0]
+		for _, binding := range p.Requirements() {
 			key := requirementKey{p.Environment, p.Ecosystem, binding.Reference}
 			if _, ok := declared[key]; ok {
 				bindings = append(bindings, binding)
 				retained[i] = true
-				enabled[i] = enabled[i] || binding.Enabled
+				enabled[i] = enabled[i] || (binding.State == document.RequirementEnabled)
 			}
 		}
-		p.Requirements = bindings
+		p.Binding = document.BindPackage(bindings, p.Dependents(), p.Demand())
 	}
 	children := make([][]int, len(packages))
 	for i := range packages {
 		p := &packages[i]
-		for _, source := range p.DependencyOf {
+		for _, source := range p.Dependents() {
 			for _, parent := range dependents(p, source) {
 				children[parent] = append(children[parent], i)
 			}
@@ -264,21 +260,23 @@ func retainDeclared(
 		if !retained[i] {
 			continue
 		}
-		p.Dependency = false
-		sources := p.DependencyOf[:0]
-		for _, source := range p.DependencyOf {
+		demand := document.DependencyDormant
+		sources := p.Dependents()[:0]
+		for _, source := range p.Dependents() {
 			kept := false
 			for _, parent := range dependents(&p, source) {
 				if retained[parent] {
 					kept = true
-					p.Dependency = p.Dependency || enabled[parent]
+					if enabled[parent] {
+						demand = document.DependencyRequired
+					}
 				}
 			}
 			if kept {
 				sources = append(sources, source)
 			}
 		}
-		p.DependencyOf = sources
+		p.Binding = document.BindPackage(p.Requirements(), sources, demand)
 		out = append(out, p)
 	}
 	return out
@@ -295,8 +293,7 @@ func mutateLock(d *document.Manifest, old *document.Lock, fingerprint string) (*
 	resolved.Packages = make([]document.Package, len(old.Packages))
 	for i, p := range old.Packages {
 		resolved.Packages[i] = p
-		resolved.Packages[i].Requirements = slices.Clone(p.Requirements)
-		resolved.Packages[i].DependencyOf = slices.Clone(p.DependencyOf)
+		resolved.Packages[i].CloneBinding()
 	}
 	if err := rebindRequirements(d, &resolved); err != nil {
 		return nil, err

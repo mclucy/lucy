@@ -499,7 +499,7 @@ func selectionAssignmentFromResult(
 			return chosen, fmt.Errorf(
 				"selected %s is not enabled for installation; requirements = %#v",
 				pkg.ProjectID,
-				pkg.Requirements,
+				pkg.Requirements(),
 			)
 		}
 		chosen[project] = candidateIndex
@@ -546,28 +546,28 @@ func selectionProvenance(
 				})
 			}
 		}
-		if !sameRefSet(pkg.DependencyOf, wantSources) {
+		if !sameRefSet(pkg.Dependents(), wantSources) {
 			return fmt.Errorf(
-				"selected %s DependencyOf = %#v, want %#v",
+				"selected %s Dependents = %#v, want %#v",
 				pkg.ProjectID,
-				pkg.DependencyOf,
+				pkg.Dependents(),
 				wantSources,
 			)
 		}
-		if wantDependency := len(wantSources) > 0; pkg.Dependency != wantDependency {
+		if wantDependency := len(wantSources) > 0; (pkg.Demand() == document.DependencyRequired) != wantDependency {
 			return fmt.Errorf(
 				"selected %s Dependency = %v, want %v; dependents = %#v",
 				pkg.ProjectID,
-				pkg.Dependency,
+				pkg.Demand(),
 				wantDependency,
 				wantSources,
 			)
 		}
-		if scenario.projects[project].rootMode == rootAbsent && len(pkg.Requirements) != 0 {
+		if scenario.projects[project].rootMode == rootAbsent && len(pkg.Requirements()) != 0 {
 			return fmt.Errorf(
 				"selected %s has requirement bindings without a declaration: %#v",
 				pkg.ProjectID,
-				pkg.Requirements,
+				pkg.Requirements(),
 			)
 		}
 	}
@@ -597,15 +597,14 @@ func selectionRequirementMatches(scenario selectionScenario, project int, pkg do
 		// dependency demand that selected it. Enabled() below is the
 		// installation contract; do not pin any additional demand bindings.
 		direct := document.RequirementBinding{
-			Reference: "modrinth:" + name,
-			Selector:  versionpkg.Any,
-			Enabled:   false,
+			Reference:   "modrinth:" + name,
+			Requirement: document.Requirement{Selector: versionpkg.Any, State: document.RequirementDisabled},
 		}
-		if !slices.Contains(pkg.Requirements, direct) {
+		if !slices.Contains(pkg.Requirements(), direct) {
 			return fmt.Errorf(
 				"selected %s lost its disabled direct binding; requirements = %#v",
 				name,
-				pkg.Requirements,
+				pkg.Requirements(),
 			)
 		}
 		return nil
@@ -616,16 +615,14 @@ func selectionRequirementMatches(scenario selectionScenario, project int, pkg do
 	requirement, _ := selectionRootRequirement(name, mode)
 	direct := document.RequirementBinding{
 		Reference:   "modrinth:" + name,
-		Selector:    requirement.Selector,
-		FilePattern: requirement.FilePattern,
-		Enabled:     requirement.State == document.RequirementEnabled,
+		Requirement: requirement,
 	}
-	if !slices.Contains(pkg.Requirements, direct) {
+	if !slices.Contains(pkg.Requirements(), direct) {
 		return fmt.Errorf(
 			"selected %s lost its direct binding %#v; requirements = %#v",
 			name,
 			direct,
-			pkg.Requirements,
+			pkg.Requirements(),
 		)
 	}
 	return nil
