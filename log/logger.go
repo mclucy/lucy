@@ -2,31 +2,31 @@
 package log
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"strings"
 	"sync"
-
-	charm "charm.land/log/v2"
-	"github.com/charmbracelet/colorprofile"
 )
 
 // Logger owns one diagnostic destination and its optional terminal mirror.
 // A nil Logger records nothing.
 type Logger struct {
-	mu         sync.RWMutex
+	mu         sync.Mutex
 	file       *os.File
 	path       string
-	diagnostic *charm.Logger
-	mirror     *charm.Logger
+	diagnostic *slog.Logger
+	mirror     *slog.Logger
 }
 
 // New records all diagnostic levels in path. The level selects which records
 // reach mirror; a nil mirror leaves diagnostics in the file only.
 func New(path, level string, mirror io.Writer) (*Logger, error) {
-	threshold, err := charm.ParseLevel(level)
+	threshold, err := parseLevel(level)
 	if err != nil {
-		return nil, fmt.Errorf("log level: %w", err)
+		return nil, err
 	}
 	if path == "" {
 		path = DefaultFile()
@@ -38,54 +38,64 @@ func New(path, level string, mirror io.Writer) (*Logger, error) {
 	logger := &Logger{
 		file:       file,
 		path:       path,
-		diagnostic: newLogger(file, charm.DebugLevel),
+		diagnostic: slog.New(textHandler(file, slog.LevelDebug)),
 	}
 	if mirror != nil {
-		logger.mirror = newLogger(mirror, threshold)
+		logger.mirror = slog.New(textHandler(mirror, threshold))
 	}
 	return logger, nil
 }
 
-func newLogger(destination io.Writer, level charm.Level) *charm.Logger {
-	logger := charm.NewWithOptions(destination, charm.Options{
-		ReportTimestamp: true,
-		TimeFormat:      "2006-01-02 15:04:05",
-		Level:           level,
-		Formatter:       charm.TextFormatter,
-	})
-	logger.SetColorProfile(colorprofile.NoTTY)
-	return logger
+func parseLevel(level string) (slog.Level, error) {
+	// The charm logger accepted a fatal level. No record uses it, so it
+	// mirrors nothing.
+	if strings.EqualFold(level, "fatal") {
+		return slog.LevelError + 1, nil
+	}
+	var value slog.Level
+	if err := value.UnmarshalText([]byte(level)); err != nil {
+		return 0, fmt.Errorf("log level: %w", err)
+	}
+	return value, nil
+}
+
+func textHandler(destination io.Writer, level slog.Level) slog.Handler {
+	return slog.NewTextHandler(destination, &slog.HandlerOptions{Level: level})
 }
 
 func (l *Logger) Info(content any, fields ...any) {
-	l.write(charm.InfoLevel, content, fields...)
+	l.write(slog.LevelInfo, content, fields...)
 }
 
 func (l *Logger) Debug(content any, fields ...any) {
-	l.write(charm.DebugLevel, content, fields...)
+	l.write(slog.LevelDebug, content, fields...)
 }
 
 func (l *Logger) Warn(err error) {
 	if err != nil {
-		l.write(charm.WarnLevel, err)
+		l.write(slog.LevelWarn, err)
 	}
 }
 
 func (l *Logger) Error(err error) {
 	if err != nil {
-		l.write(charm.ErrorLevel, err)
+		l.write(slog.LevelError, err)
 	}
 }
 
-func (l *Logger) write(level charm.Level, content any, fields ...any) {
+func (l *Logger) write(level slog.Level, content any, fields ...any) {
 	if l == nil {
 		return
 	}
+	message := fmt.Sprint(content)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.diagnostic.Log(level, content, fields...)
+	if l.file == nil {
+		return
+	}
+	l.diagnostic.Log(context.Background(), level, message, fields...)
 	if l.mirror != nil {
-		l.mirror.Log(level, content, fields...)
+		l.mirror.Log(context.Background(), level, message, fields...)
 	}
 }
 
@@ -105,12 +115,10 @@ func (l *Logger) Close() error {
 	if l.file == nil {
 		return nil
 	}
-	l.diagnostic.SetOutput(io.Discard)
-	if l.mirror != nil {
-		l.mirror.SetOutput(io.Discard)
-	}
 	err := l.file.Close()
 	l.file = nil
+	l.diagnostic = nil
+	l.mirror = nil
 	if err != nil {
 		return fmt.Errorf("close log file %q: %w", l.path, err)
 	}
