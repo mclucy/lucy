@@ -407,9 +407,10 @@ func errorCode(err error) string {
 		if failure.Aborted {
 			return CodeCommandFailed
 		}
-		if len(failure.Groups) == 1 &&
-			failure.Groups[0].Kind == resolve.RejectionVersionMismatch {
-			return CodeResolveNoMatchingBuild
+		if len(failure.Groups) == 1 {
+			if _, ok := failure.Groups[0].Rejection.(resolve.RejectedVersionMismatch); ok {
+				return CodeResolveNoMatchingBuild
+			}
 		}
 		return CodeResolveNoCompatibleBuild
 	}

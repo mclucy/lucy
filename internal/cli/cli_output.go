@@ -677,11 +677,14 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 		}
 		return detail
 	}
-	versionOnly := len(failure.Groups) == 1 &&
-		failure.Groups[0].Kind == resolve.RejectionVersionMismatch
+	versionOnly := len(failure.Groups) == 1
+	var mismatch resolve.RejectedVersionMismatch
+	if versionOnly {
+		mismatch, versionOnly = failure.Groups[0].Rejection.(resolve.RejectedVersionMismatch)
+	}
 	if versionOnly {
 		group := failure.Groups[0]
-		detail.Title = fmt.Sprintf("%s has no build matching %q", failure.Project, group.Detail)
+		detail.Title = fmt.Sprintf("%s has no build matching %q", failure.Project, mismatch.Selector)
 		if failure.Candidates > 0 {
 			detail.Lines = append(detail.Lines, fmt.Sprintf(
 				"%d builds exist for Minecraft %s on %s",
@@ -730,29 +733,32 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 
 // serverConstraint returns the requirement the server itself fails to satisfy.
 // No candidate can change it, so it is the cause of the failure.
-func serverConstraint(groups []resolve.RejectionGroup) (resolve.RejectionGroup, bool) {
+func serverConstraint(groups []resolve.RejectionGroup) (resolve.ModuleProblem, bool) {
 	for _, group := range groups {
-		if group.Kind == resolve.RejectionServer {
-			return group, true
+		if server, ok := group.Rejection.(resolve.RejectedServer); ok {
+			return server.Problem, true
 		}
 	}
-	return resolve.RejectionGroup{}, false
+	return resolve.ModuleProblem{}, false
 }
 
 // appendRejectionGroups reports each aggregated rejection on its own line.
 func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 	for _, group := range failure.Groups {
-		switch group.Kind {
-		case resolve.RejectionEmpty:
-			detail.Lines = append(detail.Lines, group.Detail)
-		case resolve.RejectionModules, resolve.RejectionServer:
+		text := group.Rejection.Describe()
+		_, empty := group.Rejection.(resolve.RejectedEmpty)
+		_, modules := group.Rejection.(resolve.ModuleRejection)
+		switch {
+		case empty:
+			detail.Lines = append(detail.Lines, text)
+		case modules:
 			prefix := pluralBuilds(group.Count)
 			if group.Count == failure.Candidates {
 				prefix = fmt.Sprintf("all %d", group.Count)
 			}
-			detail.Lines = append(detail.Lines, prefix+": "+group.Detail)
+			detail.Lines = append(detail.Lines, prefix+": "+text)
 		default:
-			detail.Lines = append(detail.Lines, pluralBuilds(group.Count)+": "+group.Detail)
+			detail.Lines = append(detail.Lines, pluralBuilds(group.Count)+": "+text)
 		}
 	}
 }
