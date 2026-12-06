@@ -9,7 +9,6 @@ on:
       - go.sum
       - Taskfile.yml
       - _patches/glamour/**
-      - scripts/build/dev.sh
       - scripts/lib.sh
       - .github/workflows/perf.yml
 

@@ -137,31 +137,37 @@ jobs:
           key: ${{ steps.cache-generation.outputs.key }}
 
       - name: Build container image
-        run: bash scripts/ci/image.sh
+        run: |
+          set -euo pipefail
+          mkdir -p image/linux/amd64
+          tar -xzf dist/lucy_*_linux_amd64.tar.gz -C image/linux/amd64 lucy
+          cp Dockerfile image/Dockerfile
+          docker buildx build --platform linux/amd64 --load --tag lucy:ci image
+          docker run --rm lucy:ci --version
 
       - name: Upload linux-amd64
         uses: actions/upload-artifact@v7
         with:
           name: lucy-linux-amd64
-          path: release/lucy-linux-amd64.gz
+          path: dist/lucy_*_linux_amd64.tar.gz
 
       - name: Upload windows-amd64
         uses: actions/upload-artifact@v7
         with:
           name: lucy-windows-amd64
-          path: release/lucy-windows-amd64.exe.gz
+          path: dist/lucy_*_windows_amd64.zip
 
       - name: Upload darwin-amd64
         uses: actions/upload-artifact@v7
         with:
           name: lucy-darwin-amd64
-          path: release/lucy-darwin-amd64.gz
+          path: dist/lucy_*_darwin_amd64.tar.gz
 
       - name: Upload darwin-arm64
         uses: actions/upload-artifact@v7
         with:
           name: lucy-darwin-arm64
-          path: release/lucy-darwin-arm64.gz
+          path: dist/lucy_*_darwin_arm64.tar.gz
 
   e2e:
     if: >-
