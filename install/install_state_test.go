@@ -54,7 +54,7 @@ func TestBootstrapCurrentRequiresReceiptOwnershipOfManagedOutput(t *testing.T) {
 	owned.Entries = []receipt.Entry{{
 		Path:   "server/server.jar",
 		SHA256: transactionTestDigest(core),
-		Origin: receipt.OriginBootstrap,
+		Origin: receipt.Bootstrap{},
 	}}
 	current, err = bootstrapCurrent(t.Context(), root, lock, &owned, nil, nil)
 	if err != nil {
@@ -135,7 +135,7 @@ func TestBootstrapCurrentRequiresRecordedSeeds(t *testing.T) {
 	owned.Entries = []receipt.Entry{{
 		Path:   "server/server.jar",
 		SHA256: transactionTestDigest(core),
-		Origin: receipt.OriginBootstrap,
+		Origin: receipt.Bootstrap{},
 	}}
 	current, err := bootstrapCurrent(t.Context(), root, lock, &owned, nil, nil)
 	if err != nil {

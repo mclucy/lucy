@@ -60,7 +60,7 @@ func adoptRuntime(
 		if !runtimeBaselineMatches(entry.Path, expected, baselines) {
 			return false, nil
 		}
-		return true, ledger.claim(entry.Path, receipt.OriginBootstrap, "", expected)
+		return true, ledger.claim(entry.Path, receipt.Bootstrap{}, expected)
 	}
 	for _, entry := range compared.Matching {
 		if entry.Policy != string(bootstrap.PolicyManaged) {
@@ -193,7 +193,7 @@ func adoptPinnedRuntime(
 		if !runtimeBaselineMatches(rel, current, baselines) {
 			return nil
 		}
-		return ledger.claim(rel, receipt.OriginBootstrap, "", current)
+		return ledger.claim(rel, receipt.Bootstrap{}, current)
 	}
 	for _, input := range server.Inputs {
 		rel, err := bootstrap.InputPath(server.Bootstrap, input)

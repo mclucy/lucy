@@ -256,7 +256,7 @@ func quiltTestWriteReceipt(t *testing.T, root string, paths ...string) {
 			Path:   filepath.ToSlash(relative),
 			SHA256: hex.EncodeToString(sum[:]),
 			Mode:   0o644,
-			Origin: receipt.OriginBootstrap,
+			Origin: receipt.Bootstrap{},
 		})
 	}
 	data, err := recorded.Snapshot()

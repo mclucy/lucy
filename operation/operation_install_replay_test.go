@@ -240,7 +240,7 @@ func testInitializedLockReplaysOffline(t *testing.T, reuseLock bool) {
 		t.Fatal("initialization did not record the adopted bootstrap identity")
 	}
 	if len(adopted.Entries) != 1 || adopted.Entries[0].Path != "server.jar" ||
-		adopted.Entries[0].Origin != receipt.OriginBootstrap ||
+		adopted.Entries[0].Origin != (receipt.Bootstrap{}) ||
 		adopted.Entries[0].SHA256 != operationTestDigest(core) {
 		t.Fatalf("initialization did not record the adopted runtime: %+v", adopted.Entries)
 	}

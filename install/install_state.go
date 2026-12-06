@@ -102,7 +102,7 @@ func bootstrapCurrent(
 	targets := make([]receipt.Entry, 0, len(current.Entries))
 	hasBootstrapEntry := false
 	for _, entry := range current.Entries {
-		if entry.Origin != receipt.OriginBootstrap {
+		if _, bootstrap := entry.Origin.(receipt.Bootstrap); !bootstrap {
 			continue
 		}
 		hasBootstrapEntry = true
@@ -154,7 +154,7 @@ func packagesCurrent(
 
 	recordedPackages := make(map[string]receipt.Entry, len(current.Entries))
 	for _, entry := range current.Entries {
-		if entry.Origin == receipt.OriginPackage {
+		if _, isPackage := entry.Origin.(receipt.Package); isPackage {
 			recordedPackages[filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry.Path)))] = entry
 		}
 	}
@@ -170,11 +170,12 @@ func packagesCurrent(
 		}
 		cleanDest := filepath.ToSlash(filepath.Clean(filepath.FromSlash(dest)))
 		entry, recorded := recordedPackages[cleanDest]
-		if !recorded {
+		origin, isPackage := entry.Origin.(receipt.Package)
+		if !recorded || !isPackage {
 			logger.Debug("packages not current", "reason", "locked package not recorded in receipt", "path", cleanDest)
 			return false, nil
 		}
-		if entry.Package != p.Artifact.Provider.String()+":"+p.Artifact.ProjectID {
+		if origin.ID != p.Artifact.Provider.String()+":"+p.Artifact.ProjectID {
 			logger.Debug("packages not current", "reason", "package identity mismatch", "path", cleanDest)
 			return false, nil
 		}

@@ -81,8 +81,7 @@ func adoptPackages(
 		}
 		if err := ledger.claim(
 			cleanRel,
-			receipt.OriginPackage,
-			packageID,
+			receipt.Package{ID: packageID},
 			image,
 		); err != nil {
 			return err
@@ -157,8 +156,7 @@ func adoptMCDRWrapper(
 	}
 	return ledger.claim(
 		relative,
-		receipt.OriginMCDR,
-		"",
+		receipt.MCDR{},
 		workspacewrite.InstallBytesImage(data, info.Mode().Perm()),
 	)
 }

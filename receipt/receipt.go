@@ -22,14 +22,6 @@ const (
 	Filename = ".lucy/install.yaml"
 	// Version is the schema version this build reads and writes.
 	Version = 1
-
-	// OriginBootstrap identifies outputs produced by server bootstrap.
-	OriginBootstrap = "bootstrap"
-	// OriginPackage identifies outputs installed from packages.
-	OriginPackage = "package"
-	// OriginMCDR identifies outputs produced by the MCDReforged wrapper
-	// runtime, which is reconciled independently of the server bootstrap.
-	OriginMCDR = "mcdr"
 )
 
 // Receipt records the outputs an installation committed. It is an authoritative
@@ -48,11 +40,79 @@ type Receipt struct {
 
 // Entry records one committed managed output.
 type Entry struct {
+	Path   string
+	SHA256 string
+	Mode   uint32
+	Origin Origin
+}
+
+//sumtype:decl
+type Origin interface {
+	isOrigin()
+	Kind() string
+}
+
+type (
+	Bootstrap struct{}
+	MCDR      struct{}
+	Package   struct{ ID string }
+)
+
+func (Bootstrap) isOrigin() {}
+func (MCDR) isOrigin()      {}
+func (Package) isOrigin()   {}
+
+func (Bootstrap) Kind() string { return "bootstrap" }
+func (MCDR) Kind() string      { return "mcdr" }
+func (Package) Kind() string   { return "package" }
+
+type entryYAML struct {
 	Path    string `yaml:"path"`
 	SHA256  string `yaml:"sha256"`
 	Mode    uint32 `yaml:"mode"`
 	Origin  string `yaml:"origin"`
 	Package string `yaml:"package,omitempty"`
+}
+
+func (e Entry) MarshalYAML() (any, error) {
+	if e.Origin == nil {
+		return nil, fmt.Errorf("receipt entry %s lacks an origin", e.Path)
+	}
+	wire := entryYAML{Path: e.Path, SHA256: e.SHA256, Mode: e.Mode, Origin: e.Origin.Kind()}
+	if origin, ok := e.Origin.(Package); ok {
+		wire.Package = origin.ID
+	}
+	return wire, nil
+}
+
+func (e *Entry) UnmarshalYAML(n *yaml.Node) error {
+	for i := 0; n.Kind == yaml.MappingNode && i < len(n.Content); i += 2 {
+		switch key := n.Content[i].Value; key {
+		case "path", "sha256", "mode", "origin", "package":
+		default:
+			return fmt.Errorf("unknown receipt entry field %q", key)
+		}
+	}
+	var wire entryYAML
+	if err := n.Decode(&wire); err != nil {
+		return err
+	}
+	*e = Entry{Path: wire.Path, SHA256: wire.SHA256, Mode: wire.Mode}
+	switch wire.Origin {
+	case "bootstrap":
+		e.Origin = Bootstrap{}
+	case "mcdr":
+		e.Origin = MCDR{}
+	case "package":
+		e.Origin = Package{ID: wire.Package}
+		return nil
+	default:
+		return fmt.Errorf("receipt entry %s has unsupported origin %q", e.Path, wire.Origin)
+	}
+	if wire.Package != "" {
+		return fmt.Errorf("receipt entry %s has a package identity for %s origin", e.Path, wire.Origin)
+	}
+	return nil
 }
 
 // New returns an empty receipt for the current schema.
@@ -74,17 +134,11 @@ func (r *Receipt) Validate() error {
 		if entry.Path == "" {
 			return errors.New("receipt entry has empty path")
 		}
-		switch entry.Origin {
-		case OriginBootstrap, OriginMCDR:
-			if entry.Package != "" {
-				return fmt.Errorf("receipt entry %s has origin %s but non-empty package %q", entry.Path, entry.Origin, entry.Package)
-			}
-		case OriginPackage:
-			if entry.Package == "" {
-				return fmt.Errorf("receipt entry %s has origin %s but empty package identity", entry.Path, OriginPackage)
-			}
-		default:
-			return fmt.Errorf("receipt entry %s has unsupported origin %q; expected %q, %q or %q", entry.Path, entry.Origin, OriginBootstrap, OriginPackage, OriginMCDR)
+		if entry.Origin == nil {
+			return fmt.Errorf("receipt entry %s lacks an origin", entry.Path)
+		}
+		if origin, ok := entry.Origin.(Package); ok && origin.ID == "" {
+			return fmt.Errorf("receipt entry %s has an empty package identity", entry.Path)
 		}
 		clean, err := validateReceiptPath("path", entry.Path)
 		if err != nil {
