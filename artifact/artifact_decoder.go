@@ -17,7 +17,6 @@ type decodedModule struct {
 	// module ecosystem.
 	PackageEcosystem catalog.Ecosystem
 	Metadata         catalog.Metadata
-	Compatibility    Compatibility
 	// PackageVersion overrides the version ReadInfo reports. Empty keeps the
 	// module version.
 	PackageVersion version.Version
@@ -82,10 +81,9 @@ func packageInfoFromDecoded(
 			Ecosystem: ecosystem,
 			Version:   packageVersion,
 		},
-		FilePath:      filePath,
-		Dependencies:  dependencies,
-		Metadata:      decoded.Metadata,
-		Compatibility: decoded.Compatibility,
+		FilePath:     filePath,
+		Dependencies: dependencies,
+		Metadata:     decoded.Metadata,
 	}, nil
 }
 

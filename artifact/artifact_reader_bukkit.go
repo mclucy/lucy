@@ -174,9 +174,6 @@ func bukkitDecodedDescriptor(
 			),
 			URLs: bukkitDescriptorURLs(descriptor.Website),
 		},
-		Compatibility: Compatibility{
-			FoliaSupported: descriptor.FoliaSupported,
-		},
 	}
 	return &decodedDescriptor{Modules: []decodedModule{decoded}}, nil
 }

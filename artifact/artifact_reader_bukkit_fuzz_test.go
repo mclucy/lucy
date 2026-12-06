@@ -129,12 +129,6 @@ func FuzzReadInfoBukkit(f *testing.F) {
 		if info.Metadata.Title != name {
 			t.Fatalf("package title = %q, want %q", info.Metadata.Title, name)
 		}
-		if info.Compatibility.FoliaSupported != folia {
-			t.Fatalf(
-				"folia-supported = %v, want %v",
-				info.Compatibility.FoliaSupported, folia,
-			)
-		}
 
 		expectedDependencies := make(map[string]bool, len(required)+len(optional))
 		for _, dependency := range required {
