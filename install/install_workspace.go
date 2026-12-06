@@ -536,13 +536,7 @@ func restoredServerOutputs(
 	}
 	outputs := make(map[string]bootstrap.Output, len(snap.Entries))
 	for _, entry := range snap.Entries {
-		output := bootstrap.Output{
-			ServerPath: entry.Path,
-			SHA256:     entry.SHA256,
-			Mode:       entry.Mode,
-			Zone:       snapshotZone(entry.Policy),
-		}
-		outputs[output.WorkspacePath(server.Directory)] = output
+		outputs[entry.WorkspacePath(server.Directory)] = entry
 	}
 	return outputs, nil
 }

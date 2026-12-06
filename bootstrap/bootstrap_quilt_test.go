@@ -297,15 +297,7 @@ func TestQuiltImageDetectsChangedFiles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("classify generated Quilt tree: %v", err)
 			}
-			image := make([]snapshot.Entry, 0, len(outputs))
-			for _, out := range outputs {
-				image = append(image, snapshot.Entry{
-					Path:   out.WorkspacePath(tree.locked.Directory),
-					SHA256: out.SHA256,
-					Mode:   out.Mode,
-					Policy: string(out.Zone),
-				})
-			}
+			image := outputs
 			tc.mutate(t, tree)
 
 			comparison, err := snapshot.Compare(tree.root, image)

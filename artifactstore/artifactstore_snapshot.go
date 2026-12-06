@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/bootstrap/snapshot"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/internal/fsutil"
@@ -59,8 +60,8 @@ func (s *Store) SaveSnapshot(ctx context.Context, snap snapshot.Snapshot, source
 		return err
 	}
 	snap.Entries = slices.Clone(snap.Entries)
-	slices.SortFunc(snap.Entries, func(a, b snapshot.Entry) int {
-		return strings.Compare(a.Path, b.Path)
+	slices.SortFunc(snap.Entries, func(a, b bootstrap.Output) int {
+		return strings.Compare(a.ServerPath, b.ServerPath)
 	})
 	for _, entry := range snap.Entries {
 		if err := ctx.Err(); err != nil {
@@ -68,11 +69,11 @@ func (s *Store) SaveSnapshot(ctx context.Context, snap snapshot.Snapshot, source
 		}
 		digest, err := cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256))
 		if err != nil {
-			return fmt.Errorf("snapshot entry %s: %w", entry.Path, err)
+			return fmt.Errorf("snapshot entry %s: %w", entry.ServerPath, err)
 		}
-		source := filepath.Join(sourceDir, filepath.FromSlash(entry.Path))
+		source := filepath.Join(sourceDir, filepath.FromSlash(entry.ServerPath))
 		if err := s.storeObject(digest, source); err != nil {
-			return fmt.Errorf("snapshot entry %s: %w", entry.Path, err)
+			return fmt.Errorf("snapshot entry %s: %w", entry.ServerPath, err)
 		}
 	}
 	raw, err := json.Marshal(snap)
@@ -130,10 +131,10 @@ func (s *Store) RestoreSnapshot(
 		}
 		digest, err := cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256))
 		if err != nil {
-			return fmt.Errorf("snapshot entry %s: %w", entry.Path, err)
+			return fmt.Errorf("snapshot entry %s: %w", entry.ServerPath, err)
 		}
 		if err := s.restoreEntry(digest, entry, destination, link); err != nil {
-			failure := fmt.Errorf("restore %s: %w", entry.Path, err)
+			failure := fmt.Errorf("restore %s: %w", entry.ServerPath, err)
 			if errors.Is(err, cas.ErrCorrupt) {
 				// Drop every corrupt object in this restore so one cold
 				// prepare can republish all of them from checked output.
@@ -151,7 +152,7 @@ func (s *Store) RestoreSnapshot(
 
 func (s *Store) restoreEntry(
 	digest cas.Digest,
-	entry snapshot.Entry,
+	entry bootstrap.Output,
 	destination string,
 	link linkmode.Mode,
 ) error {
@@ -162,7 +163,7 @@ func (s *Store) restoreEntry(
 	if mode == 0 {
 		mode = 0o644
 	}
-	target := filepath.Join(destination, filepath.FromSlash(entry.Path))
+	target := filepath.Join(destination, filepath.FromSlash(entry.ServerPath))
 	return fsutil.Materialize(s.Path(digest), target, link.Perm(mode), link)
 }
 
@@ -241,7 +242,7 @@ func (s *Store) SnapshotReferences(
 			if parseErr != nil {
 				return nil, removed, fmt.Errorf(
 					"bootstrap snapshot %s entry %s: %w",
-					key.Hex(), entry.Path, parseErr,
+					key.Hex(), entry.ServerPath, parseErr,
 				)
 			}
 			referenced[digest] = struct{}{}

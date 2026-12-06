@@ -22,7 +22,7 @@ import (
 // when no snapshot exists, so the caller stages the method from scratch.
 func restoreBootstrapSnapshot(
 	ctx context.Context,
-	store snapshot.Store,
+	store *artifactstore.Store,
 	key cas.Digest,
 	stage string,
 	server document.LockedServer,
@@ -51,8 +51,8 @@ func restoreBootstrapSnapshot(
 }
 
 // publishBootstrapSnapshot stores the checked staging output for reuse by any
-// workspace with the same recipe. Material a runtime does not consume (discard
-// policy and bootstrap-only tools) is never stored.
+// workspace with the same recipe. Material a runtime does not consume is never
+// stored.
 //
 // The link mode is a machine setting outside the recipe key, so a snapshot
 // records the mode of a writable deployment. A method writes every output with
@@ -60,7 +60,7 @@ func restoreBootstrapSnapshot(
 // here lets each restore apply its own link mode.
 func publishBootstrapSnapshot(
 	ctx context.Context,
-	store snapshot.Store,
+	store *artifactstore.Store,
 	key cas.Digest,
 	stage string,
 	server document.LockedServer,
@@ -70,24 +70,18 @@ func publishBootstrapSnapshot(
 	if err != nil {
 		return err
 	}
-	entries := make([]snapshot.Entry, 0, len(outputs))
+	entries := make([]bootstrap.Output, 0, len(outputs))
 	for _, output := range outputs {
 		if output.Zone == bootstrap.ZoneBootstrapOnly {
 			continue
 		}
-		entries = append(entries, snapshot.Entry{
-			Path:   output.ServerPath,
-			SHA256: output.SHA256,
-			Mode:   writableMode(output.Mode),
-			Policy: string(output.Zone),
-			Role:   "runtime",
-		})
+		output.Mode = writableMode(output.Mode)
+		entries = append(entries, output)
 	}
-	snap := snapshot.Snapshot{
+	return store.SaveSnapshot(ctx, snapshot.Snapshot{
 		Key:     key,
 		Entries: entries,
-	}
-	return store.SaveSnapshot(ctx, snap, root)
+	}, root)
 }
 
 // writableMode adds the owner write bit to a recorded mode. Zero stays zero,
@@ -99,20 +93,11 @@ func writableMode(mode uint32) uint32 {
 	return mode | 0o200
 }
 
-// snapshotOutputs converts a stored snapshot into the runtime image its
-// entries describe, sorted by workspace path. It reads metadata only, so a
-// caller that needs the image to compare workspace files does not restore the
-// bytes.
-func snapshotOutputs(snap snapshot.Snapshot, server document.LockedServer) []bootstrap.Output {
-	outputs := make([]bootstrap.Output, 0, len(snap.Entries))
-	for _, entry := range snap.Entries {
-		outputs = append(outputs, bootstrap.Output{
-			ServerPath: entry.Path,
-			SHA256:     entry.SHA256,
-			Mode:       entry.Mode,
-			Zone:       snapshotZone(entry.Policy),
-		})
-	}
+// snapshotOutputs returns the runtime image a stored snapshot describes,
+// sorted by server path. It reads metadata only, so a caller that needs the
+// image to compare workspace files does not restore the bytes.
+func snapshotOutputs(snap snapshot.Snapshot) []bootstrap.Output {
+	outputs := slices.Clone(snap.Entries)
 	slices.SortFunc(outputs, func(a, b bootstrap.Output) int {
 		return cmp.Compare(a.ServerPath, b.ServerPath)
 	})
@@ -160,16 +145,4 @@ func requireEmptyDirectory(path string) error {
 		return fmt.Errorf("staging path %s is not empty; refusing to restore a snapshot over it", path)
 	}
 	return nil
-}
-
-// snapshotZone maps a stored policy label to its output zone.
-func snapshotZone(policy string) bootstrap.OutputZone {
-	switch policy {
-	case "managed":
-		return bootstrap.ZoneManaged
-	case "seed":
-		return bootstrap.ZoneSeed
-	default:
-		return bootstrap.ZoneBootstrapOnly
-	}
 }

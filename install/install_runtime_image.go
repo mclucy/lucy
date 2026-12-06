@@ -38,7 +38,7 @@ func storedRuntimeImage(
 	if err != nil || !ok {
 		return nil, false
 	}
-	return snapshotOutputs(snap, locked.Server), true
+	return snapshotOutputs(snap), true
 }
 
 // RuntimeImage returns the runtime image of a locked server: the files its

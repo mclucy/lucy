@@ -30,41 +30,39 @@ func adoptRuntime(
 		return adoptPinnedRuntime(files, root, opts, tracked, baselines, ledger)
 	}
 
-	entries := make([]snapshot.Entry, 0, len(opts.Image))
+	server := opts.Lock.Server
+	entries := make([]bootstrap.Output, 0, len(opts.Image))
 	var skipped int
 	for _, out := range opts.Image {
 		if out.Zone == bootstrap.ZoneBootstrapOnly {
 			continue
 		}
-		rel := out.WorkspacePath(opts.Lock.Server.Directory)
+		rel := out.WorkspacePath(server.Directory)
 		if out.Zone == bootstrap.ZoneManaged && runtimePathReserved(root, rel, tracked) {
 			skipped++
 			continue
 		}
-		entries = append(entries, snapshot.Entry{
-			Path:   rel,
-			SHA256: out.SHA256,
-			Mode:   out.Mode,
-			Policy: string(out.Zone),
-		})
+		entry := out
+		entry.ServerPath = rel
+		entries = append(entries, entry)
 	}
 	compared, err := snapshot.CompareCached(root, entries, ledger.memo)
 	if err != nil {
 		return fmt.Errorf("compare existing runtime with the locked image: %w", err)
 	}
 
-	claim := func(entry snapshot.Entry) (bool, error) {
+	claim := func(entry bootstrap.Output) (bool, error) {
 		expected := &workspacewrite.InstallImage{
 			SHA256: entry.SHA256,
 			Mode:   workspacewrite.EffectiveInstallMode(os.FileMode(entry.Mode)),
 		}
-		if !runtimeBaselineMatches(entry.Path, expected, baselines) {
+		if !runtimeBaselineMatches(entry.ServerPath, expected, baselines) {
 			return false, nil
 		}
-		return true, ledger.claim(entry.Path, receipt.Bootstrap{}, expected)
+		return true, ledger.claim(entry.ServerPath, receipt.Bootstrap{}, expected)
 	}
 	for _, entry := range compared.Matching {
-		if entry.Policy != string(bootstrap.ZoneManaged) {
+		if entry.Zone != bootstrap.ZoneManaged {
 			continue
 		}
 		claimed, err := claim(entry)
@@ -88,7 +86,7 @@ func adoptRuntime(
 			skipped++
 			continue
 		}
-		otherPermissions = append(otherPermissions, entry.Path)
+		otherPermissions = append(otherPermissions, entry.ServerPath)
 	}
 	if len(otherPermissions) > 0 {
 		ledger.warnings = append(ledger.warnings, fmt.Errorf(
@@ -99,13 +97,13 @@ func adoptRuntime(
 
 	runtimeDiffers := len(otherPermissions) > 0
 	for _, entry := range compared.Differing {
-		if entry.Policy == string(bootstrap.ZoneManaged) {
+		if entry.Zone == bootstrap.ZoneManaged {
 			runtimeDiffers = true
 			continue
 		}
 		// An edited seed still counts as present; another kind of file at
 		// a seed path does not.
-		if !regularFileWithin(files, entry.Path) {
+		if !regularFileWithin(files, entry.ServerPath) {
 			runtimeDiffers = true
 		}
 	}
