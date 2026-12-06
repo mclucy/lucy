@@ -75,7 +75,6 @@ func (c *Client) Flush(ctx context.Context) (FlushResult, error) {
 			return result, nil
 		}
 		detail, remaining, stateErr := c.deferUploadRetry(
-			flushContext,
 			"health check: "+sanitizeErrorText(err),
 			now,
 		)
@@ -196,6 +195,10 @@ func (c *Client) prepareUpload(ctx context.Context, skipped map[string]struct{},
 
 // applyUploadOutcome merges one upload's result into freshly loaded state. The
 // state lock is held only for this local transaction, never for the request.
+// The transaction uses its own bounded context because the flush deadline may
+// already be exhausted when the last request fails; the outcome still has to
+// be persisted. The original context remains the source of failure
+// classification.
 func (c *Client) applyUploadOutcome(
 	ctx context.Context,
 	batch preparedBatch,
@@ -205,7 +208,9 @@ func (c *Client) applyUploadOutcome(
 	skipped map[string]struct{},
 	now time.Time,
 ) (accepted []queueEntry, rejected []queueEntry, remaining int, stop bool, detail string, err error) {
-	release, err := c.enterOperation(ctx, c.limits.LockWait)
+	outcomeCtx, cancel := context.WithTimeout(context.Background(), c.limits.LockWait)
+	defer cancel()
+	release, err := c.enterOperation(outcomeCtx, c.limits.LockWait)
 	if err != nil {
 		return nil, nil, 0, false, "", err
 	}
@@ -255,8 +260,10 @@ func (c *Client) applyUploadOutcome(
 	return accepted, rejected, len(state.Queue), false, "", nil
 }
 
-func (c *Client) deferUploadRetry(ctx context.Context, message string, now time.Time) (string, int, error) {
-	release, err := c.enterOperation(ctx, c.limits.LockWait)
+func (c *Client) deferUploadRetry(message string, now time.Time) (string, int, error) {
+	retryCtx, cancel := context.WithTimeout(context.Background(), c.limits.LockWait)
+	defer cancel()
+	release, err := c.enterOperation(retryCtx, c.limits.LockWait)
 	if err != nil {
 		return "", 0, err
 	}

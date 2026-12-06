@@ -264,3 +264,87 @@ func TestUploadReleasesStateLockAroundNetwork(t *testing.T) {
 		t.Fatalf("opt-out did not purge the queue: stats=%+v", stats)
 	}
 }
+
+func TestFlushPersistsFailureAfterDeadline(t *testing.T) {
+	t.Setenv(EnvironmentVariable, "")
+	now := time.Date(2026, time.November, 18, 12, 30, 0, 0, time.UTC)
+	postStarted := make(chan struct{})
+	var startOnce sync.Once
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch {
+		case request.Method == http.MethodGet && request.URL.Path == "/health":
+			return testHTTPResponse(http.StatusOK, "200 OK", io.NopCloser(strings.NewReader("{}"))), nil
+		case request.Method == http.MethodPost && request.URL.Path == "/v1/records":
+			startOnce.Do(func() { close(postStarted) })
+			<-request.Context().Done()
+			return nil, request.Context().Err()
+		default:
+			return nil, fmt.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+		}
+	})
+	client, err := New(Config{
+		Directory:  t.TempDir(),
+		Endpoint:   "http://127.0.0.1:1",
+		Channel:    "alpha",
+		Now:        func() time.Time { return now },
+		HTTPClient: &http.Client{Transport: transport},
+		Limits: Limits{
+			MaxAttempts:  1,
+			MaxBatches:   1,
+			FlushTimeout: 150 * time.Millisecond,
+			LockWait:     500 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.RecordEvent(t.Context(), Event{
+		InvocationID:     "44444444-4444-4444-8444-444444444444",
+		Operation:        "update",
+		DurationMeasured: true,
+		Outcome:          OutcomeSuccess,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	flushDone := make(chan error, 1)
+	go func() {
+		_, flushErr := client.Flush(t.Context())
+		flushDone <- flushErr
+	}()
+	select {
+	case <-postStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload did not start")
+	}
+
+	// Hold the state slot past the flush deadline. The outcome transaction must
+	// still persist the cooldown instead of inheriting the expired flush context.
+	client.sem <- struct{}{}
+	time.Sleep(300 * time.Millisecond)
+	<-client.sem
+
+	if err := <-flushDone; err != nil {
+		t.Fatalf("flush after deadline: %v", err)
+	}
+	stats, err := client.Stats(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CooldownUntil.IsZero() {
+		t.Fatalf("cooldown not persisted after deadline: %+v", stats)
+	}
+	if stats.LastError == "" {
+		t.Fatalf("last error not persisted after deadline: %+v", stats)
+	}
+
+	result, err := client.Flush(t.Context())
+	if err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	if !result.Skipped || result.Reason != SkipCooldown {
+		t.Fatalf("second flush did not honor cooldown: %+v", result)
+	}
+}
