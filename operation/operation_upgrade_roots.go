@@ -2,9 +2,11 @@ package operation
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
@@ -12,6 +14,7 @@ import (
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/resolve"
 	serverpkg "github.com/mclucy/lucy/server"
+	"github.com/mclucy/lucy/upstream"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -282,4 +285,86 @@ func upgradeArtifactDialect(ecosystem catalog.Ecosystem) versionpkg.Dialect {
 	default:
 		return versionpkg.DialectMaven
 	}
+}
+
+// upgradeCandidateSource applies the locked floor even when a dependency asks
+// for the same project by its canonical identity instead of the manifest slug.
+func upgradeCandidateSource(
+	next resolve.CandidateSource,
+	roots []upgradeRoot,
+	selected map[string]bool,
+) resolve.CandidateSource {
+	type key struct {
+		provider  catalog.Provider
+		ecosystem catalog.Ecosystem
+		project   string
+	}
+	floors := make(map[key]*document.Package, len(selected))
+	for _, root := range roots {
+		if selected[root.Reference] {
+			floors[key{root.Provider, root.Ecosystem, root.Project}] = root.Previous
+			floors[key{root.Provider, root.Ecosystem, root.Previous.ProjectID}] = root.Previous
+		}
+	}
+	return func(
+		ctx context.Context,
+		provider catalog.Provider,
+		project, minecraft string,
+		ecosystem catalog.Ecosystem,
+	) ([]upstream.Candidate, error) {
+		list, err := next(ctx, provider, project, minecraft, ecosystem)
+		if err != nil {
+			return nil, err
+		}
+		floor := floors[key{provider, ecosystem, project}]
+		if floor == nil && len(list) > 0 {
+			floor = floors[key{provider, ecosystem, list[0].ProjectID}]
+		}
+		if floor == nil {
+			return list, nil
+		}
+		return newerUpgradeCandidates(list, floor), nil
+	}
+}
+
+func newerUpgradeCandidates(list []upstream.Candidate, floor *document.Package) []upstream.Candidate {
+	dialect := upgradeArtifactDialect(floor.Ecosystem)
+	lockedVersion := orderedUpgradeVersion(floor.Version, dialect)
+	var lockedDate time.Time
+	for _, candidate := range list {
+		if candidate.ReleaseID == floor.ReleaseID && candidate.Version == floor.Version &&
+			candidate.PublishedAt.After(lockedDate) {
+			lockedDate = candidate.PublishedAt
+		}
+	}
+	var choices []upstream.Candidate
+	for _, candidate := range list {
+		if candidate.Version == floor.Version {
+			continue
+		}
+		order, comparable := versionpkg.Compare(orderedUpgradeVersion(candidate.Version, dialect), lockedVersion)
+		if comparable && order > 0 ||
+			!comparable && !lockedDate.IsZero() && candidate.PublishedAt.After(lockedDate) {
+			choices = append(choices, candidate)
+		}
+	}
+	// A catalogue may no longer list the locked release or file variant.
+	if locked, ok := resolve.LockedCandidate(floor); ok {
+		choices = append(choices, locked)
+	}
+	return choices
+}
+
+func orderedUpgradeVersion(label versionpkg.Version, dialect versionpkg.Dialect) versionpkg.ResolvableVersion {
+	if dialect == versionpkg.DialectOpaque {
+		parsed, _ := versionpkg.ParseVersion(label, versionpkg.DialectFabric)
+		// Pragmatic support for numeric plugin versions, without treating
+		// arbitrary labels as lexically ordered.
+		if _, ok := parsed.(*versionpkg.SemverVersion); ok {
+			return parsed
+		}
+		return nil
+	}
+	parsed, _ := versionpkg.ParseVersion(label, dialect)
+	return parsed
 }

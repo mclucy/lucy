@@ -58,7 +58,7 @@ func (s *Service) PlanUpgrade(
 	if old.ManifestFingerprint != baseManifest {
 		return nil, fmt.Errorf("manifest changed since the lock; run lucy install first")
 	}
-	_, err = s.upgradePreflight(ctx, root, d, old)
+	fixedJava, err := s.upgradePreflight(ctx, root, d, old)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +145,7 @@ func (s *Service) PlanUpgrade(
 		return nil, fmt.Errorf("read server core modules: %w", err)
 	}
 	lockTarget := upgradeTarget(old, coreModules)
+	lockTarget.JavaMajor = fixedJava
 	dependencies := resolve.DependenciesRequired
 	if opts.WithOptional {
 		dependencies = resolve.DependenciesOptional
@@ -156,7 +157,7 @@ func (s *Service) PlanUpgrade(
 		PreviousTarget: lockTarget,
 		PinPolicy:      resolve.PinPreserve,
 		Target:         lockTarget,
-		Candidates:     s.source.Candidates,
+		Candidates:     upgradeCandidateSource(s.source.Candidates, roots, selected),
 		Materialize:    materialize,
 		Strictness:     opts.Strictness,
 		Dependencies:   dependencies,
