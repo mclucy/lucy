@@ -155,7 +155,7 @@ func TestSpigetCurrentDownloadArtifact(t *testing.T) {
 	}
 	filename := artifactFilename(
 		resource.ID,
-		normalizedProjectName(resource.Name).String(),
+		resource.Name,
 		"2.12.2",
 		625258,
 		resource.File.Type,

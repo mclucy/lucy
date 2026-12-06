@@ -126,7 +126,7 @@ func artifactFilename(
 	if name := archiveFilename(downloadURL); name != "" {
 		return name
 	}
-	base := normalizedProjectName(projectName).String()
+	base := input.UnicodeSlug(projectName)
 	if base == "" {
 		base = strconv.FormatInt(resourceID, 10)
 	}
@@ -285,24 +285,4 @@ func prettifyLinkName(name string) string {
 	replacer := strings.NewReplacer("-", " ", "_", " ")
 	name = replacer.Replace(name)
 	return strings.ToUpper(name[:1]) + name[1:]
-}
-
-func normalizedProjectName(name string) catalog.Name {
-	name = input.ToProjectName(name).String()
-	var b strings.Builder
-	b.Grow(len(name))
-	lastHyphen := false
-
-	for _, r := range name {
-		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(unicode.ToLower(r))
-			lastHyphen = false
-		case !lastHyphen:
-			b.WriteByte('-')
-			lastHyphen = true
-		}
-	}
-
-	return catalog.Name(strings.Trim(b.String(), "-"))
 }

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/input"
 )
 
 // withPluginNameFallback reads the plugin id as written, then its Python
@@ -26,7 +26,7 @@ func withPluginNameFallback[T any](
 	if !errors.Is(err, errPluginNotFound) {
 		return "", zero, err
 	}
-	alias := catalog.Name(written).PythonName()
+	alias := input.PythonName(written)
 	if alias == written {
 		return "", zero, err
 	}
