@@ -8,6 +8,7 @@ import (
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/operation"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
 
@@ -142,15 +143,17 @@ func actionAdd(
 		err    error
 	)
 	if downgrade {
+		if force {
+			opts.Strictness = resolve.StrictnessAcceptPackageConflicts
+		}
 		result, err = deps.Operations.Downgrade(
 			ctx,
 			inv.Directory,
 			args,
 			catalog.Ecosystem(ecosystem),
 			operation.DowngradeOptions{
-				Steps:                  steps,
-				AcceptPackageConflicts: force,
-				Install:                opts,
+				Steps:   steps,
+				Install: opts,
 			},
 		)
 	} else {

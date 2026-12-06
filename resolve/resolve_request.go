@@ -143,6 +143,39 @@ type CandidateSource func(
 	ecosystem catalog.Ecosystem,
 ) ([]upstream.Candidate, error)
 
+// PinPolicy controls when a previous artifact remains selectable.
+type PinPolicy uint8
+
+const (
+	// PinIgnore requires a catalogue listing. Previous still identifies the project and file variant.
+	PinIgnore PinPolicy = iota
+	// PinPreserve keeps an unpublished pin selectable on an unchanged target.
+	PinPreserve
+	// PinPrefer tries compatible pins before listing. Optional dependency discovery always lists.
+	PinPrefer
+)
+
+// Strictness controls which graph validation problems may become warnings.
+type Strictness uint8
+
+const (
+	StrictnessStrict Strictness = iota
+	// StrictnessAcceptPackageConflicts accepts package module and metadata conflicts, but not runtime module problems.
+	StrictnessAcceptPackageConflicts
+	// StrictnessAcceptBroken prefers a clean graph but can report module problems as warnings.
+	// Explicit metadata conflicts still reject a candidate.
+	StrictnessAcceptBroken
+)
+
+// DependencyMode controls which catalogue dependencies join the graph.
+type DependencyMode uint8
+
+const (
+	DependenciesDeclaredOnly DependencyMode = iota
+	DependenciesRequired
+	DependenciesOptional // includes required dependencies
+)
+
 // PackagesRequest describes one package resolution. Trace, Logger, and Context
 // default to their zero values, which report nothing and never cancel. A
 // resolution that needs candidates fails when Candidates is nil.
@@ -153,28 +186,15 @@ type PackagesRequest struct {
 	// PreviousTarget is the runtime Previous was resolved for. A zero value
 	// reuses no recorded analysis.
 	PreviousTarget Target
-	// PreserveLocked keeps the file recorded by Previous selectable when the
-	// catalogue no longer publishes it for the current labels. It applies only
-	// while the runtime target is unchanged.
-	PreserveLocked bool
-	// PreferLocked requires PreserveLocked. It tries compatible pins before
-	// listing alternatives unless WithOptional requires fresh dependency metadata.
-	PreferLocked bool
-	Target       Target
+	PinPolicy      PinPolicy
+	Target         Target
 	// Candidates lists the builds a direct or dependency requirement may
-	// select. It is required for every non-empty resolution.
+	// select. A resolution that settles from pins does not need a listing.
 	Candidates CandidateSource
 	// Materialize must leave its input unchanged and return verified local bytes.
 	Materialize  artifact.Materializer
-	WithOptional bool
-	AcceptBroken bool
-	// AcceptPackageConflicts accepts a graph whose package metadata conflicts
-	// or whose package modules cannot satisfy each other, reporting them as
-	// warnings after the final selection. Requirements the server runtime
-	// itself answers stay fatal. It is separate from AcceptBroken, which
-	// relaxes every module check.
-	AcceptPackageConflicts bool
-	ExpandDependencies     bool
+	Strictness   Strictness
+	Dependencies DependencyMode
 	// Cache shares artifact analysis across related searches. A nil cache
 	// limits reuse to this invocation.
 	Cache *AnalysisCache

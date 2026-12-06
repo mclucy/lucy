@@ -6,6 +6,7 @@ import (
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
 
@@ -114,12 +115,15 @@ func actionInstall(
 	opts := install.Options{
 		Locked:           locked,
 		Offline:          offline,
-		AcceptBroken:     acceptBroken || force,
 		Overwrite:        overwrite || force,
 		WithOptional:     withOptional,
 		MCDRVenv:         mcdrVenv,
 		PublishManifest:  false,
 		RefreshBootstrap: refreshBootstrap,
+	}
+
+	if acceptBroken || force {
+		opts.Strictness = resolve.StrictnessAcceptBroken
 	}
 
 	output := newInstallOutput(cmd, inv)

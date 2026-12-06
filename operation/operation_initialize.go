@@ -434,7 +434,7 @@ func (s *Service) resolveAdoptedLock(
 		manifest,
 		old,
 		install.Options{
-			AcceptBroken: true,
+			Strictness:   resolve.StrictnessAcceptBroken,
 			Trace:        opts.Trace,
 			Materialize:  opts.Materialize,
 			Adopted:      releases,

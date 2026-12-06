@@ -196,6 +196,10 @@ func matchModuleConstraint(
 	return matchesLoaderCompatibility(dep.Constraint, dep.ID, target, dialect)
 }
 
+func (s moduleScope) checks(dep *catalog.DescriptorDependency) bool {
+	return dep.Role != catalog.DependencyPython && dep.ID != "java"
+}
+
 // checkModuleDependencies reports the problems of one module's dependencies
 // and binds each holding dependency to the package module that answers it.
 func checkModuleDependencies(
@@ -206,9 +210,7 @@ func checkModuleDependencies(
 	var problems []ModuleProblem
 	for di := range m.Dependencies {
 		dep := &m.Dependencies[di]
-		// A Java requirement is checked against the Java runtime that runs
-		// the server, and only warns.
-		if dep.Role == catalog.DependencyPython || dep.ID == "java" {
+		if !scope.checks(dep) {
 			continue
 		}
 		outcome, err := scope.evaluate(dep, false)

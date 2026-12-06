@@ -25,10 +25,6 @@ type DowngradeOptions struct {
 	// immediately older than the lock, two the next one, and so on. Zero means
 	// one; negative values are invalid.
 	Steps int
-	// AcceptPackageConflicts reports package module and metadata conflicts as
-	// warnings. Runtime-provided requirements and acquisition failures stay
-	// fatal.
-	AcceptPackageConflicts bool
 	// Install carries the shared installation options. Locked and Offline are
 	// rejected because a downgrade must resolve candidate history.
 	Install install.Options
@@ -152,20 +148,23 @@ func (s *Service) Downgrade(
 		return nil, err
 	}
 	lockTarget := upgradeTarget(old, coreModules)
+	dependencies := resolve.DependenciesRequired
+	if opts.Install.WithOptional {
+		dependencies = resolve.DependenciesOptional
+	}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
-		Context:                ctx,
-		Manifest:               nextManifest,
-		Previous:               old.Packages,
-		PreviousTarget:         lockTarget,
-		Target:                 lockTarget,
-		Candidates:             candidates,
-		Materialize:            materialize,
-		WithOptional:           opts.Install.WithOptional,
-		AcceptPackageConflicts: opts.AcceptPackageConflicts,
-		ExpandDependencies:     true,
-		Cache:                  resolve.NewAnalysisCache(),
-		Logger:                 s.logger,
-		Trace:                  upgradeResolveTrace(opts.Install.Trace),
+		Context:        ctx,
+		Manifest:       nextManifest,
+		Previous:       old.Packages,
+		PreviousTarget: lockTarget,
+		Target:         lockTarget,
+		Candidates:     candidates,
+		Materialize:    materialize,
+		Strictness:     opts.Install.Strictness,
+		Dependencies:   dependencies,
+		Cache:          resolve.NewAnalysisCache(),
+		Logger:         s.logger,
+		Trace:          upgradeResolveTrace(opts.Install.Trace),
 	})
 	if err != nil {
 		return nil, err
@@ -233,7 +232,6 @@ func (s *Service) Downgrade(
 	applyOpts := opts.Install
 	applyOpts.Locked = false
 	applyOpts.Offline = false
-	applyOpts.AcceptBroken = false
 	applyOpts.Overwrite = false
 	applyOpts.ForceResolve = false
 	applyOpts.RequirementChange = false

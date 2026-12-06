@@ -21,6 +21,7 @@ import (
 	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/javaruntime"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 )
@@ -29,7 +30,7 @@ type (
 	Options struct {
 		Locked          bool
 		Offline         bool
-		AcceptBroken    bool
+		Strictness      resolve.Strictness
 		Overwrite       bool
 		PublishManifest bool
 		WithOptional    bool

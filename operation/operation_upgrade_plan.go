@@ -68,18 +68,19 @@ func (s *Service) resolveUpgradeOption(
 	}
 	lockTarget := upgradeTarget(old, coreModules)
 	packages, resolutionWarnings, err := resolve.Packages(resolve.PackagesRequest{
-		Context:            ctx,
-		Manifest:           resolutionManifest,
-		Previous:           old.Packages,
-		PreviousTarget:     lockTarget,
-		Target:             lockTarget,
-		Candidates:         s.source.Candidates,
-		Materialize:        materialize,
-		ExpandDependencies: true,
-		Cache:              cache,
-		Listings:           listings,
-		Logger:             s.logger,
-		Trace:              upgradeResolveTrace(trace),
+		Context:        ctx,
+		Manifest:       resolutionManifest,
+		Previous:       old.Packages,
+		PreviousTarget: lockTarget,
+		Target:         lockTarget,
+		Candidates:     s.source.Candidates,
+		Materialize:    materialize,
+		PinPolicy:      resolve.PinPreserve,
+		Strictness:     resolve.StrictnessStrict,
+		Dependencies:   resolve.DependenciesRequired,
+		Cache:          cache,
+		Logger:         s.logger,
+		Trace:          upgradeResolveTrace(trace),
 	})
 	if err != nil {
 		return UpgradeOption{}, err

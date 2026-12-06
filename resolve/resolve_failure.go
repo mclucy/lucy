@@ -213,13 +213,6 @@ func newRejectionLedger() *rejectionLedger {
 	}
 }
 
-func (l *rejectionLedger) reset() {
-	l.projects = map[projectKey]*projectLedger{}
-	l.order = nil
-	l.displays = map[projectKey]string{}
-	l.failed = map[projectKey]bool{}
-}
-
 func (l *rejectionLedger) markFailed(key projectKey) { l.failed[key] = true }
 
 func (l *rejectionLedger) noteDisplay(key projectKey, display string) {

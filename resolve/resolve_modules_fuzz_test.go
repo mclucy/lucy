@@ -186,14 +186,23 @@ func FuzzPackagesModuleGraph(f *testing.F) {
 		duplicateIdentity, duplicate := moduleDuplicateNative(declarations, claims)
 		fixture := moduleFixture(t, scenario, demand)
 
+		strictness := resolve.StrictnessStrict
+		if scenario.acceptBroken {
+			strictness = resolve.StrictnessAcceptBroken
+		}
+		dependencies := resolve.DependenciesDeclaredOnly
+		if demand {
+			dependencies = resolve.DependenciesRequired
+		}
+
 		out, warnings, err := resolve.Packages(resolve.PackagesRequest{
-			Context:            t.Context(),
-			Manifest:           moduleManifest(demand),
-			Target:             fuzzModuleTarget,
-			Candidates:         fixture.candidates,
-			Materialize:        fixture.materialize,
-			AcceptBroken:       scenario.acceptBroken,
-			ExpandDependencies: demand,
+			Context:      t.Context(),
+			Manifest:     moduleManifest(demand),
+			Target:       fuzzModuleTarget,
+			Candidates:   fixture.candidates,
+			Materialize:  fixture.materialize,
+			Strictness:   strictness,
+			Dependencies: dependencies,
 		})
 		if duplicate {
 			if err == nil {

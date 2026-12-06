@@ -70,12 +70,6 @@ func newSelectionState() selectionState {
 	}
 }
 
-func (s *selectionState) reset() {
-	clear(s.chosen)
-	clear(s.conflicts)
-	clear(s.pinned)
-}
-
 func (s *selectionState) selection(key projectKey) (document.Package, bool) {
 	p, ok := s.chosen[key]
 	return p, ok
@@ -181,12 +175,9 @@ func indexLock(previous []document.Package) lockIndex {
 	return index
 }
 
-// lockedCandidate rebuilds the candidate the lock accepted for this request.
-// An adopted release can carry a compatibility exception that ordinary
-// provider filtering drops, so the locked file stays selectable while its
-// runtime target is unchanged. The candidate keeps the dependency metadata the
-// lock recorded, because the catalogue no longer supplies it.
-func lockedCandidate(p *document.Package) (upstream.Candidate, bool) {
+// LockedCandidate reconstructs a locked artifact and its recorded metadata
+// for a resolution that keeps the same runtime target.
+func LockedCandidate(p *document.Package) (upstream.Candidate, bool) {
 	if p == nil || p.Filename == "" {
 		return upstream.Candidate{}, false
 	}
@@ -242,7 +233,7 @@ func appendLockedCandidate(
 	list []upstream.Candidate,
 	pin *document.Package,
 ) []upstream.Candidate {
-	locked, ok := lockedCandidate(pin)
+	locked, ok := LockedCandidate(pin)
 	if !ok {
 		return list
 	}
@@ -267,12 +258,15 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	}
 	d := request.Manifest
 	previous := indexLock(request.Previous)
-	preserveLocked := request.PreserveLocked
 	target := request.Target
-	withOptional := request.WithOptional
-	acceptBroken := request.AcceptBroken
-	acceptPackageConflicts := request.AcceptPackageConflicts
-	expandDependencies := request.ExpandDependencies
+	withOptional := request.Dependencies == DependenciesOptional
+	expandDependencies := request.Dependencies != DependenciesDeclaredOnly
+	pinPolicy := request.PinPolicy
+	if withOptional && pinPolicy == PinPrefer {
+		pinPolicy = PinPreserve
+	}
+	acceptBroken := request.Strictness == StrictnessAcceptBroken
+	acceptPackageConflicts := request.Strictness == StrictnessAcceptPackageConflicts
 	trace := request.Trace
 	var requests []projectRequest
 	appendRequest := func(environment serverpkg.Environment, ecosystem catalog.Ecosystem, ref string, r document.Requirement) error {
@@ -361,23 +355,17 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	defer prefetch.close()
 	attempts := 0
 	backtracks := 0
-	preferPins := preserveLocked && request.PreferLocked && !withOptional
 	var pinnedEdges map[projectKey][]projectRequest
-	if preferPins && expandDependencies {
+	if pinPolicy == PinPrefer && expandDependencies {
 		pinnedEdges = previous.lockedEdges(requests, request.Previous)
 	}
-	// Start the listings every learned request needs before the search asks
-	// for the first one. The search still consumes them in its own order.
-	prefetch.prefetchRequests(requests, previous, preferPins)
-	usedPin := false
+	prefetch.prefetchRequests(requests, previous, pinPolicy)
 	native := make(map[moduleKey]nativeOwner)
 	nonPrimary := make(map[projectKey]bool)
-	// Non-nil only when a direct requirement exhausted its candidates and
-	// the named prior decisions alone suffice to explain every rejection.
+	// Non-nil when the named decisions suffice to explain a failure.
 	var blockers map[projectKey]bool
 	var settled []document.Package
-	var problems []ModuleProblem
-	strict := true
+	var warnings []error
 	var lastErr error
 	ledger := newRejectionLedger()
 	logger.Info(
@@ -405,6 +393,35 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		operational = true
 		return searchStopped
 	}
+	listCandidates := func(r projectRequest, prior *document.Package) ([]upstream.Candidate, error) {
+		if list, ok := candidates[r.key]; ok {
+			return list, nil
+		}
+		list, err := prefetch.list(ctx, r.key)
+		if err != nil {
+			if pinPolicy == PinIgnore {
+				return nil, err
+			}
+			locked, ok := LockedCandidate(prior)
+			if !ok {
+				return nil, err
+			}
+			logger.Debug(
+				"resolve: catalogue failed; keeping locked file",
+				"provider", r.key.provider,
+				"project", r.key.project,
+				"reason", err,
+			)
+			locked.CompatibilityUnknown = true
+			list = []upstream.Candidate{locked}
+		} else if pinPolicy != PinIgnore {
+			list = appendLockedCandidate(list, prior)
+		}
+		list = orderCandidates(list, prior)
+		candidates[r.key] = list
+		ledger.setCandidates(r.key, r.display, len(list))
+		return list, nil
+	}
 	var backtrack func([]projectRequest) searchOutcome
 	backtrack = func(pending []projectRequest) searchOutcome {
 		if err := ctx.Err(); err != nil {
@@ -421,8 +438,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			}
 			all = mergeArtifactSelections(all)
 			sortPackages(all)
-			var err error
-			problems, err = finalizeModules(all, target)
+			problems, err := finalizeModules(all, target)
 			if err != nil {
 				logger.Debug(
 					"resolve: settled graph invalid",
@@ -431,48 +447,57 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				)
 				return hardFail(err)
 			}
-			if len(problems) > 0 && strict {
-				fatal := problems
-				if acceptPackageConflicts && !acceptBroken {
-					fatal = serverModuleProblems(problems)
-				}
-				if len(fatal) == 0 {
-					settled = all
-					return graphSettled
-				}
-				logger.Debug(
-					"resolve: settled graph rejected",
-					"attempt", attempts,
-					"reason", fatal[0],
-				)
-				lastErr = errors.Join(problemErrors(fatal)...)
-				for _, problem := range fatal {
-					key := projectKey{
-						problem.Environment,
-						problem.Ecosystem,
-						problem.Provider,
-						problem.ProjectID,
-					}
-					display := ledger.displayFor(key)
-					if display == "" {
-						display = problem.ProjectID
-					}
-					version := ""
-					if owner, ok := state.selection(key); ok {
-						version = string(owner.Version)
-					}
-					ledger.recordModule(
-						key,
-						display,
-						version,
-						problem,
-					)
-					ledger.markFailed(key)
-				}
-				return branchFailed
+			rejected := problems
+			if acceptPackageConflicts {
+				rejected = serverModuleProblems(problems)
 			}
-			settled = all
-			return graphSettled
+			if len(rejected) == 0 {
+				settled = all
+				warnings = nil
+				if acceptPackageConflicts {
+					warnings = packageConflictWarnings(all, state.conflicts)
+				}
+				if len(problems) != 0 {
+					warnings = append(warnings, problemErrors(problems)...)
+				}
+				warnings = append(warnings, provenanceWarnings(all, provenance, target, expandDependencies)...)
+				return graphSettled
+			}
+			reasons := problemErrors(rejected)
+			// Keep the first broken graph, but continue looking for a graph
+			// with no module problems in the same traversal.
+			if acceptBroken && settled == nil {
+				// Later branches may overwrite the backing arrays of these bindings.
+				for i := range all {
+					p := &all[i]
+					p.Requirements = slices.Clone(p.Requirements)
+					p.DependencyOf = slices.Clone(p.DependencyOf)
+				}
+				settled = all
+				warnings = append(reasons, provenanceWarnings(all, provenance, target, expandDependencies)...)
+			}
+			logger.Debug(
+				"resolve: settled graph has module problems",
+				"attempt", attempts,
+				"reason", rejected[0],
+			)
+			lastErr = errors.Join(reasons...)
+			for _, problem := range rejected {
+				key := projectKey{
+					problem.Environment,
+					problem.Ecosystem,
+					problem.Provider,
+					problem.ProjectID,
+				}
+				display := cmp.Or(ledger.displayFor(key), problem.ProjectID)
+				version := ""
+				if owner, ok := state.selection(key); ok {
+					version = string(owner.Version)
+				}
+				ledger.recordModule(key, display, version, problem)
+				ledger.markFailed(key)
+			}
+			return branchFailed
 		}
 		r := pending[0]
 		rest := pending[1:]
@@ -562,92 +587,19 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		if prior, ok := state.selection(r.key); ok && prior.Artifact.Filename == "" {
 			artifactless, replacingArtifactless = prior, true
 		}
-		list, ok := candidates[r.key]
 		prior := previous.byProject[r.key]
-		replayEdges := false
-		if preferPins {
-			pin, found, err := pinAccepts(prior, r)
+		var pin upstream.Candidate
+		var tryPin bool
+		if pinPolicy == PinPrefer {
+			var err error
+			pin, tryPin, err = pinAccepts(prior, r)
 			if err != nil {
 				return hardFail(err)
 			}
-			if found {
-				list, ok = []upstream.Candidate{pin}, true
-				usedPin = true
-				replayEdges = pinnedEdges != nil
+			if tryPin {
 				ledger.setCandidates(r.key, r.display, 1)
 			}
 		}
-		if !ok {
-			if request.Candidates == nil {
-				return stop(errors.New("resolution requires a candidate source"))
-			}
-			var err error
-			list, err = prefetch.list(ctx, r.key)
-			if err != nil {
-				var locked upstream.Candidate
-				lockedOK := false
-				if preserveLocked {
-					locked, lockedOK = lockedCandidate(prior)
-					locked.CompatibilityUnknown = true
-				}
-				if !lockedOK {
-					// A manifest requirement holds in every branch, so a
-					// catalogue that cannot list it ends the search. A
-					// dependency requirement can still be avoided by another
-					// candidate of its parent.
-					if r.origin == originManifest {
-						return stop(err)
-					}
-					return hardFail(err)
-				}
-				logger.Debug(
-					"resolve: catalogue failed; keeping locked file",
-					"provider", r.key.provider,
-					"project", r.key.project,
-					"reason", err,
-				)
-				list = []upstream.Candidate{locked}
-			} else if preserveLocked {
-				list = appendLockedCandidate(list, prior)
-			}
-			list = orderCandidates(list, prior)
-			candidates[r.key] = list
-			ledger.setCandidates(r.key, r.display, len(list))
-		}
-		if len(list) > 0 {
-			// Direct requirements name a project by its catalogue slug, while
-			// catalogue metadata names the same project by identity. Resolve
-			// under the identity so the project enters the graph only once.
-			if project := list[0].ProjectID; project != "" && project != r.key.project {
-				canonicalKey := r.key
-				canonicalKey.project = project
-				canonical[r.key] = canonicalKey
-				if _, cached := candidates[canonicalKey]; !cached {
-					candidates[canonicalKey] = list
-				}
-				ledger.setCandidates(canonicalKey, r.display, len(list))
-				logger.Debug(
-					"resolve: project identity canonicalized",
-					"provider", r.key.provider,
-					"reference", r.key.project,
-					"project", project,
-				)
-				pending[0].key = canonicalKey
-				return backtrack(pending)
-			}
-		}
-		if len(list) == 0 {
-			ledger.record(r.key, r.display, "", "no published builds match this server", RejectionEmpty)
-			giveUp()
-			if r.origin == originManifest {
-				// Nothing this project published satisfies a requirement that
-				// holds in every branch.
-				return searchStopped
-			}
-			return branchFailed
-		}
-		list = preferReleaseBuilds(list, r.requirements)
-		list = preferReleaseHints(list, r.releaseHints)
 		eligible := false
 		explained := r.origin == originManifest
 		var causes map[projectKey]bool
@@ -662,9 +614,55 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			triedBranch = true
 			return backtrack(next)
 		}
-		for _, candidate := range list {
+		var list []upstream.Candidate
+		for listed := false; tryPin || !listed || len(list) != 0; {
 			if err := ctx.Err(); err != nil {
 				return stop(err)
+			}
+			var candidate upstream.Candidate
+			isPin := tryPin
+			if isPin {
+				candidate = pin
+				tryPin = false
+			} else {
+				if !listed {
+					if request.Candidates == nil {
+						return stop(errors.New("resolution requires a candidate source"))
+					}
+					var err error
+					list, err = listCandidates(r, prior)
+					if err != nil {
+						if r.origin == originManifest {
+							return stop(err)
+						}
+						return hardFail(err)
+					}
+					if len(list) == 0 {
+						ledger.record(r.key, r.display, "", "no published builds match this server", RejectionEmpty)
+						break
+					}
+					// A slug and its catalogue ID must use the same selection key.
+					if project := list[0].ProjectID; project != "" && project != r.key.project {
+						canonicalKey := r.key
+						canonicalKey.project = project
+						canonical[r.key] = canonicalKey
+						if _, cached := candidates[canonicalKey]; !cached {
+							candidates[canonicalKey] = list
+						}
+						ledger.setCandidates(canonicalKey, r.display, len(list))
+						logger.Debug(
+							"resolve: project identity canonicalized",
+							"provider", r.key.provider,
+							"reference", r.key.project,
+							"project", project,
+						)
+						pending[0].key = canonicalKey
+						return backtrack(pending)
+					}
+					list = preferReleaseHints(preferReleaseBuilds(list, r.requirements), r.releaseHints)
+					listed = true
+				}
+				candidate, list = list[0], list[1:]
 			}
 			decision, err := decideCandidate(candidate, r)
 			if err != nil {
@@ -713,23 +711,19 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				)
 			}
 			a := candidate.Artifact
-			if candidate.DependenciesUnknown || candidate.CompatibilityUnknown {
-				provenance[provenanceKey(
-					candidate.Provider,
-					r.key.ecosystem,
-					candidate.ProjectID,
-					candidate.ReleaseID,
-					candidate.FileID,
-				)] = candidateProvenance{
-					dependenciesUnknown:  candidate.DependenciesUnknown,
-					compatibilityUnknown: candidate.CompatibilityUnknown,
-				}
-			}
 			var modules []catalog.DescriptorModule
 			descriptorLoader := target.DescriptorLoader(r.key.ecosystem)
 			analysis := prefetch.analyze(ctx, candidate, r.key.ecosystem)
 			if analysis.fatal != nil {
-				return hardFail(analysis.fatal)
+				if err := ctx.Err(); err != nil {
+					return stop(err)
+				}
+				if !isPin {
+					return hardFail(analysis.fatal)
+				}
+				lastErr, operational = analysis.fatal, true
+				explained = false
+				continue
 			}
 			a.Hashes = analysis.hashes
 			modules = analysis.modules
@@ -827,6 +821,9 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 						return outcome
 					}
 					state.restore(branch)
+					if blockers != nil && !blockers[r.key] {
+						return branchFailed
+					}
 					blockers = nil
 					explained = false
 				}
@@ -840,6 +837,16 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				),
 			}
 			branches = append(branches, state.supersede(target, r.key)...)
+			var provenanceID string
+			var priorProvenance candidateProvenance
+			if candidate.DependenciesUnknown || candidate.CompatibilityUnknown {
+				provenanceID = packageProvenanceKey(pkg)
+				priorProvenance = provenance[provenanceID]
+				provenance[provenanceID] = candidateProvenance{
+					dependenciesUnknown:  candidate.DependenciesUnknown,
+					compatibilityUnknown: candidate.CompatibilityUnknown,
+				}
+			}
 			logger.Debug(
 				"resolve: candidate selected",
 				"provider", r.key.provider,
@@ -855,7 +862,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			if !candidate.PrimaryFile || wasNonPrimary {
 				nonPrimary[r.key] = !candidate.PrimaryFile
 			}
-			if replayEdges {
+			if isPin && pinnedEdges != nil {
 				next = append(next, pinnedEdges[r.key]...)
 				learned = pinnedEdges[r.key]
 			} else if expandDependencies {
@@ -895,7 +902,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					}
 				}
 			}
-			prefetch.prefetchRequests(learned, previous, preferPins)
+			prefetch.prefetchRequests(learned, previous, pinPolicy)
 			if outcome := descend(next); outcome != branchFailed {
 				return outcome
 			}
@@ -905,6 +912,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				delete(nonPrimary, r.key)
 			}
 			state.restoreAll(branches)
+			if provenanceID != "" {
+				if priorProvenance == (candidateProvenance{}) {
+					delete(provenance, provenanceID)
+				} else {
+					provenance[provenanceID] = priorProvenance
+				}
+			}
 			for _, key := range claims {
 				delete(native, key)
 			}
@@ -946,26 +960,12 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 		return branchFailed
 	}
-	search := func(allowBroken bool) searchOutcome {
-		state.reset()
-		attempts = 0
-		backtracks = 0
-		clear(native)
-		clear(nonPrimary)
-		blockers = nil
-		strict = !allowBroken
-		lastErr = nil
-		operational = false
-		ledger.reset()
-		return backtrack(requests)
-	}
 	finalFailure := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if operational {
-			var limit *SearchLimitError
-			if errors.As(lastErr, &limit) {
+			if limit, ok := errors.AsType[*SearchLimitError](lastErr); ok {
 				// The search stopped early, so keep the rejection ledger the
 				// command layer renders instead of the bare stop message.
 				summary := ledger.summary(target.Minecraft, limit)
@@ -980,24 +980,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 		return resolutionFailure(ledger.summary(target.Minecraft, lastErr), lastErr)
 	}
-	// A stopped search cannot be relaxed: no candidate choice changes a
-	// cancelled context, an exhausted budget, or a missing catalogue answer.
-	outcome := search(false)
-	if outcome == branchFailed && usedPin {
-		logger.Debug("resolve: prior pins did not settle; considering catalogue alternatives", "reason", lastErr)
-		preferPins = false
-		// The retry needs every listing the lock pins made unnecessary.
-		prefetch.prefetchRequests(requests, previous, false)
-		outcome = search(false)
-	}
-	if outcome == branchFailed && acceptBroken {
-		logger.Debug(
-			"resolve: retrying with broken graphs",
-			"reason", lastErr,
-		)
-		outcome = search(true)
-	}
-	if outcome != graphSettled {
+	outcome := backtrack(requests)
+	if outcome != graphSettled && (outcome == searchStopped || settled == nil || ctx.Err() != nil) {
 		return nil, nil, finalFailure()
 	}
 	out := settled
@@ -1006,26 +990,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Name, b.Name))
 		})
 	}
-	var warnings []error
-	if acceptPackageConflicts {
-		warnings = append(warnings, packageConflictWarnings(out, state.conflicts)...)
-	}
-	if len(problems) > 0 {
-		if acceptBroken {
-			warnings = append(warnings, problemErrors(problems)...)
-		} else if acceptPackageConflicts {
-			// A requirement the server runtime answers is not something a
-			// package choice can change, so it stays fatal even when package
-			// conflicts are accepted.
-			if fatal := serverModuleProblems(problems); len(fatal) > 0 {
-				return nil, nil, errors.Join(problemErrors(fatal)...)
-			}
-			warnings = append(warnings, problemErrors(problems)...)
-		} else {
-			return nil, nil, errors.Join(problemErrors(problems)...)
-		}
-	}
-	warnings = append(warnings, provenanceWarnings(out, provenance, target, expandDependencies)...)
 	logger.Info(
 		"resolve: selected packages",
 		"packages", len(out),
