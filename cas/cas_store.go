@@ -176,14 +176,14 @@ func (s *Store) removeLocked(digest Digest) (int64, error) {
 // not run cannot be collected. plan may return a release function for state it
 // locked; Sweep runs it before releasing the store lock. A nil reference set is
 // rejected rather than read as "delete all", and a plan or enumeration error
-// removes nothing.
-func (s *Store) Sweep(plan func() (map[Digest]struct{}, func() error, error)) (removed int, bytes int64, resultErr error) {
+// removes nothing. It returns the objects it removed, with their sizes.
+func (s *Store) Sweep(plan func() (map[Digest]struct{}, func() error, error)) (removed []Object, resultErr error) {
 	if plan == nil {
-		return 0, 0, fmt.Errorf("sweep requires a plan")
+		return nil, fmt.Errorf("sweep requires a plan")
 	}
 	lock, err := s.lock()
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	referenced, release, err := plan()
@@ -191,32 +191,30 @@ func (s *Store) Sweep(plan func() (map[Digest]struct{}, func() error, error)) (r
 		defer func() { resultErr = errors.Join(resultErr, release()) }()
 	}
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	if referenced == nil {
-		return 0, 0, fmt.Errorf("sweep requires a reference set")
+		return nil, fmt.Errorf("sweep requires a reference set")
 	}
 	var objects []Object
 	if err := s.Walk(func(object Object) error {
 		objects = append(objects, object)
 		return nil
 	}); err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	var failures []error
 	for _, object := range objects {
 		if _, kept := referenced[object.Digest]; kept {
 			continue
 		}
-		size, err := s.removeLocked(object.Digest)
-		if err != nil {
+		if _, err := s.removeLocked(object.Digest); err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		removed++
-		bytes += size
+		removed = append(removed, object)
 	}
-	return removed, bytes, errors.Join(failures...)
+	return removed, errors.Join(failures...)
 }
 
 // Cleanup removes only stages whose lease is no longer held by a writer.

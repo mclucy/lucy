@@ -92,11 +92,13 @@ func (s *Store) GC(registry *serverregistry.Registry) (Report, error) {
 	}
 	var report Report
 	report.SnapshotsRemoved = snapshotsRemoved
-	removed, bytes, err := s.Store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
+	removed, err := s.Store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
 		return referenced, nil, nil
 	})
-	report.Removed = removed
-	report.Bytes = bytes
+	report.Removed = len(removed)
+	for _, object := range removed {
+		report.Bytes += object.Size
+	}
 	if err != nil {
 		return report, fmt.Errorf("collect artifact store: %w", err)
 	}
