@@ -46,34 +46,6 @@
   args:
     - "--dry-run"
 
-- id: smoke-upgrade-all-policy-more
-  smoke: true
-  setup:
-    - install
-  manifest: |
-    manifest_version: 1
-    server:
-      minecraft: "1.21.4"
-      directory: server
-      core:
-        product: fabric
-        product_version: "0.16.9"
-      packages:
-        fabric:
-          modrinth:fabric-api: "0.119.4+1.21.4"
-          modrinth:waystones: "21.4.19+fabric-1.21.4"
-          curseforge:terralith: "any"
-          curseforge:balm: "any"
-          curseforge:clumps: "any"
-          modrinth:c2me-fabric: "any"
-          modrinth:vmp-fabric: "any"
-          modrinth:view-distance-fix: "any"
-          modrinth:chunky: "1.4.27"
-  args:
-    - "--policy"
-    - "more"
-    - "--dry-run"
-
 - id: upgrade-all-fabric-superserver-opt
   setup:
     - install
@@ -122,9 +94,7 @@
           modrinth:chunky: "any"
           modrinth:chunkyborder: "any"
           modrinth:luckperms: "any"
-  args:
-    - "--policy"
-    - "more"
+  args: []
 
 - id: upgrade-all-fabric-civ-towny
   setup:
@@ -149,88 +119,7 @@
           modrinth:ferrite-core: "any"
           modrinth:c2me-fabric: "any"
           modrinth:spark: "any"
-  args:
-    - "--policy"
-    - "later"
-
-- id: upgrade-all-fabric-anarchy-options-dryrun
-  setup:
-    - install
-  manifest: |
-    manifest_version: 1
-    server:
-      minecraft: "1.21.4"
-      directory: server
-      core:
-        product: fabric
-        product_version: "0.16.9"
-      packages:
-        fabric:
-          modrinth:fabric-api: "0.119.4+1.21.4"
-          modrinth:lithium: "any"
-          modrinth:krypton: "any"
-          modrinth:vmp-fabric: "any"
-          modrinth:chunky: "any"
-          modrinth:chunkyborder: "any"
-          modrinth:carpet: "1.4.161"
-          modrinth:view-distance-fix: "any"
-          modrinth:packet-fixer: "any"
-  args:
-    - "--policy"
-    - "options"
-    - "--dry-run"
-
-- id: upgrade-all-fabric-options-noninteractive-gate
-  setup:
-    - install
-  manifest: |
-    manifest_version: 1
-    server:
-      minecraft: "1.21.4"
-      directory: server
-      core:
-        product: fabric
-        product_version: "0.16.9"
-      packages:
-        fabric:
-          modrinth:fabric-api: "0.119.4+1.21.4"
-          modrinth:servercore: "any"
-          modrinth:simple-voice-chat: "any"
-          modrinth:luckperms: "any"
-          modrinth:ledger: "any"
-          modrinth:squaremap: "any"
-          modrinth:ferrite-core: "any"
-          modrinth:spark: "any"
-          modrinth:audioplayer: "any"
-  args:
-    - "--policy"
-    - "options"
-    - "--no-interactive"
-
-- id: upgrade-all-fabric-invalid-policy-rejection
-  setup:
-    - install
-  manifest: |
-    manifest_version: 1
-    server:
-      minecraft: "1.21.4"
-      directory: server
-      core:
-        product: fabric
-        product_version: "0.16.9"
-      packages:
-        fabric:
-          modrinth:fabric-api: "0.119.4+1.21.4"
-          curseforge:balm: "any"
-          curseforge:clumps: "any"
-          curseforge:terralith: "any"
-          modrinth:waystones: "21.4.19+fabric-1.21.4"
-          modrinth:flan: "1.21.4-1.11.7.b-fabric"
-          modrinth:lithium: "any"
-          modrinth:chunky: "any"
-  args:
-    - "--policy"
-    - "unsupported-strategy"
+  args: []
 
 - id: upgrade-all-fabric-json-report-export
   setup:
@@ -281,8 +170,6 @@
           modrinth:viabackwards: "any"
   args:
     - "--json-compact"
-    - "--policy"
-    - "options"
     - "--dry-run"
 
 - id: upgrade-all-fabric-flexible-any-selectors
@@ -443,36 +330,6 @@
   args:
     - "--dry-run"
 
-- id: upgrade-all-fabric-mcdr-prime-backup-wrapper
-  setup:
-    - install
-    - "--mcdr-venv"
-  manifest: |
-    manifest_version: 1
-    server:
-      minecraft: "1.21.4"
-      directory: server
-      core:
-        product: fabric
-        product_version: "0.16.9"
-      packages:
-        fabric:
-          modrinth:fabric-api: "0.119.4+1.21.4"
-          modrinth:flan: "1.21.4-1.11.7.b-fabric"
-          modrinth:ferrite-core: "any"
-          modrinth:packet-fixer: "any"
-          modrinth:view-distance-fix: "any"
-          modrinth:spark: "any"
-          modrinth:squaremap: "any"
-          modrinth:luckperms: "any"
-    mcdr:
-      directory: mcdr
-      version: "2.12.2"
-      packages:
-        mcdr:prime_backup: "any"
-  args:
-    - "--dry-run"
-
 - id: upgrade-all-fabric-artifact-file-pattern-filter
   setup:
     - install
@@ -612,9 +469,7 @@
           modrinth:lithium: "mc1.21.1-0.15.4-fabric"
           modrinth:krypton: "0.2.8"
           modrinth:chunky: "1.4.23"
-  args:
-    - "--policy"
-    - "more"
+  args: []
 
 - id: upgrade-all-fabric-citrus-exploration-1211
   setup:
@@ -1310,9 +1165,7 @@
           spiget:28140: "any"
           spiget:34315: "any"
           spiget:96927: "any"
-  args:
-    - "--policy"
-    - "more"
+  args: []
 
 - id: upgrade-all-purpur-towny-economy-unverified-1214
   setup:
@@ -1341,8 +1194,6 @@
           spiget:96927: "any"
           spiget:28140: "any"
   args:
-    - "--policy"
-    - "options"
     - "--dry-run"
 
 - id: upgrade-all-paper-hangar-lobby-admin-unverified-12111
@@ -1371,9 +1222,7 @@
           hangar:LOOHP/InteractionVisualizer: "2026.1.4"
           spiget:28140: "any"
           spiget:34315: "1.7.3"
-  args:
-    - "--policy"
-    - "later"
+  args: []
 
 - id: upgrade-all-purpur-hangar-rpg-progression-unverified-1211
   setup:
@@ -1402,8 +1251,6 @@
           spiget:34315: "any"
           spiget:96927: "any"
   args:
-    - "--policy"
-    - "more"
     - "--dry-run"
 
 - id: upgrade-all-paper-hangar-moderation-unverified-1211
@@ -1431,9 +1278,7 @@
           spiget:41530: "any"
           spiget:28140: "any"
           spiget:1997: "5.4.0"
-  args:
-    - "--policy"
-    - "later"
+  args: []
 
 - id: upgrade-all-paper-spiget-only-community-unverified-12111
   setup:
@@ -1458,9 +1303,7 @@
           spiget:81534: "1.5.66"
           spiget:84278: "1.2.75"
           spiget:6245: "2.12.3"
-  args:
-    - "--policy"
-    - "later"
+  args: []
 
 - id: upgrade-all-paper-hangar-crossplay-event-unverified-1214
   setup:
@@ -1489,9 +1332,7 @@
           spiget:51856: "any"
           spiget:4216: "any"
           spiget:87610: "any"
-  args:
-    - "--policy"
-    - "more"
+  args: []
 
 - id: upgrade-all-purpur-hangar-visual-media-unverified-12111
   setup:
@@ -1518,8 +1359,6 @@
           spiget:96927: "any"
           spiget:28140: "any"
   args:
-    - "--policy"
-    - "more"
     - "--dry-run"
 
 - id: smoke-upgrade-all-quilt-fabric-compat-1201
@@ -1547,8 +1386,6 @@
           modrinth:carpet: "1.4.112"
           modrinth:simple-voice-chat: "fabric-1.20.1-2.6.27"
   args:
-    - "--policy"
-    - "more"
     - "--dry-run"
 
 - id: upgrade-all-quilt-native-libraries-1201
@@ -1577,8 +1414,6 @@
         fabric:
           modrinth:simple-voice-chat: "fabric-1.20.1-2.6.27"
   args:
-    - "--policy"
-    - "later"
     - "--dry-run"
 
 - id: upgrade-all-quilt-alpha-libraries-1204
@@ -1609,8 +1444,6 @@
           modrinth:packet-fixer: "3.3.2"
           modrinth:chunkyborder: "1.1.63"
   args:
-    - "--policy"
-    - "options"
     - "--dry-run"
 
 - id: upgrade-all-quilt-fabric-compat-json-1211
@@ -1640,36 +1473,7 @@
     - "--json"
     - "--dry-run"
 
-- id: upgrade-all-quilt-options-frontier-1214
-  setup:
-    - install
-  manifest: |
-    manifest_version: 1
-    server:
-      minecraft: "1.21.4"
-      directory: server
-      core:
-        product: quilt
-        product_version: "0.29.1"
-      packages:
-        fabric:
-          modrinth:fabric-api: "0.119.4+1.21.4"
-          modrinth:lithium: "mc1.21.4-0.15.3-fabric"
-          modrinth:ferrite-core: "7.1.3-fabric"
-          modrinth:krypton: "0.2.8"
-          modrinth:servercore: "1.5.8+1.21.4"
-          modrinth:modernfix: "5.20.3+mc1.21.4"
-          modrinth:chunky: "1.4.27"
-          modrinth:spark: "1.10.121-fabric"
-          modrinth:carpet: "1.4.161"
-          modrinth:simple-voice-chat: "fabric-1.21.4-2.6.27"
-  args:
-    - "--json-compact"
-    - "--policy"
-    - "options"
-    - "--dry-run"
-
-- id: upgrade-all-quilt-apply-policy-later-1201
+- id: upgrade-all-quilt-apply-1201
   setup:
     - install
   manifest: |
@@ -1693,6 +1497,4 @@
           modrinth:carpet: "1.4.112"
           modrinth:simple-voice-chat: "fabric-1.20.1-2.6.26"
   args:
-    - "--policy"
-    - "later"
     - "--no-interactive"

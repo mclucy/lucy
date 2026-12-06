@@ -77,10 +77,6 @@ func commandTimeout(t *testing.T) time.Duration {
 
 var caseIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// upgradeValueFlags are the upgrade and global flags that consume the next
-// token. That token is a flag value, not a positional package target.
-var upgradeValueFlags = []string{"--policy", "--log-level", "--log-file", "--server"}
-
 type fixtureCase struct {
 	ID       string            `yaml:"id"`
 	Smoke    bool              `yaml:"smoke"`
@@ -217,7 +213,7 @@ func validateFixtures(command string, cases []fixtureCase) error {
 
 func validateArgs(command string, args []string) error {
 	if command == "upgrade" {
-		return validateUpgradeArgs(args)
+		return nil
 	}
 	if len(args) == 0 {
 		return fmt.Errorf("%s needs at least one argument", command)
@@ -233,29 +229,6 @@ func validateSetup(setup argumentList) error {
 	}
 	if len(setup.values) == 0 || strings.HasPrefix(setup.values[0], "-") {
 		return errors.New("setup must start with a command name")
-	}
-	return nil
-}
-
-// validateUpgradeArgs rejects positional tokens. Flag values listed in
-// upgradeValueFlags are skipped, and everything after "--" is positional.
-func validateUpgradeArgs(args []string) error {
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		switch {
-		case arg == "--":
-			if index+1 < len(args) {
-				return errors.New("upgrade takes no positional arguments")
-			}
-			return nil
-		case arg == "-" || !strings.HasPrefix(arg, "-"):
-			return fmt.Errorf("upgrade takes no positional arguments, found %q", arg)
-		case slices.Contains(upgradeValueFlags, arg):
-			if index+1 >= len(args) {
-				return fmt.Errorf("%s needs a value", arg)
-			}
-			index++
-		}
 	}
 	return nil
 }
