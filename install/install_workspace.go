@@ -76,7 +76,7 @@ type (
 		// ProvisionJava runs before staging when the selected runtime misses
 		// the requirement. It returns the installed home when ordinary
 		// discovery cannot find it; selection then verifies the runtime again.
-		ProvisionJava func(ctx context.Context, requirement javaruntime.Requirement, check *javaruntime.Check) (string, error)
+		ProvisionJava func(ctx context.Context, requirement javaruntime.Requirement, check javaruntime.Check) (string, error)
 		// Materialize, when non-nil, supplies artifact bytes for this
 		// operation instead of the configured cache and network. The returned
 		// path must exist; installation recomputes its digests and verifies

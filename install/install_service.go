@@ -258,7 +258,7 @@ func (s *Service) CheckJava(
 	ctx context.Context,
 	root string,
 	locked *document.Lock,
-) (*javaruntime.Check, error) {
+) (javaruntime.Check, error) {
 	configured, err := configuredJava(root, s.logger)
 	if err != nil {
 		return nil, err

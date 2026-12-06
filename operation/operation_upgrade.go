@@ -366,13 +366,16 @@ func (s *Service) upgradePreflight(
 		return 0, err
 	}
 	if !check.Satisfied() {
-		if len(check.Problems) > 0 {
-			return 0, fmt.Errorf("Java runtime does not satisfy the lock: %s", strings.Join(check.Problems, "; "))
+		if problems := check.Problems(); len(problems) > 0 {
+			return 0, fmt.Errorf("Java runtime does not satisfy the lock: %s", strings.Join(problems, "; "))
 		}
-		return 0, fmt.Errorf("Java %d is required; run lucy install --java", check.Target)
+		return 0, fmt.Errorf("Java %d is required; run lucy install --java", check.Target().Major)
 	}
-	if old.Server.Java.Selection.Major() != 0 || check.Source == javaruntime.SourceConfigured {
-		return check.Runtime.Major, nil
+	_, configured := check.(javaruntime.Configured)
+	if old.Server.Java.Selection.Major() != 0 || configured {
+		if runtime, ok := check.Selected(); ok {
+			return runtime.Major, nil
+		}
 	}
 	return 0, nil
 }

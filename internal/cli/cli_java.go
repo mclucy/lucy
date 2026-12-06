@@ -77,7 +77,7 @@ func NewJavaCommand(
 // javaListView is the machine-readable `java list` result.
 type javaListView struct {
 	Requirement *javaruntime.Requirement `json:"requirement,omitempty"`
-	Selection   *javaruntime.Check       `json:"selection,omitempty"`
+	Selection   javaruntime.Check        `json:"selection,omitempty"`
 	Runtimes    []javaRuntimeView        `json:"runtimes"`
 }
 
@@ -99,7 +99,7 @@ func actionJavaList(
 	if err != nil {
 		return err
 	}
-	runtimes, err := javaruntime.Installed(ctx, inv.Logger)
+	runtimes, err := javaruntime.Discover(ctx, inv.Logger)
 	if err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func actionJavaList(
 		}
 		if view.Selection, err = javaruntime.Select(
 			ctx,
-			javaruntime.Configured{Home: home, ConfigPath: configPath},
+			javaruntime.Config{Home: home, ConfigPath: configPath},
 			*requirement,
 			inv.Logger,
 		); err != nil {
@@ -125,10 +125,13 @@ func actionJavaList(
 	for _, runtime := range runtimes {
 		entry := javaRuntimeView{Runtime: runtime}
 		if requirement != nil {
-			entry.Problems = requirement.Misses(&runtime)
+			entry.Problems = requirement.Misses(runtime)
 		}
-		entry.Selected = view.Selection != nil && view.Selection.Runtime != nil &&
-			view.Selection.Runtime.Home == runtime.Home
+		if view.Selection != nil {
+			if selected, ok := view.Selection.Selected(); ok {
+				entry.Selected = selected.Home == runtime.Home
+			}
+		}
 		view.Runtimes = append(view.Runtimes, entry)
 	}
 	output := NewQueryOutput(cmd, inv)
@@ -145,8 +148,8 @@ func actionJavaList(
 		} else {
 			writeJavaRequirement(out, requirement, inv.Theme)
 		}
-		if view.Selection != nil && view.Selection.Source == javaruntime.SourceConfigured {
-			fmt.Fprintf(out, "%s selects %s\n", view.Selection.ConfigPath, view.Selection.ConfiguredHome)
+		if configured, ok := view.Selection.(javaruntime.Configured); ok {
+			fmt.Fprintf(out, "%s selects %s\n", configured.ConfigPath, configured.Home)
 		}
 		fmt.Fprintln(out)
 		if len(view.Runtimes) == 0 {
@@ -182,15 +185,15 @@ func writeJavaRequirement(
 	)
 	width := 0
 	for _, c := range requirement.Constraints {
-		width = max(width, len(c.Source))
+		width = max(width, len(c.Source()))
 	}
 	for _, c := range requirement.Constraints {
 		fmt.Fprintf(
 			out,
 			"  %-*s  %s\n",
 			width,
-			c.Source,
-			theme.Muted(c.Expression),
+			c.Source(),
+			theme.Muted(c.Expression()),
 		)
 	}
 }
@@ -312,7 +315,7 @@ func promptJavaChange(
 	if err != nil {
 		return document.JavaSelection{}, err
 	}
-	runtimes, err := javaruntime.Installed(ctx, logger)
+	runtimes, err := javaruntime.Discover(ctx, logger)
 	if err != nil {
 		return document.JavaSelection{}, err
 	}
@@ -379,25 +382,27 @@ func lockedJavaRequirement(root string, inv *Invocation) (*javaruntime.Requireme
 
 // javaWarnings turns the problems of a Java check into warnings, with a hint
 // that names the command that fixes them.
-func javaWarnings(check *javaruntime.Check) []error {
+func javaWarnings(check javaruntime.Check) []error {
 	if check == nil || check.Satisfied() {
 		return nil
 	}
-	warnings := make([]error, 0, len(check.Problems)+1)
-	for _, problem := range check.Problems {
+	problems := check.Problems()
+	warnings := make([]error, 0, len(problems)+1)
+	for _, problem := range problems {
 		warnings = append(warnings, errors.New(problem))
 	}
-	if check.Source == javaruntime.SourceConfigured {
+	if _, ok := check.(javaruntime.Configured); ok {
 		warnings = append(warnings, errors.New(
 			"run lucy config set java.home <home> to select another Java runtime, "+
 				"or lucy config set java.home '' to let Lucy choose",
 		))
 		return warnings
 	}
+	target := check.Target()
 	warnings = append(warnings, fmt.Errorf(
 		"run lucy install --java to install Java %d (%s)",
-		check.Target,
-		javaDistributionLabel(check.Distribution),
+		target.Major,
+		javaDistributionLabel(target.Distribution),
 	))
 	return warnings
 }

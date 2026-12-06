@@ -4,6 +4,8 @@
 package javaruntime
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strconv"
@@ -23,49 +25,149 @@ const dependencyID = "java"
 // constraint.
 const newestJava = 99
 
-type constraintKind int
-
-const (
-	constraintAdvisory constraintKind = iota
-	constraintPin
-	constraintPackage
-	constraintIncompatible
-)
-
 // Constraint is one condition on the Java major version.
-type Constraint struct {
-	// Source names who sets the condition, for example "Minecraft 1.20.1" or
-	// "carpet 1.4.112".
-	Source string `json:"source"`
-	// Expression is the condition as its source writes it. For a package that
-	// declares an incompatibility, it is the range the package rejects.
-	Expression string `json:"expression"`
-	kind       constraintKind
-	accepts    func(major int) bool
+//
+//sumtype:decl
+type Constraint interface {
+	isConstraint()
+	// Accepts reports whether major meets the constraint.
+	Accepts(major int) bool
+	// Miss describes how major fails the constraint.
+	Miss(major int) string
+	// Source names who sets the condition.
+	Source() string
+	// Expression is the condition as its source writes it.
+	Expression() string
 }
 
-// Accepts reports whether Java major meets c.
-func (c Constraint) Accepts(major int) bool {
-	return c.accepts(major)
+// Advisory is the Java version that Mojang recommends as a minimum.
+type Advisory struct {
+	From    string `json:"source"`
+	Minimum int    `json:"minimum"`
 }
 
-// miss describes how Java major fails c.
-func (c Constraint) miss(major int) string {
-	switch c.kind {
-	case constraintAdvisory:
-		return fmt.Sprintf(
-			"Java %d is older than the Java version that Mojang recommends for %s (%s)",
-			major,
-			c.Source,
-			c.Expression,
-		)
-	case constraintPin:
-		return fmt.Sprintf("Java %d is not Java %s, which %s pins", major, c.Expression, c.Source)
-	case constraintIncompatible:
-		return fmt.Sprintf("%s is incompatible with Java %s", c.Source, c.Expression)
-	default:
-		return fmt.Sprintf("%s requires Java %s", c.Source, c.Expression)
-	}
+// Pin is the exact Java major version the manifest selects.
+type Pin struct {
+	From  string `json:"source"`
+	Major int    `json:"major"`
+}
+
+// Incompatible is a package range that rejects the runtime.
+type Incompatible struct {
+	From    string `json:"source"`
+	Range   string `json:"range"`
+	dialect version.Dialect
+}
+
+// Package is a package range that requires the runtime.
+type Package struct {
+	From    string `json:"source"`
+	Range   string `json:"range"`
+	dialect version.Dialect
+}
+
+func (Advisory) isConstraint()     {}
+func (Pin) isConstraint()          {}
+func (Incompatible) isConstraint() {}
+func (Package) isConstraint()      {}
+
+func (a Advisory) Source() string     { return a.From }
+func (a Advisory) Expression() string { return ">=" + strconv.Itoa(a.Minimum) }
+func (a Advisory) Accepts(major int) bool {
+	return major >= a.Minimum
+}
+
+func (a Advisory) Miss(major int) string {
+	return fmt.Sprintf(
+		"Java %d is older than the Java version that Mojang recommends for %s (%s)",
+		major,
+		a.From,
+		a.Expression(),
+	)
+}
+
+func (a Advisory) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind    string `json:"kind"`
+		Source  string `json:"source"`
+		Minimum int    `json:"minimum"`
+	}{
+		Kind:    "advisory",
+		Source:  a.From,
+		Minimum: a.Minimum,
+	})
+}
+
+func (p Pin) Source() string     { return p.From }
+func (p Pin) Expression() string { return strconv.Itoa(p.Major) }
+func (p Pin) Accepts(major int) bool {
+	return major == p.Major
+}
+
+func (p Pin) Miss(major int) string {
+	return fmt.Sprintf("Java %d is not Java %s, which %s pins", major, p.Expression(), p.From)
+}
+
+func (p Pin) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind   string `json:"kind"`
+		Source string `json:"source"`
+		Major  int    `json:"major"`
+	}{
+		Kind:   "pin",
+		Source: p.From,
+		Major:  p.Major,
+	})
+}
+
+func (i Incompatible) Source() string     { return i.From }
+func (i Incompatible) Expression() string { return i.Range }
+func (i Incompatible) Accepts(major int) bool {
+	matched, _ := matchConstraint(i.Range, i.dialect, major)
+	return !matched
+}
+
+func (i Incompatible) Miss(major int) string {
+	return fmt.Sprintf("%s is incompatible with Java %s", i.From, i.Range)
+}
+
+func (i Incompatible) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind   string `json:"kind"`
+		Source string `json:"source"`
+		Range  string `json:"range"`
+	}{
+		Kind:   "incompatible",
+		Source: i.From,
+		Range:  i.Range,
+	})
+}
+
+func (p Package) Source() string     { return p.From }
+func (p Package) Expression() string { return p.Range }
+func (p Package) Accepts(major int) bool {
+	matched, _ := matchConstraint(p.Range, p.dialect, major)
+	return matched
+}
+
+func (p Package) Miss(major int) string {
+	return fmt.Sprintf("%s requires Java %s", p.From, p.Range)
+}
+
+func (p Package) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind   string `json:"kind"`
+		Source string `json:"source"`
+		Range  string `json:"range"`
+	}{
+		Kind:   "package",
+		Source: p.From,
+		Range:  p.Range,
+	})
+}
+
+func matchConstraint(expression string, dialect version.Dialect, major int) (bool, error) {
+	return version.Match(expression, version.Version(strconv.Itoa(major)), dialect)
 }
 
 // Requirement is the Java runtime that a locked server asks for.
@@ -92,18 +194,23 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 		Distribution: settings.Selection.Distribution(),
 	}
 	advisory := settings.Advisory
-	r.Constraints = append(r.Constraints, Constraint{
-		Source:     "Minecraft " + lock.Server.Minecraft.String(),
-		Expression: fmt.Sprintf(">=%d", advisory),
-		kind:       constraintAdvisory,
-		accepts:    func(major int) bool { return major >= advisory },
+	add := func(c Constraint) {
+		key := constraintKey(c)
+		if slices.ContainsFunc(r.Constraints, func(known Constraint) bool {
+			return constraintKey(known) == key
+		}) {
+			return
+		}
+		r.Constraints = append(r.Constraints, c)
+	}
+	add(Advisory{
+		From:    "Minecraft " + lock.Server.Minecraft.String(),
+		Minimum: advisory,
 	})
 	if pinned := r.Version; pinned != 0 {
-		r.Constraints = append(r.Constraints, Constraint{
-			Source:     document.ManifestFilename,
-			Expression: strconv.Itoa(pinned),
-			kind:       constraintPin,
-			accepts:    func(major int) bool { return major == pinned },
+		add(Pin{
+			From:  document.ManifestFilename,
+			Major: pinned,
 		})
 	}
 	for i := range lock.Packages {
@@ -113,16 +220,17 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 		}
 		for _, m := range p.Modules {
 			for _, dep := range m.Dependencies {
-				if c, ok := packageConstraint(m, dep, advisory, logger); ok &&
-					!slices.ContainsFunc(r.Constraints, func(known Constraint) bool {
-						return known.Source == c.Source && known.Expression == c.Expression && known.kind == c.kind
-					}) {
-					r.Constraints = append(r.Constraints, c)
+				if c, ok := packageConstraint(m, dep, advisory, logger); ok {
+					add(c)
 				}
 			}
 		}
 	}
 	return r
+}
+
+func constraintKey(c Constraint) string {
+	return fmt.Sprintf("%T\x00%s\x00%s", c, c.Source(), c.Expression())
 }
 
 func packageConstraint(
@@ -132,38 +240,28 @@ func packageConstraint(
 	logger *log.Logger,
 ) (Constraint, bool) {
 	if dep.ID != dependencyID || dep.Constraint == "" {
-		return Constraint{}, false
+		return nil, false
 	}
-	kind := constraintPackage
+	from := m.ID + " " + m.Version.String()
+	var c Constraint
 	switch dep.Role {
 	case catalog.DependencyRequired:
+		c = Package{From: from, Range: dep.Constraint, dialect: m.VersionDialect}
 	case catalog.DependencyIncompatible:
-		kind = constraintIncompatible
+		c = Incompatible{From: from, Range: dep.Constraint, dialect: m.VersionDialect}
 	default:
-		return Constraint{}, false
+		return nil, false
 	}
-	expression, dialect := dep.Constraint, m.VersionDialect
-	match := func(major int) (bool, error) {
-		return version.Match(expression, version.Version(strconv.Itoa(major)), dialect)
-	}
-	if _, err := match(advisory); err != nil {
+	if _, err := matchConstraint(dep.Constraint, m.VersionDialect, advisory); err != nil {
 		logger.Debug(
 			"java requirement ignored",
 			"module", m.ID,
-			"constraint", expression,
+			"constraint", dep.Constraint,
 			"reason", err,
 		)
-		return Constraint{}, false
+		return nil, false
 	}
-	return Constraint{
-		Source:     m.ID + " " + m.Version.String(),
-		Expression: expression,
-		kind:       kind,
-		accepts: func(major int) bool {
-			matched, _ := match(major)
-			return matched != (kind == constraintIncompatible)
-		},
-	}, true
+	return c, true
 }
 
 // Unmet returns the constraints that Java major fails.
