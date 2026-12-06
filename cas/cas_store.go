@@ -136,6 +136,17 @@ func (s *Store) Walk(visit func(Object) error) error {
 	})
 }
 
+// Verify reads a published object to EOF and reports ErrCorrupt when its
+// contents do not hash to digest.
+func (s *Store) Verify(digest Digest) error {
+	reader, err := s.Open(digest)
+	if err != nil {
+		return err
+	}
+	_, readErr := io.Copy(io.Discard, reader)
+	return errors.Join(readErr, reader.Close())
+}
+
 // Remove is for consumer-approved reclamation, not automatic retention.
 // Readers already opened on systems that allow to unlink can finish reading their handles.
 func (s *Store) Remove(digest Digest) (size int64, resultErr error) {

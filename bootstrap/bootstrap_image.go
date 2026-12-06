@@ -2,10 +2,7 @@ package bootstrap
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -15,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/document"
 )
 
@@ -88,7 +86,7 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 	if err != nil {
 		return nil, err
 	}
-	digests := make([]string, len(files))
+	digests := make([]cas.Digest, len(files))
 	digestErrs := make([]error, len(files))
 	workers := min(len(files), 4)
 	var next atomic.Int64
@@ -100,7 +98,7 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 				if index >= len(files) {
 					return
 				}
-				digests[index], digestErrs[index] = fileSHA256(files[index].path)
+				digests[index], digestErrs[index] = cas.DigestFile(files[index].path)
 			}
 		})
 	}
@@ -114,7 +112,7 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 		outputs = append(outputs, Output{
 			Path:       filepath.ToSlash(filepath.Join(locked.Directory, file.rel)),
 			ServerPath: file.rel,
-			SHA256:     digests[i],
+			SHA256:     digests[i].Hex(),
 			Mode:       file.mode,
 			Policy:     file.spec.Policy,
 			Role:       file.spec.Role,
@@ -190,19 +188,6 @@ func stagedServerRoot(stage, directory string) (string, error) {
 		root = filepath.Join(root, part)
 		relative = rest
 	}
-}
-
-func fileSHA256(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 // ClassifyOutput returns the declaration of the method of locked that covers
