@@ -245,11 +245,11 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 			if err != nil {
 				return err
 			}
-			generated, err := generatedGo(content)
+			source, err := generatedGo(content)
 			if err != nil {
-				return err
+				return fmt.Errorf("format %s: %w", name, err)
 			}
-			add(destination+"/"+name, generated)
+			add(destination+"/"+name, source)
 		}
 		return nil
 	}
@@ -258,11 +258,11 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 	if err != nil {
 		return nil, err
 	}
-	glamourSource, err := generatedGo(content)
+	source, err := generatedGo(content)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("format glamour.go: %w", err)
 	}
-	add("glamour.go", glamourSource)
+	add("glamour.go", source)
 	if err := copyGo("ansi", "ansi"); err != nil {
 		return nil, err
 	}
@@ -308,12 +308,13 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 		}
 		name := entry.Name()
 		switch {
-		case strings.HasSuffix(name, ".go"):
-			generated, err := generatedGo(content)
+		case strings.HasSuffix(name, ".go.txt"):
+			target := strings.TrimSuffix(name, ".txt")
+			source, err := generatedGo(content)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("format %s: %w", name, err)
 			}
-			add("ansi/"+name, generated)
+			add("ansi/"+target, source)
 		case name == "README.md":
 			add("README.md", content)
 		default:
@@ -324,8 +325,8 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 }
 
 // generatedGo rewrites the module import, adds the generated-code header, and
-// formats the result. Build directives that point at files this copy does not
-// include are dropped.
+// formats the result so the committed copy is stable under the formatter hook.
+// Build directives that point at files this copy does not include are dropped.
 func generatedGo(content []byte) ([]byte, error) {
 	content = bytes.ReplaceAll(
 		content,
@@ -347,7 +348,7 @@ func generatedGo(content []byte) ([]byte, error) {
 	output.WriteByte('\n')
 	formatted, err := format.Source(output.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("format generated Go: %w", err)
+		return nil, err
 	}
 	return formatted, nil
 }
