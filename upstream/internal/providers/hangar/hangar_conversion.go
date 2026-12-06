@@ -13,6 +13,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 const hangarSiteBaseURL = "https://hangar.papermc.io"
@@ -52,25 +53,18 @@ func (r hangarProjectRef) ProjectURL() string {
 // coordinate an install can resolve without relying on a display name that
 // two projects could share.
 func (s *projectSearchResponse) ToSearchResults(source catalog.Provider) upstream.SearchResponse {
-	res := upstream.SearchResponse{
-		Provider: source,
-		Items:    make([]upstream.SearchResult, 0, len(s.Result)),
-	}
+	return providerapi.SearchResults(source, s.Result)
+}
 
-	for _, project := range s.Result {
-		ref := project.ProjectRef()
-		res.Items = append(
-			res.Items, upstream.SearchResult{
-				ProjectName: ref.LookupPath(),
-				Provider:    source,
-				Title:       project.Name,
-				Description: project.Description,
-				LastUpdated: hangarPublishedAt(project.LastUpdated),
-			},
-		)
-	}
-
-	return res
+// SearchHit exposes one Hangar project under its owner-qualified identity.
+func (p hangarProject) SearchHit(source catalog.Provider) (upstream.SearchResult, bool) {
+	return upstream.SearchResult{
+		ProjectName: p.ProjectRef().LookupPath(),
+		Provider:    source,
+		Title:       p.Name,
+		Description: p.Description,
+		LastUpdated: hangarPublishedAt(p.LastUpdated),
+	}, true
 }
 
 func (p *hangarProject) ToProjectInformation() catalog.Metadata {

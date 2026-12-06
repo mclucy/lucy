@@ -11,6 +11,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -29,27 +30,21 @@ type decodedHTML struct {
 // normalized name is not stable or installable; the ID is, and the display name
 // travels as the result title.
 func (s searchResponse) ToSearchResults(source catalog.Provider) upstream.SearchResponse {
-	results := upstream.SearchResponse{
-		Provider: source,
-		Items:    make([]upstream.SearchResult, 0, len(s)),
-	}
+	return providerapi.SearchResults(source, s)
+}
 
-	for _, resource := range s {
-		if resource.ID <= 0 || resource.Name == "" {
-			continue
-		}
-		results.Items = append(
-			results.Items, upstream.SearchResult{
-				ProjectName: strconv.FormatInt(resource.ID, 10),
-				Provider:    source,
-				Title:       resource.Name,
-				Description: resource.Tag,
-				Downloads:   resource.Downloads,
-			},
-		)
+// SearchHit exposes one Spiget resource under its numeric identity.
+func (r resourceResponse) SearchHit(source catalog.Provider) (upstream.SearchResult, bool) {
+	if r.ID <= 0 || r.Name == "" {
+		return upstream.SearchResult{}, false
 	}
-
-	return results
+	return upstream.SearchResult{
+		ProjectName: strconv.FormatInt(r.ID, 10),
+		Provider:    source,
+		Title:       r.Name,
+		Description: r.Tag,
+		Downloads:   r.Downloads,
+	}, true
 }
 
 func (r resourceResponse) ToProjectInformation() catalog.Metadata {

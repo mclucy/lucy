@@ -25,6 +25,17 @@ var hangarPreferredPlatforms = []string{
 	hangarPlatformVelocity,
 }
 
+// hangarPlatformsByEcosystem maps a package ecosystem to the Hangar platform
+// that hosts it, in preference order. The unspecified ecosystem states no
+// platform; an absent ecosystem is not served by Hangar.
+var hangarPlatformsByEcosystem = map[catalog.Ecosystem][]string{
+	catalog.EcosystemUnspecified: nil,
+	catalog.EcosystemPaper:       {hangarPlatformPaper},
+	catalog.EcosystemBukkit:      {hangarPlatformPaper},
+	catalog.EcosystemBungeeCord:  {hangarPlatformWaterfall},
+	catalog.EcosystemVelocity:    {hangarPlatformVelocity},
+}
+
 // hangarPlatformKeysFor maps a package ecosystem to Hangar platform
 // identifiers in preference order. An empty slice with supported true means
 // the request did not name a platform. supported false means Hangar cannot
@@ -33,20 +44,11 @@ func hangarPlatformKeysFor(ecosystem catalog.Ecosystem) (
 	[]string,
 	bool,
 ) {
-	switch catalog.Ecosystem(
+	normalized := catalog.Ecosystem(
 		strings.ToLower(strings.TrimSpace(string(ecosystem))),
-	) {
-	case "":
-		return nil, true
-	case catalog.EcosystemPaper, catalog.EcosystemBukkit:
-		return []string{hangarPlatformPaper}, true
-	case catalog.EcosystemBungeeCord:
-		return []string{hangarPlatformWaterfall}, true
-	case catalog.EcosystemVelocity:
-		return []string{hangarPlatformVelocity}, true
-	default:
-		return nil, false
-	}
+	)
+	platforms, supported := hangarPlatformsByEcosystem[normalized]
+	return platforms, supported
 }
 
 // hangarPlatformTracksMinecraft reports whether the platform's dependency

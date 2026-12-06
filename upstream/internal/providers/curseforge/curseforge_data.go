@@ -5,6 +5,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 // --- API response wrappers ---
@@ -16,23 +17,19 @@ type searchResponse struct {
 }
 
 func (s *searchResponse) ToSearchResults(source catalog.Provider) upstream.SearchResponse {
-	res := upstream.SearchResponse{
-		Provider: source,
-		Items:    make([]upstream.SearchResult, 0, len(s.Data)),
-	}
-	for _, mod := range s.Data {
-		res.Items = append(
-			res.Items, upstream.SearchResult{
-				ProjectName: mod.Slug,
-				Provider:    source,
-				Title:       mod.Name,
-				Description: mod.Summary,
-				Downloads:   mod.DownloadCount,
-				LastUpdated: parseCurseforgeDate(mod.DateModified),
-			},
-		)
-	}
-	return res
+	return providerapi.SearchResults(source, s.Data)
+}
+
+// SearchHit exposes one CurseForge project as a domain search hit.
+func (m modResponse) SearchHit(source catalog.Provider) (upstream.SearchResult, bool) {
+	return upstream.SearchResult{
+		ProjectName: m.Slug,
+		Provider:    source,
+		Title:       m.Name,
+		Description: m.Summary,
+		Downloads:   m.DownloadCount,
+		LastUpdated: parseCurseforgeDate(m.DateModified),
+	}, true
 }
 
 // parseCurseforgeDate parses CurseForge's RFC3339 timestamp.
