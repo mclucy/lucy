@@ -259,5 +259,9 @@ func (s *Service) CheckJava(
 	root string,
 	locked *document.Lock,
 ) (*javaruntime.Check, error) {
-	return javaruntime.Select(ctx, root, javaruntime.RequirementOf(locked, s.logger), s.logger)
+	configured, err := configuredJava(root, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	return javaruntime.Select(ctx, configured, javaruntime.RequirementOf(locked, s.logger), s.logger)
 }

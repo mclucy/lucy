@@ -106,9 +106,17 @@ func actionJavaList(
 	}
 	view := javaListView{Requirement: requirement, Runtimes: []javaRuntimeView{}}
 	if requirement != nil {
+		settings, err := newConfigService(inv)
+		if err != nil {
+			return err
+		}
+		home, configPath, err := settings.JavaHome()
+		if err != nil {
+			return err
+		}
 		if view.Selection, err = javaruntime.Select(
 			ctx,
-			root,
+			javaruntime.Configured{Home: home, ConfigPath: configPath},
 			*requirement,
 			inv.Logger,
 		); err != nil {
