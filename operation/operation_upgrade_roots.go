@@ -3,17 +3,15 @@ package operation
 import (
 	"bytes"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/input"
+	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/resolve"
 	serverpkg "github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/upstream"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -25,32 +23,6 @@ type upgradeRoot struct {
 	Provider    catalog.Provider
 	Project     string
 	Previous    *document.Package
-	Versions    []upgradeVersion
-	// LockedIndex is the highest selectable index in Versions. It is the
-	// locked build's index when that build is listed, or the oldest listed
-	// index when the locked build is missing from a mutable location.
-	LockedIndex int
-	// LockedRank is the locked build's rank, or len(Versions) when the locked
-	// build is missing and ranks below every listed build.
-	LockedRank int
-}
-
-type upgradeVersion struct {
-	Version     versionpkg.Version
-	Builds      []upstream.Candidate
-	Rank        int
-	PublishedAt time.Time
-}
-
-// PlanUpgrade resolves candidate frontiers without staging or committing.
-
-func upgradeFloating(v versionpkg.Version) bool {
-	switch v {
-	case "", versionpkg.Any, versionpkg.Beta, versionpkg.Stable, "latest":
-		return true
-	default:
-		return false
-	}
 }
 
 func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, error) {
@@ -146,16 +118,16 @@ func previousRootPackage(
 	return nil
 }
 
-func upgradeTargets(roots []upgradeRoot, opts UpgradeOptions) (map[string]bool, error) {
-	if len(opts.Targets) == 0 {
-		targets := make(map[string]bool, len(roots))
+func upgradeTargets(roots []upgradeRoot, targets []string) (map[string]bool, error) {
+	if len(targets) == 0 {
+		selected := make(map[string]bool, len(roots))
 		for _, root := range roots {
-			targets[root.Reference] = true
+			selected[root.Reference] = true
 		}
-		return targets, nil
+		return selected, nil
 	}
-	targets := map[string]bool{}
-	for _, raw := range opts.Targets {
+	selected := map[string]bool{}
+	for _, raw := range targets {
 		request, err := input.Parse(raw)
 		if err != nil {
 			return nil, err
@@ -177,21 +149,36 @@ func upgradeTargets(roots []upgradeRoot, opts UpgradeOptions) (map[string]bool, 
 		case 0:
 			return nil, fmt.Errorf("package %s is not an enabled manifest root", raw)
 		case 1:
-			targets[matched[0]] = true
+			selected[matched[0]] = true
 		default:
 			return nil, fmt.Errorf("package %s is ambiguous: %s", raw, strings.Join(matched, ", "))
 		}
 	}
-	return targets, nil
+	return selected, nil
 }
 
-func pinCoreAndMCDR(d *document.Manifest, old *document.Lock) {
-	d.Server.Minecraft = old.Server.Minecraft
-	d.Server.Core.Product = old.Server.Product
-	d.Server.Core.ProductVersion = old.Server.CoreVersion
-	if d.MCDR != nil && old.MCDR != nil {
-		d.MCDR.Version = old.MCDR.Version
+// upgradePreviousPackages drops the packages a target root answers. Resolution
+// orders a previous package first, so keeping it would select the locked build
+// instead of the newest compatible one. Non-target roots are pinned by selector.
+func upgradePreviousPackages(
+	previous []document.Package,
+	roots []upgradeRoot,
+	selected map[string]bool,
+) []document.Package {
+	drop := make(map[*document.Package]bool, len(roots))
+	for _, root := range roots {
+		if selected[root.Reference] {
+			drop[root.Previous] = true
+		}
 	}
+	kept := make([]document.Package, 0, len(previous))
+	for i := range previous {
+		if drop[&previous[i]] {
+			continue
+		}
+		kept = append(kept, previous[i])
+	}
+	return kept
 }
 
 func upgradeTarget(old *document.Lock, coreModules []catalog.DescriptorModule) resolve.Target {
@@ -223,29 +210,35 @@ func rootRequirements(d *document.Manifest) map[string]document.Requirement {
 	return requirements
 }
 
-func setRootSelector(d *document.Manifest, root upgradeRoot, selector versionpkg.Version) error {
-	if root.Environment == serverpkg.EnvironmentMCDR {
+func setRootSelector(
+	d *document.Manifest,
+	environment serverpkg.Environment,
+	ecosystem catalog.Ecosystem,
+	ref string,
+	selector versionpkg.Version,
+) error {
+	if environment == serverpkg.EnvironmentMCDR {
 		if d.MCDR == nil {
 			return fmt.Errorf("manifest has no MCDR runtime")
 		}
-		requirement, ok := d.MCDR.Packages[root.Reference]
+		requirement, ok := d.MCDR.Packages[ref]
 		if !ok {
-			return fmt.Errorf("manifest root %s is missing", root.Reference)
+			return fmt.Errorf("manifest root %s is missing", ref)
 		}
 		requirement.Selector = selector
-		d.MCDR.Packages[root.Reference] = requirement
+		d.MCDR.Packages[ref] = requirement
 		return nil
 	}
-	packages, ok := d.Server.Packages[root.Ecosystem]
+	packages, ok := d.Server.Packages[ecosystem]
 	if !ok {
-		return fmt.Errorf("manifest ecosystem %s is missing", root.Ecosystem)
+		return fmt.Errorf("manifest ecosystem %s is missing", ecosystem)
 	}
-	requirement, ok := packages[root.Reference]
+	requirement, ok := packages[ref]
 	if !ok {
-		return fmt.Errorf("manifest root %s is missing", root.Reference)
+		return fmt.Errorf("manifest root %s is missing", ref)
 	}
 	requirement.Selector = selector
-	packages[root.Reference] = requirement
+	packages[ref] = requirement
 	return nil
 }
 
@@ -262,6 +255,31 @@ func sortedEcosystems(packages map[catalog.Ecosystem]map[string]document.Require
 	for ecosystem := range packages {
 		ecosystems = append(ecosystems, ecosystem)
 	}
-	slices.Sort(ecosystems)
+	sort.Slice(ecosystems, func(i, j int) bool {
+		return ecosystems[i] < ecosystems[j]
+	})
 	return ecosystems
+}
+
+func upgradeBuildSelector(previous *document.Package) versionpkg.Version {
+	if previous.ReleaseID != "" {
+		return versionpkg.Version(previous.ReleaseID)
+	}
+	return previous.Version
+}
+
+func upgradeResolveTrace(trace *install.Trace) resolve.Trace {
+	if trace == nil {
+		return resolve.Trace{}
+	}
+	return trace.Resolve
+}
+
+func upgradeArtifactDialect(ecosystem catalog.Ecosystem) versionpkg.Dialect {
+	switch ecosystem {
+	case catalog.EcosystemBukkit, catalog.EcosystemPaper:
+		return versionpkg.DialectOpaque
+	default:
+		return versionpkg.DialectMaven
+	}
 }

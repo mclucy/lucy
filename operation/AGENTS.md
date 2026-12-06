@@ -5,7 +5,7 @@
 ## Responsibilities & Boundaries
 
 - Coordinates multi-step workspace workflows across `install.Service`, routing `Source`, `serverregistry.Registry`, and document models.
-- Prepares documents, evaluates server runtime environments, and coordinates upgrade Pareto frontiers without owning low-level file transactions.
+- Prepares documents, evaluates server runtime environments, and plans upgrades without owning low-level file transactions.
 
 ## Invariants & Behavior
 
@@ -14,6 +14,7 @@
 - **Retention Leases & Registry**: Candidate-resolving workflows (`Create`, `Initialize`, `PlanUpgrade`, `Downgrade`) acquire an artifact store lease (`artifactstore.AcquireOperation`) to shield staged files from retention sweeps. Workspaces are recorded in `serverregistry.Registry` only after their lock is visible; initialization registers after its manifest/lock/receipt transaction commits and before the operation lease closes, because the registry reads the manifest and the sweep must never trace a workspace whose documents were never published.
 - **Document Pinning**: Workflows capture manifest and lock fingerprints (`pinWorkspaceDocuments`) before passing options to `install.Service`, rejecting concurrent external workspace edits.
 - **Downgrade Selection**: `Downgrade` requires a current lock and freezes its server and MCDReforged runtime. Requested direct roots move to older package labels; each chosen build is its project's only candidate. `--force` accepts package conflicts, not runtime violations or overwrites. Locked and offline modes are rejected before workspace acquisition. Selection and resolution failures publish nothing; application retains normal transaction and post-commit provisioning semantics.
+- **Upgrade Selection**: `PlanUpgrade` requires a current lock and freezes its server and MCDReforged runtime. It clears the chosen roots' exact pins in a cloned manifest, keeps every other root at its locked build, and resolves once; floating target selectors stay floating, and exact target pins are repinned to the selected version. `ApplyUpgrade` uses the ordinary installation transaction.
 - **Phased Error Recovery**: Distinct phase errors (`CreateResolveError`, `CreatePublishError`, `CreateRegistrationError`, `CreateInstallError`) distinguish pre-publish aborts from post-publish installation failures where declared files remain intact for retry.
 
 ## Targeted Tests
@@ -21,4 +22,4 @@
 - Workspace initialization & selection: `go test ./operation -run TestInitializeWritesDeclarationForVanillaLayout`
 - File tracking and runtime pins: `go test ./operation -run TestFileCommandsPreserveRuntimePinsAndReceipt`
 - Server rename safety: `go test ./operation -run TestRenameServerChangesOnlyManifestName`
-- Upgrade planning & Pareto selection: `go test ./operation -run 'Test(ParetoFrontierDropsDominatedOptions|SelectUpgradeOption|UpgradePlanHashIsOrderIndependent)'`
+- Upgrade base verification: `go test ./operation -run TestVerifyRecoveredBaseRejectsRename`

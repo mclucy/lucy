@@ -9,66 +9,32 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/workspacewrite"
+	"github.com/mclucy/lucy/javaruntime"
 	"github.com/mclucy/lucy/resolve"
+	"github.com/mclucy/lucy/upstream/routing"
+	versionpkg "github.com/mclucy/lucy/version"
 )
 
-const (
-	defaultUpgradeCombinations = 32
-	defaultUpgradeVersions     = 6
-	maxUpgradeFailures         = 5
-)
-
-// UpgradeOptions selects the manifest roots an upgrade may advance. An empty
-// Targets upgrades every enabled root.
-type UpgradeOptions struct {
-	Targets []string
-	// Offline disallows network acquisition. Upgrade cannot discover newer
-	// versions offline, so this is only useful when it fails early.
-	Offline bool
-	Trace   *install.Trace
-	// Materialize supplies artifact bytes for frontier planning. Nil uses the
-	// configured cache and network.
-	Materialize artifact.Materializer
-	// MaxCombinations and MaxVersions bound the frontier search. Zero uses
-	// the package defaults.
-	MaxCombinations int
-	MaxVersions     int
-}
-
-// UpgradeMetrics scores one frontier point. UpgradedRoots counts manifest
-// roots whose selected build differs from the lock. VersionBumps sums the
-// number of newer eligible versions skipped for roots whose version changed.
-type UpgradeMetrics struct {
-	UpgradedRoots int `json:"upgraded_roots"`
-	VersionBumps  int `json:"version_bumps"`
-}
-
-// UpgradeOption is one resolved plan and its policy metrics.
-type UpgradeOption struct {
-	Hash    string         `json:"hash"`
-	Metrics UpgradeMetrics `json:"metrics"`
-	Plan    *install.Plan  `json:"-"`
-}
-
-// UpgradeResult carries the bounded Pareto frontier and non-fatal findings.
-type UpgradeResult struct {
-	BaseManifestFingerprint string
-	BaseLockFingerprint     string
-	Options                 []UpgradeOption
-	Warnings                []error
-}
-
+// PlanUpgrade resolves the chosen manifest roots to their newest compatible
+// versions without staging or committing. An empty targets list advances every
+// enabled root; roots that are not chosen stay at their locked builds.
 func (s *Service) PlanUpgrade(
 	ctx context.Context,
 	root string,
-	opts UpgradeOptions,
-) (result *UpgradeResult, resultErr error) {
+	targets []string,
+	opts install.Options,
+) (plan *install.Plan, resultErr error) {
+	if opts.Locked {
+		return nil, fmt.Errorf("upgrade cannot run with --locked; it must resolve newer versions")
+	}
+	if opts.Offline {
+		return nil, fmt.Errorf("upgrade cannot run with --offline; newer versions require network access")
+	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -92,7 +58,8 @@ func (s *Service) PlanUpgrade(
 	if old.ManifestFingerprint != baseManifest {
 		return nil, fmt.Errorf("manifest changed since the lock; run lucy install first")
 	}
-	if err := s.upgradePreflight(ctx, root, d, old); err != nil {
+	_, err = s.upgradePreflight(ctx, root, d, old)
+	if err != nil {
 		return nil, err
 	}
 	baseLock, err := old.Fingerprint()
@@ -113,7 +80,7 @@ func (s *Service) PlanUpgrade(
 		return nil, err
 	}
 	// Recovery may have replaced documents, so capture their exact state now:
-	// this is the base every plan answers, and ApplyPlan may write nothing else.
+	// this is the base the plan answers, and ApplyPlan may write nothing else.
 	baseDocuments, err := install.CaptureWorkspaceDocuments(root)
 	if err != nil {
 		return nil, err
@@ -131,229 +98,222 @@ func (s *Service) PlanUpgrade(
 	if err != nil {
 		return nil, err
 	}
-	targets, err := upgradeTargets(roots, opts)
+	selected, err := upgradeTargets(roots, targets)
 	if err != nil {
 		return nil, err
 	}
-	warnings := []error{}
-	materialize, fetch := s.install.Materializer(install.Options{
-		Offline:     opts.Offline,
-		Trace:       opts.Trace,
-		Materialize: opts.Materialize,
-	})
-	cache := resolve.NewAnalysisCache()
-	listings := resolve.NewCandidateCache()
-	maxVersions := opts.MaxVersions
-	if maxVersions <= 0 {
-		maxVersions = defaultUpgradeVersions
+	resolutionManifest, err := cloneManifest(d)
+	if err != nil {
+		return nil, err
 	}
-	active := make([]int, 0, len(roots))
-	for i := range roots {
-		if err := ctx.Err(); err != nil {
+	finalManifest, err := cloneManifest(d)
+	if err != nil {
+		return nil, err
+	}
+	for _, manifestRoot := range roots {
+		selector := manifestRoot.Requirement.Selector
+		if selected[manifestRoot.Reference] {
+			// A concrete pin selects one version, so clear it. A floating
+			// selector already asks for the newest compatible build.
+			if selector != "" && !selector.CanInfer() {
+				selector = versionpkg.Any
+			}
+		} else {
+			selector = upgradeBuildSelector(manifestRoot.Previous)
+		}
+		if err := setRootSelector(
+			resolutionManifest,
+			manifestRoot.Environment,
+			manifestRoot.Ecosystem,
+			manifestRoot.Reference,
+			selector,
+		); err != nil {
 			return nil, err
 		}
-		if !targets[roots[i].Reference] {
+	}
+	if err := resolutionManifest.Normalize(); err != nil {
+		return nil, err
+	}
+	materialize, fetch := s.install.Materializer(opts)
+	coreModules, err := routing.CoreModules(
+		ctx,
+		old.Server.Product,
+		old.Server.Artifact,
+		materialize,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("read server core modules: %w", err)
+	}
+	lockTarget := upgradeTarget(old, coreModules)
+	dependencies := resolve.DependenciesRequired
+	if opts.WithOptional {
+		dependencies = resolve.DependenciesOptional
+	}
+	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
+		Context:        ctx,
+		Manifest:       resolutionManifest,
+		Previous:       upgradePreviousPackages(old.Packages, roots, selected),
+		PreviousTarget: lockTarget,
+		PinPolicy:      resolve.PinPreserve,
+		Target:         lockTarget,
+		Candidates:     s.source.Candidates,
+		Materialize:    materialize,
+		Strictness:     opts.Strictness,
+		Dependencies:   dependencies,
+		Cache:          resolve.NewAnalysisCache(),
+		Logger:         s.logger,
+		Trace:          upgradeResolveTrace(opts.Trace),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var manifestChanges []install.ManifestChange
+	for _, manifestRoot := range roots {
+		if !selected[manifestRoot.Reference] {
 			continue
 		}
-		versions, lockedIndex, lockedRank, upgradable, err := s.upgradeVersions(ctx, roots[i], old, maxVersions)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			if len(opts.Targets) == 0 {
-				warnings = append(warnings, fmt.Errorf(
-					"keep %s at %s: %w",
-					roots[i].Reference,
-					roots[i].Previous.Version,
-					err,
-				))
+		chosen := selectedRootPackage(packages, manifestRoot)
+		if chosen == nil {
+			return nil, fmt.Errorf("resolution did not select %s", manifestRoot.Reference)
+		}
+		selector := manifestRoot.Requirement.Selector
+		if selector == "" || selector.CanInfer() || chosen.Version == manifestRoot.Previous.Version {
+			continue
+		}
+		if err := setRootSelector(
+			finalManifest,
+			manifestRoot.Environment,
+			manifestRoot.Ecosystem,
+			manifestRoot.Reference,
+			chosen.Version,
+		); err != nil {
+			return nil, err
+		}
+		manifestChanges = append(manifestChanges, install.ManifestChange{
+			Reference:        manifestRoot.Reference,
+			PreviousSelector: selector,
+			Selector:         chosen.Version,
+		})
+	}
+	if err := finalManifest.Normalize(); err != nil {
+		return nil, err
+	}
+	requirements := rootRequirements(finalManifest)
+	for i := range packages {
+		for j := range packages[i].Requirements {
+			binding := &packages[i].Requirements[j]
+			requirement, ok := requirements[binding.Reference]
+			if !ok {
 				continue
 			}
-			return nil, err
-		}
-		roots[i].Versions = versions
-		roots[i].LockedIndex = lockedIndex
-		roots[i].LockedRank = lockedRank
-		// A root is active only when a retained build is newer than its lock.
-		// A missing locked build ranks below every retained build, so the scan
-		// reports that case as upgradable directly.
-		if upgradable {
-			active = append(active, i)
+			binding.Selector = requirement.Selector
+			binding.FilePattern = requirement.FilePattern
+			binding.Enabled = requirement.IsEnabled()
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	finalFingerprint, err := finalManifest.Fingerprint()
+	if err != nil {
 		return nil, err
 	}
-	if len(active) == 0 {
-		option, err := noopUpgradeOption(baseDocuments, d, old, baseManifest, baseLock)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return &UpgradeResult{
-			BaseManifestFingerprint: baseManifest,
-			BaseLockFingerprint:     baseLock,
-			Options:                 []UpgradeOption{option},
-			Warnings:                warnings,
-		}, nil
+	resolved := &document.Lock{
+		SchemaVersion:       document.LockSchemaVersion,
+		ManifestFingerprint: finalFingerprint,
+		Server:              old.Server,
+		MCDR:                old.MCDR,
+		Packages:            packages,
+		Files:               slices.Clone(finalManifest.Files),
 	}
-	maxCombinations := opts.MaxCombinations
-	if maxCombinations <= 0 {
-		maxCombinations = defaultUpgradeCombinations
-	}
-	combos := upgradeCombinations(roots, active, maxCombinations)
-	seen := map[string]UpgradeOption{}
-	failures := []error{}
-	for _, combo := range combos {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		option, err := s.resolveUpgradeOption(
-			ctx,
-			baseDocuments,
-			d,
-			old,
-			baseManifest,
-			baseLock,
-			roots,
-			active,
-			combo,
-			materialize,
-			cache,
-			listings,
-			opts.Trace,
-		)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			s.logger.Debug("upgrade: candidate combination failed", "error", err)
-			if len(failures) < maxUpgradeFailures {
-				failures = append(failures, err)
-			}
-			continue
-		}
-		seen[option.Hash] = option
-	}
-	if err := ctx.Err(); err != nil {
+	publishManifest := finalFingerprint != baseManifest
+	plan, err = install.PlanFromResolution(
+		baseDocuments,
+		finalManifest,
+		old,
+		resolved,
+		publishManifest,
+	)
+	if err != nil {
 		return nil, err
 	}
-	if len(seen) == 0 {
-		if len(failures) == 0 {
-			return nil, fmt.Errorf("no eligible upgrade found")
-		}
-		return nil, fmt.Errorf("no valid upgrade option: %w", errors.Join(failures...))
+	// An upgrade with the same builds does not publish metadata-only changes.
+	if !publishManifest && len(plan.Result.Packages) == 0 {
+		plan.Resolved = old
+		plan.PublishLock = false
+		plan.Result.PublishedLock = false
 	}
-	options := make([]UpgradeOption, 0, len(seen))
-	for _, option := range seen {
-		if option.Plan != nil && option.Plan.Result != nil {
-			option.Plan.Result.Fetch = *fetch
-		}
-		options = append(options, option)
-	}
-	if len(failures) > 0 {
-		warnings = append(warnings, fmt.Errorf(
-			"%d candidate combinations failed; showing the resolvable frontier",
-			len(failures),
-		))
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return &UpgradeResult{
-		BaseManifestFingerprint: baseManifest,
-		BaseLockFingerprint:     baseLock,
-		Options:                 paretoFrontier(options),
-		Warnings:                warnings,
-	}, nil
+	plan.Result.ManifestChanges = manifestChanges
+	plan.Result.Warnings = warnings
+	plan.Result.Fetch = *fetch
+	return plan, nil
 }
 
-// ApplyUpgrade applies one selected option through the install transaction.
+// ApplyUpgrade applies a planned upgrade through the install transaction.
 func (s *Service) ApplyUpgrade(
 	ctx context.Context,
 	root string,
-	option UpgradeOption,
-	policy string,
+	plan *install.Plan,
 	opts install.Options,
 ) (*install.Result, error) {
-	if option.Plan == nil {
-		return nil, fmt.Errorf("upgrade option has no plan")
-	}
-	option.Plan.Result.Policy = policy
-	option.Plan.Result.PlanHash = option.Hash
-	return s.install.ApplyPlan(ctx, root, option.Plan, opts)
+	return s.install.ApplyPlan(ctx, root, plan, opts)
 }
 
-// SelectUpgradeOption picks a frontier point for a policy value. A policy that
-// is not more/later/options is treated as a plan hash.
-func SelectUpgradeOption(result *UpgradeResult, policy string) (*UpgradeOption, error) {
-	if result == nil || len(result.Options) == 0 {
-		return nil, fmt.Errorf("no upgrade options")
-	}
-	switch policy {
-	case "", "more", "later":
-	case "options":
-		return nil, fmt.Errorf("policy options has no single selection")
-	default:
-		for i := range result.Options {
-			if result.Options[i].Hash == policy {
-				return &result.Options[i], nil
-			}
+func selectedRootPackage(packages []document.Package, root upgradeRoot) *document.Package {
+	for i := range packages {
+		p := &packages[i]
+		if p.Environment != root.Environment || p.Ecosystem != root.Ecosystem {
+			continue
 		}
-		return nil, fmt.Errorf("plan hash %q was not found; rerun with --dry-run or --policy options", policy)
-	}
-	best := &result.Options[0]
-	for i := range result.Options[1:] {
-		candidate := &result.Options[i+1]
-		switch policy {
-		case "later":
-			if candidate.Metrics.VersionBumps > best.Metrics.VersionBumps ||
-				(candidate.Metrics.VersionBumps == best.Metrics.VersionBumps &&
-					candidate.Metrics.UpgradedRoots > best.Metrics.UpgradedRoots) {
-				best = candidate
-			}
-		default:
-			if candidate.Metrics.UpgradedRoots > best.Metrics.UpgradedRoots ||
-				(candidate.Metrics.UpgradedRoots == best.Metrics.UpgradedRoots &&
-					candidate.Metrics.VersionBumps > best.Metrics.VersionBumps) {
-				best = candidate
+		for _, binding := range p.Requirements {
+			if binding.Reference == root.Reference {
+				return p
 			}
 		}
 	}
-	return best, nil
+	return nil
 }
 
-// ListUpgradeRoots returns the enabled manifest roots a user can select.
-func ListUpgradeRoots(root string) ([]string, error) {
-	d, err := document.ManifestFile(root).Read()
+// verifyRecoveredBase fails when journal recovery left different documents
+// than the early manifest and lock the caller selected its roots from.
+func verifyRecoveredBase(
+	baseDocuments install.WorkspaceDocuments,
+	manifestFingerprint string,
+	manifestName string,
+	lockFingerprint string,
+	action string,
+) error {
+	recoveredManifest, recoveredLock, err := baseDocuments.Decode()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var refs []string
-	for _, ecosystem := range sortedEcosystems(d.Server.Packages) {
-		for ref, requirement := range d.Server.Packages[ecosystem] {
-			if requirement.IsEnabled() {
-				refs = append(refs, ref)
-			}
+	recoveredManifestFingerprint, recoveredLockFingerprint := "", ""
+	if recoveredManifest != nil {
+		if recoveredManifestFingerprint, err = recoveredManifest.Fingerprint(); err != nil {
+			return err
+		}
+		if recoveredManifest.Name != manifestName {
+			return fmt.Errorf("manifest name changed during %s planning; retry", action)
 		}
 	}
-	if d.MCDR != nil {
-		for ref, requirement := range d.MCDR.Packages {
-			if requirement.IsEnabled() {
-				refs = append(refs, ref)
-			}
+	if recoveredLock != nil {
+		if recoveredLockFingerprint, err = recoveredLock.Fingerprint(); err != nil {
+			return err
 		}
 	}
-	slices.Sort(refs)
-	return refs, nil
+	if recoveredManifestFingerprint != manifestFingerprint {
+		return fmt.Errorf("manifest changed during %s planning; retry", action)
+	}
+	if recoveredLockFingerprint != lockFingerprint {
+		return fmt.Errorf("lock changed during %s planning; retry", action)
+	}
+	return nil
+}
+
+func upgradeFloating(v versionpkg.Version) bool {
+	switch v {
+	case "", versionpkg.Any, versionpkg.Beta, versionpkg.Stable, "latest":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) upgradePreflight(
@@ -361,34 +321,37 @@ func (s *Service) upgradePreflight(
 	root string,
 	d *document.Manifest,
 	old *document.Lock,
-) error {
+) (int, error) {
 	if d.Server.Minecraft != old.Server.Minecraft {
-		return fmt.Errorf("Minecraft %s differs from locked %s; run lucy migrate", d.Server.Minecraft, old.Server.Minecraft)
+		return 0, fmt.Errorf("Minecraft %s differs from locked %s; run lucy migrate", d.Server.Minecraft, old.Server.Minecraft)
 	}
 	if d.Server.Core.Product != old.Server.Product {
-		return fmt.Errorf("server product %s differs from locked %s; run lucy migrate", d.Server.Core.Product, old.Server.Product)
+		return 0, fmt.Errorf("server product %s differs from locked %s; run lucy migrate", d.Server.Core.Product, old.Server.Product)
 	}
 	if !upgradeFloating(d.Server.Core.ProductVersion) && d.Server.Core.ProductVersion != old.Server.CoreVersion {
-		return fmt.Errorf("server core %s differs from locked %s; run lucy migrate", d.Server.Core.ProductVersion, old.Server.CoreVersion)
+		return 0, fmt.Errorf("server core %s differs from locked %s; run lucy migrate", d.Server.Core.ProductVersion, old.Server.CoreVersion)
 	}
 	switch {
 	case d.MCDR == nil && old.MCDR != nil:
-		return fmt.Errorf("manifest removed MCDR; run lucy install or lucy migrate")
+		return 0, fmt.Errorf("manifest removed MCDR; run lucy install or lucy migrate")
 	case d.MCDR != nil && old.MCDR == nil:
-		return fmt.Errorf("manifest added MCDR; run lucy install or lucy migrate")
+		return 0, fmt.Errorf("manifest added MCDR; run lucy install or lucy migrate")
 	case d.MCDR != nil && old.MCDR != nil &&
 		!upgradeFloating(d.MCDR.Version) && d.MCDR.Version != old.MCDR.Version:
-		return fmt.Errorf("MCDR %s differs from locked %s; run lucy migrate", d.MCDR.Version, old.MCDR.Version)
+		return 0, fmt.Errorf("MCDR %s differs from locked %s; run lucy install or lucy migrate", d.MCDR.Version, old.MCDR.Version)
 	}
 	check, err := s.install.CheckJava(ctx, root, old)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !check.Satisfied() {
 		if len(check.Problems) > 0 {
-			return fmt.Errorf("Java runtime does not satisfy the lock: %s", strings.Join(check.Problems, "; "))
+			return 0, fmt.Errorf("Java runtime does not satisfy the lock: %s", strings.Join(check.Problems, "; "))
 		}
-		return fmt.Errorf("Java %d is required; run lucy install --java", check.Target)
+		return 0, fmt.Errorf("Java %d is required; run lucy install --java", check.Target)
 	}
-	return nil
+	if old.Server.Java.Version != 0 || check.Source == javaruntime.SourceConfigured {
+		return check.Runtime.Major, nil
+	}
+	return 0, nil
 }

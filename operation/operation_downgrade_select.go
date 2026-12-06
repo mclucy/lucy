@@ -452,9 +452,11 @@ func setDowngradeSelector(
 	target downgradeTarget,
 	selector versionpkg.Version,
 ) error {
-	return setRootSelector(d, upgradeRoot{
-		Environment: target.Environment,
-		Ecosystem:   target.Ecosystem,
-		Reference:   target.Reference,
-	}, selector)
+	return setRootSelector(
+		d,
+		target.Environment,
+		target.Ecosystem,
+		target.Reference,
+		selector,
+	)
 }
