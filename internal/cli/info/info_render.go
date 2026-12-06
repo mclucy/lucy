@@ -615,9 +615,7 @@ func infoRenderDependencyValue(
 	return strings.Join(lines, "\n")
 }
 
-// infoRenderBuilds bounds the human view, even with --long, and applies the
-// lock's declared runtime. Builds whose source omitted compatibility metadata
-// stay visible and say so.
+// infoRenderBuilds bounds the human view, even with --long.
 func infoRenderBuilds(
 	entry infoEntry,
 	long bool,
@@ -627,38 +625,20 @@ func infoRenderBuilds(
 		return ""
 	}
 
-	compatible := make([]infoBuild, 0, len(entry.Builds))
-	for _, build := range entry.Builds {
-		if infoBuildCompatible(build, entry.buildCriteria) {
-			compatible = append(compatible, build)
-		}
-	}
-	filtered := len(entry.Builds) - len(compatible)
-	criteria := infoBuildCriteriaText(entry.buildCriteria)
-	if len(compatible) == 0 {
-		return presentation.theme.Muted("none compatible with " + criteria)
-	}
-
-	compatible = infoBuildsNewestFirst(compatible)
+	builds := infoBuildsNewestFirst(entry.Builds)
 	limit := infoRenderDefaultBuilds
 	if long {
 		limit = infoRenderLongBuilds
 	}
 	hidden := 0
-	if len(compatible) > limit {
-		hidden = len(compatible) - limit
-		compatible = compatible[:limit]
+	if len(builds) > limit {
+		hidden = len(builds) - limit
+		builds = builds[:limit]
 	}
 
-	lines := make([]string, 0, len(compatible)+2)
-	for _, build := range compatible {
+	lines := make([]string, 0, len(builds)+2)
+	for _, build := range builds {
 		lines = append(lines, infoRenderBuildLine(build))
-	}
-	if filtered > 0 {
-		lines = append(
-			lines,
-			presentation.theme.Muted("filtered to "+criteria),
-		)
 	}
 	if hidden > 0 {
 		if long {

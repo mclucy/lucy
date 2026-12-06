@@ -182,7 +182,6 @@ func actionProjectInfo(
 		request.Version,
 	)
 	entry.Builds = append(entry.Builds, builds...)
-	entry.buildCriteria = infoBuildCriteriaFromLock(lock)
 	entry.Installed = infoInstalledAt(
 		root,
 		request.Ref,

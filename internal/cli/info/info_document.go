@@ -67,9 +67,6 @@ type infoEntry struct {
 
 	// Builds preserves every build the source reported, in source order.
 	Builds []infoBuild `json:"builds"`
-
-	// buildCriteria is presentation context, never document data.
-	buildCriteria *infoBuildCriteria
 }
 
 // infoBuild mirrors one published project version as reported upstream.
