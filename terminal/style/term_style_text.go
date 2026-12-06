@@ -11,17 +11,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// markdownImagePixels bounds the memory that decoding one Markdown image
-// takes. It is above the size of a full-screen image on a 4K display.
-const markdownImagePixels = 16_000_000
-
-// DrawsInlineImage reports whether a rendered line carries an inline image
-// sequence. Such a line has no printable width, so line-oriented cleanup must
-// keep it rather than treat it as blank.
-func DrawsInlineImage(line string) bool {
-	return strings.Contains(line, "\x1b_G") || strings.Contains(line, "\x1bPq")
-}
-
 // Markdown renders Markdown with the theme's color choice and the output
 // stream's capabilities. A width of zero falls back to the terminal width.
 func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
@@ -41,32 +30,6 @@ func (t Theme) Markdown(md string, maxWidth int, terminal Terminal) string {
 	}
 	if terminal.IsTTY {
 		options = append(options, glamour.WithHyperlinkMode(ansi.HyperlinkModeInline))
-		protocol := ResolveImageProtocol(terminal.Images, true)
-		if protocol != ImagesOff {
-			graphics := ansi.ImageProtocolKitty
-			if protocol == ImagesSixel {
-				graphics = ansi.ImageProtocolSixel
-			}
-			// An image taller than the screen cannot be seen whole, and an
-			// extreme aspect ratio would otherwise reserve millions of rows.
-			rows := terminal.Height
-			if rows <= 0 {
-				rows = DefaultTerminalHeight
-			}
-			// Remote image loading lets a hostile description request a local
-			// address. The risk is low: descriptions come from public package
-			// registries, requests carry no credentials, and the response is
-			// only decoded as an image for the user's terminal, never executed
-			// or sent back to the author. A blind request to a local service
-			// remains possible, which this project accepts.
-			options = append(
-				options,
-				glamour.WithImageProtocol(graphics),
-				glamour.WithRemoteImages(),
-				glamour.WithMaxImagePixels(markdownImagePixels),
-				glamour.WithMaxImageSize(0, rows),
-			)
-		}
 	}
 	if t.colors {
 		dark := terminal.Dark

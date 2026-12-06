@@ -7,8 +7,6 @@ description: "Common output and diagnostic options"
 
 Use `--no-color` to disable colors, or `--no-interactive` to disable prompts and animated progress. If a command needs a choice, `--no-interactive` fails with the flag to use instead. `--no-style` combines both options.
 
-Markdown package descriptions can show images inline when stdout is a terminal. Lucy detects Kitty or Sixel support automatically; use `--image-protocol=off` to disable images or `--image-protocol=kitty`/`--image-protocol=sixel` to force a protocol. Remote images are fetched over HTTPS. Images that Lucy cannot fetch or draw stay as links.
-
 Commands that support machine-readable output accept `--json` or `--json-compact`. For example:
 
 ```bash
@@ -57,10 +55,6 @@ The value must be an available name from [`lucy server list`](/commands/install#
 
 <ParamField query="--no-style" type="boolean" default="false">
   Same as `--no-color --no-interactive`.
-</ParamField>
-
-<ParamField query="--image-protocol" type="protocol" default="auto">
-  Render Markdown images inline: `auto` detects Kitty or Sixel support from the terminal, `off` disables images, and `kitty` or `sixel` forces a protocol. Requires a terminal on stdout. Remote images are fetched over HTTPS.
 </ParamField>
 
 <ParamField query="--json" type="boolean" default="false">

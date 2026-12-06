@@ -19,10 +19,8 @@ func FoldLinesHint(hidden int, theme style.Theme) string {
 }
 
 // BlankLine reports whether a rendered line holds only styling and padding.
-// Inline images draw nothing printable but still occupy the line.
 func BlankLine(line string) bool {
-	return strings.TrimSpace(ansi.Strip(line)) == "" &&
-		!style.DrawsInlineImage(line)
+	return strings.TrimSpace(ansi.Strip(line)) == ""
 }
 
 // CenterElide keeps both ends of prose and prefers complete paragraphs.
@@ -35,7 +33,6 @@ func CenterElide(text string, budget int, theme style.Theme) string {
 	head := (budget - 1 + 1) / 2
 	tail := len(lines) - (budget - 1 - head)
 	// Move cuts outward from the omitted range to the nearest paragraph edge.
-	// Keeping an image and the rows reserved beneath it can exceed the budget.
 	for head > 1 && !BlankLine(lines[head]) {
 		head--
 	}
@@ -52,36 +49,6 @@ func CenterElide(text string, budget int, theme style.Theme) string {
 	}
 	for tail < len(lines) && BlankLine(lines[tail]) {
 		tail++
-	}
-	// Keep every image the head keeps together with the rows reserved beneath
-	// it, and pull in an image sitting right after the cut, so the fold hint
-	// cannot overprint it.
-	for {
-		lastImage := -1
-		for i := head - 1; i >= 0; i-- {
-			if style.DrawsInlineImage(lines[i]) {
-				lastImage = i
-				break
-			}
-		}
-		if lastImage >= 0 {
-			grown := false
-			for head < len(lines) && BlankLine(lines[head]) {
-				head++
-				grown = true
-			}
-			if grown {
-				continue
-			}
-		}
-		next := head
-		for next < len(lines) && BlankLine(lines[next]) {
-			next++
-		}
-		if next >= len(lines) || !style.DrawsInlineImage(lines[next]) {
-			break
-		}
-		head = next + 1
 	}
 	tail = min(max(tail, head), len(lines))
 	if head >= len(lines) || head == tail {

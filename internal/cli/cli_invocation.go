@@ -29,8 +29,6 @@ type Invocation struct {
 	Interactive bool
 	// ASCII selects plain-glyph output when styling is disabled.
 	ASCII bool
-	// Images selects or detects the graphics protocol for inline Markdown images.
-	Images style.ImageProtocol
 	// TelemetryEnabled permits projections of facts already observed by a command.
 	TelemetryEnabled bool
 	// TelemetryObservation accumulates bounded execution and observed workload

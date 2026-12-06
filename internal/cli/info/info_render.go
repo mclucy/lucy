@@ -911,14 +911,8 @@ func infoRenderTrim(value string) string {
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")
 	}
-	end := len(lines)
-	for end > 0 && terminal.BlankLine(lines[end-1]) {
-		end--
-	}
-	// The blank rows under a trailing image are the space that the image
-	// takes, as in CenterElide.
-	if end == 0 || !style.DrawsInlineImage(lines[end-1]) {
-		lines = lines[:end]
+	for len(lines) > 0 && terminal.BlankLine(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
 	}
 	for len(lines) > 0 && terminal.BlankLine(lines[0]) {
 		lines = lines[1:]
