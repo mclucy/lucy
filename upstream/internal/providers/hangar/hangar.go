@@ -45,7 +45,7 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 }
 
 func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.SearchResponse, error) {
-	// Hangar publishes server plugins only; IncludeClient needs no filter.
+	// Hangar publishes server plugins only; the audience needs no filter.
 	res, err := p.searchProjects(ctx, q.Keyword, q.FilterEcosystem)
 	if err != nil {
 		return upstream.SearchResponse{}, err

@@ -68,36 +68,38 @@ func candidateFromCurseForgeFile(
 		}
 	}
 	c := upstream.Candidate{
-		Provider:     catalog.ProviderCurseForge,
-		ProjectID:    strconv.FormatInt(int64(modID), 10),
-		ReleaseID:    strconv.Itoa(int(f.ID)),
-		FileID:       strconv.Itoa(int(f.ID)),
-		Version:      version.Version(f.DisplayName),
-		Filename:     f.FileName,
-		URL:          downloadURL,
-		Hashes:       hashes,
+		Artifact: catalog.Artifact{
+			Provider:  catalog.ProviderCurseForge,
+			ProjectID: strconv.FormatInt(int64(modID), 10),
+			ReleaseID: strconv.Itoa(int(f.ID)),
+			FileID:    strconv.Itoa(int(f.ID)),
+			Version:   version.Version(f.DisplayName),
+			Filename:  f.FileName,
+			URL:       downloadURL,
+			Hashes:    hashes,
+		},
 		Channel:      curseForgeChannel(f.ChannelCode),
 		PublishedAt:  parseCurseforgeDate(f.FileDate),
 		FileRole:     upstream.FilePrimary,
 		Dependencies: []upstream.ProjectDependency{},
 	}
 	for _, d := range f.Dependencies {
-		var kind catalog.DependencyRole
-		switch d.RelationType {
-		case 3:
-			kind = catalog.DependencyRequired
-		case 2:
-			kind = catalog.DependencyOptional
-		case 5:
-			kind = catalog.DependencyIncompatible
-		}
-		if kind != catalog.DependencyUnknown {
+		role := curseForgeDependencyRoles[d.RelationType]
+		if role != catalog.DependencyUnknown {
 			c.Dependencies = append(c.Dependencies, upstream.ProjectDependency{
 				Provider:  catalog.ProviderCurseForge,
 				ProjectID: strconv.Itoa(int(d.ModId)),
-				Role:      kind,
+				Role:      role,
 			})
 		}
 	}
 	return c
+}
+
+// curseForgeDependencyRoles maps a CurseForge RelationType enum to a Lucy
+// dependency role. A relation absent from the table carries no role.
+var curseForgeDependencyRoles = map[int32]catalog.DependencyRole{
+	2: catalog.DependencyOptional,
+	3: catalog.DependencyRequired,
+	5: catalog.DependencyIncompatible,
 }

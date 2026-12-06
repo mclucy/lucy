@@ -16,7 +16,7 @@ import (
 // platform-specific downloads, so another platform's file is never a
 // substitute. Minecraft compatibility is enforced only where Hangar's
 // platformDependencies enumerate Minecraft versions; otherwise the candidate
-// carries CompatibilityUnknown instead of a compatibility claim.
+// marks compatibility unknown instead of claiming it.
 func (p *Provider) Candidates(
 	ctx context.Context,
 	project, minecraft string,
