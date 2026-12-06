@@ -121,7 +121,7 @@ func (o *Output) Progress() progress.Renderer {
 // RestartProgress rebuilds the renderer after a command suspended it, for
 // example while a package manager owned the terminal. Closing the previous
 // renderer is idempotent, so a caller that already ended it pays nothing and a
-// caller that did not cannot leak its animation goroutine.
+// caller that did not cannot leak its heartbeat goroutine.
 func (o *Output) RestartProgress() {
 	if o.renderer != nil {
 		o.renderer.Close()
@@ -134,10 +134,8 @@ func (o *Output) newProgress() progress.Renderer {
 		return progress.Discard()
 	}
 	return progress.New(progress.Options{
-		Writer:      o.cmd.ErrOrStderr(),
-		Theme:       o.inv.Theme,
-		Terminal:    o.inv.Stderr,
-		Interactive: o.inv.Interactive,
+		Writer: o.cmd.ErrOrStderr(),
+		Theme:  o.inv.Theme,
 	})
 }
 

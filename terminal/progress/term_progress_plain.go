@@ -17,8 +17,7 @@ const (
 	plainStatusRepeat = 30 * time.Second
 )
 
-// plain writes append-only lines. It suits pipes, logs, and CI, where a
-// redrawn area would only add noise.
+// plain writes append-only lines for people and pipes alike.
 type plain struct {
 	out   io.Writer
 	theme style.Theme
