@@ -13,12 +13,12 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// infoProjectEntry projects upstream project metadata. Version is the exact
-// version info genuinely resolved, or Any when the request stayed unpinned.
+// infoProjectEntry projects upstream project metadata. Version is the
+// version the user requested.
 func infoProjectEntry(
 	metadata catalog.Metadata,
 	ref catalog.Ref,
-	resolved version.Version,
+	requested version.Version,
 ) infoEntry {
 	entry := newInfoEntry()
 	entry.Title = infoTitle(metadata.Title, ref.Name.String())
@@ -26,7 +26,7 @@ func infoProjectEntry(
 	entry.Ref = infoProjectRef(
 		ref.Name.String(),
 		ref.Provider,
-		resolved,
+		requested,
 	)
 	entry.License = infoCleanLine(metadata.License)
 	entry.Description = infoDescription(metadata)

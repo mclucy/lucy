@@ -1,24 +1,19 @@
 package info
 
 import (
-	"context"
-	"fmt"
 	"path/filepath"
-	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/terminal"
-	"github.com/mclucy/lucy/upstream"
-	"github.com/mclucy/lucy/upstream/routing"
 	"github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
 )
 
-// infoObserveWorkspace is a read-only observation used for installed facts and
-// for the version-resolution context. Failure to observe is not an info
-// failure: the project document still renders without local facts.
+// infoObserveWorkspace is a read-only observation used for installed facts.
+// Failure to observe is not an info failure: the project document still
+// renders without local facts.
 func infoObserveWorkspace(root string) *workspace.Workspace {
 	if root == "" {
 		return nil
@@ -271,237 +266,6 @@ func infoLockPackageIdentity(
 		}
 	}
 	return infoLockPackageProvider(lockedPackage), lockedPackage.ProjectID
-}
-
-// infoResolveProjectVersion turns an explicit version request into a concrete
-// version only through the provider's context-aware catalogue. Anything less
-// stays unpinned and produces a warning.
-func infoResolveProjectVersion(
-	ctx context.Context,
-	router *routing.Router,
-	request catalog.VersionedRef,
-	provider catalog.Provider,
-	observed *workspace.Workspace,
-	lock *document.Lock,
-) (version.Version, []string, error) {
-	if request.Version == "" || request.Version == version.Any {
-		return version.Any, nil, nil
-	}
-
-	registry, ok := infoCandidateRegistry(provider)
-	if !ok {
-		return version.Any, []string{fmt.Sprintf(
-			"%s has no version catalogue; version %s was not resolved, so the project ref stays unpinned",
-			infoProviderLabel(provider),
-			request.Version.String(),
-		)}, nil
-	}
-
-	minecraft := ""
-	if selection := infoRuntimeSelection(observed); selection != nil {
-		candidate := selection.MinecraftVersion()
-		if infoVersionText(candidate) != "" {
-			minecraft = candidate.String()
-		}
-	}
-	if minecraft == "" && lock != nil &&
-		infoVersionText(lock.Server.Minecraft) != "" {
-		minecraft = lock.Server.Minecraft.String()
-	}
-
-	loader := request.Ecosystem
-	if loader == catalog.EcosystemUnspecified {
-		loader = infoWorkspaceLoader(observed, lock)
-	}
-	if provider == catalog.ProviderMCDR {
-		loader = catalog.EcosystemMCDR
-	}
-	if provider != catalog.ProviderMCDR && minecraft == "" {
-		return version.Any, []string{fmt.Sprintf(
-			"no workspace Minecraft version is available to resolve version %s, so the project ref stays unpinned",
-			request.Version.String(),
-		)}, nil
-	}
-
-	projectName := request.Name.String()
-	candidates, lookupErr := router.Candidates(
-		ctx,
-		registry,
-		projectName,
-		minecraft,
-		loader,
-	)
-	if lookupErr != nil {
-		if failure := infoOperationFailure(ctx, lookupErr); failure != nil {
-			return version.Any, nil, failure
-		}
-		return version.Any, []string{fmt.Sprintf(
-			"could not resolve version %s on %s: %v; the project ref stays unpinned",
-			request.Version.String(),
-			infoProviderLabel(provider),
-			lookupErr,
-		)}, nil
-	}
-
-	selected := infoSelectCandidate(candidates, request.Version)
-	if infoVersionText(selected) == "" {
-		return version.Any, []string{fmt.Sprintf(
-			"version %s was not found among the builds available for this workspace, so the project ref stays unpinned",
-			request.Version.String(),
-		)}, nil
-	}
-	return selected, nil, nil
-}
-
-func infoWorkspaceLoader(observed *workspace.Workspace, lock *document.Lock) catalog.Ecosystem {
-	if observed != nil {
-		if loader := infoLoaderFromOffers(observed.ServedEcosystems()); loader != catalog.EcosystemUnspecified {
-			return loader
-		}
-	}
-	if lock == nil {
-		return catalog.EcosystemUnspecified
-	}
-	components := make([]catalog.VersionedRef, 0)
-	for _, input := range lock.Server.Inputs {
-		for _, module := range input.Modules {
-			components = append(components, catalog.VersionedRef{
-				Name:      catalog.Name(module.ID),
-				Version:   module.Version,
-				Ecosystem: module.Ecosystem,
-			})
-		}
-	}
-	offers := workspace.ProductServedEcosystems(
-		catalog.VersionedRef{
-			Name:    catalog.Name(lock.Server.Product.String()),
-			Version: lock.Server.CoreVersion,
-		},
-		components,
-	)
-	if loader := infoLoaderFromOffers(offers); loader != catalog.EcosystemUnspecified {
-		return loader
-	}
-	for _, module := range components {
-		if module.Ecosystem.IsModding() {
-			return module.Ecosystem
-		}
-	}
-	return catalog.EcosystemUnspecified
-}
-
-func infoLoaderFromOffers(offers []workspace.ServedEcosystem) catalog.Ecosystem {
-	for _, offer := range offers {
-		if offer.Compatibility == workspace.CompatFull &&
-			offer.Ecosystem != catalog.EcosystemMinecraft &&
-			offer.Ecosystem != catalog.EcosystemUnspecified {
-			return offer.Ecosystem
-		}
-	}
-	for _, offer := range offers {
-		if offer.Ecosystem != catalog.EcosystemMinecraft &&
-			offer.Ecosystem != catalog.EcosystemUnspecified {
-			return offer.Ecosystem
-		}
-	}
-	return catalog.EcosystemUnspecified
-}
-
-func infoCandidateRegistry(
-	provider catalog.Provider,
-) (catalog.Registry, bool) {
-	switch provider {
-	case catalog.ProviderModrinth:
-		return catalog.RegistryModrinth, true
-	case catalog.ProviderCurseForge:
-		return catalog.RegistryCurseForge, true
-	case catalog.ProviderHangar:
-		return catalog.RegistryHangar, true
-	case catalog.ProviderSpiget:
-		return catalog.RegistrySpiget, true
-	case catalog.ProviderMCDR:
-		return catalog.RegistryMCDR, true
-	default:
-		return catalog.RegistryUnspecified, false
-	}
-}
-
-func infoRuntimeSelection(
-	observed *workspace.Workspace,
-) *discovery.Selection {
-	if observed == nil {
-		return nil
-	}
-	selection := observed.Runtime()
-	if selection == nil || !selection.IsValid() {
-		return nil
-	}
-	return selection
-}
-
-func infoSelectCandidate(
-	candidates []upstream.Candidate,
-	requested version.Version,
-) version.Version {
-	switch requested {
-	case version.Stable:
-		return infoNewestCandidate(
-			candidates,
-			func(channel upstream.ReleaseChannel) bool {
-				return channel == upstream.ReleaseChannelRelease
-			},
-		)
-	case version.Beta:
-		return infoNewestCandidate(
-			candidates,
-			func(upstream.ReleaseChannel) bool { return true },
-		)
-	case version.Version("latest"):
-		if selected := infoNewestCandidate(
-			candidates,
-			func(channel upstream.ReleaseChannel) bool {
-				return channel == upstream.ReleaseChannelRelease
-			},
-		); infoVersionText(selected) != "" {
-			return selected
-		}
-		return infoNewestCandidate(
-			candidates,
-			func(upstream.ReleaseChannel) bool { return true },
-		)
-	default:
-		requestedText := strings.TrimSpace(requested.String())
-		for _, candidate := range candidates {
-			if infoVersionText(candidate.Version) == "" {
-				continue
-			}
-			if strings.TrimSpace(candidate.Version.String()) == requestedText {
-				return candidate.Version
-			}
-		}
-		return ""
-	}
-}
-
-func infoNewestCandidate(
-	candidates []upstream.Candidate,
-	accept func(upstream.ReleaseChannel) bool,
-) version.Version {
-	var newest *upstream.Candidate
-	for index := range candidates {
-		candidate := &candidates[index]
-		if infoVersionText(candidate.Version) == "" ||
-			!accept(candidate.Channel) {
-			continue
-		}
-		if newest == nil || candidate.PublishedAt.After(newest.PublishedAt) {
-			newest = candidate
-		}
-	}
-	if newest == nil {
-		return version.Any
-	}
-	return newest.Version
 }
 
 func infoProviderLabel(provider catalog.Provider) string {
