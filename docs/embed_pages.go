@@ -1,5 +1,3 @@
-//go:build !docsarchive
-
 package docs
 
 import (
@@ -7,8 +5,7 @@ import (
 	"io/fs"
 )
 
-// Sources are the tracked page files, read directly by builds that do not pack
-// the documentation archive.
+// sources are the tracked page files embedded in every build.
 //
 //go:embed *.mdx agents/*.mdx commands/*.mdx file-tracking/*.mdx
 var sources embed.FS

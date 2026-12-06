@@ -43,7 +43,6 @@ launch.json
 dist
 /release
 .sandboxes
-/docs/docs.tar.gz
 
 # Release mirror work directories
 release-assets

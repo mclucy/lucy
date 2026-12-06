@@ -107,7 +107,7 @@ Documentation serves human users and their agents. It follows the code, so do no
 - Pages in `docs/agents/` may use technical and internal terminology, but mention internal package names or Go symbols only when necessary to explain a concept or help a reader, not exhaustively; preserve their conceptual role and searchability.
 - Do not duplicate human tutorials, command reference material, or agent-specific usage workflows.
 - Keep both layers consistent with the implementation. When agent pages change, rebuild Lucy and verify that the new pages can be found with `lucy docs grep`.
-- Default builds embed the tracked `.mdx` pages, while release builds embed the archive packed by `task docs:pack`. Add a new page directory to the embed patterns in `docs/embed_pages.go`, or that directory's pages reach release binaries only.
+- Every build embeds the tracked `.mdx` pages. Add a new page directory to the embed patterns in `docs/embed_pages.go`, or its pages do not reach the binary.
 
 ## Comments
 

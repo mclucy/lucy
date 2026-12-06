@@ -93,7 +93,6 @@ tasks:
     desc: Build release binaries for Windows, Linux, and macOS
     deps:
       - clean:release
-      - docs:pack
       - glamour:patch
     cmds:
       - bash scripts/build/release.sh
@@ -211,12 +210,6 @@ tasks:
       - genlogo:build
     cmds:
       - .build/bin/genlogo -check
-
-  docs:pack:
-    desc: "Pack the site pages into docs/docs.tar.gz"
-    dir: "{{.TASKFILE_DIR}}"
-    cmds:
-      - go run scripts/build/docs.go {{.CLI_ARGS}}
 
   docs:wiki:
     desc: "Render the GitHub wiki mirror into dist/wiki"
