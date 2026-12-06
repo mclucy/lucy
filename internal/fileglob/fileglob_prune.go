@@ -13,7 +13,7 @@ import (
 // intermediate path segments.
 type prunedFS struct {
 	fs.FS
-	dots dotPolicy
+	matcher matcher
 }
 
 func (p *prunedFS) Open(name string) (fs.File, error) {
@@ -27,49 +27,8 @@ func (p *prunedFS) Open(name string) (fs.File, error) {
 	}
 	return &prunedDirectory{
 		ReadDirFile: directory,
-		allowHidden: p.dots.allows(depth(name)),
+		allowHidden: p.matcher.allowsHidden(depth(name)),
 	}, nil
-}
-
-// dotPolicy reports the depths at which a dot-prefixed entry can become a
-// match. A depth that the pattern cannot dot explicitly holds no selectable
-// entry.
-type dotPolicy struct {
-	fixed map[int]struct{}
-	flex  int
-}
-
-func newDotPolicy(pattern string) dotPolicy {
-	policy := dotPolicy{fixed: make(map[int]struct{}), flex: -1}
-	flexible := false
-	consumed := 0
-	for _, segment := range strings.Split(pattern, "/") {
-		if segment == "**" {
-			flexible = true
-			continue
-		}
-		if explicitDotSegment(segment) {
-			if flexible {
-				if policy.flex < 0 || consumed < policy.flex {
-					policy.flex = consumed
-				}
-			} else {
-				policy.fixed[consumed] = struct{}{}
-			}
-		}
-		consumed++
-	}
-	return policy
-}
-
-// allows reports whether a dot-prefixed entry at depth can become a match. A
-// preceding ** shifts an explicit-dot segment to any later depth, so the
-// policy allows every depth from the minimum.
-func (p dotPolicy) allows(depth int) bool {
-	if _, exists := p.fixed[depth]; exists {
-		return true
-	}
-	return p.flex >= 0 && depth >= p.flex
 }
 
 // depth returns the component count of a relative fs path below the root.
