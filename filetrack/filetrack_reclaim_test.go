@@ -2,7 +2,6 @@ package filetrack
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"errors"
 	"io/fs"
 	"os"
@@ -10,47 +9,40 @@ import (
 	"testing"
 
 	"github.com/mclucy/lucy/cas"
-	documentpkg "github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/workspacewrite"
 )
 
-func writePendingTransaction(t *testing.T, root string, txn transaction) {
+func writePendingJournal(t *testing.T, root string, journal workspacewrite.Journal) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(transactionName)), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, ".lucy"), 0o700); err != nil {
 		t.Fatalf("create workspace state: %v", err)
 	}
-	data, err := json.Marshal(txn)
-	if err != nil {
-		t.Fatalf("marshal pending transaction: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, transactionName), data, 0o600); err != nil {
-		t.Fatalf("write pending transaction: %v", err)
+	if err := workspacewrite.PublishJournal(root, &journal); err != nil {
+		t.Fatalf("write pending journal: %v", err)
 	}
 }
 
-func TestReferencesIncludesPendingTransaction(t *testing.T) {
+func behaviorDigestPresent(t *testing.T, data []byte) workspacewrite.Present {
+	t.Helper()
+	digest, err := cas.ParseDigest(behaviorDigest(data))
+	if err != nil {
+		t.Fatalf("parse digest: %v", err)
+	}
+	return workspacewrite.Present{Digest: digest, Mode: 0o644}
+}
+
+func TestReferencesIncludesPendingJournal(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	before := behaviorDigest([]byte("before"))
-	after := behaviorDigest([]byte("after"))
-	backup := behaviorDigest([]byte("backup"))
-	writePendingTransaction(t, root, transaction{
-		Event: Event{
-			Changes: []Change{
-				{
-					Path:       "a.txt",
-					Before:     &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: before}},
-					After:      &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: after}},
-					BackupHash: backup,
-				},
-			},
-		},
-		Mutations: []mutation{
-			{
-				Path:   "a.txt",
-				Before: image{Exists: true, Hash: before},
-				After:  image{Exists: true, Hash: after},
-			},
-		},
+	before := behaviorDigestPresent(t, []byte("before"))
+	after := behaviorDigestPresent(t, []byte("after"))
+	writePendingJournal(t, root, workspacewrite.Journal{
+		Storage: workspacewrite.Objects{Root: ".lucy"},
+		Entries: []workspacewrite.JournalEntry{{
+			Path:   "a.txt",
+			Before: before,
+			Effect: workspacewrite.Replace{After: after},
+		}},
 	})
 	files, err := os.OpenRoot(root)
 	if err != nil {
@@ -61,13 +53,9 @@ func TestReferencesIncludesPendingTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("references: %v", err)
 	}
-	for _, hash := range []string{before, after, backup} {
-		digest, err := cas.ParseDigest(hash)
-		if err != nil {
-			t.Fatalf("parse digest %s: %v", hash, err)
-		}
+	for _, digest := range []cas.Digest{before.Digest, after.Digest} {
 		if _, ok := referenced[digest]; !ok {
-			t.Fatalf("references lost %s", hash)
+			t.Fatalf("references lost %s", digest)
 		}
 	}
 }
@@ -79,28 +67,35 @@ func TestReferencesFailsClosedOnUnreadableState(t *testing.T) {
 		setup func(t *testing.T, root string)
 	}{
 		{
-			name: "malformed transaction",
+			name: "malformed journal",
 			setup: func(t *testing.T, root string) {
 				t.Helper()
 				if err := os.MkdirAll(filepath.Join(root, ".lucy"), 0o700); err != nil {
 					t.Fatalf("create workspace state: %v", err)
 				}
-				if err := os.WriteFile(filepath.Join(root, transactionName), []byte("{"), 0o600); err != nil {
-					t.Fatalf("write malformed transaction: %v", err)
+				if err := os.WriteFile(
+					filepath.Join(root, workspacewrite.JournalName),
+					[]byte("{"),
+					0o600,
+				); err != nil {
+					t.Fatalf("write malformed journal: %v", err)
 				}
 			},
 		},
 		{
-			name: "malformed pending hash",
+			name: "malformed pending digest",
 			setup: func(t *testing.T, root string) {
 				t.Helper()
-				writePendingTransaction(t, root, transaction{
-					Event: Event{
-						Changes: []Change{
-							{Path: "a.txt", BackupHash: "sha256:not-a-digest"},
-						},
-					},
-				})
+				if err := os.MkdirAll(filepath.Join(root, ".lucy"), 0o700); err != nil {
+					t.Fatalf("create workspace state: %v", err)
+				}
+				if err := os.WriteFile(
+					filepath.Join(root, workspacewrite.JournalName),
+					[]byte("storage:\n  objects: .lucy\nentries:\n  - path: a.txt\n    before:\n      sha256: not-a-digest\n    after:\n      sha256: 00\n      mode: 420\n"),
+					0o600,
+				); err != nil {
+					t.Fatalf("write malformed journal: %v", err)
+				}
 			},
 		},
 		{
@@ -110,7 +105,11 @@ func TestReferencesFailsClosedOnUnreadableState(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(root, ".lucy", "history"), 0o700); err != nil {
 					t.Fatalf("create history directory: %v", err)
 				}
-				if err := os.WriteFile(filepath.Join(root, historyName), []byte("{bad}\n"), 0o600); err != nil {
+				if err := os.WriteFile(
+					filepath.Join(root, historyName),
+					[]byte("{bad}\n"),
+					0o600,
+				); err != nil {
 					t.Fatalf("write malformed history: %v", err)
 				}
 			},
@@ -157,12 +156,16 @@ func TestReclaimObjectsKeepsReferencesAndExcludesOwnState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store own object: %v", err)
 	}
-	writePendingTransaction(t, root, transaction{
-		Event: Event{
-			Changes: []Change{
-				{Path: "a.txt", After: &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: keepObject.Digest.String()}}},
-			},
-		},
+	writePendingJournal(t, root, workspacewrite.Journal{
+		Storage: workspacewrite.Objects{Root: ".lucy"},
+		Entries: []workspacewrite.JournalEntry{{
+			Path:   "a.txt",
+			Before: workspacewrite.Absent{},
+			Effect: workspacewrite.Replace{After: workspacewrite.Present{
+				Digest: keepObject.Digest,
+				Mode:   0o644,
+			}},
+		}},
 	})
 	files, err := os.OpenRoot(root)
 	if err != nil {
@@ -170,8 +173,8 @@ func TestReclaimObjectsKeepsReferencesAndExcludesOwnState(t *testing.T) {
 	}
 	defer files.Close()
 
-	reclaimed, err := reclaimObjects(root, files, store, map[string]struct{}{
-		ownObject.Digest.String(): {},
+	reclaimed, err := reclaimObjects(root, files, store, map[cas.Digest]struct{}{
+		ownObject.Digest: {},
 	})
 	if err != nil {
 		t.Fatalf("reclaimObjects: %v", err)

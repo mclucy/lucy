@@ -1,6 +1,7 @@
 package file
 
 import (
+	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/cli"
 
@@ -35,6 +36,8 @@ func newTrackCmd(
 		"",
 		"Record an explicit recovery source URL for the file",
 	)
+	cmd.MarkFlagsMutuallyExclusive(flagNoHash, flagImmutable)
+	cmd.MarkFlagsMutuallyExclusive(flagNoHash, flagRecoverURL)
 	return cmd
 }
 
@@ -93,16 +96,23 @@ func actionFileTrack(
 	noHash, _ := cmd.Flags().GetBool(flagNoHash)
 	recoverURL, _ := cmd.Flags().GetString(flagRecoverURL)
 
+	var policy filetrack.TrackPolicy = filetrack.TrackObserved{}
+	switch {
+	case noHash:
+		policy = filetrack.TrackPresence{}
+	case recoverURL != "":
+		drift := document.DriftAllowed
+		if immutable {
+			drift = document.DriftWarn
+		}
+		policy = filetrack.TrackRecoverable{URL: recoverURL, Drift: drift}
+	case immutable:
+		policy = filetrack.TrackImmutable{}
+	}
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation:  filetrack.Track,
-			Paths:      args,
-			Immutable:  immutable,
-			NoHash:     noHash,
-			RecoverURL: recoverURL,
-		},
+		filetrack.TrackRequest{Paths: args, Policy: policy},
 	)
 	if err != nil {
 		return err
@@ -119,10 +129,7 @@ func actionFileUntrack(
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation: filetrack.Untrack,
-			Paths:     args,
-		},
+		filetrack.UntrackRequest{Paths: args},
 	)
 	if err != nil {
 		return err
@@ -139,10 +146,7 @@ func actionFileLock(
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation: filetrack.Lock,
-			Paths:     args,
-		},
+		filetrack.LockRequest{Paths: args},
 	)
 	if err != nil {
 		return err
@@ -159,10 +163,7 @@ func actionFileUnlock(
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation: filetrack.Unlock,
-			Paths:     args,
-		},
+		filetrack.UnlockRequest{Paths: args},
 	)
 	if err != nil {
 		return err

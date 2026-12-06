@@ -19,7 +19,7 @@ func expandDeclaredPaths(
 	workspace *os.Root,
 	files []documentpkg.TrackedFile,
 	paths []string,
-	operation Operation,
+	request Request,
 ) (selected, skipped []string, resultErr error) {
 	type argument struct {
 		raw  string
@@ -84,11 +84,13 @@ func expandDeclaredPaths(
 			if !exists {
 				continue
 			}
-			if operation == Recover && file.Hash() == "" {
-				addSkipped(path)
-				continue
-			}
-			if operation == Lock {
+			switch request.(type) {
+			case RecoverRequest:
+				if file.Hash() == "" {
+					addSkipped(path)
+					continue
+				}
+			case LockRequest:
 				missing, statErr := workspaceMissing(workspace, path)
 				if statErr != nil {
 					return nil, nil, statErr
@@ -97,6 +99,7 @@ func expandDeclaredPaths(
 					addSkipped(path)
 					continue
 				}
+			case TrackRequest, UntrackRequest, UpdateRequest, UnlockRequest, RevertRequest:
 			}
 			addSelected(path)
 		}

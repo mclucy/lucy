@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -56,7 +55,7 @@ func TestInterruptedFileTransactionRecovery(t *testing.T) {
 			if _, err := History(root, ""); err == nil {
 				t.Fatal("read-only history accepted a pending transaction")
 			}
-			_, err = testFileService().Run(t.Context(), root, Request{Operation: Unlock, Paths: []string{"a.cfg"}})
+			_, err = testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}})
 			requireTransaction(t, err)
 			document, err := documentpkg.ManifestFile(root).Read()
 			requireTransaction(t, err)
@@ -104,13 +103,13 @@ func TestInterruptedFileTransactionRecovery(t *testing.T) {
 			if len(events) != wantedEvents || events[len(events)-1].Operation != Unlock {
 				t.Fatalf("unexpected committed history: %+v", events)
 			}
-			if _, err := os.Stat(filepath.Join(root, transactionName)); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(filepath.Join(root, workspacewrite.JournalName)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("pending record remains: %v", err)
 			}
 			recovered := snapshotTransactionFiles(t, root)
 			writer, err := workspacewrite.Lock(root, nil)
 			requireTransaction(t, err)
-			requireTransaction(t, RecoverPending(root))
+			requireTransaction(t, RecoverLocked(root, nil))
 			requireTransaction(t, writer.Close())
 			for name, data := range recovered {
 				requireTransactionBytes(t, filepath.Join(root, name), data)
@@ -127,17 +126,17 @@ func TestRecoveryPreservesPostInterruptionEdits(t *testing.T) {
 	stop()
 	requireTransaction(t, os.WriteFile(filepath.Join(root, "b.cfg"), []byte("external edit"), 0o640))
 	interrupted := snapshotTransactionFiles(t, root)
-	journal, err := os.ReadFile(filepath.Join(root, transactionName))
+	journal, err := os.ReadFile(filepath.Join(root, workspacewrite.JournalName))
 	requireTransaction(t, err)
-	if _, err := testFileService().Run(t.Context(), root, Request{Operation: Unlock, Paths: []string{"a.cfg"}}); err == nil {
+	if _, err := testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}}); err == nil {
 		t.Fatalf("expected protected third state, got %v", err)
 	}
 	for name, data := range interrupted {
 		requireTransactionBytes(t, filepath.Join(root, name), data)
 	}
-	requireTransactionBytes(t, filepath.Join(root, transactionName), journal)
+	requireTransactionBytes(t, filepath.Join(root, workspacewrite.JournalName), journal)
 	requireTransaction(t, os.WriteFile(filepath.Join(root, "b.cfg"), original["b.cfg"], 0o640))
-	_, err = testFileService().Run(t.Context(), root, Request{Operation: Unlock, Paths: []string{"a.cfg"}})
+	_, err = testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}})
 	requireTransaction(t, err)
 	for _, name := range []string{"a.cfg", "b.cfg", documentpkg.ManifestFilename, documentpkg.LockFilename} {
 		requireTransactionBytes(t, filepath.Join(root, name), original[name])
@@ -156,7 +155,7 @@ func TestFileHistoryTailRepairAndMiddleCorruption(t *testing.T) {
 		t.Fatal("read-only history silently repaired an incomplete event")
 	}
 	requireTransactionBytes(t, path, incomplete)
-	_, err = testFileService().Run(t.Context(), root, Request{Operation: Unlock, Paths: []string{"a.cfg"}})
+	_, err = testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}})
 	requireTransaction(t, err)
 	events, err := History(root, "")
 	requireTransaction(t, err)
@@ -172,7 +171,7 @@ func TestFileHistoryTailRepairAndMiddleCorruption(t *testing.T) {
 	corrupt = append(corrupt, repaired[len(original):]...)
 	requireTransaction(t, os.WriteFile(path, corrupt, 0o600))
 	before := snapshotTransactionFiles(t, root)
-	if _, err := testFileService().Run(t.Context(), root, Request{Operation: Update, Paths: []string{"a.cfg"}}); err == nil {
+	if _, err := testFileService().Run(t.Context(), root, UpdateRequest{Selection: Paths{"a.cfg"}}); err == nil {
 		t.Fatal("mutation ignored complete middle corruption")
 	}
 	for name, data := range before {
@@ -212,18 +211,22 @@ func TestPreparedBatchRejectsConcurrentWorkingEdit(t *testing.T) {
 	requireTransaction(t, err)
 	requireTransaction(t, documentpkg.LockFile(root).Write(locked))
 	before := snapshotTransactionFiles(t, root)
-	if _, err := testFileService().Run(t.Context(), root, Request{Operation: Update, All: true, FromSource: true}); err == nil {
+	if _, err := testFileService().Run(t.Context(), root, UpdateRequest{
+		Selection: All{}, FromSource: true,
+	}); err == nil {
 		t.Fatalf("expected readset rejection, got %v", err)
 	}
 	requireTransactionBytes(t, filepath.Join(root, "a.cfg"), []byte("external during preparation"))
 	for _, name := range []string{"b.cfg", documentpkg.ManifestFilename, documentpkg.LockFilename, historyName} {
 		requireTransactionBytes(t, filepath.Join(root, name), before[name])
 	}
-	if _, err := os.Stat(filepath.Join(root, transactionName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(root, workspacewrite.JournalName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed preparation published a transaction: %v", err)
 	}
 	requireTransaction(t, os.WriteFile(filepath.Join(root, "a.cfg"), before["a.cfg"], 0o640))
-	result, err := testFileService().Run(t.Context(), root, Request{Operation: Update, All: true, FromSource: true})
+	result, err := testFileService().Run(t.Context(), root, UpdateRequest{
+		Selection: All{}, FromSource: true,
+	})
 	requireTransaction(t, err)
 	if result.Event.Operation != Update || len(result.Event.Changes) != 2 {
 		t.Fatalf("valid preparation did not resume after removing the conflict: %+v", result)
@@ -276,7 +279,9 @@ func TestPreparedBatchPreservesConcurrentManifestIntent(t *testing.T) {
 	requireTransaction(t, err)
 	requireTransaction(t, documentpkg.LockFile(root).Write(locked))
 	before := snapshotTransactionFiles(t, root)
-	if _, err := testFileService().Run(t.Context(), root, Request{Operation: Update, All: true, FromSource: true}); err == nil {
+	if _, err := testFileService().Run(t.Context(), root, UpdateRequest{
+		Selection: All{}, FromSource: true,
+	}); err == nil {
 		t.Fatalf("expected intent conflict, got %v", err)
 	}
 	select {
@@ -289,7 +294,9 @@ func TestPreparedBatchPreservesConcurrentManifestIntent(t *testing.T) {
 		requireTransactionBytes(t, filepath.Join(root, name), before[name])
 	}
 	requireTransaction(t, os.WriteFile(filepath.Join(root, documentpkg.ManifestFilename), before[documentpkg.ManifestFilename], 0o600))
-	result, err := testFileService().Run(t.Context(), root, Request{Operation: Update, All: true, FromSource: true})
+	result, err := testFileService().Run(t.Context(), root, UpdateRequest{
+		Selection: All{}, FromSource: true,
+	})
 	requireTransaction(t, err)
 	if result.Event.Operation != Update || len(result.Event.Changes) != 2 {
 		t.Fatalf("valid intent did not resume after removing the conflict: %+v", result)
@@ -301,7 +308,7 @@ func TestWorkspaceWriterExcludesIndependentProcess(t *testing.T) {
 	root := transactionWorkspace(t)
 	original := snapshotTransactionFiles(t, root)
 	stop := startTransactionProcess(t, root, "hold-workspace")
-	_, err := testFileService().Run(t.Context(), root, Request{Operation: Update, Paths: []string{"a.cfg"}})
+	_, err := testFileService().Run(t.Context(), root, UpdateRequest{Selection: Paths{"a.cfg"}})
 	if !errors.Is(err, fsutil.ErrLocked) {
 		t.Fatalf("another process did not own the workspace: %v", err)
 	}
@@ -309,7 +316,7 @@ func TestWorkspaceWriterExcludesIndependentProcess(t *testing.T) {
 		requireTransactionBytes(t, filepath.Join(root, name), data)
 	}
 	stop()
-	_, err = testFileService().Run(t.Context(), root, Request{Operation: Update, Paths: []string{"a.cfg"}})
+	_, err = testFileService().Run(t.Context(), root, UpdateRequest{Selection: Paths{"a.cfg"}})
 	requireTransaction(t, err)
 	events, err := History(root, "")
 	requireTransaction(t, err)
@@ -340,17 +347,17 @@ func TestRecoveryWaitsForDeclaredRunningServer(t *testing.T) {
 		t.Fatal("fixture did not expose a live native session lock")
 	}
 	before := snapshotTransactionFiles(t, root)
-	if _, err := testFileService().Run(t.Context(), root, Request{Operation: Unlock, Paths: []string{"a.cfg"}}); err == nil {
+	if _, err := testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}}); err == nil {
 		t.Fatalf("recovery ignored a live server: %v", err)
 	}
 	for name, data := range before {
 		requireTransactionBytes(t, filepath.Join(root, name), data)
 	}
-	if _, err := os.Stat(filepath.Join(root, transactionName)); err != nil {
+	if _, err := os.Stat(filepath.Join(root, workspacewrite.JournalName)); err != nil {
 		t.Fatal("activity guard removed the journal")
 	}
 	stopWorld()
-	_, err = testFileService().Run(t.Context(), root, Request{Operation: Unlock, Paths: []string{"a.cfg"}})
+	_, err = testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}})
 	requireTransaction(t, err)
 	requireTransactionBytes(t, filepath.Join(root, "a.cfg"), []byte("initial-a.cfg"))
 }
@@ -432,7 +439,7 @@ func prepareInterruptedTransaction(root, mode string) (resultErr error) {
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, store.Close()) }()
-	events, size, err := readHistory(root, false)
+	events, err := readHistory(root, false)
 	if err != nil {
 		return err
 	}
@@ -444,21 +451,52 @@ func prepareInterruptedTransaction(root, mode string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	txn := transaction{HistorySize: size, Event: Event{Sequence: uint64(len(events) + 1), Time: time.Now().UTC(), ID: rand.Text(), Operation: Update}}
+	beforeHistory, err := capture(root, files, store, historyName)
+	if err != nil {
+		return err
+	}
+	event := Event{
+		Sequence:  uint64(len(events) + 1),
+		Time:      time.Now().UTC(),
+		ID:        rand.Text(),
+		Operation: Update,
+	}
+	journal := workspacewrite.Journal{
+		Storage: workspacewrite.Objects{Root: ".lucy"},
+	}
 	for i := range document.Files {
 		declaration := document.Files[i]
 		before, err := capture(root, files, store, declaration.Path)
 		if err != nil {
 			return err
 		}
-		after, err := storeBytes(store, []byte("accepted-"+declaration.Path), os.FileMode(before.Mode))
+		afterImage, err := storeBytes(
+			store,
+			[]byte("accepted-"+declaration.Path),
+			os.FileMode(imageMode(before)),
+		)
 		if err != nil {
 			return err
 		}
-		document.Files[i].AcceptHash(after.Hash)
+		after := afterImage.(workspacewrite.Present)
+		document.Files[i].AcceptHash(after.Digest.String())
 		current := document.Files[i]
-		txn.Event.Changes = append(txn.Event.Changes, Change{Path: declaration.Path, Before: &declaration, After: &current, BackupHash: before.Hash, BackupMode: before.Mode, Revision: txn.Event.Sequence, Parent: currentRevision(events, declaration.Path, declaration.Hash()).sequence, Accepted: true, Mode: after.Mode})
-		txn.Mutations = append(txn.Mutations, mutation{Path: declaration.Path, Before: before, After: after})
+		event.Changes = append(event.Changes, Change{
+			Path:       declaration.Path,
+			Before:     &declaration,
+			After:      &current,
+			BackupHash: imageHash(before),
+			BackupMode: imageMode(before),
+			Revision:   event.Sequence,
+			Parent:     currentRevision(events, declaration.Path, declaration.Hash()).sequence,
+			Accepted:   true,
+			Mode:       after.Mode,
+		})
+		journal.Entries = append(journal.Entries, workspacewrite.JournalEntry{
+			Path:   declaration.Path,
+			Before: before,
+			Effect: workspacewrite.Replace{After: after},
+		})
 	}
 	locked.Files = document.Files
 	locked.ManifestFingerprint, err = document.Fingerprint()
@@ -477,42 +515,43 @@ func prepareInterruptedTransaction(root, mode string) (resultErr error) {
 		if err != nil {
 			return err
 		}
-		after, err := storeBytes(store, data, os.FileMode(before.Mode))
+		afterImage, err := storeBytes(store, data, os.FileMode(imageMode(before)))
 		if err != nil {
 			return err
 		}
-		txn.Mutations = append(txn.Mutations, mutation{Path: item.name, Before: before, After: after})
+		journal.Entries = append(journal.Entries, workspacewrite.JournalEntry{
+			Path:   item.name,
+			Before: before,
+			Effect: workspacewrite.Replace{After: afterImage.(workspacewrite.Present)},
+		})
 	}
-	data, err := json.Marshal(txn)
+	data, err := marshalEvent(event)
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteRoot(files, transactionName, bytes.NewReader(data), fsutil.WriteOptions{
-		Mode:    0o600,
-		Replace: true,
-	}); err != nil {
+	journal.Entries = append(journal.Entries, workspacewrite.JournalEntry{
+		Path:   historyName,
+		Before: beforeHistory,
+		Effect: workspacewrite.Append{Data: data},
+	})
+	if err := workspacewrite.PublishJournal(root, &journal); err != nil {
 		return err
 	}
 	if mode == "partial" {
 		for _, i := range []int{0, 2} {
-			change := txn.Mutations[i]
-			if err := applyImage(files, store, change.Path, change.After, change.Before); err != nil {
+			if err := applyEntry(files, store, journal.Entries[i]); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	for _, change := range txn.Mutations {
-		if err := applyImage(files, store, change.Path, change.After, change.Before); err != nil {
+	for _, entry := range journal.Entries {
+		if err := applyEntry(files, store, entry); err != nil {
 			return err
 		}
 	}
-	if err := appendEvent(files, txn.Event); err != nil {
-		return err
-	}
-	// Simulate a directory entry that did not survive while the durable commit receipt did.
-	change := txn.Mutations[1]
-	return applyImage(files, store, change.Path, change.Before, change.After)
+	journal.Committed = true
+	return workspacewrite.PublishJournal(root, &journal)
 }
 
 func startTransactionProcess(t *testing.T, root, mode string) func() {
@@ -590,7 +629,7 @@ func transactionWorkspace(t *testing.T) string {
 	requireTransaction(t, documentpkg.LockFile(root).Write(locked))
 	for _, name := range []string{"a.cfg", "b.cfg"} {
 		requireTransaction(t, os.WriteFile(filepath.Join(root, name), []byte("initial-"+name), 0o640))
-		_, err := testFileService().Run(t.Context(), root, Request{Operation: Track, Paths: []string{name}})
+		_, err := testFileService().Run(t.Context(), root, TrackRequest{Paths: []string{name}})
 		requireTransaction(t, err)
 	}
 	return root
@@ -628,38 +667,33 @@ func requireTransactionBytes(t *testing.T, path string, wanted []byte) {
 	}
 }
 
-func TestHasPendingTransaction(t *testing.T) {
+func TestPendingJournalIsReported(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	pending, err := HasPendingTransaction(root)
-	requireTransaction(t, err)
-	if pending {
-		t.Fatal("empty workspace reported a pending transaction")
-	}
+	requireTransaction(t, noPending(root))
 	requireTransaction(t, os.MkdirAll(filepath.Join(root, ".lucy"), 0o700))
-	requireTransaction(t, os.WriteFile(filepath.Join(root, transactionName), []byte("{}"), 0o600))
-	pending, err = HasPendingTransaction(root)
-	requireTransaction(t, err)
-	if !pending {
-		t.Fatal("pending transaction was not reported")
+	requireTransaction(t, os.WriteFile(
+		filepath.Join(root, workspacewrite.JournalName),
+		[]byte("{}"),
+		0o600,
+	))
+	if err := noPending(root); err == nil {
+		t.Fatal("pending journal was not reported")
 	}
 }
 
-func TestRecoverPendingRejectsInvalidTransactions(t *testing.T) {
+func TestJournalRejectsInvalidTransactions(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name    string
 		payload string
 	}{
-		{name: "malformed JSON", payload: "{"},
-		{name: "missing identity", payload: `{"event":{},"mutations":[{"path":"a.txt"}]}`},
+		{name: "malformed YAML", payload: "{"},
+		{name: "missing storage", payload: "entries: []\n"},
+		{name: "two storages", payload: "storage:\n  directory: .lucy/rollback-1\n  objects: .lucy\n"},
 		{
-			name:    "negative history size",
-			payload: `{"event":{"id":"event","sequence":1},"history_size":-1,"mutations":[{"path":"a.txt"}]}`,
-		},
-		{
-			name:    "no mutations",
-			payload: `{"event":{"id":"event","sequence":1},"history_size":0,"mutations":[]}`,
+			name:    "no effect",
+			payload: "storage:\n  objects: .lucy\nentries:\n  - path: a.txt\n",
 		},
 	}
 	for _, test := range tests {
@@ -668,12 +702,12 @@ func TestRecoverPendingRejectsInvalidTransactions(t *testing.T) {
 			root := t.TempDir()
 			requireTransaction(t, os.MkdirAll(filepath.Join(root, ".lucy"), 0o700))
 			requireTransaction(t, os.WriteFile(
-				filepath.Join(root, transactionName),
+				filepath.Join(root, workspacewrite.JournalName),
 				[]byte(test.payload),
 				0o600,
 			))
-			if err := RecoverPending(root); err == nil {
-				t.Fatal("RecoverPending accepted an invalid transaction")
+			if _, err := workspacewrite.ReadJournal(root); err == nil {
+				t.Fatal("ReadJournal accepted an invalid transaction")
 			}
 		})
 	}

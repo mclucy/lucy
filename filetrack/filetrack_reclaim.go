@@ -1,13 +1,13 @@
 package filetrack
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"io"
 	"os"
 
 	"github.com/mclucy/lucy/cas"
 	documentpkg "github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/workspacewrite"
 )
 
 // Reclaimed counts content store objects that a sweep removed because no
@@ -27,14 +27,14 @@ type Reclaimed struct {
 //
 // Callers hold the workspace writer lock: no command can be between storing an
 // object and recording it.
-func reclaimObjects(root string, files *os.Root, store *cas.Store, own map[string]struct{}) (Reclaimed, error) {
+func reclaimObjects(root string, files *os.Root, store *cas.Store, own map[cas.Digest]struct{}) (Reclaimed, error) {
 	var reclaimed Reclaimed
 	removed, err := store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
 		referenced, err := references(root, files)
 		return referenced, nil, err
 	})
 	for _, object := range removed {
-		if _, counted := own[object.Digest.String()]; counted {
+		if _, counted := own[object.Digest]; counted {
 			continue
 		}
 		reclaimed.Objects++
@@ -47,7 +47,7 @@ func reclaimObjects(root string, files *os.Root, store *cas.Store, own map[strin
 // hash fails the sweep: an unknowable reference set must not authorize
 // deletion.
 func references(root string, files *os.Root) (map[cas.Digest]struct{}, error) {
-	events, _, err := readHistory(root, false)
+	events, err := readHistory(root, false)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func references(root string, files *os.Root) (map[cas.Digest]struct{}, error) {
 	); err != nil {
 		return nil, err
 	}
-	if err := addPendingReferences(files, referenced); err != nil {
+	if err := addPendingReferences(root, referenced); err != nil {
 		return nil, err
 	}
 	return referenced, nil
@@ -93,26 +93,30 @@ func references(root string, files *os.Root) (map[cas.Digest]struct{}, error) {
 
 // addPendingReferences keeps a transaction that recovery may still finish or
 // roll back from losing the objects it names.
-func addPendingReferences(files *os.Root, referenced map[cas.Digest]struct{}) error {
-	data, err := files.ReadFile(transactionName)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+func addPendingReferences(
+	root string,
+	referenced map[cas.Digest]struct{},
+) error {
+	journal, err := workspacewrite.ReadJournal(root)
 	if err != nil {
 		return err
 	}
-	var txn transaction
-	if err := json.Unmarshal(data, &txn); err != nil {
-		return err
+	if journal == nil {
+		return nil
 	}
-	for _, change := range txn.Mutations {
-		for _, state := range []image{change.Before, change.After} {
-			if err := addHash(referenced, state.Hash); err != nil {
-				return err
-			}
+	for _, entry := range journal.Entries {
+		switch before := entry.Before.(type) {
+		case workspacewrite.Absent:
+		case workspacewrite.Present:
+			referenced[before.Digest] = struct{}{}
+		}
+		switch effect := entry.Effect.(type) {
+		case workspacewrite.Replace:
+			referenced[effect.After.Digest] = struct{}{}
+		case workspacewrite.Remove, workspacewrite.Append:
 		}
 	}
-	return addChangeReferences(referenced, txn.Event.Changes)
+	return nil
 }
 
 func addDocumentReferences(

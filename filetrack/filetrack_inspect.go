@@ -79,9 +79,9 @@ func Inspect(root string, declarations []documentpkg.TrackedFile) (statuses []St
 			if err != nil {
 				status.State, status.Error = "error", err.Error()
 			} else {
-				status.ActualHash = actual.Hash
+				status.ActualHash = imageHash(actual)
 				status.State = "matching"
-				if actual.Hash != file.Hash() {
+				if status.ActualHash != file.Hash() {
 					status.State = "modified"
 				}
 			}
@@ -134,7 +134,7 @@ func (s *Service) Provision(ctx context.Context, root string, declarations []doc
 			if err != nil {
 				return diagnostics, err
 			}
-			if actual.Hash != file.Hash() && file.Immutable() {
+			if imageHash(actual) != file.Hash() && file.Immutable() {
 				diagnostics = append(diagnostics, Diagnostic{Path: file.Path, Message: "immutable contents differ; use lucy file update to accept them or lucy file recover to restore the accepted revision"})
 			}
 			continue
@@ -164,7 +164,7 @@ func (s *Service) Provision(ctx context.Context, root string, declarations []doc
 			continue
 		}
 		copyErr := fsutil.WriteRoot(files, file.Path, reader, fsutil.WriteOptions{
-			Mode: os.FileMode(accepted.Mode),
+			Mode: os.FileMode(imageMode(accepted)),
 		})
 		if err := errors.Join(copyErr, reader.Close()); err != nil {
 			diagnostics = append(diagnostics, Diagnostic{Path: file.Path, Message: "cannot provision accepted contents: " + err.Error()})
