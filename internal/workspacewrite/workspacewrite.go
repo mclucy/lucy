@@ -208,11 +208,9 @@ func ReplayInstallJournal(
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
 	journalPath := filepath.Join(root, InstallJournalName)
 	if journal.Committed {
-		logger.Warn(
-			fmt.Errorf(
-				"completing cleanup of committed installation transaction %s",
-				journalPath,
-			),
+		logger.Info(
+			"finishing cleanup of a committed installation transaction",
+			"path", journalPath,
 		)
 		if err := CleanupCommittedInstall(files, journal); err != nil {
 			return err
@@ -231,11 +229,10 @@ func ReplayInstallJournal(
 	if err := validateInstallJournal(root, journal); err != nil {
 		return err
 	}
-	logger.Warn(
-		fmt.Errorf(
-			"recovering interrupted installation transaction %s: %d recorded paths",
-			journalPath, len(journal.Entries),
-		),
+	logger.Info(
+		"recovering an interrupted installation transaction",
+		"path", journalPath,
+		"paths", len(journal.Entries),
 	)
 	plan := make([]InstallJournalEntry, 0, len(journal.Entries))
 	refused := make([]string, 0)

@@ -226,7 +226,7 @@ func TestFileTrackPublishesAcceptedRevision(t *testing.T) {
 	}
 }
 
-func TestFileUntrackSkipsUntrackedFilesAndDirectories(t *testing.T) {
+func TestFileUntrackSkipsUntrackedFiles(t *testing.T) {
 	root := behaviorWorkspace(t)
 	behaviorWrite(t, root, "config/a.json", []byte("{}\n"), 0o644)
 	behaviorWrite(t, root, "config/b.json", []byte("{}\n"), 0o644)
@@ -254,9 +254,6 @@ func TestFileUntrackSkipsUntrackedFilesAndDirectories(t *testing.T) {
 	}
 	if len(result.Skipped) != 1 || result.Skipped[0] != "config/untracked.json" {
 		t.Fatalf("skipped files = %v, want the untracked file", result.Skipped)
-	}
-	if len(result.SkippedDirectories) != 1 || result.SkippedDirectories[0] != "config/sub" {
-		t.Fatalf("skipped directories = %v, want the directory", result.SkippedDirectories)
 	}
 	if declared := behaviorDeclared(t, root); len(declared) != 0 {
 		t.Fatalf("untrack left declarations %+v", declared)
@@ -1035,7 +1032,7 @@ func TestFileTrackRejectsForbiddenPaths(t *testing.T) {
 	}
 }
 
-func TestFileTrackSkipsDirectories(t *testing.T) {
+func TestFileTrackRejectsDirectory(t *testing.T) {
 	root := behaviorWorkspace(t)
 	rules := []byte("rules\n")
 	behaviorWrite(t, root, "config/rules.json", rules, 0o644)
@@ -1046,19 +1043,24 @@ func TestFileTrackSkipsDirectories(t *testing.T) {
 		}
 	}
 
+	err := behaviorRunErr(t, root, Request{
+		Operation: Track,
+		Paths:     []string{"server"},
+	})
+	if !strings.Contains(err.Error(), "is a directory") {
+		t.Fatalf("error = %v, want a directory rejection", err)
+	}
+	if declared := behaviorDeclared(t, root); len(declared) != 0 {
+		t.Fatalf("manifest declares %+v after a rejected request", declared)
+	}
+
 	result := behaviorRun(t, root, Request{
 		Operation: Track,
-		Paths:     []string{"server", "config/*"},
+		Paths:     []string{"config/*"},
 	})
-
 	change := behaviorSoleChange(t, result)
 	if change.Path != "config/rules.json" || !change.Accepted {
 		t.Fatalf("unexpected tracked change %+v", change)
-	}
-	if len(result.SkippedDirectories) != 2 ||
-		result.SkippedDirectories[0] != "server" ||
-		result.SkippedDirectories[1] != "config/sub" {
-		t.Fatalf("skipped directories = %v, want the two directories", result.SkippedDirectories)
 	}
 	if len(result.Skipped) != 0 {
 		t.Fatalf("skipped files = %v, want none", result.Skipped)

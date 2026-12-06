@@ -82,11 +82,14 @@ func (s *Service) Deinitialize(root string) (result *DeinitResult, resultErr err
 		result.Warnings = append(
 			result.Warnings,
 			errors.New(
-				"server unregistration unavailable: no server registry was supplied; registered entries for this workspace may remain",
+				"the server list is unavailable; an entry for this directory may remain",
 			),
 		)
 	} else if err := s.registry.Unregister(root); err != nil {
-		result.Warnings = append(result.Warnings, fmt.Errorf("server unregistration failed: %w", err))
+		result.Warnings = append(result.Warnings, fmt.Errorf(
+			"could not remove this directory from the server list: %w",
+			err,
+		))
 	}
 
 	detached, err := detachWorkspaceState(root)

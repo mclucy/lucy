@@ -239,7 +239,7 @@ func provenanceWarnings(
 		reference := packageReference(p)
 		if entry.dependenciesUnknown && expandDependencies {
 			warnings = append(warnings, fmt.Errorf(
-				"%s %s: %s does not report dependency metadata for this build; upstream dependencies were not expanded",
+				"%s %s: %s does not report the dependencies of this build; Lucy did not add them",
 				reference,
 				p.Version,
 				p.Provider.Title(),
@@ -247,7 +247,7 @@ func provenanceWarnings(
 		}
 		if entry.compatibilityUnknown {
 			warnings = append(warnings, fmt.Errorf(
-				"%s %s: %s cannot verify compatibility with Minecraft %s (%s); resolution selected it anyway",
+				"%s %s: %s has no compatibility data for Minecraft %s (%s); Lucy selected it anyway",
 				reference,
 				p.Version,
 				p.Provider.Title(),

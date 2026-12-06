@@ -103,12 +103,7 @@ func (c *Client) CachedDownload(
 	}
 	hit, cachedReader, cachedFilename, _, err := c.cache().get(url)
 	if err != nil {
-		c.logger.Warn(
-			fmt.Errorf(
-				"cache lookup failed, proceeding with download: %w",
-				err,
-			),
-		)
+		c.logger.Debug(fmt.Errorf("cache lookup failed, proceeding with download: %w", err))
 	}
 	if hit && cachedReader != nil {
 		result, copyErr := copyCachedFile(
@@ -391,12 +386,7 @@ func (c *Client) cachedBytesRequest(
 		return nil, err
 	}
 	if err != nil {
-		c.logger.Warn(
-			fmt.Errorf(
-				"cache lookup failed, proceeding with fetch: %w",
-				err,
-			),
-		)
+		c.logger.Debug(fmt.Errorf("cache lookup failed, proceeding with fetch: %w", err))
 	}
 	if hit && data != nil {
 		if int64(len(data)) > maxBytes {
@@ -451,7 +441,7 @@ func (c *Client) cachedBytesRequest(
 	stage := c.newByteStage()
 	defer func() {
 		if err := stage.Close(); err != nil {
-			c.logger.Warn(fmt.Errorf("remove download stage: %w", err))
+			c.logger.Debug(fmt.Errorf("could not remove the download stage: %w", err))
 		}
 	}()
 	writers := []io.Writer{stage}
@@ -598,7 +588,7 @@ func (c *Client) downloadAndCache(
 	}
 	defer func() {
 		if err := stage.Close(); err != nil {
-			c.logger.Warn(fmt.Errorf("remove download stage: %w", err))
+			c.logger.Debug(fmt.Errorf("could not remove the download stage: %w", err))
 		}
 	}()
 	writers := []io.Writer{stage}

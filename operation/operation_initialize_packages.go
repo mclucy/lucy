@@ -399,7 +399,7 @@ func (a *packageAdopter) probeDescriptor(
 			)
 			if !adopted {
 				proposal.warnings = append(proposal.warnings, fmt.Errorf(
-					"package %s left unmanaged: the server does not load %s",
+					"package %s is not managed by Lucy: the server does not load %s",
 					p.Path,
 					p.ID.Ecosystem,
 				))
@@ -411,7 +411,7 @@ func (a *packageAdopter) probeDescriptor(
 	view, err := proposal.analysis.Descriptor(ctx, ecosystem, string(a.manifest.Server.Minecraft))
 	if err != nil {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"package %s left unmanaged: read descriptor: %w",
+			"package %s is not managed by Lucy: could not read its descriptor: %w",
 			p.Path,
 			err,
 		))
@@ -419,7 +419,7 @@ func (a *packageAdopter) probeDescriptor(
 	}
 	if view.ClientOnly {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"package %s left unmanaged: client-only %s",
+			"package %s is not managed by Lucy: it is client-only for %s",
 			p.Path,
 			ecosystem,
 		))
@@ -430,7 +430,7 @@ func (a *packageAdopter) probeDescriptor(
 		proposal.warnings = append(proposal.warnings, a.importWarning(
 			importWarningNoServerModule,
 			p.Path,
-			"package %s left unmanaged: its descriptor declares no server-side module",
+			"package %s is not managed by Lucy: its descriptor declares no server-side module",
 			p.Path,
 		))
 		return
@@ -447,7 +447,7 @@ func (a *packageAdopter) probeDescriptor(
 	proposal.warnings = append(proposal.warnings, a.importWarning(
 		importWarningNoProvider,
 		p.Path,
-		"package %s left unmanaged: no configured provider identifies its hash",
+		"package %s is not managed by Lucy: no configured provider identifies its hash",
 		p.Path,
 	))
 }
@@ -461,7 +461,7 @@ func (a *packageAdopter) probeMCDR(
 	moduleID := proposal.modules[0].ID
 	if a.manifest.MCDR == nil {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"plugin %s left unmanaged: MCDReforged is not configured",
+			"plugin %s is not managed by Lucy: MCDReforged is not configured",
 			p.Path,
 		))
 		return
@@ -473,7 +473,7 @@ func (a *packageAdopter) probeMCDR(
 	)
 	if filepath.Clean(filepath.Dir(p.Path)) != filepath.Clean(pluginDirectory) {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"plugin %s left unmanaged: MCDReforged loads it outside the default plugins directory",
+			"plugin %s is not managed by Lucy: MCDReforged loads it outside its plugins directory",
 			filepath.Base(p.Path),
 		))
 		return
@@ -487,7 +487,7 @@ func (a *packageAdopter) probeMCDR(
 	)
 	if err != nil {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"plugin %s left unmanaged: MCDReforged catalogue lookup failed: %w",
+			"plugin %s is not managed by Lucy: MCDReforged catalogue lookup failed: %w",
 			p.Path,
 			err,
 		))
@@ -522,7 +522,7 @@ func (a *packageAdopter) probeMCDR(
 		return
 	}
 	proposal.warnings = append(proposal.warnings, fmt.Errorf(
-		"plugin %s left unmanaged: no listed release matches its bytes",
+		"plugin %s is not managed by Lucy: no listed release matches its bytes",
 		p.Path,
 	))
 }
@@ -532,7 +532,7 @@ func incompleteHashLookupWarning(kind, path string, failures []upstream.Provider
 	for i, failure := range failures {
 		reasons[i] = failure.Error()
 	}
-	return fmt.Errorf("%s %s left unmanaged: provider hash lookup incomplete: %s", kind, path, strings.Join(reasons, "; "))
+	return fmt.Errorf("%s %s is not managed by Lucy: the provider hash lookup did not finish: %s", kind, path, strings.Join(reasons, "; "))
 }
 
 // adoptMapped records an installed package a provider identified by content
@@ -575,7 +575,7 @@ func (a *packageAdopter) adoptMapped(
 			a.warnLoaderMismatch(proposal, provider, release, ecosystem)
 		} else {
 			proposal.warnings = append(proposal.warnings, fmt.Errorf(
-				"package %s left unmanaged: read descriptor: %w",
+				"package %s is not managed by Lucy: could not read its descriptor: %w",
 				p.Path,
 				sideErr,
 			))
@@ -584,7 +584,7 @@ func (a *packageAdopter) adoptMapped(
 	}
 	if known && clientOnly {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"package %s left unmanaged: client-only %s",
+			"package %s is not managed by Lucy: it is client-only for %s",
 			p.Path,
 			sideEcosystem,
 		))
@@ -603,7 +603,7 @@ func (a *packageAdopter) adoptMapped(
 	view, readErr := proposal.analysis.Descriptor(ctx, ecosystem, string(a.manifest.Server.Minecraft))
 	if readErr != nil {
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"package %s left unmanaged: read descriptor: %w",
+			"package %s is not managed by Lucy: could not read its descriptor: %w",
 			p.Path,
 			readErr,
 		))
@@ -614,7 +614,7 @@ func (a *packageAdopter) adoptMapped(
 		// A descriptor without a server module is not evidence the server
 		// can load the file; resolution cannot satisfy the locked build.
 		proposal.warnings = append(proposal.warnings, fmt.Errorf(
-			"package %s left unmanaged: its descriptor declares no server-side module",
+			"package %s is not managed by Lucy: its descriptor declares no server-side module",
 			p.Path,
 		))
 		return
@@ -626,7 +626,7 @@ func (a *packageAdopter) adoptMapped(
 			proposal.warnings = append(proposal.warnings, a.importWarning(
 				importWarningRemoteSide,
 				p.Path,
-				"package %s left unmanaged: its release does not support a dedicated server",
+				"package %s is not managed by Lucy: its release does not support a dedicated server",
 				p.Path,
 			))
 			return
@@ -634,7 +634,7 @@ func (a *packageAdopter) adoptMapped(
 			proposal.warnings = append(proposal.warnings, a.importWarning(
 				importWarningRemoteSide,
 				p.Path,
-				"package %s left unmanaged: its release declares client-only support",
+				"package %s is not managed by Lucy: its release declares client-only support",
 				p.Path,
 			))
 			return
@@ -806,7 +806,7 @@ func (a *packageAdopter) apply(proposal adoptionProposal) {
 	}
 	if a.conflicts[proposal.key] {
 		a.warn(
-			"package %s left unmanaged: several installed files identify the same project",
+			"package %s is not managed by Lucy: several installed files identify the same project",
 			proposal.pkg.Path,
 		)
 		return
@@ -814,7 +814,7 @@ func (a *packageAdopter) apply(proposal adoptionProposal) {
 	if _, exists := a.index[proposal.key]; exists {
 		prior := a.markConflict(proposal.key)
 		a.warn(
-			"package %s left unmanaged: installed jars %s and %s identify the same project",
+			"package %s is not managed by Lucy: installed jars %s and %s identify the same project",
 			proposal.reference, prior, proposal.pkg.Path,
 		)
 		return
@@ -938,7 +938,7 @@ func (a *packageAdopter) warnModuleCollision(
 		impact = "MCDReforged loads both plugins under the same ID"
 	}
 	a.warn(
-		"package %s left unmanaged: it declares %s module %q, which %s already provides; %s. To keep it instead, remove %s and run `lucy add <file>`.",
+		"package %s is not managed by Lucy: it declares %s module %q, which %s already provides; %s. To keep it instead, remove %s and run `lucy add <file>`.",
 		loserPath,
 		ecosystem,
 		identity.ID,
@@ -1078,10 +1078,16 @@ func (a *packageAdopter) reportMissingModules(
 	for _, id := range slices.Sorted(maps.Keys(required)) {
 		paths := required[id]
 		reported[id] = struct{}{}
+		noun, verb := "files", "require"
+		if len(paths) == 1 {
+			noun, verb = "file", "requires"
+		}
 		a.warn(
-			"module %s is required by %d installed files but no installed file provides it (%s)",
-			id,
+			"%d installed %s %s module %s, but no installed file provides it (%s)",
 			len(paths),
+			noun,
+			verb,
+			id,
 			strings.Join(firstExamples(paths, 3), ", "),
 		)
 	}
@@ -1132,7 +1138,7 @@ func runtimeModuleIdentity(id string) bool {
 		"bungeecord",
 		"velocity",
 		"sponge",
-		"mcdr":
+		"mcdreforged":
 		return true
 	default:
 		return false
@@ -1203,4 +1209,5 @@ func (a *packageAdopter) warn(format string, args ...any) {
 	message := fmt.Sprintf(format, args...)
 	message = strings.ReplaceAll(message, a.root+string(filepath.Separator), "")
 	a.observed.Warnings = append(a.observed.Warnings, errors.New(message))
+	a.service.logger.Debug("package adoption warning", "message", message)
 }

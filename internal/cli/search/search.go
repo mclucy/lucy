@@ -13,7 +13,6 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal/report"
 	"github.com/mclucy/lucy/terminal/style"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/spf13/cobra"
@@ -180,19 +179,13 @@ func actionSearch(
 			noResultSources = append(noResultSources, err.Provider.Title())
 			continue
 		}
-		providerWarn := fmt.Errorf(
-			"search on %s failed: %w",
+		// Another provider can answer, so a failure here is diagnostic. When
+		// every provider fails, searchResultError already fails the command.
+		inv.Logger.Warn(fmt.Errorf(
+			"could not search %s: %w",
 			err.Provider.Title(),
 			err.Err,
-		)
-		if output.JSON() {
-			inv.Logger.Warn(providerWarn)
-			continue
-		}
-		if len(results) > 0 {
-			inv.Logger.Warn(providerWarn)
-		}
-		report.New(cmd.ErrOrStderr(), inv.Theme).Warn(providerWarn)
+		))
 	}
 
 	if err := ctx.Err(); err != nil {
