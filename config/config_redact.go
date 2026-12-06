@@ -1,17 +1,12 @@
 package config
 
-import (
-	"reflect"
-	"strings"
-)
-
 // RedactedValue replaces a secret setting in configuration output.
 const RedactedValue = "********"
 
 // Secret reports whether a setting holds a credential that output must mask.
 func Secret(key string) bool {
-	field, ok := schemaFieldByKey(key)
-	return ok && field.Tag.Get("secret") == "true"
+	item, ok := settingFor(key)
+	return ok && item.secret
 }
 
 // Redacted returns value with every secret setting masked, so the output is
@@ -24,59 +19,28 @@ func Redacted(value any) any {
 			return value
 		}
 		copied := *value
-		redactSecrets(reflect.ValueOf(&copied).Elem())
+		redactValues(&copied)
 		return &copied
 	case CurseForge:
-		redactSecrets(reflect.ValueOf(&value).Elem())
-		return value
+		values := Values{CurseForge: value}
+		redactValues(&values)
+		return values.CurseForge
 	default:
 		return value
 	}
 }
 
-func schemaFieldByKey(key string) (reflect.StructField, bool) {
-	if key == "" {
-		return reflect.StructField{}, false
-	}
-	t := reflect.TypeFor[Values]()
-	var field reflect.StructField
-	for part := range strings.SplitSeq(key, ".") {
-		next, ok := schemaField(t, part)
-		if !ok {
-			return reflect.StructField{}, false
-		}
-		field, t = next, next.Type
-	}
-	return field, true
-}
-
-// redactSecrets masks the non-empty secret fields reachable from value in
+// redactValues masks the non-empty secret fields reachable from values in
 // place. An empty secret keeps its empty value, which selects the fallback.
-func redactSecrets(value reflect.Value) {
-	for value.Kind() == reflect.Pointer {
-		if value.IsNil() {
-			return
-		}
-		value = value.Elem()
-	}
-	if value.Kind() != reflect.Struct {
-		return
-	}
-	t := value.Type()
-	for i := range t.NumField() {
-		field := t.Field(i)
-		if !field.IsExported() {
+func redactValues(values *Values) {
+	for _, item := range settings {
+		if !item.secret {
 			continue
 		}
-		child := value.Field(i)
-		if field.Tag.Get("secret") == "true" &&
-			child.Kind() == reflect.Pointer &&
-			child.Type().Elem().Kind() == reflect.String &&
-			!child.IsNil() &&
-			child.Elem().String() != "" {
-			child.Elem().SetString(RedactedValue)
+		selected := item.get(values)
+		if selected == nil || *selected == "" {
 			continue
 		}
-		redactSecrets(child)
+		item.set(values, RedactedValue)
 	}
 }

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"reflect"
-	"strings"
 
 	"github.com/mclucy/lucy/document"
 	"go.yaml.in/yaml/v4"
@@ -38,52 +36,115 @@ type Store struct {
 	Link *string `yaml:"link,omitempty" json:"link" description:"How installed files share content with the artifact store: clone (copy-on-write; a plain copy where the filesystem cannot clone) or hardlink (installed files share the stored copy and are read-only; a server that must rewrite a runtime file fails). An empty value selects clone. Windows installs plain copies with write bits because it cannot share a stored inode." example:"hardlink"`
 }
 
+// setting is one configuration leaf. Every setting exists in both scopes, and
+// a workspace value overrides a global one.
+type setting struct {
+	key      string
+	secret   bool
+	validate func(string) error
+	get      func(*Values) *string
+	set      func(*Values, string)
+}
+
+var settings = [...]setting{
+	{
+		key: "java.home",
+		get: func(values *Values) *string { return values.Java.Home },
+		set: func(values *Values, text string) { values.Java.Home = &text },
+	},
+	{
+		key:      "github.proxy",
+		validate: validateProxyURL,
+		get:      func(values *Values) *string { return values.GitHub.Proxy },
+		set:      func(values *Values, text string) { values.GitHub.Proxy = &text },
+	},
+	{
+		key:    "curseforge.api_key",
+		secret: true,
+		get:    func(values *Values) *string { return values.CurseForge.APIKey },
+		set:    func(values *Values, text string) { values.CurseForge.APIKey = &text },
+	},
+	{
+		key: "store.link",
+		get: func(values *Values) *string { return values.Store.Link },
+		set: func(values *Values, text string) { values.Store.Link = &text },
+	},
+}
+
+func settingFor(key string) (setting, bool) {
+	for _, item := range settings {
+		if item.key == key {
+			return item, true
+		}
+	}
+	return setting{}, false
+}
+
+// value returns the effective text of the setting in the given layer view.
+func (item setting) value(values *Values) string {
+	if selected := item.get(values); selected != nil {
+		return *selected
+	}
+	return ""
+}
+
+// overlay applies workspace values over global values. Every leaf in the
+// result is set, so a caller can read the effective view without inspecting
+// layers.
+func overlay(global, workspace *Values) *Values {
+	merged := &Values{}
+	for _, item := range settings {
+		text := ""
+		if selected := item.get(workspace); selected != nil {
+			text = *selected
+		} else if selected := item.get(global); selected != nil {
+			text = *selected
+		}
+		item.set(merged, text)
+	}
+	return merged
+}
+
+// copyValues returns an independent copy of one layer.
+func copyValues(values *Values) *Values {
+	copied := &Values{}
+	for _, item := range settings {
+		if selected := item.get(values); selected != nil {
+			item.set(copied, *selected)
+		}
+	}
+	return copied
+}
+
 func decodeValues(reader io.Reader) (*Values, error) {
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
-	}
-	loader, err := yaml.NewLoader(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
-	}
-	var node yaml.Node
-	if err := loader.Load(&node); errors.Is(err, io.EOF) {
+	decoder := yaml.NewDecoder(reader)
+	decoder.KnownFields(true)
+	values := &Values{}
+	err := decoder.Decode(values)
+	if errors.Is(err, io.EOF) {
 		return &Values{}, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	var tail yaml.Node
-	if err := loader.Load(&tail); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return nil, fmt.Errorf("decode config tail: %w", err)
-		}
+	err = decoder.Decode(&tail)
+	switch {
+	case errors.Is(err, io.EOF):
+		return values, nil
+	case err != nil:
+		return nil, fmt.Errorf("decode config tail: %w", err)
+	default:
 		return nil, fmt.Errorf("config must contain one YAML document")
 	}
-	if len(node.Content) == 0 {
-		return &Values{}, nil
-	}
-	if err := validateFields(node.Content[0], reflect.TypeFor[Values](), ""); err != nil {
-		return nil, err
-	}
-	values := &Values{}
-	if err := node.Decode(values); err != nil {
-		return nil, fmt.Errorf("decode config values: %w", err)
-	}
-	return values, nil
 }
 
 func encodeValues(values *Values) ([]byte, error) {
 	return document.NewCommenter(document.YAMLOptions{}).Render(values)
 }
 
-func (values *Values) PlainBytes() ([]byte, error) {
-	return document.NewCommenter(document.YAMLOptions{NoComments: true}).Render(values)
-}
-
 // mergeConfigBytes writes values into the configuration the file already
-// holds. Comments the user wrote survive, and new keys arrive with the
-// documentation declared by the config types.
+// holds. Comments the user wrote survive.
 func mergeConfigBytes(existing []byte, values *Values) ([]byte, error) {
 	if len(bytes.TrimSpace(existing)) == 0 {
 		return encodeValues(values)
@@ -92,101 +153,4 @@ func mergeConfigBytes(existing []byte, values *Values) ([]byte, error) {
 		return nil, err
 	}
 	return document.NewCommenter(document.YAMLOptions{}).Merge(existing, values)
-}
-
-func schemaField(t reflect.Type, name string) (reflect.StructField, bool) {
-	for i := range t.NumField() {
-		field := t.Field(i)
-		if field.IsExported() && yamlName(field) == name {
-			return field, true
-		}
-	}
-	return reflect.StructField{}, false
-}
-
-func yamlName(field reflect.StructField) string {
-	name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
-	return name
-}
-
-func validateFields(node *yaml.Node, t reflect.Type, prefix string) error {
-	if node.Kind == yaml.AliasNode {
-		node = node.Alias
-	}
-	if node.Tag == "!!null" {
-		return nil
-	}
-	if node.Kind != yaml.MappingNode {
-		return fmt.Errorf("config %s must be a mapping", strings.TrimSuffix(prefix, "."))
-	}
-	for i := 0; i < len(node.Content); i += 2 {
-		key, value := node.Content[i], node.Content[i+1]
-		field, ok := schemaField(t, key.Value)
-		if !ok {
-			return fmt.Errorf("unknown config key %q", prefix+key.Value)
-		}
-		if field.Type.Kind() == reflect.Struct {
-			if err := validateFields(value, field.Type, prefix+key.Value+"."); err != nil {
-				return err
-			}
-			continue
-		}
-		if value.Tag == "!!null" {
-			continue
-		}
-		if value.Kind == yaml.AliasNode {
-			value = value.Alias
-		}
-		if field.Type.Kind() != reflect.Pointer || field.Type.Elem().Kind() != reflect.String {
-			return fmt.Errorf("unsupported config schema field %q", prefix+key.Value)
-		}
-		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
-			return fmt.Errorf("config %s must be a string", prefix+key.Value)
-		}
-	}
-	return nil
-}
-
-func fieldValue(values *Values, key string) (reflect.Value, error) {
-	value := reflect.ValueOf(values).Elem()
-	for part := range strings.SplitSeq(key, ".") {
-		if value.Kind() != reflect.Struct {
-			return reflect.Value{}, fmt.Errorf("unknown config key %q", key)
-		}
-		field, ok := schemaField(value.Type(), part)
-		if !ok {
-			return reflect.Value{}, fmt.Errorf("unknown config key %q", key)
-		}
-		value = value.FieldByIndex(field.Index)
-	}
-	return value, nil
-}
-
-func mergeValues(global, workspace *Values) *Values {
-	merged := &Values{}
-	mergeFields(reflect.ValueOf(merged).Elem(), reflect.ValueOf(global).Elem(), reflect.ValueOf(workspace).Elem())
-	return merged
-}
-
-func mergeFields(target, global, workspace reflect.Value) {
-	for i := range target.Type().NumField() {
-		field := target.Type().Field(i)
-		if !field.IsExported() {
-			continue
-		}
-		dst := target.FieldByIndex(field.Index)
-		left, right := global.FieldByIndex(field.Index), workspace.FieldByIndex(field.Index)
-		if dst.Kind() == reflect.Struct {
-			mergeFields(dst, left, right)
-			continue
-		}
-		switch {
-		case !right.IsNil():
-			dst.Set(right)
-		case !left.IsNil():
-			dst.Set(left)
-		default:
-			dst.Set(reflect.New(dst.Type().Elem()))
-		}
-	}
 }
