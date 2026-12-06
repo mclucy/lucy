@@ -53,6 +53,12 @@ func CaptureWorkspaceDocuments(root string) (captured WorkspaceDocuments, result
 	for _, name := range workspaceDocumentNames {
 		pinned, err := captureWorkspaceDocument(files, root, name)
 		if err != nil {
+			if name == receipt.Filename {
+				return WorkspaceDocuments{}, fmt.Errorf(
+					"cannot read installation receipt %s: %w; remove it and rerun `lucy init` (use `--force` if `lucy.yaml` exists)",
+					name, err,
+				)
+			}
 			return WorkspaceDocuments{}, err
 		}
 		captured.documents[name] = pinned

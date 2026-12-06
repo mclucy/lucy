@@ -32,16 +32,6 @@ const (
 	OriginMCDR = "mcdr"
 )
 
-// ErrLegacyReceipt is returned when a receipt was written by an older version of Lucy
-// that lacks provenance origin attribution.
-type ErrLegacyReceipt struct {
-	Receipt *Receipt
-}
-
-func (e *ErrLegacyReceipt) Error() string {
-	return fmt.Sprintf("legacy installation receipt in %s requires explicit adoption; run 'lucy init' (or 'lucy init --force') to adopt existing files safely", Filename)
-}
-
 // Receipt records the outputs an installation committed. It is an authoritative
 // local ledger of committed paths Lucy owns, their origins, and update policies.
 // It is not a second lock: paths and digests describe local state, and the
@@ -53,7 +43,6 @@ type Receipt struct {
 	// stay user-owned, so the receipt records only their presence.
 	SeedPaths          []string `yaml:"seed_paths,omitempty"`
 	PackageFingerprint string   `yaml:"package_fingerprint,omitempty"`
-	LockFingerprint    string   `yaml:"lock_fingerprint,omitempty"`
 	Entries            []Entry  `yaml:"entries"`
 }
 
@@ -74,13 +63,10 @@ func New() Receipt {
 // Validate verifies receipt structural invariants: valid schema version,
 // safe relative clean paths, origin attribution, valid SHA256 hex digests,
 // non-reserved paths, and absence of duplicate or colliding entries.
-// Ambiguous legacy receipts (such as those with lock_fingerprint or missing
-// origins) return ErrLegacyReceipt.
 func (r *Receipt) Validate() error {
 	if r.Version != Version {
 		return fmt.Errorf("unsupported receipt version %d", r.Version)
 	}
-	isLegacy := r.LockFingerprint != ""
 	seen := make(map[string]string, len(r.Entries))
 	seeds := make(map[string]string, len(r.SeedPaths))
 	for i := range r.Entries {
@@ -97,8 +83,6 @@ func (r *Receipt) Validate() error {
 			if entry.Package == "" {
 				return fmt.Errorf("receipt entry %s has origin %s but empty package identity", entry.Path, OriginPackage)
 			}
-		case "":
-			isLegacy = true
 		default:
 			return fmt.Errorf("receipt entry %s has unsupported origin %q; expected %q, %q or %q", entry.Path, entry.Origin, OriginBootstrap, OriginPackage, OriginMCDR)
 		}
@@ -135,9 +119,6 @@ func (r *Receipt) Validate() error {
 		}
 		seeds[lower] = clean
 	}
-	if isLegacy {
-		return &ErrLegacyReceipt{Receipt: r}
-	}
 	return nil
 }
 
@@ -162,24 +143,22 @@ func validateReceiptPath(label, path string) (string, error) {
 }
 
 // Decode parses receipt bytes strictly and verifies schema version and entry validity.
-// If the receipt contains legacy fields or entries lacking origin attribution,
-// Decode returns the parsed receipt alongside an *ErrLegacyReceipt error so adoption
-// callers can preserve baselines.
 func Decode(reader io.Reader) (*Receipt, error) {
-	raw, err := io.ReadAll(reader)
+	parsed, err := decode(reader)
 	if err != nil {
-		return nil, err
+		return nil, receiptReadError(Filename, err)
 	}
+	return parsed, nil
+}
+
+func decode(reader io.Reader) (*Receipt, error) {
 	var result Receipt
-	loader, err := yaml.NewLoader(bytes.NewReader(raw), yaml.WithKnownFields())
+	loader, err := yaml.NewLoader(reader, yaml.WithKnownFields())
 	if err != nil {
 		return nil, fmt.Errorf("decode receipt YAML: %w", err)
 	}
 	if err := loader.Load(&result); err != nil {
 		return nil, fmt.Errorf("decode receipt YAML: %w", err)
-	}
-	for i := range result.Entries {
-		result.Entries[i].SHA256 = strings.ToLower(result.Entries[i].SHA256)
 	}
 	var trailing any
 	if err := loader.Load(&trailing); err == nil {
@@ -188,10 +167,6 @@ func Decode(reader io.Reader) (*Receipt, error) {
 		return nil, fmt.Errorf("check trailing receipt documents: %w", err)
 	}
 	if err := result.Validate(); err != nil {
-		var legacyErr *ErrLegacyReceipt
-		if errors.As(err, &legacyErr) {
-			return &result, err
-		}
 		return nil, err
 	}
 	return &result, nil
@@ -200,26 +175,41 @@ func Decode(reader io.Reader) (*Receipt, error) {
 // ReadAt reads the receipt at path. A missing file returns an error that
 // matches os.ErrNotExist.
 func ReadAt(path string) (*Receipt, error) {
+	parsed, err := readAt(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, receiptReadError(path, err)
+	}
+	return parsed, err
+}
+
+func readAt(path string) (*Receipt, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refuse symlinked or non-regular receipt %s", path)
+		return nil, errors.New("not a regular file")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return Decode(bytes.NewReader(raw))
+	return decode(bytes.NewReader(raw))
 }
 
 // Read reads the receipt of the workspace at root after validating confinement.
 func Read(root string) (*Receipt, error) {
 	if err := workspacewrite.SafePath(root, Filename); err != nil {
-		return nil, err
+		return nil, receiptReadError(Filename, err)
 	}
 	return ReadAt(filepath.Join(root, Filename))
+}
+
+func receiptReadError(path string, err error) error {
+	return fmt.Errorf(
+		"cannot read installation receipt %s: %w; remove it and rerun `lucy init` (use `--force` if `lucy.yaml` exists)",
+		path, err,
+	)
 }
 
 // Snapshot returns the receipt bytes without writing them.
@@ -228,7 +218,6 @@ func (r *Receipt) Snapshot() ([]byte, error) {
 		return nil, err
 	}
 	result := *r
-	result.LockFingerprint = ""
 	result.SeedPaths = slices.Clone(r.SeedPaths)
 	slices.Sort(result.SeedPaths)
 	if result.Entries == nil {

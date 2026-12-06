@@ -78,12 +78,6 @@ func verifyExistingBaseline(
 	if current == nil {
 		return nil, nil
 	}
-	if entry.SHA256 == "" {
-		return nil, fmt.Errorf(
-			"existing managed path %s has no accepted baseline; remove its receipt entry before re-initializing",
-			cleanPath,
-		)
-	}
 	if matchesReceipt(entry, current) {
 		return current, nil
 	}
@@ -100,23 +94,15 @@ func verifyExistingBaseline(
 }
 
 // adoptionReceiptChanged reports whether adoption must rewrite the receipt.
-// An unchanged receipt keeps its exact bytes, including hand-formatted fields;
-// a legacy receipt always needs the modern origins Snapshot emits.
-func adoptionReceiptChanged(
-	previous *receipt.Receipt,
-	legacy bool,
-	next receipt.Receipt,
-	exists bool,
-) bool {
-	if !exists || previous == nil {
+// An unchanged receipt keeps its exact bytes, including hand-formatted fields.
+func adoptionReceiptChanged(previous *receipt.Receipt, next receipt.Receipt) bool {
+	if previous == nil {
 		return len(next.Entries) > 0 ||
 			len(next.SeedPaths) > 0 ||
 			next.BootstrapFingerprint != "" ||
 			next.PackageFingerprint != ""
 	}
-	if legacy || previous.LockFingerprint != "" ||
-		previous.Version != next.Version ||
-		previous.BootstrapFingerprint != next.BootstrapFingerprint ||
+	if previous.BootstrapFingerprint != next.BootstrapFingerprint ||
 		!slices.Equal(previous.SeedPaths, next.SeedPaths) ||
 		previous.PackageFingerprint != next.PackageFingerprint {
 		return true
