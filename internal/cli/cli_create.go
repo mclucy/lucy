@@ -266,9 +266,9 @@ func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
 		return choices, nil
 	}
 	product, known := serverpkg.ParseProduct(productName)
-	if !known || !createProductSupported(product) {
+	if !known || !product.SupportsCreate() {
 		return createChoices{}, fmt.Errorf(
-			"server software %q is not supported by create; choose minecraft, paper, purpur, fabric, forge, or neoforge",
+			"server software %q is not supported by create; choose minecraft, paper, purpur, fabric, quilt, forge, or neoforge",
 			productName,
 		)
 	}
@@ -389,21 +389,6 @@ func flagBoolCreate(cmd *cobra.Command, name string) bool {
 	return value
 }
 
-func createProductSupported(product serverpkg.Product) bool {
-	switch product {
-	case serverpkg.ProductMinecraft,
-		serverpkg.ProductPaper,
-		serverpkg.ProductPurpur,
-		serverpkg.ProductFabric,
-		serverpkg.ProductQuilt,
-		serverpkg.ProductForge,
-		serverpkg.ProductNeoForge:
-		return true
-	default:
-		return false
-	}
-}
-
 // createProduct names the server product a choice selects, defaulting to
 // vanilla.
 func createProduct(name string) serverpkg.Product {
@@ -438,7 +423,7 @@ func validateCreateMinecraft(value string, product serverpkg.Product) error {
 		return errors.New("enter a Minecraft version")
 	}
 	if keyword, ok := createMinecraftKeyword(value); ok {
-		if keyword != createMinecraftLatest && !productFollowsMinecraftReleases(product) {
+		if keyword != createMinecraftLatest && !product.TracksMinecraftChannels() {
 			return fmt.Errorf(
 				"%s builds for Minecraft releases only and lags behind them; "+
 					"name an exact version or use latest",
@@ -454,20 +439,6 @@ func validateCreateMinecraft(value string, product serverpkg.Product) error {
 		)
 	}
 	return nil
-}
-
-// productFollowsMinecraftReleases reports whether the product publishes builds
-// as Minecraft versions ship. Vanilla always does, and Fabric and Quilt track
-// both releases and snapshots. Forge, NeoForge, Paper, and Purpur build
-// releases only and lag behind them, so a channel keyword would name a version
-// they do not serve yet.
-func productFollowsMinecraftReleases(product serverpkg.Product) bool {
-	switch product {
-	case serverpkg.ProductMinecraft, serverpkg.ProductFabric, serverpkg.ProductQuilt:
-		return true
-	default:
-		return false
-	}
 }
 
 // resolveCreateMinecraft turns a floating keyword into the version the

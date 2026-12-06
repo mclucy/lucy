@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -109,10 +110,10 @@ func promptCreate(
 		Key("core-version").
 		Title("Server software version").
 		PlaceholderFunc(func() string {
-			return createCoreVersionPlaceholder(values.Product)
+			return cmp.Or(createProduct(values.Product).CoreVersionExample(), "any")
 		}, &values.Product).
 		DescriptionFunc(func() string {
-			return createCoreVersionDescription(values.Product)
+			return createCoreVersionDescription(createProduct(values.Product))
 		}, &values.Product).
 		Value(&values.CoreVersion)
 
@@ -252,42 +253,19 @@ func createProductTitle(product string) string {
 	return string(runes)
 }
 
-func createCoreVersionDescription(product string) string {
-	switch product {
-	case string(serverpkg.ProductPaper):
-		return "Paper build number such as 232, or stable / any."
-	case string(serverpkg.ProductPurpur):
-		return "Purpur build number, latest, or any."
-	case string(serverpkg.ProductFabric):
-		return "Fabric loader version such as 0.16.9, or any for the latest."
-	case string(serverpkg.ProductQuilt):
-		return "Quilt loader version such as 0.27.1, or any for the latest."
-	case string(serverpkg.ProductForge):
-		return "Forge version such as 47.3.0, or any for the latest."
-	case string(serverpkg.ProductNeoForge):
-		return "NeoForge version such as 21.1.233, or any for the latest."
-	default:
+func createCoreVersionDescription(product serverpkg.Product) string {
+	example := product.CoreVersionExample()
+	if example == "" {
 		return "Leave empty to let Lucy choose the latest version."
 	}
-}
-
-func createCoreVersionPlaceholder(product string) string {
-	switch product {
-	case string(serverpkg.ProductPaper):
-		return "232"
-	case string(serverpkg.ProductPurpur):
-		return "latest"
-	case string(serverpkg.ProductFabric):
-		return "0.16.9"
-	case string(serverpkg.ProductQuilt):
-		return "0.27.1"
-	case string(serverpkg.ProductForge):
-		return "47.3.0"
-	case string(serverpkg.ProductNeoForge):
-		return "21.1.233"
-	default:
-		return "any"
+	title := product.Title()
+	if product.Ecosystem().IsModding() {
+		return title + " version such as " + example + ", or any for the latest."
 	}
+	if product.SupportsStableCoreVersion() {
+		return title + " build number such as " + example + ", or stable / any."
+	}
+	return title + " build number, latest, or any."
 }
 
 func createFormSummary(values createChoices, base string) string {
