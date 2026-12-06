@@ -523,14 +523,14 @@ func countDeclared(d *document.Manifest) int {
 	count := 0
 	for _, packages := range d.Server.Packages {
 		for _, requirement := range packages {
-			if requirement.IsEnabled() {
+			if requirement.State == document.RequirementEnabled {
 				count++
 			}
 		}
 	}
 	if d.MCDR != nil {
 		for _, requirement := range d.MCDR.Packages {
-			if requirement.IsEnabled() {
+			if requirement.State == document.RequirementEnabled {
 				count++
 			}
 		}

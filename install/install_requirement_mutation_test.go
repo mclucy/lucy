@@ -45,10 +45,9 @@ func TestMutateLockBindsEachDeclarationToLocation(t *testing.T) {
 	}
 
 	fabricSelector := versionpkg.Version("1.0.0")
-	disabled := false
 	final := lockedMutationManifest(t, "modrinth:shared", fabricSelector)
 	final.Server.Packages[catalog.EcosystemPaper] = map[string]document.Requirement{
-		"modrinth:shared": {Selector: versionpkg.Any, Enabled: &disabled},
+		"modrinth:shared": {Selector: versionpkg.Any, State: document.RequirementDisabled},
 	}
 	fingerprint, err := final.Fingerprint()
 	if err != nil {

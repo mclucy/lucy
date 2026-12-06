@@ -244,7 +244,7 @@ func recordResolvedRequirements(d *document.Manifest, packages []document.Packag
 			recorded := document.Requirement{
 				Selector:    requirement.Selector,
 				FilePattern: requirement.FilePattern,
-				Enabled:     new(requirement.Enabled),
+				State:       requirementState(requirement.Enabled),
 			}
 			if p.Environment == serverpkg.EnvironmentMCDR {
 				if d.MCDR == nil {
@@ -260,4 +260,12 @@ func recordResolvedRequirements(d *document.Manifest, packages []document.Packag
 		}
 	}
 	return nil
+}
+
+// requirementState converts a recorded enabled flag to a declaration state.
+func requirementState(enabled bool) document.RequirementState {
+	if enabled {
+		return document.RequirementEnabled
+	}
+	return document.RequirementDisabled
 }

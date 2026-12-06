@@ -284,7 +284,6 @@ func selectionManifest(scenario selectionScenario) *document.Manifest {
 }
 
 func selectionRootRequirement(name string, mode int) (document.Requirement, bool) {
-	disabled := false
 	switch mode {
 	case rootAbsent:
 		return document.Requirement{}, false
@@ -297,7 +296,7 @@ func selectionRootRequirement(name string, mode int) (document.Requirement, bool
 	case rootMissingVersion:
 		return document.Requirement{Selector: versionpkg.Version("9.9.9")}, true
 	case rootDisabled:
-		return document.Requirement{Selector: versionpkg.Any, Enabled: &disabled}, true
+		return document.Requirement{Selector: versionpkg.Any, State: document.RequirementDisabled}, true
 	case rootReleaseID:
 		return document.Requirement{Selector: versionpkg.Version(selectionReleaseID(name, 0))}, true
 	case rootFilePattern:
@@ -619,7 +618,7 @@ func selectionRequirementMatches(scenario selectionScenario, project int, pkg do
 		Reference:   "modrinth:" + name,
 		Selector:    requirement.Selector,
 		FilePattern: requirement.FilePattern,
-		Enabled:     requirement.IsEnabled(),
+		Enabled:     requirement.State == document.RequirementEnabled,
 	}
 	if !slices.Contains(pkg.Requirements, direct) {
 		return fmt.Errorf(

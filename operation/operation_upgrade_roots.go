@@ -34,7 +34,7 @@ func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, erro
 	var roots []upgradeRoot
 	for _, ecosystem := range sortedEcosystems(d.Server.Packages) {
 		for ref, requirement := range d.Server.Packages[ecosystem] {
-			if !requirement.IsEnabled() {
+			if requirement.State != document.RequirementEnabled {
 				continue
 			}
 			root, err := newUpgradeRoot(serverpkg.EnvironmentServer, ecosystem, ref, requirement, old)
@@ -46,7 +46,7 @@ func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, erro
 	}
 	if d.MCDR != nil {
 		for ref, requirement := range d.MCDR.Packages {
-			if !requirement.IsEnabled() {
+			if requirement.State != document.RequirementEnabled {
 				continue
 			}
 			root, err := newUpgradeRoot(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement, old)
@@ -217,7 +217,7 @@ func bindRootRequirements(d *document.Manifest, packages []document.Package) {
 			}
 			binding.Selector = requirement.Selector
 			binding.FilePattern = requirement.FilePattern
-			binding.Enabled = requirement.IsEnabled()
+			binding.Enabled = requirement.State == document.RequirementEnabled
 		}
 	}
 }

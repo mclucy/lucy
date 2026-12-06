@@ -67,7 +67,7 @@ func manifestDirectory(value string) (string, bool) {
 	return relativeDirectory(value)
 }
 
-func manifestDocument(directory, tracked, selector, filePattern string, enabled *bool) *documentpkg.Manifest {
+func manifestDocument(directory, tracked, selector, filePattern string, state documentpkg.RequirementState) *documentpkg.Manifest {
 	return &documentpkg.Manifest{
 		SchemaVersion: documentpkg.ManifestSchemaVersion,
 		Server: documentpkg.ManifestServer{
@@ -82,7 +82,7 @@ func manifestDocument(directory, tracked, selector, filePattern string, enabled 
 					"modrinth:sodium": {
 						Selector:    versionpkg.Version(selector),
 						FilePattern: filePattern,
-						Enabled:     enabled,
+						State:       state,
 					},
 				},
 			},
@@ -118,14 +118,11 @@ func FuzzManifestPersistence(f *testing.F) {
 		selector = printable(selector)
 		filePattern = printable(filePattern)
 
-		var enabled *bool
-		switch enabledMode % 3 {
-		case 1:
-			enabled = new(true)
-		case 2:
-			enabled = new(false)
+		state := documentpkg.RequirementEnabled
+		if enabledMode%3 == 2 {
+			state = documentpkg.RequirementDisabled
 		}
-		document := manifestDocument(directory, tracked, selector, filePattern, enabled)
+		document := manifestDocument(directory, tracked, selector, filePattern, state)
 
 		wantDirectory, directoryOK := manifestDirectory(directory)
 		wantPath, pathOK := portablePath(tracked)
@@ -178,8 +175,8 @@ func FuzzManifestPersistence(f *testing.F) {
 			t.Fatalf("file pattern = %q, want %q", requirement.FilePattern, filePattern)
 		}
 		persistedEnabled := enabledMode%3 != 2
-		if requirement.IsEnabled() != persistedEnabled {
-			t.Fatalf("enabled = %v, want %v", requirement.IsEnabled(), persistedEnabled)
+		if (requirement.State == documentpkg.RequirementEnabled) != persistedEnabled {
+			t.Fatalf("enabled = %v, want %v", (requirement.State == documentpkg.RequirementEnabled), persistedEnabled)
 		}
 		if len(decoded.Files) != 1 || decoded.Files[0].Path != wantPath {
 			t.Fatalf("files = %+v, want one %q", decoded.Files, wantPath)
@@ -193,23 +190,17 @@ func FuzzManifestPersistence(f *testing.F) {
 			}
 			return value
 		}
-		implicitTrue := fingerprint(manifestDocument(wantDirectory, wantPath, wantSelector, filePattern, nil))
-		explicitTrue := fingerprint(
-			manifestDocument(wantDirectory, wantPath, wantSelector, filePattern, new(true)),
-		)
-		if implicitTrue != explicitTrue {
-			t.Fatal("absent enabled and explicit enabled true share no fingerprint")
-		}
-		disabled := fingerprint(manifestDocument(wantDirectory, wantPath, wantSelector, filePattern, new(false)))
-		if disabled == explicitTrue {
+		enabled := fingerprint(manifestDocument(wantDirectory, wantPath, wantSelector, filePattern, documentpkg.RequirementEnabled))
+		disabled := fingerprint(manifestDocument(wantDirectory, wantPath, wantSelector, filePattern, documentpkg.RequirementDisabled))
+		if disabled == enabled {
 			t.Fatal("enabled and disabled requirements share a fingerprint")
 		}
-		baseline, selectorEnabled := explicitTrue, new(true)
+		baseline := enabled
 		if !persistedEnabled {
-			baseline, selectorEnabled = disabled, new(false)
+			baseline = disabled
 		}
 		changedSelector := fingerprint(
-			manifestDocument(wantDirectory, wantPath, wantSelector+".changed", filePattern, selectorEnabled),
+			manifestDocument(wantDirectory, wantPath, wantSelector+".changed", filePattern, state),
 		)
 		if changedSelector == baseline {
 			t.Fatal("different selectors share a fingerprint")

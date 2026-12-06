@@ -704,7 +704,7 @@ func TestLockedRequirementChangesConvergeWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read added declaration: %v", err)
 	}
-	if requirement, ok := declared.Server.Packages[catalog.EcosystemFabric]["modrinth:alpha"]; !ok || !requirement.IsEnabled() {
+	if requirement, ok := declared.Server.Packages[catalog.EcosystemFabric]["modrinth:alpha"]; !ok || requirement.State != document.RequirementEnabled {
 		t.Fatal("added package has no enabled declaration")
 	}
 	locked, err := document.LockFile(root).Read()

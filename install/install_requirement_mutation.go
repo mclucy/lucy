@@ -115,7 +115,7 @@ func bindRequirement(p *document.Package, ref string, requirement document.Requi
 		Reference:   ref,
 		Selector:    requirement.Selector,
 		FilePattern: requirement.FilePattern,
-		Enabled:     requirement.IsEnabled(),
+		Enabled:     requirement.State == document.RequirementEnabled,
 	}
 	for i := range p.Requirements {
 		if p.Requirements[i].Reference != ref {
@@ -156,7 +156,7 @@ func rebindRequirements(d *document.Manifest, resolved *document.Lock) error {
 			// A disabled declaration keeps its dormant pin without
 			// constraining resolution, so that pin need not answer the
 			// manifest's current selector.
-			if requirement.IsEnabled() && !lockedSelectorSatisfied(requirement.Selector, *p) {
+			if (requirement.State == document.RequirementEnabled) && !lockedSelectorSatisfied(requirement.Selector, *p) {
 				return fmt.Errorf(
 					"lucy-lock.yaml pins %s %s, which does not satisfy selector %s; install it without --locked first",
 					key.reference,
@@ -167,7 +167,7 @@ func rebindRequirements(d *document.Manifest, resolved *document.Lock) error {
 			pinned = true
 			bindRequirement(p, key.reference, requirement)
 		}
-		if !pinned && requirement.IsEnabled() {
+		if !pinned && (requirement.State == document.RequirementEnabled) {
 			return fmt.Errorf(
 				"lucy-lock.yaml does not pin %s; install it without --locked first",
 				key.reference,

@@ -295,7 +295,7 @@ func mutationManifest(states []int) *document.Manifest {
 		}
 		requirement := document.Requirement{Selector: versionpkg.Any}
 		if state == mutationDisabled {
-			requirement.Enabled = new(false)
+			requirement.State = document.RequirementDisabled
 		}
 		packages["modrinth:"+mutationNames[index]] = requirement
 	}

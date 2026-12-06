@@ -321,7 +321,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					Reference:   ref,
 					Selector:    r.Selector,
 					FilePattern: r.FilePattern,
-					Enabled:     r.IsEnabled(),
+					Enabled:     r.State == document.RequirementEnabled,
 				},
 			},
 		})

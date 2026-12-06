@@ -84,7 +84,7 @@ func (s *Service) selectDowngradeTargets(
 				ecosystem,
 			)
 		}
-		if !requirement.IsEnabled() {
+		if requirement.State != document.RequirementEnabled {
 			return nil, fmt.Errorf("package %s is disabled in the manifest; enable it before downgrading", ref)
 		}
 		previous := downgradePreviousPackage(old, environment, ecosystem, ref)

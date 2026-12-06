@@ -127,5 +127,5 @@ func requirementEnabled(
 		return false
 	}
 	requirement, ok := packages[reference]
-	return ok && requirement.IsEnabled()
+	return ok && (requirement.State == document.RequirementEnabled)
 }

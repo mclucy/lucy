@@ -379,12 +379,11 @@ func moduleFixture(t *testing.T, scenario moduleScenario, demand bool) *catalogu
 }
 
 func moduleManifest(demand bool) *document.Manifest {
-	disabled := false
 	packages := make(map[string]document.Requirement, len(fuzzProjectNames))
 	for p, name := range fuzzProjectNames {
 		requirement := document.Requirement{Selector: versionpkg.Any}
 		if demand && p == 1 {
-			requirement.Enabled = &disabled
+			requirement.State = document.RequirementDisabled
 		}
 		packages["modrinth:"+name] = requirement
 	}

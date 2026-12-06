@@ -250,7 +250,7 @@ func (s *Service) resolveInstall(
 					d.MCDR.Packages[request.Reference] = document.Requirement{
 						Selector:    request.Selector,
 						FilePattern: request.FilePattern,
-						Enabled:     new(request.Enabled),
+						State:       requirementState(request.Enabled),
 					}
 				} else {
 					if d.Server.Packages[p.Ecosystem] == nil {
@@ -259,7 +259,7 @@ func (s *Service) resolveInstall(
 					d.Server.Packages[p.Ecosystem][request.Reference] = document.Requirement{
 						Selector:    request.Selector,
 						FilePattern: request.FilePattern,
-						Enabled:     new(request.Enabled),
+						State:       requirementState(request.Enabled),
 					}
 				}
 			}
@@ -271,4 +271,12 @@ func (s *Service) resolveInstall(
 		opts.PublishManifest = true
 	}
 	return resolved, nil
+}
+
+// requirementState converts a recorded enabled flag to a declaration state.
+func requirementState(enabled bool) document.RequirementState {
+	if enabled {
+		return document.RequirementEnabled
+	}
+	return document.RequirementDisabled
 }
