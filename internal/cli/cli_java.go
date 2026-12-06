@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 
 	"charm.land/huh/v2"
 	"github.com/mclucy/lucy/document"
@@ -237,7 +236,7 @@ func actionJavaUse(
 	if err != nil {
 		return err
 	}
-	if change == (operation.JavaChange{}) {
+	if change == nil {
 		if !NewPromptGate(cmd, inv).Available() {
 			return fmt.Errorf(
 				"specify a Java version, auto, or --%s; interactive selection is unavailable "+
@@ -245,9 +244,11 @@ func actionJavaUse(
 				flagJavaDistributionName,
 			)
 		}
-		if change, err = promptJavaChange(ctx, root, NewPromptGate(cmd, inv), inv.Logger); err != nil {
+		policy, err := promptJavaChange(ctx, root, NewPromptGate(cmd, inv), inv.Logger)
+		if err != nil {
 			return err
 		}
+		change = func(document.JavaSelection) document.JavaSelection { return policy }
 	}
 	result, err := deps.Operations.SetJava(root, change)
 	if err != nil {
@@ -265,40 +266,38 @@ func actionJavaUse(
 	return nil
 }
 
-func javaChangeFromFlags(cmd *cobra.Command, args []string) (operation.JavaChange, error) {
-	var change operation.JavaChange
-	if len(args) == 1 {
-		version, err := parseJavaMajor(args[0])
-		if err != nil {
-			return change, err
-		}
-		change.Version = &version
+func javaChangeFromFlags(cmd *cobra.Command, args []string) (func(document.JavaSelection) document.JavaSelection, error) {
+	versionSet := len(args) == 1
+	distributionSet := cmd.Flags().Changed(flagJavaDistributionName)
+	if !versionSet && !distributionSet {
+		return nil, nil
 	}
-	if cmd.Flags().Changed(flagJavaDistributionName) {
+	var version int
+	var distribution java.Distribution
+	var err error
+	if versionSet {
+		version, err = document.ParseJavaMajor(args[0])
+		if err != nil {
+			return nil, err
+		}
+	}
+	if distributionSet {
 		raw, _ := cmd.Flags().GetString(flagJavaDistributionName)
-		distribution, err := document.ParseJavaDistribution(raw)
+		distribution, err = document.ParseJavaDistribution(raw)
 		if err != nil {
-			return change, err
+			return nil, err
 		}
-		change.Distribution = &distribution
 	}
-	return change, nil
-}
-
-func parseJavaMajor(raw string) (int, error) {
-	raw = strings.TrimSpace(raw)
-	if strings.EqualFold(raw, document.JavaAuto) {
-		return 0, nil
-	}
-	version, err := strconv.Atoi(raw)
-	if err != nil || version < document.MinimumJava {
-		return 0, fmt.Errorf(
-			"%q is not a Java major version of %d or later, or auto",
-			raw,
-			document.MinimumJava,
-		)
-	}
-	return version, nil
+	return func(current document.JavaSelection) document.JavaSelection {
+		major, brand := current.Major(), current.Distribution()
+		if versionSet {
+			major = version
+		}
+		if distributionSet {
+			brand = distribution
+		}
+		return document.SelectJava(major, brand)
+	}, nil
 }
 
 // promptJavaChange asks for the Java version and distribution that lucy.yaml
@@ -308,20 +307,16 @@ func promptJavaChange(
 	root string,
 	gate PromptGate,
 	logger *log.Logger,
-) (operation.JavaChange, error) {
+) (document.JavaSelection, error) {
 	d, err := document.ManifestFile(root).Read()
 	if err != nil {
-		return operation.JavaChange{}, err
+		return document.JavaSelection{}, err
 	}
 	runtimes, err := javaruntime.Installed(ctx, logger)
 	if err != nil {
-		return operation.JavaChange{}, err
+		return document.JavaSelection{}, err
 	}
-	current := document.ManifestJava{}
-	if d.Server.Java != nil {
-		current = *d.Server.Java
-	}
-	version, distribution := current.Version, current.Distribution
+	version, distribution := d.Server.Java.Major(), d.Server.Java.Distribution()
 
 	majors := slices.Clone(javaChoices)
 	for _, runtime := range runtimes {
@@ -363,12 +358,9 @@ func promptJavaChange(
 		WithInput(gate.Input()).
 		WithOutput(gate.Output())
 	if err := RunPrompt(ctx, form); err != nil {
-		return operation.JavaChange{}, err
+		return document.JavaSelection{}, err
 	}
-	return operation.JavaChange{
-		Version:      &version,
-		Distribution: &distribution,
-	}, nil
+	return document.SelectJava(version, distribution), nil
 }
 
 // lockedJavaRequirement returns the Java requirement of the lock in root, or
@@ -421,13 +413,10 @@ func javaSpecLabel(version string, distribution java.Distribution) string {
 	return "Java " + version + " from " + javaDistributionLabel(distribution)
 }
 
-func javaOverrideLabel(override *document.ManifestJava) string {
-	if override.IsAuto() {
-		return javaSpecLabel(document.JavaAuto, java.DistributionAny)
+func javaOverrideLabel(override document.JavaSelection) string {
+	version := "auto"
+	if major := override.Major(); major != 0 {
+		version = strconv.Itoa(major)
 	}
-	version := document.JavaAuto
-	if override.Version != 0 {
-		version = strconv.Itoa(override.Version)
-	}
-	return javaSpecLabel(version, override.Distribution)
+	return javaSpecLabel(version, override.Distribution())
 }

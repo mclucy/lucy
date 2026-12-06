@@ -21,11 +21,11 @@ func TestFingerprintIsCanonical(t *testing.T) {
 	}
 
 	baseline := lockDocument(".", "config/server.properties", "1.0.0", ">=1.0", true)
-	baseline.Server.Java.Distribution = javapkg.DistributionTemurin
+	baseline.Server.Java.Selection = documentpkg.SelectJava(0, javapkg.DistributionTemurin)
 	canonical := fingerprint(baseline)
 	for _, spelling := range []javapkg.Distribution{"TEMURIN", "Temurin", "temurin"} {
 		document := lockDocument(".", "config/server.properties", "1.0.0", ">=1.0", true)
-		document.Server.Java.Distribution = spelling
+		document.Server.Java.Selection = documentpkg.SelectJava(0, spelling)
 		if got := fingerprint(document); got != canonical {
 			t.Fatalf("fingerprint with distribution %q = %s, want %s", spelling, got, canonical)
 		}
@@ -41,7 +41,7 @@ func TestFingerprintIsCanonical(t *testing.T) {
 
 	root := t.TempDir()
 	unspelled := lockDocument(".", "config/server.properties", "1.0.0", ">=1.0", true)
-	unspelled.Server.Java.Distribution = javapkg.Distribution("TEMURIN")
+	unspelled.Server.Java.Selection = documentpkg.SelectJava(0, javapkg.Distribution("TEMURIN"))
 	before := fingerprint(unspelled)
 	if err := documentpkg.LockFile(root).Write(unspelled); err != nil {
 		t.Fatalf("lockfile.Write() error = %v", err)

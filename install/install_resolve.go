@@ -104,7 +104,7 @@ func (s *Service) resolveInstall(
 			Artifact:    core.Artifact,
 			Bootstrap:   core.Bootstrap,
 			Inputs:      core.Inputs,
-			Java:        document.NewLockedJava(core.JavaAdvisory, d.Server.Java),
+			Java:        document.LockedJava{Advisory: core.JavaAdvisory, Selection: d.Server.Java},
 		},
 		Packages: []document.Package{},
 		Files:    slices.Clone(d.Files),

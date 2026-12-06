@@ -289,7 +289,7 @@ func mutateLock(d *document.Manifest, old *document.Lock, fingerprint string) (*
 	resolved := *old
 	resolved.ManifestFingerprint = fingerprint
 	resolved.Files = slices.Clone(d.Files)
-	resolved.Server.Java = document.NewLockedJava(old.Server.Java.Advisory, d.Server.Java)
+	resolved.Server.Java = document.LockedJava{Advisory: old.Server.Java.Advisory, Selection: d.Server.Java}
 	resolved.Packages = make([]document.Package, len(old.Packages))
 	for i, p := range old.Packages {
 		resolved.Packages[i] = p

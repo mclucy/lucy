@@ -120,11 +120,11 @@ func main() {
 		version := &jsonschema.Schema{
 			OneOf: []*jsonschema.Schema{
 				major(),
-				{Const: document.JavaAuto},
+				{Const: "auto"},
 			},
 			Description: "The Java major version, or auto.",
 		}
-		distributions := []any{document.JavaAuto, "any"}
+		distributions := []any{"any", "auto"}
 		for _, distribution := range java.Distributions {
 			distributions = append(distributions, string(distribution))
 		}
@@ -141,7 +141,7 @@ func main() {
 			OneOf: []*jsonschema.Schema{
 				short,
 				{
-					Const:       document.JavaAuto,
+					Const:       "auto",
 					Description: "Follow the Java version Mojang recommends.",
 				},
 				{
@@ -160,7 +160,7 @@ func main() {
 			switch t {
 			case reflect.TypeFor[document.Requirement]():
 				return requirementSchema
-			case reflect.TypeFor[document.ManifestJava]():
+			case reflect.TypeFor[document.JavaSelection]():
 				return javaSchema
 			case reflect.TypeFor[document.TrackedFile]():
 				return trackedFileSchema

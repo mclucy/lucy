@@ -1,49 +1,116 @@
 package document
 
 import (
+	"encoding/json/jsontext"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/mclucy/lucy/internal/union"
 	"github.com/mclucy/lucy/java"
 	"go.yaml.in/yaml/v4"
 )
 
-// JavaAuto is the value that keeps a Java field on auto. Lucy never writes it:
-// an absent field means the same.
-const JavaAuto = "auto"
-
-// MinimumJava is the oldest Java major version that any Minecraft server
-// release runs on.
 const MinimumJava = 8
 
-// ManifestJava overrides the Java runtime that the server runs on. A nil
-// ManifestJava or a zero field keeps that part on auto: the version follows
-// the Mojang advisory for the Minecraft version, and every distribution is
-// accepted.
-type ManifestJava struct {
-	Version      int               `yaml:"version,omitempty" json:"version,omitempty"`
-	Distribution java.Distribution `yaml:"distribution,omitempty" json:"distribution,omitempty"`
+//sumtype:decl
+type JavaPolicy interface{ isJavaPolicy() }
+
+type (
+	JavaAuto  struct{}
+	JavaMajor struct {
+		Major int `json:"major"`
+	}
+)
+
+type JavaBranded struct {
+	Major        int               `json:"major,omitzero"`
+	Distribution java.Distribution `json:"distribution"`
 }
 
-// IsAuto reports whether j leaves both the version and the distribution on
-// auto.
-func (j *ManifestJava) IsAuto() bool {
-	return j == nil || *j == ManifestJava{}
+func (JavaAuto) isJavaPolicy()    {}
+func (JavaMajor) isJavaPolicy()   {}
+func (JavaBranded) isJavaPolicy() {}
+
+var javaPolicies = union.New(
+	union.Variant[JavaPolicy]{Kind: "auto", Zero: JavaAuto{}},
+	union.Variant[JavaPolicy]{Kind: "major", Zero: JavaMajor{}},
+	union.Variant[JavaPolicy]{Kind: "branded", Zero: JavaBranded{}},
+)
+
+// JavaSelection encodes a Java policy. Its zero value follows the advisory.
+type JavaSelection struct{ policy JavaPolicy }
+
+func SelectJava(major int, distribution java.Distribution) JavaSelection {
+	switch {
+	case distribution != java.DistributionAny:
+		return JavaSelection{JavaBranded{Major: major, Distribution: distribution}}
+	case major != 0:
+		return JavaSelection{JavaMajor{Major: major}}
+	default:
+		return JavaSelection{}
+	}
+}
+
+func (j JavaSelection) Policy() JavaPolicy {
+	if j.policy == nil {
+		return JavaAuto{}
+	}
+	return j.policy
+}
+
+func (j JavaSelection) Major() int {
+	switch policy := j.Policy().(type) {
+	case JavaAuto:
+		return 0
+	case JavaMajor:
+		return policy.Major
+	case JavaBranded:
+		return policy.Major
+	}
+	return 0
+}
+
+func (j JavaSelection) Distribution() java.Distribution {
+	if policy, ok := j.Policy().(JavaBranded); ok {
+		return policy.Distribution
+	}
+	return java.DistributionAny
+}
+
+func (j JavaSelection) IsZero() bool {
+	_, auto := j.Policy().(JavaAuto)
+	return auto
+}
+
+func (j JavaSelection) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return javaPolicies.Marshal(enc, j.Policy())
+}
+
+func (j *JavaSelection) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if err := javaPolicies.Unmarshal(dec, &j.policy); err != nil {
+		return err
+	}
+	return j.normalize()
+}
+
+type javaYAML struct {
+	Version      int               `yaml:"version,omitempty"`
+	Distribution java.Distribution `yaml:"distribution,omitempty"`
 }
 
 // UnmarshalYAML accepts a major version or "auto" as a scalar, or a mapping
 // with version and distribution keys.
-func (j *ManifestJava) UnmarshalYAML(n *yaml.Node) error {
-	*j = ManifestJava{}
+func (j *JavaSelection) UnmarshalYAML(n *yaml.Node) error {
+	var major int
+	var distribution java.Distribution
 	switch n.Kind {
 	case yaml.ScalarNode:
-		version, err := parseJavaVersion(n.Value)
+		value, err := ParseJavaMajor(n.Value)
 		if err != nil {
 			return fmt.Errorf("server.java: %w", err)
 		}
-		j.Version = version
-		return nil
+		major = value
 	case yaml.MappingNode:
 		for i := 0; i < len(n.Content); i += 2 {
 			key, value := n.Content[i].Value, n.Content[i+1]
@@ -52,40 +119,42 @@ func (j *ManifestJava) UnmarshalYAML(n *yaml.Node) error {
 			}
 			switch key {
 			case "version":
-				version, err := parseJavaVersion(value.Value)
+				parsed, err := ParseJavaMajor(value.Value)
 				if err != nil {
 					return fmt.Errorf("server.java.version: %w", err)
 				}
-				j.Version = version
+				major = parsed
 			case "distribution":
-				distribution, err := ParseJavaDistribution(value.Value)
+				parsed, err := ParseJavaDistribution(value.Value)
 				if err != nil {
 					return fmt.Errorf("server.java.distribution: %w", err)
 				}
-				j.Distribution = distribution
+				distribution = parsed
 			default:
 				return fmt.Errorf("unknown server.java field %q", key)
 			}
 		}
-		return nil
 	default:
-		return fmt.Errorf("server.java must be a Java major version, %s, or an object", JavaAuto)
+		return fmt.Errorf("server.java must be a Java major version, auto, or an object")
 	}
+	*j = SelectJava(major, distribution)
+	return nil
 }
 
-// MarshalYAML writes the short form when only the version is set.
-func (j ManifestJava) MarshalYAML() (any, error) {
-	if j.Distribution == java.DistributionAny {
-		return j.Version, nil
+func (j JavaSelection) MarshalYAML() (any, error) {
+	switch policy := j.Policy().(type) {
+	case JavaAuto:
+		return "auto", nil
+	case JavaMajor:
+		return policy.Major, nil
+	case JavaBranded:
+		return javaYAML{Version: policy.Major, Distribution: policy.Distribution}, nil
 	}
-	type plain ManifestJava
-	return plain(j), nil
+	return nil, fmt.Errorf("invalid Java policy %T", j.policy)
 }
 
-// ParseJavaDistribution reads a distribution key, where "auto" and "any" mean
-// every distribution.
 func ParseJavaDistribution(s string) (java.Distribution, error) {
-	if strings.EqualFold(strings.TrimSpace(s), JavaAuto) {
+	if strings.EqualFold(strings.TrimSpace(s), "auto") {
 		return java.DistributionAny, nil
 	}
 	distribution, ok := java.ParseDistribution(s)
@@ -103,14 +172,14 @@ func ParseJavaDistribution(s string) (java.Distribution, error) {
 	return distribution, nil
 }
 
-func parseJavaVersion(s string) (int, error) {
+func ParseJavaMajor(s string) (int, error) {
 	s = strings.TrimSpace(s)
-	if strings.EqualFold(s, JavaAuto) {
+	if strings.EqualFold(s, "auto") {
 		return 0, nil
 	}
 	version, err := strconv.Atoi(s)
 	if err != nil {
-		return 0, fmt.Errorf("%q is not a Java major version or %s", s, JavaAuto)
+		return 0, fmt.Errorf("%q is not a Java major version or auto", s)
 	}
 	if version < MinimumJava {
 		return 0, fmt.Errorf("major version must be %d or later, got %d", MinimumJava, version)
@@ -118,20 +187,15 @@ func parseJavaVersion(s string) (int, error) {
 	return version, nil
 }
 
-// normalizeJava drops an override that leaves everything on auto, so the
-// manifest and its fingerprint stay the same as without the field.
-func normalizeJava(s *ManifestServer) error {
-	if s.Java.IsAuto() {
-		s.Java = nil
-		return nil
-	}
-	if s.Java.Version != 0 && s.Java.Version < MinimumJava {
+func (j *JavaSelection) normalize() error {
+	major := j.Major()
+	if major != 0 && major < MinimumJava {
 		return fmt.Errorf("server.java.version must be %d or later", MinimumJava)
 	}
-	distribution, ok := java.ParseDistribution(string(s.Java.Distribution))
-	if !ok {
-		return fmt.Errorf("unknown Java distribution %q", s.Java.Distribution)
+	distribution, err := ParseJavaDistribution(string(j.Distribution()))
+	if err != nil {
+		return err
 	}
-	s.Java.Distribution = distribution
+	*j = SelectJava(major, distribution)
 	return nil
 }

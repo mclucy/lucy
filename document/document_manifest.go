@@ -42,7 +42,7 @@ type ManifestServer struct {
 	Minecraft version.Version                              `yaml:"minecraft" json:"minecraft"`
 	Directory string                                       `yaml:"directory,omitempty" json:"directory"`
 	Core      ManifestCore                                 `yaml:"core" json:"core"`
-	Java      *ManifestJava                                `yaml:"java,omitempty" json:"java,omitempty"`
+	Java      JavaSelection                                `yaml:"java,omitempty" json:"java,omitzero"`
 	Packages  map[catalog.Ecosystem]map[string]Requirement `yaml:"packages" json:"packages"`
 }
 
@@ -190,7 +190,7 @@ func (m *Manifest) Normalize() error {
 		return err
 	}
 	m.Server.Directory = filepath.ToSlash(filepath.Clean(m.Server.Directory))
-	if err := normalizeJava(&m.Server); err != nil {
+	if err := m.Server.Java.normalize(); err != nil {
 		return err
 	}
 	if m.Server.Packages == nil {

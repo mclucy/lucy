@@ -18,7 +18,7 @@ func TestJavaDistributionNormalizes(t *testing.T) {
 		if err := document.Normalize(); err != nil {
 			t.Fatalf("Normalize(%q) error = %v", spelling, err)
 		}
-		if got := document.Server.Java.Distribution; got != javapkg.DistributionTemurin {
+		if got := document.Server.Java.Distribution(); got != javapkg.DistributionTemurin {
 			t.Fatalf("Normalize(%q) distribution = %q, want %q", spelling, got, javapkg.DistributionTemurin)
 		}
 		normalized, err := document.Fingerprint()
@@ -34,7 +34,7 @@ func TestJavaDistributionNormalizes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Read(%q) error = %v", spelling, err)
 		}
-		if got := decoded.Server.Java.Distribution; got != javapkg.DistributionTemurin {
+		if got := decoded.Server.Java.Distribution(); got != javapkg.DistributionTemurin {
 			t.Fatalf("Read(%q) distribution = %q, want %q", spelling, got, javapkg.DistributionTemurin)
 		}
 		persisted, err := decoded.Fingerprint()
@@ -62,10 +62,7 @@ func manifestWithJavaDistribution(distribution string) *documentpkg.Manifest {
 				Product:        serverpkg.ProductFabric,
 				ProductVersion: versionpkg.Version("0.16.9"),
 			},
-			Java: &documentpkg.ManifestJava{
-				Version:      21,
-				Distribution: javapkg.Distribution(distribution),
-			},
+			Java: documentpkg.SelectJava(21, javapkg.Distribution(distribution)),
 		},
 	}
 }

@@ -195,21 +195,22 @@ func FuzzLockReplayPersistence(f *testing.F) {
 }
 
 // FuzzLockJavaDistributionReplay protects the replay boundary for Java
-// distributions: a spelling ParseDistribution accepts must decode to its
+// distributions: a spelling ParseJavaDistribution accepts must decode to its
 // canonical form, survive Snapshot/Decode, and accept a matching runtime
 // through the same RequirementOf/Misses path installation uses.
 func FuzzLockJavaDistributionReplay(f *testing.F) {
 	for _, spelling := range []string{
-		"", "any", "ANY", "temurin", "TEMURIN", "Temurin", " zulu ", "bogus",
+		"", "any", "ANY", "auto", "temurin", "TEMURIN", "Temurin", " zulu ", "bogus",
 	} {
 		f.Add(spelling)
 	}
 	f.Fuzz(func(t *testing.T, spelling string) {
 		spelling = printable(spelling)
-		canonical, supported := javapkg.ParseDistribution(spelling)
+		canonical, parseErr := documentpkg.ParseJavaDistribution(spelling)
+		supported := parseErr == nil
 
 		document := lockDocument(".", "config/server.properties", "1.0.0", ">=1.0", true)
-		document.Server.Java.Distribution = javapkg.Distribution(spelling)
+		document.Server.Java.Selection = documentpkg.SelectJava(0, javapkg.Distribution(spelling))
 		raw, err := yaml.Dump(document)
 		if err != nil {
 			t.Fatalf("marshal lock with distribution %q: %v", spelling, err)
@@ -224,10 +225,10 @@ func FuzzLockJavaDistributionReplay(f *testing.F) {
 		if err != nil {
 			t.Fatalf("lock rejected supported Java distribution %q: %v", spelling, err)
 		}
-		if decoded.Server.Java.Distribution != canonical {
+		if decoded.Server.Java.Selection.Distribution() != canonical {
 			t.Fatalf(
 				"decoded distribution = %q, want canonical %q for %q",
-				decoded.Server.Java.Distribution, canonical, spelling,
+				decoded.Server.Java.Selection.Distribution(), canonical, spelling,
 			)
 		}
 
@@ -239,10 +240,10 @@ func FuzzLockJavaDistributionReplay(f *testing.F) {
 		if err != nil {
 			t.Fatalf("decode lock snapshot: %v", err)
 		}
-		if replayed.Server.Java.Distribution != canonical {
+		if replayed.Server.Java.Selection.Distribution() != canonical {
 			t.Fatalf(
 				"snapshot distribution = %q, want canonical %q for %q",
-				replayed.Server.Java.Distribution, canonical, spelling,
+				replayed.Server.Java.Selection.Distribution(), canonical, spelling,
 			)
 		}
 

@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/mclucy/lucy/catalog"
-	javapkg "github.com/mclucy/lucy/java"
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 	"go.yaml.in/yaml/v4"
@@ -19,12 +18,14 @@ const (
 )
 
 type Lock struct {
-	SchemaVersion       int           `yaml:"lock_version" json:"lock_version"`
-	ManifestFingerprint string        `yaml:"manifest_fingerprint" json:"manifest_fingerprint"`
-	Server              LockedServer  `yaml:"server" json:"server"`
-	MCDR                *LockedMCDR   `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
-	Packages            []Package     `yaml:"packages" json:"packages"`
-	Files               []TrackedFile `yaml:"files,omitempty" json:"files,omitempty"`
+	SchemaVersion       int          `yaml:"lock_version" json:"lock_version"`
+	ManifestFingerprint string       `yaml:"manifest_fingerprint" json:"manifest_fingerprint"`
+	Server              LockedServer `yaml:"server" json:"server"`
+	// MCDR is an additional wrapper layer, not an alternative runtime; see
+	// Manifest.MCDR.
+	MCDR     *LockedMCDR   `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
+	Packages []Package     `yaml:"packages" json:"packages"`
+	Files    []TrackedFile `yaml:"files,omitempty" json:"files,omitempty"`
 }
 
 type LockedServer struct {
@@ -46,24 +47,8 @@ type LockedServer struct {
 type LockedJava struct {
 	// Advisory is the Java major version that Mojang recommends for the
 	// Minecraft version. Lucy treats it as a minimum.
-	Advisory int `yaml:"advisory" json:"advisory"`
-	// Version is the major version that the manifest pins; zero follows the
-	// advisory.
-	Version int `yaml:"version,omitempty" json:"version,omitempty"`
-	// Distribution is the distribution that the manifest pins; empty accepts
-	// any build.
-	Distribution javapkg.Distribution `yaml:"distribution,omitempty" json:"distribution,omitempty"`
-}
-
-// NewLockedJava records the Mojang advisory with the override that the
-// manifest declares.
-func NewLockedJava(advisory int, override *ManifestJava) LockedJava {
-	java := LockedJava{Advisory: advisory}
-	if override != nil {
-		java.Version = override.Version
-		java.Distribution = override.Distribution
-	}
-	return java
+	Advisory  int           `yaml:"advisory" json:"advisory"`
+	Selection JavaSelection `yaml:"policy,omitempty" json:"policy,omitzero"`
 }
 
 type LockedMCDR struct {
@@ -105,11 +90,9 @@ func (l *Lock) Validate() error {
 	if l.Server.Java.Advisory <= 0 {
 		return fmt.Errorf("server.java.advisory must be positive")
 	}
-	distribution, ok := javapkg.ParseDistribution(string(l.Server.Java.Distribution))
-	if !ok {
-		return fmt.Errorf("unknown server.java.distribution %q", l.Server.Java.Distribution)
+	if err := l.Server.Java.Selection.normalize(); err != nil {
+		return err
 	}
-	l.Server.Java.Distribution = distribution
 	if l.MCDR != nil {
 		if l.MCDR.Directory == "" {
 			return fmt.Errorf("mcdr.directory is required")
@@ -163,6 +146,13 @@ func validateLockedPackage(pkg *Package) error {
 	if pkg.Artifact.Hashes["sha256"] == "" {
 		return fmt.Errorf("package %s has no sha256 hash", pkg.Artifact.ProjectID)
 	}
+	if pkg.ModuleCoverage != ModuleCoverageComplete && pkg.ModuleCoverage != ModuleCoverageFiltered {
+		return fmt.Errorf(
+			"package %s has invalid module coverage %q",
+			pkg.Artifact.ProjectID,
+			pkg.ModuleCoverage,
+		)
+	}
 	for j := range pkg.Modules {
 		module := &pkg.Modules[j]
 		if !module.VersionDialect.Valid() {
@@ -173,13 +163,6 @@ func validateLockedPackage(pkg *Package) error {
 				module.VersionDialect,
 			)
 		}
-	}
-	if pkg.ModuleCoverage != ModuleCoverageComplete && pkg.ModuleCoverage != ModuleCoverageFiltered {
-		return fmt.Errorf(
-			"package %s has invalid module coverage %q",
-			pkg.Artifact.ProjectID,
-			pkg.ModuleCoverage,
-		)
 	}
 	for _, requirement := range pkg.Requirements() {
 		if requirement.Reference == "" {

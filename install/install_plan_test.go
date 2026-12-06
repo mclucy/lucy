@@ -153,7 +153,7 @@ func TestPlanFromResolutionUsesCapturedBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptureWorkspaceDocuments() error = %v", err)
 	}
-	d.Server.Java = &document.ManifestJava{Version: 17}
+	d.Server.Java = document.SelectJava(17, "")
 	finalFingerprint, err := d.Fingerprint()
 	if err != nil {
 		t.Fatalf("manifest.Fingerprint() error = %v", err)

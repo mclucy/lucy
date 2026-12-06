@@ -598,7 +598,7 @@ func (s *Service) runTreeInstaller(
 	advisory := bootstrap.InstallerJavaAdvisory(installer)
 	lock := &document.Lock{Server: document.LockedServer{
 		Minecraft: installer.Minecraft,
-		Java:      document.NewLockedJava(advisory, nil),
+		Java:      document.LockedJava{Advisory: advisory},
 	}}
 	check, err := s.install.CheckJava(ctx, stage, lock)
 	if err != nil {
