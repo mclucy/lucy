@@ -185,48 +185,9 @@ func LockedCandidate(p *document.Package) (upstream.Candidate, bool) {
 		Artifact:     p.Artifact,
 		FileRole:     upstream.FilePrimary,
 		Channel:      p.Channel,
-		Dependencies: candidateDependencies(p.Dependencies),
+		Dependencies: p.Dependencies,
 		Knowledge:    p.Knowledge,
 	}, true
-}
-
-// releaseDependencies records a candidate's declared project relationships in
-// the lock.
-func releaseDependencies(
-	deps []upstream.ProjectDependency,
-) []document.PackageDependency {
-	if len(deps) == 0 {
-		return nil
-	}
-	out := make([]document.PackageDependency, len(deps))
-	for i, dep := range deps {
-		out[i] = document.PackageDependency{
-			Provider:  dep.Provider,
-			ProjectID: dep.ProjectID,
-			ReleaseID: dep.ReleaseID,
-			Role:      dep.Role,
-		}
-	}
-	return out
-}
-
-// candidateDependencies restores the relationships a lock recorded.
-func candidateDependencies(
-	deps []document.PackageDependency,
-) []upstream.ProjectDependency {
-	if len(deps) == 0 {
-		return nil
-	}
-	out := make([]upstream.ProjectDependency, len(deps))
-	for i, dep := range deps {
-		out[i] = upstream.ProjectDependency{
-			Provider:  dep.Provider,
-			ProjectID: dep.ProjectID,
-			ReleaseID: dep.ReleaseID,
-			Role:      dep.Role,
-		}
-	}
-	return out
 }
 
 func appendLockedCandidate(
@@ -824,7 +785,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				Ecosystem:    r.key.ecosystem,
 				Artifact:     a,
 				Binding:      document.BindPackage(requirements, dependencyOf, document.DependencyRequired),
-				Dependencies: releaseDependencies(candidate.Dependencies),
+				Dependencies: candidate.Dependencies,
 				Knowledge:    candidate.Knowledge,
 				Channel:      candidate.Channel,
 			}
