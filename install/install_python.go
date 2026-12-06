@@ -1,194 +1,158 @@
 package install
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
-	"sync"
-
-	"github.com/mclucy/lucy/log"
+	"time"
 )
 
-// PythonHost is the process boundary for MCDReforged's Python provisioning. A
-// command boundary constructs one per invocation, so interpreter discovery,
-// the environment layout, and the warnings seen by every stage agree.
-// LookPath, Output, and Run are its process boundaries.
+// PythonHost locates MCDReforged and runs its environment probes.
 type PythonHost struct {
-	// LookPath resolves an executable name on PATH.
 	LookPath func(name string) (string, error)
-	// Output runs one probe command. It returns stdout for parsing and
-	// streams stderr to output, which already retains the diagnostics a
-	// failure report names.
-	Output func(
-		ctx context.Context,
-		name string,
-		args []string,
-		output io.Writer,
-	) ([]byte, error)
-	// Run runs one command. A non-nil output receives the combined output
-	// as it arrives; that output already retains the evidence a failure
-	// report names.
-	Run func(ctx context.Context, name string, args []string, output io.Writer) error
-	// Getenv reads an environment variable. LUCY_PYTHON names the preferred
-	// interpreter.
-	Getenv func(string) string
-	// GOOS and GOARCH name the platform whose environment layout the host
-	// creates.
-	GOOS   string
-	GOARCH string
-	// Logger records non-fatal provisioning warnings. A nil logger records
-	// nothing.
-	Logger *log.Logger
-
-	directory string
-
-	interpreterMu   sync.Mutex
-	interpreterPath string
-	interpreterVer  string
-	interpreterOK   bool
+	Output   func(ctx context.Context, root, name string, args []string, output io.Writer) ([]byte, error)
 }
 
-// NewPythonHost returns the host boundary for one invocation. It probes no
-// interpreter until MCDReforged provisioning needs one.
-func NewPythonHost(directory string, logger *log.Logger) *PythonHost {
-	if absolute, err := filepath.Abs(directory); err == nil {
-		directory = absolute
-	}
+func NewPythonHost() *PythonHost {
 	return &PythonHost{
-		directory: directory,
-		LookPath:  exec.LookPath,
+		LookPath: exec.LookPath,
 		Output: func(
 			ctx context.Context,
-			name string,
+			root, name string,
 			args []string,
 			output io.Writer,
 		) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, name, args...)
-			cmd.Dir = directory
+			cmd.Dir = root
+			cmd.WaitDelay = time.Second
 			if output != nil {
 				markSection(output, cmd.String())
 				cmd.Stderr = output
 			}
-			return cmd.Output()
+			raw, err := cmd.Output()
+			if output != nil && len(raw) > 0 {
+				_, _ = output.Write(raw)
+			}
+			return raw, err
 		},
-		Run: func(ctx context.Context, name string, args []string, output io.Writer) error {
-			cmd := exec.CommandContext(ctx, name, args...)
-			cmd.Dir = directory
-			return runProcess(cmd, output)
-		},
-		Getenv: os.Getenv,
-		GOOS:   runtime.GOOS,
-		GOARCH: runtime.GOARCH,
-		Logger: logger,
 	}
 }
 
-// Interpreter returns the Python 3.8+ executable and its version, probing at
-// most once per host. stdout is parsed for the version and copied to output;
-// stderr streams to output as it arrives, so the probe's evidence reaches the
-// retained process log instead of an error message.
-func (h *PythonHost) Interpreter(ctx context.Context, output io.Writer) (string, string, error) {
-	h.interpreterMu.Lock()
-	defer h.interpreterMu.Unlock()
-	if h.interpreterOK {
-		return h.interpreterPath, h.interpreterVer, nil
+func (h *PythonHost) probe(ctx context.Context, root, name string, args []string, output io.Writer) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	path, version, err := h.discoverInterpreter(ctx, output)
-	if err != nil {
-		return "", "", err
+	raw, err := h.Output(ctx, root, name, args, output)
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
 	}
-	h.interpreterPath, h.interpreterVer = path, version
-	h.interpreterOK = true
-	return path, version, nil
+	return raw, err
 }
 
-func (h *PythonHost) discoverInterpreter(
-	ctx context.Context,
-	output io.Writer,
-) (string, string, error) {
-	name := strings.TrimSpace(h.Getenv("LUCY_PYTHON"))
-	if name == "" {
-		name = "python3"
-	} else if !filepath.IsAbs(name) && (strings.ContainsRune(name, filepath.Separator) ||
-		(h.GOOS == "windows" && strings.ContainsRune(name, '/'))) {
-		name = filepath.Join(h.directory, name)
-	}
-	path, err := h.LookPath(name)
-	if err != nil {
-		return "", "", fmt.Errorf("Python interpreter %q was not found", name)
-	}
-	out, err := h.Output(
-		ctx,
-		path,
-		[]string{
-			"-c",
-			"import sys;print('%d.%d.%d' % sys.version_info[:3])",
-		},
-		output,
-	)
-	if output != nil && len(out) > 0 {
-		_, _ = output.Write(out)
-	}
-	if err != nil {
-		return "", "", fmt.Errorf(
-			"Python interpreter %s could not run: %w",
-			path,
-			err,
-		)
-	}
-	value := strings.TrimSpace(string(out))
-	parts := strings.Split(value, ".")
-	if len(parts) < 2 {
-		return "", "", fmt.Errorf(
-			"Python interpreter %s printed %d bytes that are not a version",
-			path,
-			len(out),
-		)
-	}
-	major, errMajor := strconv.Atoi(parts[0])
-	minor, errMinor := strconv.Atoi(parts[1])
-	if errMajor != nil || errMinor != nil {
-		return "", "", fmt.Errorf(
-			"Python interpreter %s printed %d bytes that are not a version",
-			path,
-			len(out),
-		)
-	}
-	if major < 3 || (major == 3 && minor < 8) {
-		return "", "", fmt.Errorf(
-			"Python interpreter %s is %d.%d; MCDReforged needs 3.8 or newer",
-			path,
-			major,
-			minor,
-		)
-	}
-	if major > 3 || minor > 13 {
-		h.Logger.Info(
-			"MCDReforged was tested with Python up to 3.13; this environment uses Python " +
-				strconv.Itoa(major) + "." + strconv.Itoa(minor) +
-				", so some dependencies may lack prebuilt packages",
-		)
-	}
-	return path, value, nil
+type pythonCommand struct {
+	path string
+	args []string
 }
 
-// runProcess streams a subprocess's combined output to output, which already
-// retains the evidence the failure report needs. An output that marks sections
-// also records the command line that introduced the run.
-func runProcess(cmd *exec.Cmd, output io.Writer) error {
-	if output == nil {
-		output = io.Discard
+func (h *PythonHost) launcherPython(root, launcher string) (pythonCommand, error) {
+	path := launcher
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
 	}
-	markSection(output, cmd.String())
-	cmd.Stdout = output
-	cmd.Stderr = output
-	return cmd.Run()
+	line, err := pythonShebang(path)
+	if err != nil {
+		return pythonCommand{}, err
+	}
+	executable, rest := splitInterpreter(line)
+	var args []string
+	if filepath.Base(executable) == "env" {
+		if tail, split := strings.CutPrefix(rest, "-S "); split {
+			executable, rest = splitInterpreter(tail)
+			args = strings.Fields(rest)
+		} else {
+			executable, rest = rest, ""
+		}
+	}
+	if executable == "" || strings.HasPrefix(executable, "-") {
+		return pythonCommand{}, fmt.Errorf("invalid Python interpreter in shebang %q", line)
+	}
+	if rest != "" && len(args) == 0 {
+		args = []string{rest}
+	}
+	if filepath.IsAbs(executable) {
+		return pythonCommand{path: executable, args: args}, nil
+	}
+	resolved, err := h.LookPath(executable)
+	if err != nil {
+		return pythonCommand{}, fmt.Errorf("find Python interpreter %q: %w", executable, err)
+	}
+	return pythonCommand{path: resolved, args: args}, nil
+}
+
+func splitInterpreter(line string) (executable, rest string) {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, `"`) || strings.HasPrefix(line, "'") {
+		if executable, rest, ok := strings.Cut(line[1:], line[:1]); ok {
+			return executable, strings.TrimSpace(rest)
+		}
+	}
+	executable, rest, _ = strings.Cut(strings.ReplaceAll(line, "\t", " "), " ")
+	return executable, strings.TrimSpace(rest)
+}
+
+func pythonShebang(path string) (line string, resultErr error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	reader := bufio.NewReader(file)
+	magic, err := reader.Peek(2)
+	if err != nil {
+		return "", err
+	}
+	switch string(magic) {
+	case "#!":
+		header, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		line := strings.TrimSpace(header[2:])
+		// pip uses a shell trampoline when the interpreter path is too long
+		// for a direct shebang or has spaces.
+		if line == "/bin/sh" {
+			command, err := reader.ReadString('\n')
+			if err != nil {
+				return "", err
+			}
+			if cmd, ok := strings.CutPrefix(strings.TrimSpace(command), "'''exec' "); ok {
+				if interpreter, ok := strings.CutSuffix(cmd, ` "$0" "$@"`); ok {
+					return interpreter, nil
+				}
+			}
+		} else {
+			return line, nil
+		}
+	case "MZ":
+		// pip's Windows launcher appends the shebang before its zip payload.
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return "", err
+		}
+		header, _, foundZip := bytes.Cut(data, []byte("PK\x03\x04"))
+		_, shebang, foundShebang := bytes.CutLast(header, []byte("#!"))
+		if foundZip && foundShebang && bytes.HasSuffix(shebang, []byte{'\n'}) {
+			return strings.TrimSpace(string(shebang)), nil
+		}
+	}
+	return "", errors.New("launcher has no recognized Python shebang")
 }
 
 // markSection records the command line in an output that keeps command

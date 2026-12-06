@@ -69,13 +69,6 @@ type ManifestChange struct {
 	Selector         versionpkg.Version `json:"selector"`
 }
 
-// MCDRChange reports a refreshed Python environment for MCDR.
-type MCDRChange struct {
-	Version        versionpkg.Version `json:"version"`
-	Inputs         int                `json:"inputs"`
-	PreviousInputs int                `json:"previous_inputs"`
-}
-
 // ServerChange reports a new or changed server core.
 type ServerChange struct {
 	Change    Change             `json:"change,omitempty"`
@@ -119,12 +112,9 @@ type Result struct {
 	Kind            string                 `json:"kind"`
 	Mode            Mode                   `json:"mode"`
 	Reason          string                 `json:"reason,omitempty"`
-	Policy          string                 `json:"policy,omitempty"`
-	PlanHash        string                 `json:"plan_hash,omitempty"`
 	Server          ServerChange           `json:"server"`
 	Packages        []PackageChange        `json:"packages"`
 	ManifestChanges []ManifestChange       `json:"manifest_changes,omitempty"`
-	MCDR            *MCDRChange            `json:"mcdr,omitempty"`
 	Files           FileChanges            `json:"files"`
 	Fetch           FetchSummary           `json:"fetch"`
 	Phases          []Phase                `json:"phases"`
@@ -177,7 +167,6 @@ func (r *Result) Changed() bool {
 	return r.Server.Change != "" ||
 		len(r.Packages) > 0 ||
 		len(r.ManifestChanges) > 0 ||
-		r.MCDR != nil ||
 		r.PublishedManifest ||
 		r.PublishedLock ||
 		r.Files.Created > 0 ||

@@ -2,252 +2,211 @@ package install
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/workspacewrite"
+	"github.com/mclucy/lucy/version"
 )
 
-type mcdrRuntime struct {
-	// venv reports whether the launcher uses the isolated environment.
-	venv bool
-	// key names the isolated environment. It is empty for a global runtime.
-	key string
+// MCDRNotFoundError reports the pinned MCDReforged version missing from PATH.
+type MCDRNotFoundError struct {
+	PinnedVersion version.Version
 }
 
-func mcdrFlagHint() string {
-	return "pass --mcdr-venv to create an isolated environment"
-}
-
-func mcdrGlobalError(missing string) error {
-	return fmt.Errorf(
-		"MCDReforged is required for this workspace, but %s was not found "+
-			"on PATH. Install MCDReforged and Python 3.8+ globally, or %s",
-		missing,
-		mcdrFlagHint(),
+func (e *MCDRNotFoundError) Error() string {
+	return fmt.Sprintf(
+		"the lock requires MCDReforged %s, but mcdreforged was not found on PATH; "+
+			"run `pipx install mcdreforged==%s` or `pip install --user mcdreforged==%s`, "+
+			"put the directory that contains mcdreforged on PATH, and rerun `lucy install`",
+		e.PinnedVersion, e.PinnedVersion, e.PinnedVersion,
 	)
 }
 
-// mcdrProvisionError explains how to provide a Python environment when
-// provisioning fails.
-func mcdrProvisionError(cause error) error {
-	return fmt.Errorf(
-		"%w\n"+
-			"MCDReforged needs Python 3.8+ or uv to create an isolated "+
-			"environment. Install Python 3 or uv, then rerun "+
-			"`lucy install --mcdr-venv`",
-		cause,
+// MCDRVersionMismatchError reports a PATH executable that disagrees with the lock.
+type MCDRVersionMismatchError struct {
+	Path          string
+	FoundVersion  version.Version
+	PinnedVersion version.Version
+}
+
+func (e *MCDRVersionMismatchError) Error() string {
+	return fmt.Sprintf(
+		"mcdreforged at %s is version %s, but the lock pins %s; run "+
+			"`pipx install --force mcdreforged==%s` and rerun `lucy install`, "+
+			"or set `mcdr.version` to %s in `lucy.yaml` and run `lucy install` to update the lock",
+		e.Path, e.FoundVersion, e.PinnedVersion, e.PinnedVersion, e.FoundVersion,
 	)
 }
 
-func mcdrEnvironmentKey(
-	goos string,
-	goarch string,
-	mcdrVersion string,
-	requirements []string,
-) string {
-	hash := sha256.New()
-	for _, part := range append(
-		[]string{mcdrVersion, goos, goarch, "venv"},
-		requirements...,
-	) {
-		io.WriteString(hash, part)
-		hash.Write([]byte{0})
-	}
-	return hex.EncodeToString(hash.Sum(nil))[:32]
+// MCDRPythonPackagesError reports plugin requirements absent from MCDR's Python.
+type MCDRPythonPackagesError struct {
+	Interpreter string
+	Packages    []string
 }
 
-// provisionMCDR selects the runtime that will launch MCDReforged. The default
-// requires a global executable; --mcdr-venv creates an isolated environment.
-func provisionMCDR(
-	ctx context.Context,
-	root string,
-	d *document.Lock,
-	store *downloadStore,
-	python *PythonHost,
-	useVenv bool,
-) (mcdrRuntime, error) {
-	m := d.MCDR
-	if m == nil {
-		return mcdrRuntime{}, nil
+func (e *MCDRPythonPackagesError) Error() string {
+	var command strings.Builder
+	if runtime.GOOS == "windows" {
+		command.WriteString("& ")
 	}
-	if !useVenv {
-		path, err := python.LookPath("mcdreforged")
-		if err != nil {
-			return mcdrRuntime{}, mcdrGlobalError(`"mcdreforged"`)
+	command.WriteString(mcdrShellWord(e.Interpreter))
+	command.WriteString(" -m pip install")
+	for _, pkg := range e.Packages {
+		command.WriteByte(' ')
+		command.WriteString(mcdrShellWord(pkg))
+	}
+	return fmt.Sprintf(
+		"MCDReforged's Python at %s is missing packages required by locked plugins: %s; "+
+			"run `%s` and rerun `lucy install`",
+		e.Interpreter, strings.Join(e.Packages, ", "), command.String(),
+	)
+}
+
+func mcdrShellWord(value string) string {
+	safePunctuation := "/_-.:"
+	if runtime.GOOS == "windows" {
+		safePunctuation += "\\"
+	}
+	if value != "" && !strings.ContainsFunc(value, func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' ||
+			r >= '0' && r <= '9' || strings.ContainsRune(safePunctuation, r))
+	}) {
+		return value
+	}
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+}
+
+// MCDRProbeError reports an executable or interpreter that could not be checked.
+type MCDRProbeError struct {
+	Path          string
+	PinnedVersion version.Version
+	Err           error
+}
+
+func (e *MCDRProbeError) Error() string {
+	return fmt.Sprintf(
+		"cannot check MCDReforged at %s: %v; reinstall it with "+
+			"`pipx install --force mcdreforged==%s` and rerun `lucy install`",
+		e.Path, e.Err, e.PinnedVersion,
+	)
+}
+
+func (e *MCDRProbeError) Unwrap() error { return e.Err }
+
+func checkMCDR(ctx context.Context, root string, d *document.Lock, python *PythonHost, output io.Writer) error {
+	if d.MCDR == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pinned := d.MCDR.Version
+	path, err := python.LookPath("mcdreforged")
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
+	probeError := func(err error) error {
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
 		}
-		if _, _, err := python.Interpreter(ctx, store.trace.processOutput()); err != nil {
-			return mcdrRuntime{}, fmt.Errorf(
-				"MCDReforged requires Python 3.8+ on PATH: %w. "+
-					"Install Python 3, or %s",
-				err,
-				mcdrFlagHint(),
-			)
+		return &MCDRProbeError{Path: path, PinnedVersion: pinned, Err: err}
+	}
+	if errors.Is(err, exec.ErrDot) {
+		return probeError(err)
+	}
+	if err != nil {
+		return &MCDRNotFoundError{PinnedVersion: pinned}
+	}
+	out, err := python.probe(ctx, root, path, []string{"--version"}, output)
+	if err != nil {
+		return probeError(fmt.Errorf("run mcdreforged --version: %w", err))
+	}
+	value := strings.TrimSpace(string(out))
+	if name, tail, ok := strings.Cut(value, " "); ok && strings.EqualFold(name, "mcdreforged") {
+		value = strings.TrimSpace(tail)
+	}
+	found := version.Version(value)
+	if _, err := version.ParseVersion(found, version.DialectMCDR); err != nil {
+		return probeError(fmt.Errorf("interpret mcdreforged --version output: %w", err))
+	}
+	if found != pinned {
+		return &MCDRVersionMismatchError{
+			Path:          path,
+			FoundVersion:  found,
+			PinnedVersion: pinned,
 		}
-		if err := python.Run(ctx, path, []string{"--version"}, store.trace.processOutput()); err != nil {
-			return mcdrRuntime{}, fmt.Errorf(
-				"global MCDReforged at %s could not run: %w. "+
-					"Repair it, or %s",
-				path,
-				err,
-				mcdrFlagHint(),
-			)
-		}
-		return mcdrRuntime{}, nil
 	}
 	requirements := mcdrPythonRequirements(d)
-	key := mcdrEnvironmentKey(
-		python.GOOS,
-		python.GOARCH,
-		string(m.Version),
-		requirements,
-	)
-	relative := filepath.Join(m.Directory, ".python", key)
-	if err := workspacewrite.SafePath(root, relative); err != nil {
-		return mcdrRuntime{}, err
+	if len(requirements) == 0 {
+		return nil
 	}
-	environment := filepath.Join(root, relative)
-	complete := filepath.Join(environment, ".complete")
-	if _, err := os.Stat(complete); err == nil {
-		return mcdrRuntime{venv: true, key: key}, nil
-	} else if !os.IsNotExist(err) {
-		return mcdrRuntime{}, err
-	}
-	if store.offline {
-		return mcdrRuntime{}, fmt.Errorf(
-			"MCDReforged isolated environment is not provisioned; run " +
-				"`lucy install --mcdr-venv` once with network access",
-		)
-	}
-	if err := os.RemoveAll(environment); err != nil {
-		return mcdrRuntime{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(environment), 0o755); err != nil {
-		return mcdrRuntime{}, err
-	}
-	backend, err := createMCDREnvironment(ctx, environment, store, python)
+	interpreter, err := python.launcherPython(root, path)
 	if err != nil {
-		return mcdrRuntime{}, mcdrProvisionError(err)
+		return probeError(fmt.Errorf("read MCDReforged's Python interpreter: %w", err))
 	}
-	requirementsPath := filepath.Join(environment, "requirements.txt")
-	if err := os.WriteFile(
-		requirementsPath,
-		[]byte(strings.Join(requirements, "\n")+"\n"),
-		0o600,
-	); err != nil {
-		return mcdrRuntime{}, err
-	}
-	if err := installMCDRRequirements(
-		ctx,
-		environment,
-		backend,
-		requirementsPath,
-		store,
-		python,
-	); err != nil {
-		os.RemoveAll(environment)
-		return mcdrRuntime{}, mcdrProvisionError(err)
-	}
-	if err := os.WriteFile(complete, nil, 0o600); err != nil {
-		return mcdrRuntime{}, err
-	}
-	return mcdrRuntime{venv: true, key: key}, nil
-}
-
-func createMCDREnvironment(
-	ctx context.Context,
-	environment string,
-	store *downloadStore,
-	python *PythonHost,
-) (string, error) {
-	var uvError error
-	if uv, err := python.LookPath("uv"); err == nil {
-		err := python.Run(
-			ctx,
-			uv,
-			[]string{"venv", "--seed", environment},
-			store.trace.processOutput(),
-		)
-		if err == nil {
-			return "uv", nil
-		}
-		uvError = fmt.Errorf("uv venv: %w", err)
-		python.Logger.Debug(uvError)
-	}
-	interpreter, _, err := python.Interpreter(ctx, store.trace.processOutput())
+	args := make([]string, 0, len(interpreter.args)+2+len(requirements))
+	args = append(args, interpreter.args...)
+	args = append(args, "-c", mcdrPythonPackageProbe)
+	args = append(args, requirements...)
+	out, err = python.probe(ctx, root, interpreter.path, args, output)
 	if err != nil {
-		if uvError != nil {
-			return "", fmt.Errorf(
-				"no usable Python or uv: %w; %w",
-				err,
-				uvError,
-			)
-		}
-		return "", err
+		return probeError(fmt.Errorf("check plugin packages with Python at %s: %w", interpreter.path, err))
 	}
-	err = python.Run(
-		ctx,
-		interpreter,
-		[]string{"-m", "venv", environment},
-		store.trace.processOutput(),
-	)
-	if err != nil {
-		return "", fmt.Errorf("create Python environment with %s: %w", interpreter, err)
+	var missing []string
+	if err := json.Unmarshal(out, &missing); err != nil {
+		return probeError(fmt.Errorf("read plugin package results from Python at %s: %w", interpreter.path, err))
 	}
-	return "python", nil
-}
-
-func installMCDRRequirements(
-	ctx context.Context,
-	environment string,
-	backend string,
-	requirementsPath string,
-	store *downloadStore,
-	python *PythonHost,
-) error {
-	environmentPython := filepath.Join(environment, "bin", "python")
-	if python.GOOS == "windows" {
-		environmentPython = filepath.Join(environment, "Scripts", "python.exe")
-	}
-	var commandName string
-	var arguments []string
-	if backend == "uv" {
-		uv, err := python.LookPath("uv")
-		if err != nil {
-			return err
+	if len(missing) > 0 {
+		return &MCDRPythonPackagesError{
+			Interpreter: interpreter.path,
+			Packages:    missing,
 		}
-		commandName = uv
-		arguments = []string{
-			"pip",
-			"install",
-			"--python",
-			environmentPython,
-			"--requirement",
-			requirementsPath,
-		}
-	} else {
-		commandName = environmentPython
-		arguments = []string{
-			"-m",
-			"pip",
-			"install",
-			"--requirement",
-			requirementsPath,
-		}
-	}
-	if err := python.Run(
-		ctx,
-		commandName,
-		arguments,
-		store.trace.processOutput(),
-	); err != nil {
-		return fmt.Errorf("install Python requirements with %s: %w", backend, err)
 	}
 	return nil
 }
+
+const mcdrPythonPackageProbe = `
+import sys
+
+# A console script does not add the workspace to the import path.
+if sys.path and sys.path[0] == "":
+    sys.path.pop(0)
+
+import json
+import re
+from importlib.metadata import PackageNotFoundError, distribution
+
+missing = []
+for spec in sys.argv[1:]:
+    spec = spec.partition(" #")[0].rstrip()
+    if ";" in spec:
+        try:
+            from packaging.requirements import Requirement
+        except ModuleNotFoundError:
+            from pip._vendor.packaging.requirements import Requirement
+        requirement = Requirement(spec)
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
+        name = requirement.name
+    else:
+        match = re.match(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", spec)
+        if match is None:
+            raise ValueError(f"invalid plugin requirement: {spec!r}")
+        name = match.group()
+    if name.lower() == "mcdreforged":
+        continue
+    try:
+        distribution(name)
+    except PackageNotFoundError:
+        missing.append(spec)
+print(json.dumps(missing))
+`

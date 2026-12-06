@@ -9,7 +9,7 @@ description: "Run the lucy CLI from the official container image"
 
 ## What is inside
 
-The image contains the CLI and the tools its commands call directly, including Git for [`lucy compile`](/commands/compile) and Python 3 for MCDReforged provisioning.
+The image contains the CLI and tools it calls directly, including Git for [`lucy compile`](/commands/compile).
 
 ## Converge a server directory
 
@@ -52,7 +52,7 @@ Alternatively mount a JDK into the container and point `JAVA_HOME` at it, or sel
 
 ## MCDReforged
 
-For MCDReforged, pass `--mcdr-venv` to [`lucy install`](/commands/install#mcdreforged), which builds the isolated environment inside the server directory for the server process to use.
+If the lock includes MCDReforged, extend the image with the pinned `mcdreforged` version on `PATH` and install the Python packages the locked plugins need in that same environment.
 
 ## Kubernetes init container
 

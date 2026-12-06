@@ -47,7 +47,7 @@ The network cache remains a separate, expiring copy of upstream responses and do
 
 ## MCDReforged
 
-By default, install runs the `mcdreforged` command on your `PATH`, which needs Python 3.8 or newer. Pass `--mcdr-venv` to create an isolated environment under the server directory instead. The isolated environment needs one online install before it can be used offline; a global MCDReforged installation works offline from the start.
+When the lock includes MCDReforged, install the pinned version and put `mcdreforged` on `PATH` before running `lucy install`. Install any Python packages the locked plugins need into the same Python environment.
 
 ## Java
 
@@ -154,10 +154,6 @@ Only the name changes. The installed server, packages, worlds, configuration, an
 
 <ParamField query="--add-java-repository" type="boolean" default="false">
   Let `--java` add the Java vendor's package repository to the system package manager.
-</ParamField>
-
-<ParamField query="--mcdr-venv" type="boolean" default="false">
-  Create an isolated MCDReforged environment under the server directory instead of using the global `mcdreforged` command.
 </ParamField>
 
 <ParamField query="--refresh-bootstrap" type="boolean" default="false">

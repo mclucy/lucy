@@ -296,7 +296,7 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 		router,
 		network,
 		files,
-		install.NewPythonHost(r.invocation.Directory, r.invocation.Logger),
+		install.NewPythonHost(),
 		registry,
 		r.invocation.Logger,
 		proxy,

@@ -8,7 +8,6 @@ FROM debian:13-slim
 
 # lsof: running-server detection through session.lock.
 # git: lucy compile.
-# python3 and python3-venv: MCDReforged provisioning with --mcdr-venv.
 # No JRE: Java is selected from the lock and provisioned when a server needs it.
 #
 # The mounts keep indexes and archives outside the layer, so re-running this
@@ -20,9 +19,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
   && apt-get install -y --no-install-recommends \
   ca-certificates \
   git \
-  lsof \
-  python3 \
-  python3-venv
+  lsof
 
 # Separate from the packages and from the binary: changing the account rebuilds
 # this layer only, and every release reuses it.

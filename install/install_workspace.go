@@ -34,9 +34,6 @@ type (
 		Overwrite       bool
 		PublishManifest bool
 		WithOptional    bool
-		// MCDRVenv creates an isolated MCDReforged environment instead of
-		// requiring a global executable.
-		MCDRVenv bool
 		// ExpectedManifest pins the manifest fingerprint the caller selected
 		// packages from. Preflight checks it after replaying interrupted
 		// journals, so a concurrent or recovered edit fails instead of being
@@ -49,8 +46,7 @@ type (
 		// install executes the method and publishes a fresh snapshot.
 		RefreshBootstrap bool
 		// ForceResolve resolves even when the manifest fingerprint matches the
-		// lock. Upgrade uses it because a lock can answer the manifest while
-		// still being older than the eligible versions.
+		// lock.
 		ForceResolve bool
 		// RequirementChange records that the caller edited declared package
 		// requirements, so a lock whose fingerprint no longer matches is
@@ -162,17 +158,16 @@ func (s *Service) stageInstall(
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMCDR(ctx, root, resolved, s.python, store.trace.processOutput()); err != nil {
+		return nil, err
+	}
 	// A refresh request executes the bootstrap method again to publish a
 	// fresh snapshot.
 	if opts.RefreshBootstrap {
 		bootstrapOK, current = false, false
 	}
-	// Publishing documents alone does not require an available MCDR runtime.
-	// An explicit venv request still reconciles the wrapper.
 	metadataOnly := opts.PublishManifest || opts.publishLock
-	reconcileMCDR := !metadataOnly || opts.MCDRVenv
-	if current && (!reconcileMCDR || resolved.MCDR == nil ||
-		mcdrWrapperCurrent(root, resolved, s.python, opts.MCDRVenv)) {
+	if current && mcdrWrapperCurrent(root, resolved) {
 		s.logger.Info(
 			"installation already current",
 			"root", root,
@@ -215,7 +210,7 @@ func (s *Service) stageInstall(
 			return nil, err
 		}
 		defer os.RemoveAll(stage)
-		if err := preparePython(ctx, root, stage, resolved, store, s.python, opts.MCDRVenv); err != nil {
+		if err := writeMCDRWrapper(stage, resolved); err != nil {
 			return nil, err
 		}
 		var manifest *document.Manifest
@@ -300,7 +295,7 @@ func (s *Service) stageInstall(
 		return nil, err
 	}
 	if resolved.MCDR != nil {
-		if err := preparePython(ctx, root, stage, resolved, store, s.python, opts.MCDRVenv); err != nil {
+		if err := writeMCDRWrapper(stage, resolved); err != nil {
 			return nil, err
 		}
 	}

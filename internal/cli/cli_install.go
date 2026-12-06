@@ -19,7 +19,6 @@ const (
 	flagInstallForceName            = "force"
 	flagInstallJavaName             = "java"
 	flagInstallJavaRepoName         = "add-java-repository"
-	flagInstallMCDRVenvName         = "mcdr-venv"
 	flagInstallRefreshBootstrapName = "refresh-bootstrap"
 )
 
@@ -80,11 +79,6 @@ func NewInstallCommand(
 		"Let --java add the Java vendor's package repository to the system package manager",
 	)
 	cmd.Flags().Bool(
-		flagInstallMCDRVenvName,
-		false,
-		"Create an isolated MCDReforged Python environment instead of using the global MCDReforged executable",
-	)
-	cmd.Flags().Bool(
 		flagInstallRefreshBootstrapName,
 		false,
 		"Run bootstrap again instead of reusing the current runtime or a snapshot",
@@ -106,7 +100,6 @@ func actionInstall(
 	force, _ := cmd.Flags().GetBool(flagInstallForceName)
 	installJava, _ := cmd.Flags().GetBool(flagInstallJavaName)
 	addJavaRepository, _ := cmd.Flags().GetBool(flagInstallJavaRepoName)
-	mcdrVenv, _ := cmd.Flags().GetBool(flagInstallMCDRVenvName)
 	refreshBootstrap, _ := cmd.Flags().GetBool(flagInstallRefreshBootstrapName)
 	if addJavaRepository && !installJava {
 		return fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
@@ -117,7 +110,6 @@ func actionInstall(
 		Offline:          offline,
 		Overwrite:        overwrite || force,
 		WithOptional:     withOptional,
-		MCDRVenv:         mcdrVenv,
 		PublishManifest:  false,
 		RefreshBootstrap: refreshBootstrap,
 	}
