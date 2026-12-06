@@ -18,7 +18,7 @@ var ErrNoProviderSucceeded = errors.New("no provider succeeded")
 // slice, kept separate from the other providers' results.
 func (r *Router) SearchMany(
 	ctx context.Context,
-	providers []upstream.SearchProvider,
+	providers []upstream.Registry,
 	query upstream.Query,
 ) ([]upstream.SearchResponse, []upstream.ProviderError) {
 	if len(providers) == 0 {
@@ -81,7 +81,7 @@ func (r *Router) SearchMany(
 // first successful result. Ref.Provider records the provider that answered.
 func (r *Router) GetInfoFirstSuccess(
 	ctx context.Context,
-	providers []upstream.InfoProvider,
+	providers []upstream.Registry,
 	ref catalog.Ref,
 ) (upstream.Info, []upstream.ProviderError, error) {
 	if len(providers) == 0 {
@@ -95,7 +95,7 @@ func (r *Router) GetInfoFirstSuccess(
 	errChan := make(chan upstream.ProviderError, len(providers))
 
 	for _, provider := range providers {
-		go func(provider upstream.InfoProvider) {
+		go func(provider upstream.Registry) {
 			metadata, err := provider.Info(ctx, ref)
 			if err != nil {
 				errChan <- upstream.ProviderError{Provider: provider.Provider(), Err: fmt.Errorf("information failed: %w", err)}

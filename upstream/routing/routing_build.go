@@ -13,16 +13,9 @@ func (r *Router) Builds(
 	ctx context.Context,
 	ref catalog.Ref,
 ) ([]upstream.Build, error) {
-	catalogue, ok := r.providers.catalogues[ref.Provider]
+	entry, ok := r.providers[ref.Provider]
 	if !ok {
-		if ref.Provider.IsPackageRegistry() {
-			return nil, fmt.Errorf(
-				"%w: %s",
-				ErrUnsupportedProvider,
-				ref.Provider,
-			)
-		}
-		return nil, fmt.Errorf("%s does not list builds", ref.Provider)
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, ref.Provider)
 	}
-	return catalogue.Builds(ctx, ref.Name.String())
+	return entry.registry.Builds(ctx, ref.Name.String())
 }

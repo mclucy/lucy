@@ -127,6 +127,14 @@ func (s *replaySource) ResolveArtifactsByHash(
 	return outcomes
 }
 
+func (s *replaySource) ResolveImportPack(
+	_ context.Context,
+	_ catalog.Provider,
+	_, _ string,
+) (upstream.ImportPack, error) {
+	return upstream.ImportPack{}, fmt.Errorf("unexpected import pack request")
+}
+
 func (s *replaySource) Metadata(_ context.Context, endpoint string, _ any) error {
 	return fmt.Errorf("unexpected metadata request for %s", endpoint)
 }

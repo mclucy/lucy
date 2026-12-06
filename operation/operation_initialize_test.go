@@ -64,6 +64,15 @@ func (initializeTestSource) ResolveArtifactsByHash(
 	return outcomes
 }
 
+func (initializeTestSource) ResolveImportPack(
+	context.Context,
+	catalog.Provider,
+	string,
+	string,
+) (upstream.ImportPack, error) {
+	return upstream.ImportPack{}, errors.New("unexpected import pack request")
+}
+
 // initializeInstallSource resolves the requested runtime into a lock record
 // without transferring bytes. Fabric core modules are supplied directly so
 // resolution never asks for the artifact.

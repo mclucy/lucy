@@ -711,24 +711,6 @@ func TestImportRemoteSourceFailuresLeaveTargetUntouched(t *testing.T) {
 	}
 }
 
-func TestImportRemoteSourceNeedsResolver(t *testing.T) {
-	service := newInitializeTestService(t)
-	parent := t.TempDir()
-	target := filepath.Join(parent, "imported")
-	_, err := service.Import(
-		t.Context(),
-		ImportOptions{Source: "curseforge:all-the-mods", Directory: target},
-		newRemoteImportNetwork(t),
-	)
-	if err == nil || !strings.Contains(err.Error(), "no curseforge pack resolver is configured") {
-		t.Fatalf("Import error = %v, want missing resolver error", err)
-	}
-	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
-		t.Fatalf("target exists after failed import: %v", statErr)
-	}
-	assertNoImportStage(t, parent)
-}
-
 func TestImportRemoteSourceDownloadsResolvedPack(t *testing.T) {
 	data, err := os.ReadFile(writeImportTreeZip(t))
 	if err != nil {

@@ -8,21 +8,12 @@ import (
 	"github.com/mclucy/lucy/catalog"
 )
 
-// ProviderIdentifier exposes the execution-layer identity of a provider
-// capability.
-type ProviderIdentifier interface {
+// Registry is one configured package registry. It answers searches, project
+// metadata, published builds, and the candidates of an explicit project.
+type Registry interface {
 	Provider() catalog.Provider
-}
-
-type SearchProvider interface {
-	ProviderIdentifier
-	Searcher
-}
-
-// PackageCatalogue lists the published builds of one repository and the
-// candidates it holds for an explicit project identity.
-type PackageCatalogue interface {
-	ProviderIdentifier
+	Search(ctx context.Context, query Query) (SearchResponse, error)
+	Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error)
 	Builds(ctx context.Context, project string) ([]Build, error)
 	Candidates(
 		ctx context.Context,
@@ -31,24 +22,9 @@ type PackageCatalogue interface {
 	) ([]Candidate, error)
 }
 
-type InfoProvider interface {
-	ProviderIdentifier
-	Informer
-}
-
 type ArtifactFingerprint interface {
 	SHA1() ([sha1.Size]byte, error)
 	MurmurHash() (uint32, error)
-}
-
-type Searcher interface {
-	Search(ctx context.Context, q Query) (resp SearchResponse, err error)
-}
-
-type Query struct {
-	Keyword         string
-	Audience        Audience
-	FilterEcosystem catalog.Ecosystem
 }
 
 // Audience selects which projects a search may return.
@@ -62,14 +38,16 @@ const (
 	AudienceAny
 )
 
+type Query struct {
+	Keyword         string
+	Audience        Audience
+	FilterEcosystem catalog.Ecosystem
+}
+
 type SearchResponse struct {
 	// Provider labels which upstream provider produced this result set.
 	Provider catalog.Provider `json:"provider"`
 	Items    []SearchResult   `json:"items"`
-}
-
-type Informer interface {
-	Info(ctx context.Context, ref catalog.Ref) (info catalog.Metadata, err error)
 }
 
 // Info is a project description from one upstream. Ref identifies the

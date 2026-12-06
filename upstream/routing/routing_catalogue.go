@@ -22,14 +22,14 @@ func (r *Router) Candidates(
 		"minecraft", minecraft,
 		"loader", loader,
 	)
-	catalogue, ok := r.providers.catalogues[registry]
+	entry, ok := r.providers[registry]
 	if !ok {
 		r.logger.Debug(
 			"routing: catalogue registry rejected",
 			"registry", registry,
-			"reason", "registry has no package catalogue",
+			"reason", "provider is not configured",
 		)
-		return nil, fmt.Errorf("%w: %q", ErrNoCatalogue, registry)
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, registry)
 	}
-	return catalogue.Candidates(ctx, project, minecraft, loader)
+	return entry.registry.Candidates(ctx, project, minecraft, loader)
 }

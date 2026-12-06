@@ -14,8 +14,8 @@ import (
 )
 
 // Source is the configured routing capability that workspace operations
-// consume: catalogue builds, artifact release identification, and build
-// identification.
+// consume: catalogue builds, artifact release identification, build
+// identification, and server pack resolution.
 type Source interface {
 	Candidates(
 		ctx context.Context,
@@ -34,6 +34,11 @@ type Source interface {
 		ctx context.Context,
 		artifacts []upstream.ArtifactFingerprint,
 	) []upstream.Lookup
+	ResolveImportPack(
+		ctx context.Context,
+		provider catalog.Provider,
+		project, version string,
+	) (upstream.ImportPack, error)
 }
 
 // Service executes workspace operations with dependencies supplied by its
