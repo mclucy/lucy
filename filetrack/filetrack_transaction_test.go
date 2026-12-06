@@ -78,8 +78,8 @@ func TestInterruptedFileTransactionRecovery(t *testing.T) {
 				for _, file := range document.Files {
 					if file.Path == name {
 						found = true
-						if file.Hash != transactionDigest(wanted) {
-							t.Fatalf("%s accepted %s, wanted digest of %q", name, file.Hash, wanted)
+						if file.Hash() != transactionDigest(wanted) {
+							t.Fatalf("%s accepted %s, wanted digest of %q", name, file.Hash(), wanted)
 						}
 					}
 				}
@@ -197,7 +197,12 @@ func TestPreparedBatchRejectsConcurrentWorkingEdit(t *testing.T) {
 	document, err := documentpkg.ManifestFile(root).Read()
 	requireTransaction(t, err)
 	for i := range document.Files {
-		document.Files[i].RecoverURL = server.URL + "/" + strings.TrimSuffix(document.Files[i].Path, ".cfg")
+		file := &document.Files[i]
+		file.Policy = documentpkg.Recoverable{
+			Hash:  file.Hash(),
+			URL:   server.URL + "/" + strings.TrimSuffix(file.Path, ".cfg"),
+			Drift: documentpkg.DriftAllowed,
+		}
 	}
 	requireTransaction(t, documentpkg.ManifestFile(root).Write(document))
 	locked, err := documentpkg.LockFile(root).Read()
@@ -237,7 +242,8 @@ func TestPreparedBatchPreservesConcurrentManifestIntent(t *testing.T) {
 				http.Error(w, err.Error(), 500)
 				return
 			}
-			document.Files[0].Immutable = true
+			file := &document.Files[0]
+			file.LockDigest(file.Hash())
 			if err := documentpkg.ManifestFile(root).Write(document); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -255,7 +261,12 @@ func TestPreparedBatchPreservesConcurrentManifestIntent(t *testing.T) {
 	document, err := documentpkg.ManifestFile(root).Read()
 	requireTransaction(t, err)
 	for i := range document.Files {
-		document.Files[i].RecoverURL = server.URL + "/" + strings.TrimSuffix(document.Files[i].Path, ".cfg")
+		file := &document.Files[i]
+		file.Policy = documentpkg.Recoverable{
+			Hash:  file.Hash(),
+			URL:   server.URL + "/" + strings.TrimSuffix(file.Path, ".cfg"),
+			Drift: documentpkg.DriftAllowed,
+		}
 	}
 	requireTransaction(t, documentpkg.ManifestFile(root).Write(document))
 	locked, err := documentpkg.LockFile(root).Read()
@@ -444,9 +455,9 @@ func prepareInterruptedTransaction(root, mode string) (resultErr error) {
 		if err != nil {
 			return err
 		}
-		document.Files[i].Hash = after.Hash
+		document.Files[i].AcceptHash(after.Hash)
 		current := document.Files[i]
-		txn.Event.Changes = append(txn.Event.Changes, Change{Path: declaration.Path, Before: &declaration, After: &current, BackupHash: before.Hash, BackupMode: before.Mode, Revision: txn.Event.Sequence, Parent: currentRevision(events, declaration.Path, declaration.Hash).sequence, Accepted: true, Mode: after.Mode})
+		txn.Event.Changes = append(txn.Event.Changes, Change{Path: declaration.Path, Before: &declaration, After: &current, BackupHash: before.Hash, BackupMode: before.Mode, Revision: txn.Event.Sequence, Parent: currentRevision(events, declaration.Path, declaration.Hash()).sequence, Accepted: true, Mode: after.Mode})
 		txn.Mutations = append(txn.Mutations, mutation{Path: declaration.Path, Before: before, After: after})
 	}
 	locked.Files = document.Files

@@ -58,7 +58,7 @@ func Inspect(root string, declarations []documentpkg.TrackedFile) (statuses []St
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
 	statuses = make([]Status, 0, len(declarations))
 	for _, file := range declarations {
-		status := Status{Path: file.Path, Immutable: file.Immutable, Hash: file.Hash, RecoverURL: file.RecoverURL}
+		status := Status{Path: file.Path, Immutable: file.Immutable(), Hash: file.Hash(), RecoverURL: file.RecoverURL()}
 		if err := workspacewrite.SafePath(root, file.Path); err != nil {
 			status.State, status.Error = "error", err.Error()
 			statuses = append(statuses, status)
@@ -72,7 +72,7 @@ func Inspect(root string, declarations []documentpkg.TrackedFile) (statuses []St
 			status.State, status.Error = "error", err.Error()
 		case !info.Mode().IsRegular():
 			status.State, status.Error = "error", "tracked path is not a regular file"
-		case file.Hash == "":
+		case file.Hash() == "":
 			status.State = "presence-only"
 		default:
 			actual, err := observe(files, file.Path)
@@ -81,7 +81,7 @@ func Inspect(root string, declarations []documentpkg.TrackedFile) (statuses []St
 			} else {
 				status.ActualHash = actual.Hash
 				status.State = "matching"
-				if actual.Hash != file.Hash {
+				if actual.Hash != file.Hash() {
 					status.State = "modified"
 				}
 			}
@@ -127,14 +127,14 @@ func (s *Service) Provision(ctx context.Context, root string, declarations []doc
 			if !info.Mode().IsRegular() {
 				return diagnostics, fmt.Errorf("tracked path %s is not a regular file", file.Path)
 			}
-			if file.Hash == "" {
+			if file.Hash() == "" {
 				continue
 			}
 			actual, err := observe(files, file.Path)
 			if err != nil {
 				return diagnostics, err
 			}
-			if actual.Hash != file.Hash && file.Immutable {
+			if actual.Hash != file.Hash() && file.Immutable() {
 				diagnostics = append(diagnostics, Diagnostic{Path: file.Path, Message: "immutable contents differ; use lucy file update to accept them or lucy file recover to restore the accepted revision"})
 			}
 			continue
@@ -142,7 +142,7 @@ func (s *Service) Provision(ctx context.Context, root string, declarations []doc
 		if !errors.Is(err, os.ErrNotExist) {
 			return diagnostics, err
 		}
-		if file.Hash == "" {
+		if file.Hash() == "" {
 			diagnostics = append(diagnostics, Diagnostic{Path: file.Path, Message: "file is missing and has no accepted hash; distribute its contents or track an accepted revision"})
 			continue
 		}
