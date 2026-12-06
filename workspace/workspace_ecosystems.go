@@ -184,7 +184,7 @@ func appendProductOffers(
 			ecosystem = product.Ecosystem()
 		}
 	}
-	if ecosystem.Family() == catalog.FamilyNone {
+	if !ecosystem.ServesPackages() {
 		return offers
 	}
 	for _, served := range ecosystem.Loads() {

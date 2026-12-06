@@ -1,6 +1,7 @@
 package document
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 
@@ -72,15 +73,12 @@ func (p *Package) Enabled() bool {
 // MCDR packages require a wrapper runtime in the lock.
 func (l *Lock) PackageDirectory(pkg *Package) (string, error) {
 	directory := l.Server.Directory
-	folder := "mods"
+	folder := cmp.Or(pkg.Ecosystem.PackageDirectory(), "mods")
 	if pkg.Environment == server.EnvironmentMCDR {
 		if l.MCDR == nil {
 			return "", fmt.Errorf("MCDR package has no wrapper runtime")
 		}
 		directory, folder = l.MCDR.Directory, "plugins"
-	} else if pkg.Ecosystem == catalog.EcosystemBukkit ||
-		pkg.Ecosystem == catalog.EcosystemPaper {
-		folder = "plugins"
 	}
 	return filepath.Join(directory, folder), nil
 }

@@ -151,13 +151,16 @@ func loaderIdentity(infos []PackageInfo) catalog.Ecosystem {
 // jarEcosystemsConflict returns true when the detected artifacts span two or
 // more ecosystem families that cannot coexist in a single deployable JAR.
 func jarEcosystemsConflict(infos []PackageInfo) bool {
-	families := make(map[catalog.Family]struct{}, len(infos))
+	var previous catalog.Ecosystem
 	for _, info := range infos {
-		family := info.Ref.Ecosystem.Family()
-		if family == catalog.FamilyNone {
+		ecosystem := info.Ref.Ecosystem
+		if !ecosystem.ServesPackages() {
 			continue
 		}
-		families[family] = struct{}{}
+		if ecosystem.ConflictsInJAR(previous) {
+			return true
+		}
+		previous = ecosystem
 	}
-	return len(families) > 1
+	return false
 }
