@@ -208,13 +208,12 @@ func (s *Service) selectDowngradeVersion(
 	if err != nil {
 		return "", upstream.Candidate{}, err
 	}
-	registry, ok := provider.Registry()
-	if !ok {
+	if !provider.IsPackageRegistry() {
 		return "", upstream.Candidate{}, fmt.Errorf("provider %s has no package catalogue", provider)
 	}
 	list, err := s.source.Candidates(
 		ctx,
-		registry,
+		provider,
 		project,
 		string(old.Server.Minecraft),
 		ecosystem,
@@ -315,7 +314,7 @@ func betterDowngradeCandidate(a, b upstream.Candidate) bool {
 }
 
 type downgradeCandidateKey struct {
-	Registry  catalog.Registry
+	Provider  catalog.Provider
 	Ecosystem catalog.Ecosystem
 	Project   string
 }
@@ -334,21 +333,20 @@ func downgradeCandidateSource(
 ) (resolve.CandidateSource, error) {
 	chosen := map[downgradeCandidateKey]downgradeCandidateChoice{}
 	for _, target := range targets {
-		registry, ok := target.Provider.Registry()
-		if !ok {
+		if !target.Provider.IsPackageRegistry() {
 			return nil, fmt.Errorf("provider %s has no package catalogue", target.Provider)
 		}
 		var keys []downgradeCandidateKey
 		if target.Candidate.ProjectID != "" {
 			keys = append(keys, downgradeCandidateKey{
-				Registry:  registry,
+				Provider:  target.Provider,
 				Ecosystem: target.Ecosystem,
 				Project:   target.Candidate.ProjectID,
 			})
 		}
 		if target.Project != "" && target.Project != target.Candidate.ProjectID {
 			keys = append(keys, downgradeCandidateKey{
-				Registry:  registry,
+				Provider:  target.Provider,
 				Ecosystem: target.Ecosystem,
 				Project:   target.Project,
 			})
@@ -358,7 +356,7 @@ func downgradeCandidateSource(
 			target.Previous.ProjectID != target.Candidate.ProjectID &&
 			target.Previous.ProjectID != target.Project {
 			keys = append(keys, downgradeCandidateKey{
-				Registry:  registry,
+				Provider:  target.Provider,
 				Ecosystem: target.Ecosystem,
 				Project:   target.Previous.ProjectID,
 			})
@@ -379,18 +377,18 @@ func downgradeCandidateSource(
 	}
 	return func(
 		ctx context.Context,
-		registry catalog.Registry,
+		provider catalog.Provider,
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error) {
 		if choice, ok := chosen[downgradeCandidateKey{
-			Registry:  registry,
+			Provider:  provider,
 			Ecosystem: ecosystem,
 			Project:   project,
 		}]; ok {
 			return []upstream.Candidate{choice.Candidate}, nil
 		}
-		return next(ctx, registry, project, minecraft, ecosystem)
+		return next(ctx, provider, project, minecraft, ecosystem)
 	}, nil
 }
 

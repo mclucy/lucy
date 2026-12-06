@@ -24,7 +24,7 @@ import (
 type Source interface {
 	Candidates(
 		ctx context.Context,
-		registry catalog.Registry,
+		registry catalog.Provider,
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error)

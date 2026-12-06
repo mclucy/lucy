@@ -15,7 +15,7 @@ func (r *Router) Builds(
 ) ([]upstream.Build, error) {
 	catalogue, ok := r.providers.catalogues[ref.Provider]
 	if !ok {
-		if _, repository := ref.Provider.Registry(); repository {
+		if ref.Provider.IsPackageRegistry() {
 			return nil, fmt.Errorf(
 				"%w: %s",
 				ErrUnsupportedProvider,

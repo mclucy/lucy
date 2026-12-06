@@ -95,7 +95,7 @@ func TestResolveSearchProvidersOrdering(t *testing.T) {
 			router := New(nil, nil, tt.curseforgeKey)
 			providers, err := router.ResolveSearchProviders(
 				tt.platform,
-				catalog.RegistryUnspecified,
+				catalog.ProviderUnspecified,
 			)
 			if err != nil {
 				t.Fatalf("unexpected resolution error: %v", err)
@@ -112,7 +112,7 @@ func TestResolveSearchProvidersExplicitRegistry(t *testing.T) {
 
 	providers, err := router.ResolveSearchProviders(
 		catalog.EcosystemUnspecified,
-		catalog.RegistryHangar,
+		catalog.ProviderHangar,
 	)
 	if err != nil {
 		t.Fatalf("unexpected explicit registry error: %v", err)
@@ -126,14 +126,14 @@ func TestResolveSearchProvidersExplicitRegistry(t *testing.T) {
 
 	if _, err := router.ResolveSearchProviders(
 		catalog.EcosystemForge,
-		catalog.RegistryHangar,
+		catalog.ProviderHangar,
 	); err == nil || !strings.Contains(err.Error(), "does not support platform") {
 		t.Fatalf("expected unsupported platform rejection, got %v", err)
 	}
 
 	if _, err := router.ResolveSearchProviders(
 		catalog.EcosystemUnspecified,
-		catalog.RegistryUnknown,
+		catalog.ProviderUnknown,
 	); !errors.Is(err, ErrUnknownProvider) {
 		t.Fatalf("expected unknown registry error, got %v", err)
 	}
@@ -143,7 +143,7 @@ func TestResolveSearchProvidersUnsupportedEcosystem(t *testing.T) {
 	router := New(nil, nil, "")
 	if _, err := router.ResolveSearchProviders(
 		catalog.EcosystemSponge,
-		catalog.RegistryUnspecified,
+		catalog.ProviderUnspecified,
 	); !errors.Is(err, ErrInvalidEcosystem) {
 		t.Fatalf("expected invalid ecosystem error, got %v", err)
 	}

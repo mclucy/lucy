@@ -128,7 +128,7 @@ func BenchmarkPackageSearch(b *testing.B) {
 				}},
 				Target:             fuzzTarget,
 				ExpandDependencies: true,
-				Candidates: func(_ context.Context, _ catalog.Registry, name, _ string, _ catalog.Ecosystem) ([]upstream.Candidate, error) {
+				Candidates: func(_ context.Context, _ catalog.Provider, name, _ string, _ catalog.Ecosystem) ([]upstream.Candidate, error) {
 					lookups.Add(1)
 					return builds[name], nil
 				},

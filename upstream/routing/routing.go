@@ -43,7 +43,7 @@ var (
 )
 
 type providerCatalog struct {
-	searchProviders  map[catalogpkg.Registry]upstream.SearchProvider
+	searchProviders  map[catalogpkg.Provider]upstream.SearchProvider
 	infoProviders    map[catalogpkg.Provider]upstream.InfoProvider
 	artifactReleases map[catalogpkg.Provider]upstream.ArtifactReleaseMapper
 	catalogues       map[catalogpkg.Provider]upstream.PackageCatalogue
@@ -94,11 +94,11 @@ func New(
 		router.loaders[product] = loadermeta.New(network, definition.meta)
 	}
 	router.providers = providerCatalog{
-		searchProviders: map[catalogpkg.Registry]upstream.SearchProvider{
-			catalogpkg.RegistryModrinth: modrinthProvider,
-			catalogpkg.RegistryMCDR:     mcdrProvider,
-			catalogpkg.RegistryHangar:   hangarProvider,
-			catalogpkg.RegistrySpiget:   spigetProvider,
+		searchProviders: map[catalogpkg.Provider]upstream.SearchProvider{
+			catalogpkg.ProviderModrinth: modrinthProvider,
+			catalogpkg.ProviderMCDR:     mcdrProvider,
+			catalogpkg.ProviderHangar:   hangarProvider,
+			catalogpkg.ProviderSpiget:   spigetProvider,
 		},
 		infoProviders: map[catalogpkg.Provider]upstream.InfoProvider{
 			catalogpkg.ProviderModrinth: modrinthProvider,
@@ -121,7 +121,7 @@ func New(
 	}
 	if key := strings.TrimSpace(curseforgeAPIKey); key != "" {
 		curseforgeProvider := curseforge.New(network, logger, key)
-		router.providers.searchProviders[catalogpkg.RegistryCurseForge] = curseforgeProvider
+		router.providers.searchProviders[catalogpkg.ProviderCurseForge] = curseforgeProvider
 		router.providers.infoProviders[catalogpkg.ProviderCurseForge] = curseforgeProvider
 		router.providers.catalogues[catalogpkg.ProviderCurseForge] = curseforgeProvider
 		router.providers.artifactReleases[catalogpkg.ProviderCurseForge] = curseforgeProvider
@@ -167,13 +167,13 @@ func (r *Router) artifactReleaseMappers() []upstream.ArtifactReleaseMapper {
 // registry capability data.
 func (r *Router) ResolveSearchProviders(
 	platform catalogpkg.Ecosystem,
-	registry catalogpkg.Registry,
+	registry catalogpkg.Provider,
 ) ([]upstream.SearchProvider, error) {
-	if registry == catalogpkg.RegistryUnknown {
+	if registry == catalogpkg.ProviderUnknown {
 		return nil, ErrUnknownProvider
 	}
 
-	if registry != catalogpkg.RegistryUnspecified {
+	if registry != catalogpkg.ProviderUnspecified {
 		if err := validateSearchRegistryEcosystem(registry, platform); err != nil {
 			r.logger.Debug(
 				"routing: search registry rejected for platform",
@@ -263,7 +263,7 @@ func (r *Router) resolveExplicitInformer(provider catalogpkg.Provider) (
 	return []upstream.InfoProvider{informer}, nil
 }
 
-func (r *Router) resolveExplicitRegistry(registry catalogpkg.Registry) (
+func (r *Router) resolveExplicitRegistry(registry catalogpkg.Provider) (
 	[]upstream.SearchProvider,
 	error,
 ) {
@@ -285,15 +285,14 @@ func (r *Router) resolveExplicitRegistry(registry catalogpkg.Registry) (
 }
 
 func validateSearchRegistryEcosystem(
-	registry catalogpkg.Registry,
+	registry catalogpkg.Provider,
 	platform catalogpkg.Ecosystem,
 ) error {
 	if !platform.IsSearchable() {
 		return nil
 	}
 
-	provider := registry.Provider()
-	if EcosystemSupportedBy(provider, platform) {
+	if EcosystemSupportedBy(registry, platform) {
 		return nil
 	}
 
@@ -310,11 +309,7 @@ func (r *Router) searchersFromKeys(keys []catalogpkg.Provider) (
 ) {
 	capabilities := make([]upstream.SearchProvider, 0, len(keys))
 	for _, key := range keys {
-		registry, ok := key.Registry()
-		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, key)
-		}
-		capability, ok := r.providers.searchProviders[registry]
+		capability, ok := r.providers.searchProviders[key]
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, key)
 		}

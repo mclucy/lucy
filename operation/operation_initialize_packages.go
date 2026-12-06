@@ -480,7 +480,7 @@ func (a *packageAdopter) probeMCDR(
 	}
 	candidates, err := a.service.source.Candidates(
 		ctx,
-		catalog.RegistryMCDR,
+		catalog.ProviderMCDR,
 		moduleID,
 		string(a.manifest.Server.Minecraft),
 		catalog.EcosystemMCDR,

@@ -67,13 +67,15 @@ func StaticSearchEcosystemCandidates() []CompletionCandidate {
 }
 
 func StaticSearchRegistryCandidates() []CompletionCandidate {
-	return []CompletionCandidate{
-		{Value: catalog.RegistryModrinth.String(), Description: "Modrinth"},
-		{Value: catalog.RegistryCurseForge.String(), Description: "CurseForge"},
-		{Value: catalog.RegistryHangar.String(), Description: "Hangar"},
-		{Value: catalog.RegistrySpiget.String(), Description: "Spiget"},
-		{Value: catalog.RegistryMCDR.String(), Description: "MCDR Plugin Catalogue"},
+	providers := catalog.PackageRegistries()
+	candidates := make([]CompletionCandidate, 0, len(providers))
+	for _, provider := range providers {
+		candidates = append(candidates, CompletionCandidate{
+			Value:       provider.String(),
+			Description: provider.Title(),
+		})
 	}
+	return candidates
 }
 
 func StaticVersionCandidates() []CompletionCandidate {

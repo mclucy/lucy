@@ -11,7 +11,7 @@ import (
 // Candidates routes explicit project identities, never context aliases.
 func (r *Router) Candidates(
 	ctx context.Context,
-	registry catalog.Registry,
+	registry catalog.Provider,
 	project, minecraft string,
 	loader catalog.Ecosystem,
 ) ([]upstream.Candidate, error) {
@@ -22,7 +22,7 @@ func (r *Router) Candidates(
 		"minecraft", minecraft,
 		"loader", loader,
 	)
-	catalogue, ok := r.providers.catalogues[registry.Provider()]
+	catalogue, ok := r.providers.catalogues[registry]
 	if !ok {
 		r.logger.Debug(
 			"routing: catalogue registry rejected",

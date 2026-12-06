@@ -20,13 +20,12 @@ func (s *Service) upgradeVersions(
 	old *document.Lock,
 	maxVersions int,
 ) ([]upgradeVersion, int, int, bool, error) {
-	registry, ok := root.Provider.Registry()
-	if !ok {
+	if !root.Provider.IsPackageRegistry() {
 		return nil, 0, 0, false, fmt.Errorf("provider %s has no package catalogue", root.Provider)
 	}
 	list, err := s.source.Candidates(
 		ctx,
-		registry,
+		root.Provider,
 		root.Project,
 		string(old.Server.Minecraft),
 		root.Ecosystem,

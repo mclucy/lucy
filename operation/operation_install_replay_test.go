@@ -96,7 +96,7 @@ type replaySource struct {
 
 func (s *replaySource) Candidates(
 	_ context.Context,
-	_ catalog.Registry,
+	_ catalog.Provider,
 	_, _ string,
 	_ catalog.Ecosystem,
 ) ([]upstream.Candidate, error) {

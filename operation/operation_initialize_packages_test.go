@@ -83,22 +83,17 @@ func (s packageMapperTestSource) ResolveArtifactsByHash(
 
 func (s packageMapperTestSource) Candidates(
 	_ context.Context,
-	registry catalog.Registry,
+	provider catalog.Provider,
 	_ string,
 	_ string,
 	_ catalog.Ecosystem,
 ) ([]upstream.Candidate, error) {
-	for provider, releases := range s.releases {
-		if reg, _ := provider.Registry(); reg == registry {
-			out := slices.Clone(releases)
-			for i := range out {
-				out[i].URL = s.artifactURL
-				out[i].Hashes = map[string]string{"sha256": s.artifactSHA256}
-			}
-			return out, nil
-		}
+	out := slices.Clone(s.releases[provider])
+	for i := range out {
+		out[i].URL = s.artifactURL
+		out[i].Hashes = map[string]string{"sha256": s.artifactSHA256}
 	}
-	return nil, nil
+	return out, nil
 }
 
 // packageMapperInstallSource hands the installer's release lookups to the same
@@ -111,7 +106,7 @@ type packageMapperInstallSource struct {
 
 func (s packageMapperInstallSource) Candidates(
 	ctx context.Context,
-	registry catalog.Registry,
+	registry catalog.Provider,
 	project, minecraft string,
 	ecosystem catalog.Ecosystem,
 ) ([]upstream.Candidate, error) {

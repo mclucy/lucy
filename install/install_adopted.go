@@ -36,7 +36,7 @@ type AdoptedRelease struct {
 // name as written; the project identity answers a demand that names it.
 func adoptedCandidate(
 	adopted []AdoptedRelease,
-	registry catalog.Registry,
+	registry catalog.Provider,
 	project string,
 	ecosystem catalog.Ecosystem,
 ) (upstream.Candidate, bool) {
@@ -44,8 +44,7 @@ func adoptedCandidate(
 		if release.Ecosystem != ecosystem {
 			continue
 		}
-		if releaseRegistry, ok := release.Candidate.Provider.Registry(); !ok ||
-			releaseRegistry != registry {
+		if release.Candidate.Provider != registry {
 			continue
 		}
 		provider, name, err := document.ParseReference(release.Reference)

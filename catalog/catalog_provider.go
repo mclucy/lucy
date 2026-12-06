@@ -1,6 +1,9 @@
 package catalog
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Provider identifies the execution layer that fetches metadata or artifacts.
 type Provider string
@@ -27,100 +30,66 @@ const (
 	ProviderPyPI     Provider = "pypi"
 )
 
-// String returns the persisted provider key. The unspecified provider is
-// rendered as "any" for display only; use the value itself for storage.
+type providerDefinition struct {
+	title             string
+	displayKey        string
+	isPackageRegistry bool
+}
+
+var providerDefinitions = map[Provider]providerDefinition{
+	ProviderUnspecified: {title: "Any", displayKey: "any"},
+	ProviderUnknown:     {title: "Unknown"},
+	ProviderModrinth:    {title: "Modrinth", isPackageRegistry: true},
+	ProviderCurseForge:  {title: "CurseForge", isPackageRegistry: true},
+	ProviderHangar:      {title: "Hangar", isPackageRegistry: true},
+	ProviderSpiget:      {title: "Spiget", isPackageRegistry: true},
+	ProviderMCDR:        {title: "MCDR", isPackageRegistry: true},
+	ProviderGitHub:      {title: "GitHub"},
+	ProviderMojang:      {title: "Mojang"},
+	ProviderFabric:      {title: "Fabric"},
+	ProviderQuilt:       {title: "Quilt"},
+	ProviderForge:       {title: "Forge"},
+	ProviderNeoForge:    {title: "NeoForge"},
+	ProviderPaperMC:     {title: "PaperMC"},
+	ProviderPurpur:      {title: "Purpur"},
+	ProviderMaven:       {title: "Maven"},
+	ProviderPyPI:        {title: "PyPI"},
+}
+
 func (p Provider) String() string {
-	if p == ProviderUnspecified {
-		return "any"
+	if key := providerDefinitions[p].displayKey; key != "" {
+		return key
 	}
 	return string(p)
 }
 
-// Title returns the human-facing provider name.
 func (p Provider) Title() string {
-	switch p {
-	case ProviderModrinth:
-		return "Modrinth"
-	case ProviderCurseForge:
-		return "CurseForge"
-	case ProviderHangar:
-		return "Hangar"
-	case ProviderSpiget:
-		return "Spiget"
-	case ProviderMCDR:
-		return "MCDR"
-	case ProviderGitHub:
-		return "GitHub"
-	case ProviderMojang:
-		return "Mojang"
-	case ProviderFabric:
-		return "Fabric"
-	case ProviderQuilt:
-		return "Quilt"
-	case ProviderForge:
-		return "Forge"
-	case ProviderNeoForge:
-		return "NeoForge"
-	case ProviderPaperMC:
-		return "PaperMC"
-	case ProviderPurpur:
-		return "Purpur"
-	case ProviderMaven:
-		return "Maven"
-	case ProviderPyPI:
-		return "PyPI"
-	case ProviderUnspecified:
-		return "Any"
-	default:
-		return "Unknown"
+	if definition, ok := providerDefinitions[p]; ok {
+		return definition.title
 	}
+	return providerDefinitions[ProviderUnknown].title
 }
 
-// Registry returns the registry backed by p. Providers such as GitHub, Maven,
-// and PyPI are execution layers without a registry.
-func (p Provider) Registry() (Registry, bool) {
-	switch p {
-	case ProviderModrinth:
-		return RegistryModrinth, true
-	case ProviderCurseForge:
-		return RegistryCurseForge, true
-	case ProviderHangar:
-		return RegistryHangar, true
-	case ProviderSpiget:
-		return RegistrySpiget, true
-	case ProviderMCDR:
-		return RegistryMCDR, true
-	default:
-		return RegistryUnspecified, false
-	}
+func (p Provider) IsPackageRegistry() bool {
+	return providerDefinitions[p].isPackageRegistry
 }
 
-// ParseProvider maps a provider key to its typed value. The empty key means
-// the unspecified provider, which lets routing choose.
+func PackageRegistries() []Provider {
+	providers := make([]Provider, 0, len(providerDefinitions))
+	for provider, definition := range providerDefinitions {
+		if definition.isPackageRegistry {
+			providers = append(providers, provider)
+		}
+	}
+	slices.Sort(providers)
+	return providers
+}
+
+// ParseProvider maps the empty key to an unspecified provider so routing can choose.
 func ParseProvider(s string) (Provider, bool) {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if s == "" {
-		return ProviderUnspecified, true
+	p := Provider(strings.ToLower(strings.TrimSpace(s)))
+	if _, ok := providerDefinitions[p]; ok {
+		return p, true
 	}
-	switch Provider(s) {
-	case ProviderUnknown,
-		ProviderModrinth,
-		ProviderCurseForge,
-		ProviderHangar,
-		ProviderSpiget,
-		ProviderMCDR,
-		ProviderGitHub,
-		ProviderMojang,
-		ProviderFabric,
-		ProviderQuilt,
-		ProviderForge,
-		ProviderNeoForge,
-		ProviderPaperMC,
-		ProviderPurpur,
-		ProviderMaven,
-		ProviderPyPI:
-		return Provider(s), true
-	default:
-		return ProviderUnknown, false
-	}
+	return ProviderUnknown, false
 }
