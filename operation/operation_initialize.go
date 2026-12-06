@@ -33,7 +33,7 @@ func (s *Service) Initialize(ctx context.Context, root string, opts InitOptions)
 	return s.initialize(ctx, root, opts, new(artifact.Analyses), nil)
 }
 
-func (s *Service) initialize(ctx context.Context, root string, opts InitOptions, analyses *artifact.Analyses, known map[string]upstream.ArtifactReleaseResolution) (result *InitResult, resultErr error) {
+func (s *Service) initialize(ctx context.Context, root string, opts InitOptions, analyses *artifact.Analyses, known map[string]upstream.Lookup) (result *InitResult, resultErr error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -99,7 +99,7 @@ func (s *Service) initialize(ctx context.Context, root string, opts InitOptions,
 	adoptionStarted := time.Now()
 	opts.Trace.ReportPhaseStarted("adoption")
 	if known == nil && len(observed.UnidentifiedPackageFiles) > 0 {
-		known = make(map[string]upstream.ArtifactReleaseResolution, len(observed.UnidentifiedPackageFiles))
+		known = make(map[string]upstream.Lookup, len(observed.UnidentifiedPackageFiles))
 	}
 	identificationErrors := identify.Packages(
 		ctx,

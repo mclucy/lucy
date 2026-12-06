@@ -126,42 +126,27 @@ func (r *Router) GetInfoFirstSuccess(
 	return upstream.Info{}, providerErrors, joinProviderErrors(providerErrors)
 }
 
-// ResolveArtifactByHash resolves an artifact's canonical upstream release.
-// Mappers run in policy order; a failed or missing match does not stop later
-// mappers. Provider failures are returned for callers that surface warnings.
+// ResolveArtifactByHash resolves one artifact's canonical upstream release.
+// Lookups run in policy order; a failed or missing match does not stop later
+// lookups.
 func (r *Router) ResolveArtifactByHash(
 	ctx context.Context,
 	artifact upstream.ArtifactFingerprint,
-) upstream.ArtifactReleaseResolution {
-	resolutions := upstream.LookupArtifactReleases(
+) upstream.Lookup {
+	return r.ResolveArtifactsByHash(
 		ctx,
 		[]upstream.ArtifactFingerprint{artifact},
-		r.artifactReleaseMappers(),
-		namedRelease,
-	)
-	return resolutions[0]
+	)[0]
 }
 
-// ResolveArtifactsByHash resolves canonical upstream releases for artifacts
-// in input order. Only a named release is reported; provider failures stay
-// attached to the artifact they affected, including failures from mappers
-// that ran before a later one matched.
+// ResolveArtifactsByHash resolves canonical upstream releases for artifacts in
+// input order. Provider failures stay attached to the artifact they affected,
+// including failures from lookups that ran before a later one resolved it.
 func (r *Router) ResolveArtifactsByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	return upstream.LookupArtifactReleases(
-		ctx,
-		artifacts,
-		r.artifactReleaseMappers(),
-		namedRelease,
-	)
-}
-
-// namedRelease accepts the release a mapper matched only when it names its
-// project, which is the identity resolution and adoption can use.
-func namedRelease(release upstream.Release) bool {
-	return release.Ref.Name != ""
+) []upstream.Lookup {
+	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups())
 }
 
 func joinProviderErrors(providerErrors []upstream.ProviderError) error {

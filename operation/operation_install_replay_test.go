@@ -103,8 +103,8 @@ func (s *replaySource) Candidates(
 	return nil, nil
 }
 
-func (s *replaySource) GetArtifactReleaseMapper(catalog.Provider) (upstream.ArtifactReleaseMapper, bool, error) {
-	return nil, false, nil
+func (s *replaySource) HashLookups() []upstream.HashLookup {
+	return nil
 }
 
 func (s *replaySource) IdentifyFillBuild(
@@ -127,8 +127,12 @@ func (s *replaySource) IdentifyPurpurBuild(
 func (s *replaySource) ResolveArtifactsByHash(
 	_ context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	return make([]upstream.ArtifactReleaseResolution, len(artifacts))
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(artifacts))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+	}
+	return outcomes
 }
 
 func (s *replaySource) Metadata(_ context.Context, endpoint string, _ any) error {

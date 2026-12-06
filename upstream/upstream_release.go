@@ -1,7 +1,6 @@
 package upstream
 
 import (
-	"context"
 	"slices"
 
 	"github.com/mclucy/lucy/catalog"
@@ -37,40 +36,6 @@ func (p ProjectServerSide) IsClientOnly() bool {
 func clientOnly(server, client Side) bool {
 	return server == SideUnsupported ||
 		(server == SideOptional && client == SideRequired)
-}
-
-// ServerSideResolver reports a project's dedicated-server label by a name the
-// artifact descriptor provides. found is false when the provider has no such
-// project. Providers that publish no side labels answer found=false.
-type ServerSideResolver interface {
-	ServerSideByName(
-		ctx context.Context,
-		name string,
-	) (ProjectServerSide, bool, error)
-}
-
-// ArtifactReleaseMapper resolves an installed artifact to the release it was
-// published as, so a caller adopts the file already on disk without listing
-// the project's releases.
-type ArtifactReleaseMapper interface {
-	ProviderIdentifier
-	ReleaseByHash(
-		ctx context.Context,
-		artifact ArtifactFingerprint,
-	) (Release, bool, error)
-}
-
-// ArtifactBatchReleaseMapper resolves fingerprints in input order. Results
-// distinguish an unknown fingerprint from a failed lookup for each artifact.
-type ArtifactBatchReleaseMapper interface {
-	ArtifactReleaseMapper
-	ReleasesByHash(context.Context, []ArtifactFingerprint) []ArtifactReleaseLookup
-}
-
-type ArtifactReleaseLookup struct {
-	Release Release
-	Matched bool
-	Err     error
 }
 
 // Release is one published artifact as its provider records it. Ref names the

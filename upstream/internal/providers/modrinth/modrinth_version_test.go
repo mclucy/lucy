@@ -88,8 +88,8 @@ func TestPinnedVersionLookupRetriesFailedBatch(t *testing.T) {
 		t.Context(),
 		root,
 		fileResponse{},
-		true,
-		true,
+		upstream.FilePrimary,
+		tolerateDependencyGaps,
 		lookup,
 	)
 	if err != nil {

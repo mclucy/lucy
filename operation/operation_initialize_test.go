@@ -40,10 +40,8 @@ func (initializeTestSource) Candidates(
 	return nil, nil
 }
 
-func (initializeTestSource) GetArtifactReleaseMapper(
-	catalog.Provider,
-) (upstream.ArtifactReleaseMapper, bool, error) {
-	return nil, false, nil
+func (initializeTestSource) HashLookups() []upstream.HashLookup {
+	return nil
 }
 
 func (initializeTestSource) IdentifyFillBuild(
@@ -66,8 +64,12 @@ func (initializeTestSource) IdentifyPurpurBuild(
 func (initializeTestSource) ResolveArtifactsByHash(
 	_ context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	return make([]upstream.ArtifactReleaseResolution, len(artifacts))
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(artifacts))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+	}
+	return outcomes
 }
 
 // initializeInstallSource resolves the requested runtime into a lock record

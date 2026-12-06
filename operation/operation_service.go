@@ -22,7 +22,7 @@ type Source interface {
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error)
-	GetArtifactReleaseMapper(provider catalog.Provider) (upstream.ArtifactReleaseMapper, bool, error)
+	HashLookups() []upstream.HashLookup
 	IdentifyFillBuild(
 		ctx context.Context,
 		project string,
@@ -37,7 +37,7 @@ type Source interface {
 	ResolveArtifactsByHash(
 		ctx context.Context,
 		artifacts []upstream.ArtifactFingerprint,
-	) []upstream.ArtifactReleaseResolution
+	) []upstream.Lookup
 }
 
 // Service executes workspace operations with dependencies supplied by its

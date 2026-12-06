@@ -19,7 +19,7 @@ import (
 type HashLookup func(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution
+) []upstream.Lookup
 
 // Packages adds upstream identities for observed.UnidentifiedPackageFiles.
 // A non-nil resolutions map supplies and retains lookup outcomes by path,
@@ -28,7 +28,7 @@ func Packages(
 	ctx context.Context,
 	observed *workspace.Workspace,
 	lookup HashLookup,
-	resolutions map[string]upstream.ArtifactReleaseResolution,
+	resolutions map[string]upstream.Lookup,
 ) []error {
 	if observed == nil || len(observed.UnidentifiedPackageFiles) == 0 {
 		return nil
@@ -45,7 +45,7 @@ func Packages(
 		return []error{errors.New("package identification requires a hash lookup")}
 	}
 
-	var lookups []upstream.ArtifactReleaseResolution
+	var lookups []upstream.Lookup
 	if len(fingerprints) > 0 {
 		lookups = lookup(ctx, fingerprints)
 	}
@@ -65,17 +65,24 @@ func Packages(
 				resolutions[path] = resolution
 			}
 		}
-		if resolution.Matched && resolution.Release.Ref.Name != "" {
+		switch outcome := resolution.(type) {
+		case upstream.Resolved:
+			if outcome.Release.Ref.Name == "" {
+				unidentified = append(unidentified, path)
+				break
+			}
 			if idx == nil {
 				idx = workspace.NewPackageIndex()
 				idx.Merge(observed.Packages)
 			}
-			idx.Add(identifiedPackage(path, resolution.Release.Ref))
-		} else {
+			idx.Add(identifiedPackage(path, outcome.Release.Ref))
+		case upstream.Miss:
 			unidentified = append(unidentified, path)
-		}
-		for _, providerErr := range resolution.Errors {
-			errs = append(errs, fmt.Errorf("%s: %w", path, providerErr))
+		case upstream.Failed:
+			unidentified = append(unidentified, path)
+			for _, providerErr := range outcome.Errors {
+				errs = append(errs, fmt.Errorf("%s: %w", path, providerErr))
+			}
 		}
 	}
 

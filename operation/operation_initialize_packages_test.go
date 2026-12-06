@@ -40,45 +40,57 @@ type packageMapperTestSource struct {
 	artifactSHA256 string
 }
 
-func (s packageMapperTestSource) GetArtifactReleaseMapper(
-	provider catalog.Provider,
-) (upstream.ArtifactReleaseMapper, bool, error) {
-	mapper, ok := s.mappers[provider]
-	if !ok {
-		return nil, false, nil
-	}
-	return fakeReleaseMapper{
-		fakePackageMapper: mapper,
-		candidates:        s.releases[provider],
-		url:               s.artifactURL,
-		sha256:            s.artifactSHA256,
-	}, true, nil
+// mapperTestProviders are the hash lookups the fake source publishes, in
+// trial order.
+var mapperTestProviders = []catalog.Provider{
+	catalog.ProviderModrinth,
+	catalog.ProviderCurseForge,
 }
 
-// ResolveArtifactsByHash reports the mappers that fail, so identification sees
-// the incomplete lookups this source configures instead of an empty answer.
-// Every artifact gets the same failure set, matching what each mapper would
+func (s packageMapperTestSource) HashLookups() []upstream.HashLookup {
+	lookups := make([]upstream.HashLookup, 0, len(mapperTestProviders))
+	for _, provider := range mapperTestProviders {
+		mapper, ok := s.mappers[provider]
+		if !ok {
+			continue
+		}
+		lookups = append(lookups, fakeHashLookup{
+			fakePackageMapper: mapper,
+			candidates:        s.releases[provider],
+			url:               s.artifactURL,
+			sha256:            s.artifactSHA256,
+		})
+	}
+	return lookups
+}
+
+// ResolveArtifactsByHash reports the lookups that fail, so identification sees
+// the incomplete results this source configures instead of an empty answer.
+// Every artifact gets the same failure set, matching what each lookup would
 // report for the package files this fixture serves.
 func (s packageMapperTestSource) ResolveArtifactsByHash(
 	_ context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	lookups := make([]upstream.ArtifactReleaseResolution, len(artifacts))
-	for i := range lookups {
-		lookup := upstream.ArtifactReleaseResolution{}
-		for _, provider := range packageMapperProviders {
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(artifacts))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+		var failures []upstream.ProviderError
+		for _, provider := range mapperTestProviders {
 			mapper, ok := s.mappers[provider]
 			if !ok || mapper.err == nil {
 				continue
 			}
-			lookup.Errors = append(lookup.Errors, upstream.ProviderError{
+			failures = append(failures, upstream.ProviderError{
 				Provider: provider,
 				Err:      mapper.err,
 			})
 		}
-		lookups[i] = lookup
+		if len(failures) > 0 {
+			outcomes[i] = upstream.Failed{Errors: failures}
+		}
 	}
-	return lookups
+	return outcomes
 }
 
 func (s packageMapperTestSource) Candidates(
@@ -125,39 +137,52 @@ type fakePackageMapper struct {
 
 func (m fakePackageMapper) Provider() catalog.Provider { return m.provider }
 
-// fakeReleaseMapper answers a hash lookup with the first listed release. A
+// fakeHashLookup answers a hash lookup with the first listed release. A
 // provider with no listed release does not recognize the file.
-type fakeReleaseMapper struct {
+type fakeHashLookup struct {
 	fakePackageMapper
 	candidates []upstream.Candidate
 	url        string
 	sha256     string
 }
 
-func (m fakeReleaseMapper) ReleaseByHash(
+func (m fakeHashLookup) ReleasesByHash(
+	_ context.Context,
+	artifacts []upstream.ArtifactFingerprint,
+) []upstream.ArtifactReleaseLookup {
+	answers := make([]upstream.ArtifactReleaseLookup, len(artifacts))
+	for i := range answers {
+		switch {
+		case m.err != nil:
+			answers[i].Err = m.err
+		case len(m.candidates) == 0:
+			continue
+		default:
+			candidate := m.candidates[0]
+			candidate.URL = m.url
+			candidate.Hashes = map[string]string{"sha256": m.sha256}
+			answers[i].Matched = true
+			answers[i].Release = upstream.Release{
+				Ref: catalog.VersionedRef{
+					Name:      m.name,
+					Provider:  m.provider,
+					Ecosystem: catalog.EcosystemFabric,
+					Version:   m.version,
+				},
+				Candidate:         candidate,
+				MinecraftVersions: []string{"1.21.1"},
+				Loaders:           []string{"fabric"},
+			}
+		}
+	}
+	return answers
+}
+
+func (m fakeHashLookup) ServerSideByName(
 	context.Context,
-	upstream.ArtifactFingerprint,
-) (upstream.Release, bool, error) {
-	if m.err != nil {
-		return upstream.Release{}, false, m.err
-	}
-	if len(m.candidates) == 0 {
-		return upstream.Release{}, false, nil
-	}
-	candidate := m.candidates[0]
-	candidate.URL = m.url
-	candidate.Hashes = map[string]string{"sha256": m.sha256}
-	return upstream.Release{
-		Ref: catalog.VersionedRef{
-			Name:      m.name,
-			Provider:  m.provider,
-			Ecosystem: catalog.EcosystemFabric,
-			Version:   m.version,
-		},
-		Candidate:         candidate,
-		MinecraftVersions: []string{"1.21.1"},
-		Loaders:           []string{"fabric"},
-	}, true, nil
+	string,
+) (upstream.ProjectServerSide, bool, error) {
+	return upstream.ProjectServerSide{}, false, nil
 }
 
 // releaseCandidate is one published release of a project, as the upstream

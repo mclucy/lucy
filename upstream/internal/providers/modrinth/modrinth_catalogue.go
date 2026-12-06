@@ -45,12 +45,16 @@ func (p *Provider) Candidates(ctx context.Context, project, minecraft string, lo
 			if f.FileType != "" {
 				continue
 			}
+			role := upstream.FileAdditional
+			if f.IsPrimary || (unmarked && i == 0) {
+				role = upstream.FilePrimary
+			}
 			c, err := p.candidateFromVersion(
 				ctx,
 				v,
 				f,
-				f.IsPrimary || (unmarked && i == 0),
-				false,
+				role,
+				requireDependencies,
 				dependencies,
 			)
 			if err != nil {
@@ -65,24 +69,29 @@ func (p *Provider) Candidates(ctx context.Context, project, minecraft string, lo
 	return out, nil
 }
 
+// dependencyPolicy selects what a candidate builder does when a pinned
+// dependency version cannot be resolved.
+type dependencyPolicy uint8
+
+const (
+	requireDependencies dependencyPolicy = iota
+	tolerateDependencyGaps
+)
+
 // candidateFromVersion builds the candidate for one file of a version. The
-// caller owns the primary flag. lookup resolves a dependency whose project is
+// caller owns the file role. lookup resolves a dependency whose project is
 // carried by its version; nil reads the version endpoint per dependency. A
-// hash identification keeps the matched release when that metadata is
-// incomplete, because the installed bytes already establish the release; a
-// catalogue listing treats the failure as fatal.
+// hash identification tolerates dependency gaps because the installed bytes
+// already establish the release; a catalogue listing treats the failure as
+// fatal.
 func (p *Provider) candidateFromVersion(
 	ctx context.Context,
 	v *versionResponse,
 	f fileResponse,
-	primary bool,
-	tolerateIncompleteDependencies bool,
+	role upstream.FileRole,
+	policy dependencyPolicy,
 	lookup versionByIdLookup,
 ) (upstream.Candidate, error) {
-	role := upstream.FileAdditional
-	if primary {
-		role = upstream.FilePrimary
-	}
 	hashes := map[string]string{}
 	if f.Hashes.Sha512 != "" {
 		hashes["sha512"] = f.Hashes.Sha512
@@ -91,14 +100,16 @@ func (p *Provider) candidateFromVersion(
 		hashes["sha1"] = f.Hashes.Sha1
 	}
 	c := upstream.Candidate{
-		Provider:     catalog.ProviderModrinth,
-		ProjectID:    v.ProjectId,
-		ReleaseID:    v.ID,
-		FileID:       f.ID,
-		Version:      version.Version(v.VersionNumber),
-		Filename:     f.Filename,
-		URL:          f.URL,
-		Hashes:       hashes,
+		Artifact: catalog.Artifact{
+			Provider:  catalog.ProviderModrinth,
+			ProjectID: v.ProjectId,
+			ReleaseID: v.ID,
+			FileID:    f.ID,
+			Version:   version.Version(v.VersionNumber),
+			Filename:  f.Filename,
+			URL:       f.URL,
+			Hashes:    hashes,
+		},
 		Channel:      upstream.ParseReleaseChannel(v.VersionType),
 		PublishedAt:  v.DatePublished,
 		FileRole:     role,
@@ -112,7 +123,7 @@ func (p *Provider) candidateFromVersion(
 				if ctx.Err() != nil {
 					return upstream.Candidate{}, ctx.Err()
 				}
-				if !tolerateIncompleteDependencies {
+				if policy == requireDependencies {
 					return upstream.Candidate{}, e
 				}
 				p.logger.Debug(

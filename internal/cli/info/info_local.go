@@ -102,30 +102,32 @@ func lookupArtifactUpstream(
 		return result, infoCancellation(err)
 	}
 
-	for _, providerErr := range hashLookup.Errors {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"could not look up this file on %s: %v",
-			providerErr.Provider.Title(),
-			providerErr.Err,
-		))
-	}
-	if !hashLookup.Matched {
-		if hashLookup.Complete() {
-			result.Warnings = append(
-				result.Warnings,
-				"no upstream project publishes a file with this hash",
-			)
-		} else {
-			result.Warnings = append(
-				result.Warnings,
-				"could not check whether this file exists upstream",
-			)
+	switch lookup := hashLookup.(type) {
+	case upstream.Resolved:
+		ref := lookup.Release.Ref
+		result.Ref = &ref
+	case upstream.Miss:
+		result.Warnings = append(
+			result.Warnings,
+			"no upstream project publishes a file with this hash",
+		)
+		return result, nil
+	case upstream.Failed:
+		for _, providerErr := range lookup.Errors {
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"could not look up this file on %s: %v",
+				providerErr.Provider.Title(),
+				providerErr.Err,
+			))
 		}
+		result.Warnings = append(
+			result.Warnings,
+			"could not check whether this file exists upstream",
+		)
 		return result, nil
 	}
 
-	ref := hashLookup.Release.Ref
-	result.Ref = &ref
+	ref := *result.Ref
 
 	providers, err := router.ResolveInfoProviders(ref.Ecosystem, ref.Provider)
 	if err != nil {

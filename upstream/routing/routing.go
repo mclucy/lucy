@@ -45,7 +45,7 @@ var (
 type providerCatalog struct {
 	searchProviders  map[catalogpkg.Provider]upstream.SearchProvider
 	infoProviders    map[catalogpkg.Provider]upstream.InfoProvider
-	artifactReleases map[catalogpkg.Provider]upstream.ArtifactReleaseMapper
+	artifactReleases map[catalogpkg.Provider]upstream.HashLookup
 	catalogues       map[catalogpkg.Provider]upstream.PackageCatalogue
 	importPacks      map[catalogpkg.Provider]upstream.ImportPackResolver
 }
@@ -112,7 +112,7 @@ func New(
 			catalogpkg.ProviderHangar:   hangarProvider,
 			catalogpkg.ProviderSpiget:   spigetProvider,
 		},
-		artifactReleases: map[catalogpkg.Provider]upstream.ArtifactReleaseMapper{
+		artifactReleases: map[catalogpkg.Provider]upstream.HashLookup{
 			catalogpkg.ProviderModrinth: modrinthProvider,
 		},
 		importPacks: map[catalogpkg.Provider]upstream.ImportPackResolver{
@@ -135,31 +135,17 @@ func (r *Router) curseforgeAvailable() bool {
 	return ok
 }
 
-// GetArtifactReleaseMapper returns the release mapper registered for provider.
-func (r *Router) GetArtifactReleaseMapper(
-	provider catalogpkg.Provider,
-) (upstream.ArtifactReleaseMapper, bool, error) {
-	mapper, ok := r.providers.artifactReleases[provider]
-	if !ok {
-		r.logger.Debug(
-			"routing: no artifact release mapper for provider",
-			"provider", provider,
-			"reason", "provider has no artifact release mapper",
-		)
-	}
-	return mapper, ok, nil
-}
-
-func (r *Router) artifactReleaseMappers() []upstream.ArtifactReleaseMapper {
+// HashLookups returns the configured content identification capabilities in
+// policy order.
+func (r *Router) HashLookups() []upstream.HashLookup {
 	providers := modProviders(r.curseforgeAvailable())
-	mappers := make([]upstream.ArtifactReleaseMapper, 0, len(providers))
+	lookups := make([]upstream.HashLookup, 0, len(providers))
 	for _, provider := range providers {
-		mapper, ok := r.providers.artifactReleases[provider]
-		if ok {
-			mappers = append(mappers, mapper)
+		if lookup, ok := r.providers.artifactReleases[provider]; ok {
+			lookups = append(lookups, lookup)
 		}
 	}
-	return mappers
+	return lookups
 }
 
 // ResolveSearchProviders resolves search providers for the platform. With a
