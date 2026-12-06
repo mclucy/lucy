@@ -6,7 +6,6 @@ import (
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/internal/github"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/upstream"
 )
@@ -15,19 +14,14 @@ import (
 // catalogue API and, for search ids, GitHub. logger may be nil, which records
 // nothing.
 type Provider struct {
-	network      *cache.Client
-	logger       *log.Logger
-	githubClient *github.Client
+	network *cache.Client
+	logger  *log.Logger
 }
 
 // New constructs an MCDR provider. network supplies the cached HTTP transport;
 // construction performs no requests.
 func New(network *cache.Client, logger *log.Logger) *Provider {
-	return &Provider{
-		network:      network,
-		logger:       logger,
-		githubClient: github.New(network, logger),
-	}
+	return &Provider{network: network, logger: logger}
 }
 
 func (p *Provider) Provider() catalog.Provider {
@@ -66,11 +60,10 @@ func (m mcdrSearchResult) ToSearchResults(source catalog.Provider) upstream.Sear
 	return res
 }
 
-// Search returns the provider's default result set; tags and limit are not
-// applied.
+// Search returns the provider's default result set.
 
 func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.SearchResponse, error) {
-	// MCDR publishes server plugins only; IncludeClient needs no filter.
+	// MCDR publishes server plugins only; the audience needs no filter.
 	if q.FilterEcosystem != catalog.EcosystemMCDR && q.FilterEcosystem != catalog.EcosystemUnspecified {
 		return upstream.SearchResponse{}, fmt.Errorf(
 			"invalid search platform: expected %s, got %s",
