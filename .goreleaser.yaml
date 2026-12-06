@@ -3,10 +3,6 @@ version: 2
 
 project_name: lucy
 
-before:
-  hooks:
-    - sh _patches/glamour/materialize.sh
-
 builds:
   - id: lucy
     main: .
@@ -25,7 +21,6 @@ builds:
         goarch: arm64
     flags:
       - -trimpath
-      - -modfile=.build/glamour/build.mod
     tags:
       - release
       - nethttpomithttp2

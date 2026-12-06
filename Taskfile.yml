@@ -13,26 +13,9 @@ vars:
     sh: go env GOARCH
   DEV_BINARY: dist/lucy-{{.DEV_GOOS}}-{{.DEV_GOARCH}}
   DEV_SYMLINK: dist/lucy
-  # Syntax highlighting is stripped at build time; see _patches/glamour.
-  GLAMOUR_BUILD_DIR: .build/glamour
-  GLAMOUR_MODFILE: "{{.GLAMOUR_BUILD_DIR}}/build.mod"
   SNAPSHOT_ARGS: ""
 
 tasks:
-  glamour:patch:
-    desc: Materialize the chroma-free glamour module used by size-trimmed builds
-    internal: true
-    cmds:
-      - sh _patches/glamour/materialize.sh
-    sources:
-      - "_patches/glamour/*"
-      - go.mod
-      - go.sum
-    generates:
-      - "{{.GLAMOUR_MODFILE}}"
-      - "{{.GLAMOUR_BUILD_DIR}}/build.sum"
-      - "{{.GLAMOUR_BUILD_DIR}}/module/go.mod"
-
   prepare:
     desc: Install the development tools and enable the repository Git configuration
     silent: true
@@ -101,10 +84,8 @@ tasks:
     silent: true
     dir: "{{.USER_WORKING_DIR}}"
     desc: Run the local latest codebase with the provided arguments
-    deps:
-      - glamour:patch
     cmds:
-      - go run -modfile={{.TASKFILE_DIR}}/{{.GLAMOUR_MODFILE}} {{.TASKFILE_DIR}} {{.CLI_ARGS}}
+      - go run {{.TASKFILE_DIR}} {{.CLI_ARGS}}
 
   cipher:generate:
     silent: true
@@ -188,6 +169,16 @@ tasks:
       - genlogo:build
     cmds:
       - .build/bin/genlogo -check
+
+  glamour:vendor:
+    desc: Regenerate the vendored glamour copy with the subset syntax highlighter
+    cmds:
+      - go -C scripts run ./vendorglamour
+
+  glamour:check:
+    desc: Fail when the vendored glamour copy differs from regeneration
+    cmds:
+      - go -C scripts run ./vendorglamour -check
 
   docs:wiki:
     desc: "Render the GitHub wiki mirror into dist/wiki"

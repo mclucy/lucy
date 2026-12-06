@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/glamour/v2"
-	"charm.land/glamour/v2/ansi"
-	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
+	"github.com/mclucy/lucy/internal/thirdparty/glamour"
+	"github.com/mclucy/lucy/internal/thirdparty/glamour/ansi"
+	"github.com/mclucy/lucy/internal/thirdparty/glamour/styles"
 )
 
 // Markdown renders Markdown with the theme's color choice and the output

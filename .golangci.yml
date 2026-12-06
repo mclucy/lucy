@@ -137,6 +137,8 @@ linters:
               desc: Backend capabilities must not depend on CLI commands.
             - pkg: charm.land/
               desc: Backend capabilities must not depend on terminal presentation.
+            - pkg: github.com/mclucy/lucy/internal/thirdparty/glamour
+              desc: Backend capabilities must not depend on terminal presentation.
 
         upstream-contract:
           list-mode: strict
