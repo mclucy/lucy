@@ -25,15 +25,11 @@ import (
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/internal/providers/curseforge"
-	"github.com/mclucy/lucy/upstream/internal/providers/forge"
 	"github.com/mclucy/lucy/upstream/internal/providers/hangar"
 	"github.com/mclucy/lucy/upstream/internal/providers/loadermeta"
 	"github.com/mclucy/lucy/upstream/internal/providers/mcdr"
 	"github.com/mclucy/lucy/upstream/internal/providers/modrinth"
-	"github.com/mclucy/lucy/upstream/internal/providers/mojang"
-	"github.com/mclucy/lucy/upstream/internal/providers/neoforge"
 	"github.com/mclucy/lucy/upstream/internal/providers/spiget"
-	"github.com/mclucy/lucy/version"
 )
 
 var (
@@ -60,10 +56,8 @@ type Router struct {
 
 	providers providerCatalog
 
-	mojang   *mojang.Provider
-	forge    *forge.Provider
-	neoforge *neoforge.Provider
-	loaders  map[server.Product]*loadermeta.Provider
+	loaders map[server.Product]*loadermeta.Provider
+	routes  map[server.Product]serverProductRoute
 }
 
 // New constructs a router over provider instances. network carries HTTP and
@@ -81,11 +75,8 @@ func New(
 	mcdrProvider := mcdr.New(network, logger)
 
 	router := &Router{
-		logger:   logger,
-		network:  network,
-		mojang:   mojang.New(network),
-		forge:    forge.New(network),
-		neoforge: neoforge.New(network),
+		logger:  logger,
+		network: network,
 	}
 	router.loaders = make(
 		map[server.Product]*loadermeta.Provider,
@@ -94,6 +85,7 @@ func New(
 	for product, definition := range loaderRuntimes {
 		router.loaders[product] = loadermeta.New(network, definition.meta)
 	}
+	router.routes = router.serverProductRoutes()
 	router.providers = providerCatalog{
 		searchProviders: map[catalogpkg.Provider]upstream.SearchProvider{
 			catalogpkg.ProviderModrinth: modrinthProvider,
@@ -345,27 +337,4 @@ func (r *Router) ResolveImportPack(
 		return upstream.ImportPack{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
 	}
 	return resolver.ResolveImportPack(ctx, project, version)
-}
-
-// IdentifyBuild matches an installed core digest against the published builds
-// of its server product.
-func (r *Router) IdentifyBuild(
-	ctx context.Context,
-	product server.Product,
-	minecraft version.Version,
-	digest string,
-) (version.Version, bool, error) {
-	switch product {
-	case server.ProductPaper:
-		return r.IdentifyFillBuild(ctx, "paper", minecraft, digest)
-	case server.ProductFolia:
-		return r.IdentifyFillBuild(ctx, "folia", minecraft, digest)
-	case server.ProductPurpur:
-		return r.IdentifyPurpurBuild(ctx, minecraft, digest)
-	default:
-		return "", false, fmt.Errorf(
-			"server product %q has no build identification",
-			product,
-		)
-	}
 }

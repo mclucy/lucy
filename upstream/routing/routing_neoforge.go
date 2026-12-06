@@ -1,9 +1,8 @@
-package neoforge
+package routing
 
 import (
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -16,28 +15,12 @@ import (
 )
 
 var (
-	mavenBaseURL = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
-	metadataURL  = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
-	docsURL      = "https://docs.neoforged.net/user/docs/server/"
+	neoForgeMavenBaseURL = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
+	neoForgeMetadataURL  = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
+	neoForgeDocsURL      = "https://docs.neoforged.net/user/docs/server/"
 )
 
-// Provider resolves NeoForge Maven metadata and installer artifacts over the
-// shared network cache.
-type Provider struct {
-	network *cache.Client
-}
-
-// New constructs a NeoForge installer provider. network supplies the cached
-// HTTP transport; construction performs no requests.
-func New(network *cache.Client) *Provider {
-	return &Provider{network: network}
-}
-
-func (p *Provider) Provider() catalog.Provider {
-	return catalog.ProviderNeoForge
-}
-
-type mavenMetadata struct {
+type neoForgeMavenMetadata struct {
 	Versioning struct {
 		Latest   string   `xml:"latest"`
 		Release  string   `xml:"release"`
@@ -45,24 +28,15 @@ type mavenMetadata struct {
 	} `xml:"versioning"`
 }
 
-// LatestMinecraftVersion reports the newest Minecraft version the metadata
+// latestNeoForgeMinecraft reports the newest Minecraft version the metadata
 // lists a build for. NeoForge encodes the Minecraft version in the loader
 // version prefix.
-func (p *Provider) LatestMinecraftVersion(ctx context.Context) (
-	versionpkg.Version,
-	error,
-) {
-	body, err := p.network.CachedGetBytes(
-		ctx,
-		metadataURL,
-		cache.BytesRequestOptions{Kind: cache.KindMetadata},
-	)
+func (r *Router) latestNeoForgeMinecraft(
+	ctx context.Context,
+) (versionpkg.Version, error) {
+	meta, err := r.neoForgeMetadata(ctx)
 	if err != nil {
-		return "", fmt.Errorf("fetch NeoForge metadata failed: %w", err)
-	}
-	var meta mavenMetadata
-	if err := xml.Unmarshal(body, &meta); err != nil {
-		return "", fmt.Errorf("parse NeoForge metadata failed: %w", err)
+		return "", err
 	}
 	versions := make([]versionpkg.Version, 0, len(meta.Versioning.Versions))
 	for _, loader := range meta.Versioning.Versions {
@@ -71,6 +45,24 @@ func (p *Provider) LatestMinecraftVersion(ctx context.Context) (
 		}
 	}
 	return versionpkg.NewestMinecraft(versions)
+}
+
+func (r *Router) neoForgeMetadata(
+	ctx context.Context,
+) (*neoForgeMavenMetadata, error) {
+	body, err := r.network.CachedGetBytes(
+		ctx,
+		neoForgeMetadataURL,
+		cache.BytesRequestOptions{Kind: cache.KindMetadata},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("fetch NeoForge metadata failed: %w", err)
+	}
+	var meta neoForgeMavenMetadata
+	if err := xml.Unmarshal(body, &meta); err != nil {
+		return nil, fmt.Errorf("parse NeoForge metadata failed: %w", err)
+	}
+	return &meta, nil
 }
 
 // neoForgePrefix names the loader version prefix for a Minecraft version. A
@@ -123,25 +115,23 @@ func minecraftVersionOf(loader string) (versionpkg.Version, bool) {
 	return versionpkg.Version(fmt.Sprintf("1.%d.%d", major, minor)), true
 }
 
-func (p *Provider) Fetch(
+func (r *Router) neoForgePackage(
 	ctx context.Context,
 	minecraft versionpkg.Version,
 	id catalog.VersionedRef,
 ) (upstream.ResolvedPackage, error) {
-	gameVersion, err := minecraftVersionForInstall(minecraft)
+	gameVersion, err := minecraftVersionForInstall(minecraft, "neoforge")
 	if err != nil {
 		return upstream.ResolvedPackage{}, err
 	}
 
-	neoForgeVersion, err := p.neoForgeVersionFromPackageRef(ctx, id, gameVersion)
+	neoForgeVersion, err := r.neoForgeVersionFromPackageRef(ctx, id, gameVersion)
 	if err != nil {
 		return upstream.ResolvedPackage{}, err
 	}
-
-	fileURL := installerURL(neoForgeVersion)
 
 	return upstream.ResolvedPackage{
-		FileURL: fileURL,
+		FileURL: neoForgeInstallerURL(neoForgeVersion),
 		Filename: fmt.Sprintf(
 			"neoforge-%s-installer.jar",
 			neoForgeVersion,
@@ -149,16 +139,7 @@ func (p *Provider) Fetch(
 	}, nil
 }
 
-func minecraftVersionForInstall(minecraft versionpkg.Version) (versionpkg.Version, error) {
-	if minecraft == "" || minecraft.IsInvalid() || minecraft.CanInfer() {
-		return "", errors.New(
-			"neoforge bootstrap requires a concrete Minecraft version",
-		)
-	}
-	return minecraft, nil
-}
-
-func (p *Provider) neoForgeVersionFromPackageRef(
+func (r *Router) neoForgeVersionFromPackageRef(
 	ctx context.Context,
 	ref catalog.VersionedRef,
 	gameVersion versionpkg.Version,
@@ -169,29 +150,20 @@ func (p *Provider) neoForgeVersionFromPackageRef(
 		ref.Version != versionpkg.Unknown {
 		return ref.Version.String(), nil
 	}
-	return p.fetchVersion(ctx, gameVersion, ref.Version)
+	return r.neoForgeVersion(ctx, gameVersion, ref.Version)
 }
 
-// fetchVersion selects the newest NeoForge version for the Minecraft
+// neoForgeVersion selects the newest NeoForge version for the Minecraft
 // version. stable excludes prerelease builds; beta accepts any build; any
 // prefers a release and falls back to a prerelease.
-func (p *Provider) fetchVersion(
+func (r *Router) neoForgeVersion(
 	ctx context.Context,
 	gameVersion versionpkg.Version,
 	selector versionpkg.Version,
 ) (string, error) {
-	body, err := p.network.CachedGetBytes(
-		ctx,
-		metadataURL,
-		cache.BytesRequestOptions{Kind: cache.KindMetadata},
-	)
+	meta, err := r.neoForgeMetadata(ctx)
 	if err != nil {
-		return "", fmt.Errorf("fetch NeoForge metadata failed: %w", err)
-	}
-
-	var meta mavenMetadata
-	if err := xml.Unmarshal(body, &meta); err != nil {
-		return "", fmt.Errorf("parse NeoForge metadata failed: %w", err)
+		return "", err
 	}
 
 	neoPrefix, ok := neoForgePrefix(gameVersion)
@@ -213,7 +185,7 @@ func (p *Provider) fetchVersion(
 			"no NeoForge version found for Minecraft %s (looked for prefix %s); see %s",
 			gameVersion,
 			neoPrefix,
-			docsURL,
+			neoForgeDocsURL,
 		)
 	}
 
@@ -227,7 +199,7 @@ func (p *Provider) fetchVersion(
 		return "", fmt.Errorf(
 			"no stable NeoForge release found for Minecraft %s; see %s",
 			gameVersion,
-			docsURL,
+			neoForgeDocsURL,
 		)
 	case versionpkg.Beta:
 		return matching[len(matching)-1], nil
@@ -253,10 +225,10 @@ func isPrereleaseVersion(version string) bool {
 	return false
 }
 
-func installerURL(neoForgeVersion string) string {
+func neoForgeInstallerURL(neoForgeVersion string) string {
 	return fmt.Sprintf(
 		"%s/%s/neoforge-%s-installer.jar",
-		mavenBaseURL,
+		neoForgeMavenBaseURL,
 		neoForgeVersion,
 		neoForgeVersion,
 	)

@@ -2,10 +2,8 @@ package routing
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
-	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
 
@@ -14,49 +12,13 @@ const (
 	purpurProjectURL = "https://api.purpurmc.org/v2/purpur"
 )
 
-// LatestMinecraftVersion reports the newest Minecraft version a server product
-// serves. It answers a floating Minecraft request: each product names the
-// version it builds for, which can lag Mojang's release channel.
-func (r *Router) LatestMinecraftVersion(
-	ctx context.Context,
-	product server.Product,
-) (version.Version, error) {
-	if _, ok := loaderRuntimeFor(product); ok {
-		provider, ok := r.loaders[product]
-		if !ok {
-			return "", fmt.Errorf(
-				"server product %q publishes no Minecraft versions",
-				product,
-			)
-		}
-		return provider.LatestGameVersion(ctx)
-	}
-	switch product {
-	case server.ProductMinecraft:
-		return r.LatestMojangMinecraft(ctx, false)
-	case server.ProductForge:
-		return r.forge.LatestMinecraftVersion(ctx)
-	case server.ProductNeoForge:
-		return r.neoforge.LatestMinecraftVersion(ctx)
-	case server.ProductPaper:
-		return r.latestPaperMinecraft(ctx)
-	case server.ProductPurpur:
-		return r.latestPurpurMinecraft(ctx)
-	default:
-		return "", fmt.Errorf(
-			"server product %q publishes no Minecraft versions",
-			product,
-		)
-	}
-}
-
 // LatestMojangMinecraft reports the newest Minecraft version on Mojang's
 // release channel, or on the snapshot channel when snapshot is set.
 func (r *Router) LatestMojangMinecraft(
 	ctx context.Context,
 	snapshot bool,
 ) (version.Version, error) {
-	manifest, err := r.mojang.VersionManifest(ctx)
+	manifest, err := r.mojangVersionManifest(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -70,7 +32,7 @@ func (r *Router) LatestMojangMinecraft(
 func (r *Router) MinecraftReleases(
 	ctx context.Context,
 ) ([]version.Version, error) {
-	manifest, err := r.mojang.VersionManifest(ctx)
+	manifest, err := r.mojangVersionManifest(ctx)
 	if err != nil {
 		return nil, err
 	}
