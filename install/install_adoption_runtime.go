@@ -33,18 +33,19 @@ func adoptRuntime(
 	entries := make([]snapshot.Entry, 0, len(opts.Image))
 	var skipped int
 	for _, out := range opts.Image {
-		if out.Role != bootstrap.RoleRuntime || out.Policy == bootstrap.PolicyDiscard {
+		if out.Zone == bootstrap.ZoneBootstrapOnly {
 			continue
 		}
-		if out.Policy == bootstrap.PolicyManaged && runtimePathReserved(root, out.Path, tracked) {
+		rel := out.WorkspacePath(opts.Lock.Server.Directory)
+		if out.Zone == bootstrap.ZoneManaged && runtimePathReserved(root, rel, tracked) {
 			skipped++
 			continue
 		}
 		entries = append(entries, snapshot.Entry{
-			Path:   out.Path,
+			Path:   rel,
 			SHA256: out.SHA256,
 			Mode:   out.Mode,
-			Policy: string(out.Policy),
+			Policy: string(out.Zone),
 		})
 	}
 	compared, err := snapshot.CompareCached(root, entries, ledger.memo)
@@ -63,7 +64,7 @@ func adoptRuntime(
 		return true, ledger.claim(entry.Path, receipt.Bootstrap{}, expected)
 	}
 	for _, entry := range compared.Matching {
-		if entry.Policy != string(bootstrap.PolicyManaged) {
+		if entry.Policy != string(bootstrap.ZoneManaged) {
 			continue
 		}
 		claimed, err := claim(entry)
@@ -98,7 +99,7 @@ func adoptRuntime(
 
 	runtimeDiffers := len(otherPermissions) > 0
 	for _, entry := range compared.Differing {
-		if entry.Policy == string(bootstrap.PolicyManaged) {
+		if entry.Policy == string(bootstrap.ZoneManaged) {
 			runtimeDiffers = true
 			continue
 		}
@@ -127,7 +128,7 @@ func adoptRuntime(
 		return err
 	}
 	ledger.bootstrapFingerprint = fingerprint
-	ledger.seedPaths = observedSeedPaths(root, opts.Image, tracked)
+	ledger.seedPaths = observedSeedPaths(root, opts.Lock.Server, opts.Image, tracked)
 	return nil
 }
 
@@ -176,7 +177,7 @@ func adoptPinnedRuntime(
 		if err != nil {
 			return err
 		}
-		if !declared || spec.Policy != bootstrap.PolicyManaged || spec.Role != bootstrap.RoleRuntime {
+		if !declared || spec.Zone != bootstrap.ZoneManaged {
 			return nil
 		}
 		rel := filepath.ToSlash(filepath.Join(server.Directory, filepath.FromSlash(serverRel)))
@@ -272,18 +273,23 @@ func workspacePathSafe(root, rel string) bool {
 }
 
 func isManagedRuntimeOutput(out bootstrap.Output) bool {
-	return out.Policy == bootstrap.PolicyManaged && out.Role == bootstrap.RoleRuntime
+	return out.Zone == bootstrap.ZoneManaged
 }
 
 // observedSeedPaths lists the seed outputs a verified bootstrap produced.
 // Tracked files stay user-owned and unrecorded.
-func observedSeedPaths(root string, outputs []bootstrap.Output, tracked map[string]bool) []string {
+func observedSeedPaths(
+	root string,
+	server document.LockedServer,
+	outputs []bootstrap.Output,
+	tracked map[string]bool,
+) []string {
 	paths := make([]string, 0, len(outputs))
 	for _, out := range outputs {
-		if out.Policy != bootstrap.PolicySeed {
+		if out.Zone != bootstrap.ZoneSeed {
 			continue
 		}
-		clean := cleanWorkspacePath(out.Path)
+		clean := cleanWorkspacePath(out.WorkspacePath(server.Directory))
 		if tracked[strings.ToLower(clean)] || !workspacePathSafe(root, clean) {
 			continue
 		}

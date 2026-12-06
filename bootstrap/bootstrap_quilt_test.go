@@ -300,10 +300,10 @@ func TestQuiltImageDetectsChangedFiles(t *testing.T) {
 			image := make([]snapshot.Entry, 0, len(outputs))
 			for _, out := range outputs {
 				image = append(image, snapshot.Entry{
-					Path:   out.ServerPath,
+					Path:   out.WorkspacePath(tree.locked.Directory),
 					SHA256: out.SHA256,
 					Mode:   out.Mode,
-					Policy: string(out.Policy),
+					Policy: string(out.Zone),
 				})
 			}
 			tc.mutate(t, tree)
@@ -373,7 +373,7 @@ func newQuiltTestTree(t *testing.T) quiltTestTree {
 
 	if err := bootstrap.PrepareLocked(
 		t.Context(), stage, locked, corePath, inputFiles, linkmode.Clone, "", io.Discard,
-		bootstrap.Progress{},
+		nil,
 	); err != nil {
 		t.Fatalf("prepare Quilt tree: %v", err)
 	}

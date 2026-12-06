@@ -439,7 +439,7 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 		filepath.Join(sources, "loader.jar"),
 		[]string{filepath.Join(sources, "server.jar")},
 		linkmode.Clone,
-		"", nil, bootstrap.Progress{},
+		"", nil, nil,
 	); err != nil {
 		t.Fatalf("prepare complete Fabric fixture: %v", err)
 	}

@@ -215,12 +215,12 @@ func TestApplyCommitRecordsStagedSeedPaths(t *testing.T) {
 	}
 	stagedOutputs := map[string]bootstrap.Output{
 		"server/server.jar": {
-			Path: "server/server.jar", SHA256: transactionTestDigest(core),
-			Mode: 0o644, Policy: bootstrap.PolicyManaged, Role: bootstrap.RoleRuntime,
+			ServerPath: "server.jar", SHA256: transactionTestDigest(core),
+			Mode: 0o644, Zone: bootstrap.ZoneManaged,
 		},
 		"server/user_jvm_args.txt": {
-			Path: "server/user_jvm_args.txt", SHA256: transactionTestDigest(seed),
-			Mode: 0o644, Policy: bootstrap.PolicySeed, Role: bootstrap.RoleRuntime,
+			ServerPath: "user_jvm_args.txt", SHA256: transactionTestDigest(seed),
+			Mode: 0o644, Zone: bootstrap.ZoneSeed,
 		},
 	}
 	if _, err := applyCommit(
@@ -291,12 +291,12 @@ func TestApplyCommitRefusesNonRegularSeed(t *testing.T) {
 	}
 	stagedOutputs := map[string]bootstrap.Output{
 		"server/server.jar": {
-			Path: "server/server.jar", SHA256: transactionTestDigest(core),
-			Mode: 0o644, Policy: bootstrap.PolicyManaged, Role: bootstrap.RoleRuntime,
+			ServerPath: "server.jar", SHA256: transactionTestDigest(core),
+			Mode: 0o644, Zone: bootstrap.ZoneManaged,
 		},
 		"server/user_jvm_args.txt": {
-			Path: "server/user_jvm_args.txt", SHA256: transactionTestDigest(seed),
-			Mode: 0o644, Policy: bootstrap.PolicySeed, Role: bootstrap.RoleRuntime,
+			ServerPath: "user_jvm_args.txt", SHA256: transactionTestDigest(seed),
+			Mode: 0o644, Zone: bootstrap.ZoneSeed,
 		},
 	}
 	_, err := applyCommit(

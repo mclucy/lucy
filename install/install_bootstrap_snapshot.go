@@ -72,16 +72,15 @@ func publishBootstrapSnapshot(
 	}
 	entries := make([]snapshot.Entry, 0, len(outputs))
 	for _, output := range outputs {
-		if output.Policy == bootstrap.PolicyDiscard ||
-			output.Role == bootstrap.RoleBootstrapOnly {
+		if output.Zone == bootstrap.ZoneBootstrapOnly {
 			continue
 		}
 		entries = append(entries, snapshot.Entry{
 			Path:   output.ServerPath,
 			SHA256: output.SHA256,
 			Mode:   writableMode(output.Mode),
-			Policy: string(output.Policy),
-			Role:   string(output.Role),
+			Policy: string(output.Zone),
+			Role:   "runtime",
 		})
 	}
 	snap := snapshot.Snapshot{
@@ -107,18 +106,15 @@ func writableMode(mode uint32) uint32 {
 func snapshotOutputs(snap snapshot.Snapshot, server document.LockedServer) []bootstrap.Output {
 	outputs := make([]bootstrap.Output, 0, len(snap.Entries))
 	for _, entry := range snap.Entries {
-		path := filepath.ToSlash(filepath.Join(server.Directory, filepath.FromSlash(entry.Path)))
 		outputs = append(outputs, bootstrap.Output{
-			Path:       path,
 			ServerPath: entry.Path,
 			SHA256:     entry.SHA256,
 			Mode:       entry.Mode,
-			Policy:     bootstrap.OutputPolicy(entry.Policy),
-			Role:       bootstrap.MaterialRole(entry.Role),
+			Zone:       snapshotZone(entry.Policy),
 		})
 	}
 	slices.SortFunc(outputs, func(a, b bootstrap.Output) int {
-		return cmp.Compare(a.Path, b.Path)
+		return cmp.Compare(a.ServerPath, b.ServerPath)
 	})
 	return outputs
 }
@@ -164,4 +160,16 @@ func requireEmptyDirectory(path string) error {
 		return fmt.Errorf("staging path %s is not empty; refusing to restore a snapshot over it", path)
 	}
 	return nil
+}
+
+// snapshotZone maps a stored policy label to its output zone.
+func snapshotZone(policy string) bootstrap.OutputZone {
+	switch policy {
+	case "managed":
+		return bootstrap.ZoneManaged
+	case "seed":
+		return bootstrap.ZoneSeed
+	default:
+		return bootstrap.ZoneBootstrapOnly
+	}
 }

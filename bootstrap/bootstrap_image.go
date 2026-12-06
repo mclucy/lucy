@@ -18,9 +18,8 @@ import (
 
 // StagedImage classifies and digests every file a method produced under the
 // server root of stageRoot. The result is the runtime image of the recipe:
-// each file with its policy and role from the method's declared outputs,
-// sorted by path. Stage-only material is listed with its policy so the
-// commit discards it.
+// each file with its zone from the method's declared outputs, sorted by path.
+// Stage-only material is listed with its zone so the commit discards it.
 //
 // The method is the only writer of the stage, so the image needs no proof
 // beyond its declaration. A file outside every declared output or a missing
@@ -30,7 +29,14 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 	if err != nil {
 		return nil, fmt.Errorf("invalid bootstrap output contract: %w", err)
 	}
-	optional := optionalOutputs(locked)
+	contract, err := methodContractFor(locked.Bootstrap)
+	if err != nil {
+		return nil, fmt.Errorf("invalid bootstrap output contract: %w", err)
+	}
+	var optional map[string]OutputSpec
+	if contract.optional != nil {
+		optional = contract.optional(locked)
+	}
 	serverRoot, err := stagedServerRoot(stageRoot, locked.Directory)
 	if err != nil {
 		return nil, err
@@ -110,44 +116,23 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 	}
 	for i, file := range files {
 		outputs = append(outputs, Output{
-			Path:       filepath.ToSlash(filepath.Join(locked.Directory, file.rel)),
 			ServerPath: file.rel,
 			SHA256:     digests[i].Hex(),
 			Mode:       file.mode,
-			Policy:     file.spec.Policy,
-			Role:       file.spec.Role,
+			Zone:       file.spec.Zone,
 		})
 	}
 	for _, rel := range slices.Sorted(maps.Keys(exact)) {
 		spec := exact[rel]
-		if spec.Policy != PolicyManaged || produced[rel] {
+		if spec.Zone != ZoneManaged || produced[rel] {
 			continue
 		}
 		return nil, fmt.Errorf("bootstrap method %s did not produce %s", locked.Bootstrap, rel)
 	}
 	slices.SortFunc(outputs, func(a, b Output) int {
-		return strings.Compare(a.Path, b.Path)
+		return strings.Compare(a.ServerPath, b.ServerPath)
 	})
 	return outputs, nil
-}
-
-// optionalOutputs declares the server-root files a method writes outside its
-// exact paths and scopes. A shim-era Forge installer extracts its profile
-// launch artifact at the server root. Later installer generations write no
-// root shim, so the path is classified when present and never required.
-func optionalOutputs(locked document.LockedServer) map[string]OutputSpec {
-	shim := forgeRootShimPath(locked)
-	if shim == "" {
-		return nil
-	}
-	return map[string]OutputSpec{
-		shim: {
-			Path:   shim,
-			Policy: PolicyManaged,
-			Role:   RoleRuntime,
-			Origin: OriginGenerated,
-		},
-	}
 }
 
 // scopeOutput returns the declaration of the longest scope that bounds rel.
@@ -198,7 +183,15 @@ func ClassifyOutput(locked document.LockedServer, rel string) (OutputSpec, bool,
 	if err != nil {
 		return OutputSpec{}, false, fmt.Errorf("invalid bootstrap output contract: %w", err)
 	}
-	spec, declared := classifyOutput(rel, exact, optionalOutputs(locked), scopes)
+	contract, err := methodContractFor(locked.Bootstrap)
+	if err != nil {
+		return OutputSpec{}, false, fmt.Errorf("invalid bootstrap output contract: %w", err)
+	}
+	var optional map[string]OutputSpec
+	if contract.optional != nil {
+		optional = contract.optional(locked)
+	}
+	spec, declared := classifyOutput(rel, exact, optional, scopes)
 	return spec, declared, nil
 }
 

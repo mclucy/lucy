@@ -121,12 +121,12 @@ func (s *Service) RuntimeImage(
 
 	image = make([]bootstrap.Output, 0, len(outputs))
 	for _, output := range outputs {
-		if output.Policy != bootstrap.PolicyDiscard && output.Role != bootstrap.RoleBootstrapOnly {
+		if output.Zone != bootstrap.ZoneBootstrapOnly {
 			image = append(image, output)
 		}
 	}
 	slices.SortFunc(image, func(a, b bootstrap.Output) int {
-		return cmp.Compare(a.Path, b.Path)
+		return cmp.Compare(a.ServerPath, b.ServerPath)
 	})
 	return image, nil
 }

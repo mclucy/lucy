@@ -39,9 +39,7 @@ const (
 // existing workspace file user-owned. Seeds, discard material, and
 // bootstrap-only tools never grant pruning authority.
 func stagedOutputPreserved(out bootstrap.Output) bool {
-	return out.Policy == bootstrap.PolicySeed ||
-		out.Policy == bootstrap.PolicyDiscard ||
-		out.Role == bootstrap.RoleBootstrapOnly
+	return out.Zone != bootstrap.ZoneManaged
 }
 
 // prunable reports whether reconcile may remove an accepted entry: the file
@@ -372,7 +370,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 				return err
 			}
 			out, classified := stagedOutputs[relative]
-			if classified && (out.Policy == bootstrap.PolicyDiscard || out.Role == bootstrap.RoleBootstrapOnly) {
+			if classified && out.Zone == bootstrap.ZoneBootstrapOnly {
 				return nil
 			}
 			packageID, isPackage := packageByDest[relative]
@@ -383,7 +381,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 				return fmt.Errorf("staged output %s is not classified by the bootstrap or package plan", relative)
 			}
 			target := filepath.Join(root, relative)
-			isSeed := classified && out.Policy == bootstrap.PolicySeed
+			isSeed := classified && out.Zone == bootstrap.ZoneSeed
 			runtimeOutput := classified && !isPackage && isManagedRuntimeOutput(out)
 			if tracked[strings.ToLower(relative)] {
 				if !isSeed {

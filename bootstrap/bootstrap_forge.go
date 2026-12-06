@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fsutil"
@@ -57,10 +56,9 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 			serverProcessors++
 		}
 	}
-	processorStart := time.Now()
 	processed := 0
 	if serverProcessors > 0 {
-		progress.started("processors")
+		progress.started("processors", serverProcessors)
 	}
 	for _, proc := range profile.Processors {
 		if len(proc.Sides) > 0 {
@@ -156,7 +154,7 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 		progress.progressed("processors", processed, serverProcessors)
 	}
 	if serverProcessors > 0 {
-		progress.done("processors", time.Since(processorStart), processed, serverProcessors)
+		progress.finished("processors", serverProcessors)
 	}
 	// Profile extraction processors generate the native server launch scripts.
 	argsPath := forgeArgsPath(server.Product, server.Minecraft.String(), server.CoreVersion.String())

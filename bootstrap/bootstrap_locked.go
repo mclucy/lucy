@@ -14,7 +14,6 @@ import (
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/linkmode"
-	serverpkg "github.com/mclucy/lucy/server"
 )
 
 // PrepareLocked builds the server tree of a locked server in stage. inputs
@@ -43,6 +42,10 @@ func PrepareLocked(
 	if err := document.SafeRelativePath(server.Directory); err != nil {
 		return err
 	}
+	contract, err := methodContractFor(server.Bootstrap)
+	if err != nil {
+		return err
+	}
 	root := filepath.Join(stage, server.Directory)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
@@ -55,7 +58,7 @@ func PrepareLocked(
 		return err
 	}
 	var installer *zip.ReadCloser
-	if server.Bootstrap == serverpkg.BootstrapMethodForge {
+	if contract.installer != nil {
 		installer, err = zip.OpenReader(corePath)
 		if err != nil {
 			return err
@@ -80,20 +83,20 @@ func PrepareLocked(
 			return err
 		}
 	}
-	switch server.Bootstrap {
-	case serverpkg.BootstrapMethodVanilla:
-		return placeArtifact(corePath, filepath.Join(root, "server.jar"), link)
-	case serverpkg.BootstrapMethodPaperclip:
-		return preparePaperclip(ctx, root, corePath, link, java, output)
-	case serverpkg.BootstrapMethodFabric:
-		return prepareFabric(root, server, corePath, link)
-	case serverpkg.BootstrapMethodQuilt:
-		return prepareQuilt(root, server, corePath, link)
-	case serverpkg.BootstrapMethodForge:
-		return prepareForgeInstaller(ctx, root, server, corePath, &installer.Reader, java, output, progress)
-	default:
-		return fmt.Errorf("unsupported bootstrap method %q", server.Bootstrap)
+	request := prepareRequest{
+		ctx:      ctx,
+		root:     root,
+		locked:   server,
+		corePath: corePath,
+		link:     link,
+		java:     java,
+		output:   output,
+		progress: progress,
 	}
+	if installer != nil {
+		request.installer = &installer.Reader
+	}
+	return contract.prepare(request)
 }
 
 // placeArtifact places a stored artifact in the server tree. Methods only read
@@ -103,28 +106,17 @@ func placeArtifact(src, dst string, link linkmode.Mode) error {
 }
 
 func extractLockedEntry(z *zip.Reader, name, dst string) error {
-	for _, f := range z.File {
-		if f.Name != name {
-			continue
-		}
-		r, err := f.Open()
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return errors.Join(err, r.Close())
-		}
-		out, err := os.Create(dst)
-		if err != nil {
-			return errors.Join(err, r.Close())
-		}
-		_, err = io.Copy(out, r)
-		if err != nil {
-			return errors.Join(err, r.Close(), out.Close())
-		}
-		return errors.Join(r.Close(), out.Close())
+	data, found, err := fsutil.ReadZipEntry(z, name, fsutil.MaxNestedZipEntryBytes)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("missing pinned installer entry %s", name)
+	if !found {
+		return fmt.Errorf("missing pinned installer entry %s", name)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
 }
 
 // runLockedProcess streams a subprocess's combined output to output, which
