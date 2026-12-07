@@ -357,15 +357,15 @@ func statusViewPackageRows(root string, packages []statusPackage, width int) []s
 // statusViewGridLines lines with a folding hint for the rest.
 func statusViewPackageGrid(packages []statusPackage, width int, theme style.Theme) string {
 	const indent = "  "
-	width = max(1, width-ansi.StringWidth(indent))
+	gridWidth := max(1, width-ansi.StringWidth(indent))
 	labels := statusViewPackageLabels(packages)
 	var lines []string
 	var current []string
 	currentWidth, shown := 0, 0
 	for _, label := range labels {
-		label = style.TruncateMiddle(label, max(1, width))
+		label = style.TruncateMiddle(label, max(1, gridWidth))
 		labelWidth := ansi.StringWidth(label)
-		if len(current) > 0 && currentWidth+labelWidth > width {
+		if len(current) > 0 && currentWidth+labelWidth > gridWidth {
 			lines = append(lines, indent+strings.Join(current, "  "))
 			current, currentWidth = nil, 0
 			if len(lines) == statusViewGridLines {
