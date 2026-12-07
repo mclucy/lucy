@@ -250,6 +250,25 @@ func appendLockedCandidate(
 	return append(list, locked)
 }
 
+// repeatsTriedPin reports whether candidate repeats the locked artifact the pin
+// branch already tried and carries no catalogue detail that could change the
+// decision. Dependency expansion and provenance differences keep their branch.
+func repeatsTriedPin(candidate, pin upstream.Candidate) bool {
+	switch {
+	case candidate.FileID != "" && pin.FileID != "":
+		if candidate.FileID != pin.FileID {
+			return false
+		}
+	case candidate.Version != pin.Version || candidate.Filename != pin.Filename:
+		return false
+	}
+	return candidate.Channel == pin.Channel &&
+		candidate.PrimaryFile == pin.PrimaryFile &&
+		candidate.DependenciesUnknown == pin.DependenciesUnknown &&
+		candidate.CompatibilityUnknown == pin.CompatibilityUnknown &&
+		slices.Equal(candidate.Dependencies, pin.Dependencies)
+}
+
 func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	ctx := request.Context
 	logger := request.Logger
@@ -475,6 +494,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					p := &all[i]
 					p.Requirements = slices.Clone(p.Requirements)
 					p.DependencyOf = slices.Clone(p.DependencyOf)
+					p.Modules = cloneModules(p.Modules)
 				}
 				settled = all
 				warnings = append(reasons, provenanceWarnings(all, provenance, target, expandDependencies)...)
@@ -627,6 +647,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			return backtrack(next)
 		}
 		var list []upstream.Candidate
+		var triedPin upstream.Candidate
+		pinTried := false
 		for listed := false; tryPin || !listed || len(list) != 0; {
 			if err := ctx.Err(); err != nil {
 				return stop(err)
@@ -636,6 +658,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			if isPin {
 				candidate = pin
 				tryPin = false
+				triedPin, pinTried = pin, true
 			} else {
 				if !listed {
 					if request.Candidates == nil {
@@ -675,6 +698,9 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					listed = true
 				}
 				candidate, list = list[0], list[1:]
+				if pinTried && repeatsTriedPin(candidate, triedPin) {
+					continue
+				}
 			}
 			decision, err := decideCandidate(candidate, r)
 			if err != nil {
