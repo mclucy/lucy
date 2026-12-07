@@ -163,7 +163,7 @@ func renderInfoEntry(
 	}
 
 	facts := infoRenderEntryFacts(entry, long, tty, root, file, theme)
-	factsText := infoRenderFacts(facts, width, theme)
+	factsText := infoRenderFacts(facts, width, tty, theme)
 	var factLines []string
 	if factsText != "" {
 		factLines = strings.Split(factsText, "\n")
@@ -212,6 +212,7 @@ func infoFittedFact(key string, value func(int) string) infoFact {
 func infoRenderFacts(
 	facts []infoFact,
 	width int,
+	tty bool,
 	theme style.Theme,
 ) string {
 	if len(facts) == 0 {
@@ -222,7 +223,29 @@ func infoRenderFacts(
 	for _, fact := range facts {
 		table.AddFitted(fact.key, fact.value)
 	}
-	return table.Render(width, theme)
+	return table.Render(infoFactTableWidth(facts, width, tty), theme)
+}
+
+// infoFactProbeWidth asks a fitted value for its unwrapped form. Piped output
+// never breaks a URL or a path, so the probe is wider than any value the
+// document renders.
+const infoFactProbeWidth = 1 << 20
+
+// infoFactTableWidth returns the width that keeps every piped value on one
+// line while the label column stays aligned. A TTY keeps the document width.
+func infoFactTableWidth(facts []infoFact, width int, tty bool) int {
+	if tty {
+		return width
+	}
+	keyWidth := 0
+	valueWidth := 0
+	for _, fact := range facts {
+		keyWidth = max(keyWidth, ansi.StringWidth(fact.key))
+		for _, line := range strings.Split(fact.value(infoFactProbeWidth), "\n") {
+			valueWidth = max(valueWidth, ansi.StringWidth(line))
+		}
+	}
+	return max(width, keyWidth+2+valueWidth)
 }
 
 func infoRenderEntryFacts(
