@@ -49,9 +49,11 @@ archives:
       - goos: windows
         formats:
           - zip
-    # The binary embeds Chroma's lexer definitions, so its notice ships too.
+    # The binary embeds the vendored Glamour renderer and Chroma's lexer
+    # definitions, so both notices ship too.
     files:
       - LICENSE
+      - internal/thirdparty/glamour/LICENSE
       - internal/thirdparty/glamour/LICENSE-chroma
 
 checksum:
