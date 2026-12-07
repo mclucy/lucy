@@ -67,6 +67,18 @@ func (w *workspaceSession) manifestDocument() (*documentpkg.Manifest, error) {
 	return w.manifest, w.manifestErr
 }
 
+// manifestRequired returns the recovered manifest and fails with the
+// document's own read error when the workspace has none.
+func (w *workspaceSession) manifestRequired() (*documentpkg.Manifest, error) {
+	manifest, err := w.manifestDocument()
+	if err != nil || manifest != nil {
+		return manifest, err
+	}
+	// Repeat the read so a missing workspace reports the platform's
+	// missing-file error naming lucy.yaml.
+	return documentpkg.ManifestFile(w.Root).Read()
+}
+
 // previousDocument returns the recovered lock, nil when it is absent.
 func (w *workspaceSession) previousDocument() (*documentpkg.Lock, error) {
 	if w.previousRead {

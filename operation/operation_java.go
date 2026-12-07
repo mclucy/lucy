@@ -1,8 +1,6 @@
 package operation
 
 import (
-	"fmt"
-
 	"github.com/mclucy/lucy/document"
 )
 
@@ -16,12 +14,9 @@ type JavaChangeResult struct {
 func (s *Service) SetJava(root string, selectPolicy func(document.JavaSelection) document.JavaSelection) (*JavaChangeResult, error) {
 	var result *JavaChangeResult
 	err := s.withWorkspace(root, func(w *workspaceSession) error {
-		manifest, err := w.manifestDocument()
+		manifest, err := w.manifestRequired()
 		if err != nil {
 			return err
-		}
-		if manifest == nil {
-			return fmt.Errorf("no lucy workspace found in %s", w.Root)
 		}
 		before := manifest.Server.Java
 		after := selectPolicy(before)

@@ -80,6 +80,9 @@ func servedEcosystems(
 	observed *workspace.Workspace,
 	requested catalog.Ecosystem,
 ) []catalog.Ecosystem {
+	if d == nil {
+		return nil
+	}
 	if requested != catalog.EcosystemUnspecified {
 		return []catalog.Ecosystem{requested}
 	}
@@ -186,7 +189,11 @@ func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosy
 
 func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
 	err := s.withWorkspace(root, func(w *workspaceSession) error {
-		d, old, err := w.documents()
+		d, err := w.manifestRequired()
+		if err != nil {
+			return err
+		}
+		old, err := w.previousDocument()
 		if err != nil {
 			return err
 		}
@@ -261,7 +268,11 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 
 func (s *Service) Remove(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
 	err := s.withWorkspace(root, func(w *workspaceSession) error {
-		d, old, err := w.documents()
+		d, err := w.manifestRequired()
+		if err != nil {
+			return err
+		}
+		old, err := w.previousDocument()
 		if err != nil {
 			return err
 		}
