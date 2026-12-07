@@ -317,7 +317,7 @@ func (c *upgradeCatalogue) keep(previous *document.Package, err error) {
 }
 
 // warnings names every root a catalogue error kept at its locked build.
-func (c *upgradeCatalogue) warnings(roots []upgradeRoot) []error {
+func (c *upgradeCatalogue) warnings(roots []rootChoice) []error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var warnings []error
