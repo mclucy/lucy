@@ -154,6 +154,7 @@ func (s *Service) PlanUpgrade(
 	if opts.WithOptional {
 		dependencies = resolve.DependenciesOptional
 	}
+	catalogue := &upgradeCatalogue{fallback: len(targets) == 0}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
 		Context:        ctx,
 		Manifest:       resolutionManifest,
@@ -161,7 +162,7 @@ func (s *Service) PlanUpgrade(
 		PreviousTarget: lockTarget,
 		PinPolicy:      resolve.PinPreserve,
 		Target:         lockTarget,
-		Candidates:     upgradeCandidateSource(s.source.Candidates, roots, selected),
+		Candidates:     upgradeCandidateSource(s.source.Candidates, roots, selected, catalogue),
 		Materialize:    materialize,
 		Strictness:     opts.Strictness,
 		Dependencies:   dependencies,
@@ -172,6 +173,7 @@ func (s *Service) PlanUpgrade(
 	if err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, catalogue.warnings(roots)...)
 	var manifestChanges []install.ManifestChange
 	for _, manifestRoot := range roots {
 		if !selected[manifestRoot.Reference] {

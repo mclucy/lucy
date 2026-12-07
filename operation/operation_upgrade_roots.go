@@ -3,9 +3,11 @@ package operation
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
@@ -287,12 +289,51 @@ func upgradeArtifactDialect(ecosystem catalog.Ecosystem) versionpkg.Dialect {
 	}
 }
 
+// upgradeCatalogue records the roots a bulk upgrade keeps at their locked
+// build because their catalogue was unavailable.
+type upgradeCatalogue struct {
+	fallback bool
+
+	mu   sync.Mutex
+	kept map[*document.Package]error
+}
+
+func (c *upgradeCatalogue) keep(previous *document.Package, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.kept == nil {
+		c.kept = make(map[*document.Package]error)
+	}
+	c.kept[previous] = err
+}
+
+// warnings names every root a catalogue error kept at its locked build.
+func (c *upgradeCatalogue) warnings(roots []upgradeRoot) []error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var warnings []error
+	for _, root := range roots {
+		if err, ok := c.kept[root.Previous]; ok {
+			warnings = append(warnings, fmt.Errorf(
+				"keep %s at %s: %w",
+				root.Reference,
+				root.Previous.Version,
+				err,
+			))
+		}
+	}
+	return warnings
+}
+
 // upgradeCandidateSource applies the locked floor even when a dependency asks
 // for the same project by its canonical identity instead of the manifest slug.
+// An unselected root offers only its locked file, and a bulk upgrade keeps a
+// root whose catalogue fails at its locked build.
 func upgradeCandidateSource(
 	next resolve.CandidateSource,
 	roots []upgradeRoot,
 	selected map[string]bool,
+	catalogue *upgradeCatalogue,
 ) resolve.CandidateSource {
 	type key struct {
 		provider  catalog.Provider
@@ -300,10 +341,18 @@ func upgradeCandidateSource(
 		project   string
 	}
 	floors := make(map[key]*document.Package, len(selected))
+	pins := make(map[key]*document.Package, len(roots))
 	for _, root := range roots {
-		if selected[root.Reference] {
-			floors[key{root.Provider, root.Ecosystem, root.Project}] = root.Previous
-			floors[key{root.Provider, root.Ecosystem, root.Previous.ProjectID}] = root.Previous
+		identities := []key{
+			{root.Provider, root.Ecosystem, root.Project},
+			{root.Provider, root.Ecosystem, root.Previous.ProjectID},
+		}
+		for _, identity := range identities {
+			if selected[root.Reference] {
+				floors[identity] = root.Previous
+			} else {
+				pins[identity] = root.Previous
+			}
 		}
 	}
 	return func(
@@ -314,17 +363,85 @@ func upgradeCandidateSource(
 	) ([]upstream.Candidate, error) {
 		list, err := next(ctx, provider, project, minecraft, ecosystem)
 		if err != nil {
-			return nil, err
+			return catalogue.fallbackListing(
+				ctx,
+				err,
+				floors[key{provider, ecosystem, project}],
+			)
 		}
-		floor := floors[key{provider, ecosystem, project}]
-		if floor == nil && len(list) > 0 {
-			floor = floors[key{provider, ecosystem, list[0].ProjectID}]
+		identity := key{provider, ecosystem, project}
+		floor, pin := floors[identity], pins[identity]
+		if (floor == nil || pin == nil) && len(list) > 0 {
+			canonical := key{provider, ecosystem, list[0].ProjectID}
+			if floor == nil {
+				floor = floors[canonical]
+			}
+			if pin == nil {
+				pin = pins[canonical]
+			}
 		}
-		if floor == nil {
+		switch {
+		case floor != nil:
+			return newerUpgradeCandidates(list, floor, provider), nil
+		case pin != nil:
+			return lockedUpgradeCandidates(list, pin), nil
+		default:
 			return list, nil
 		}
-		return newerUpgradeCandidates(list, floor, provider), nil
 	}
+}
+
+// fallbackListing keeps a failure of the given root at its locked build during
+// a bulk upgrade. A targeted upgrade and a cancellation stay fatal.
+func (c *upgradeCatalogue) fallbackListing(
+	ctx context.Context,
+	err error,
+	previous *document.Package,
+) ([]upstream.Candidate, error) {
+	if c == nil || !c.fallback || previous == nil || ctx.Err() != nil ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, err
+	}
+	locked, ok := resolve.LockedCandidate(previous)
+	if !ok {
+		return nil, err
+	}
+	c.keep(previous, err)
+	locked.CompatibilityUnknown = true
+	return []upstream.Candidate{locked}, nil
+}
+
+// lockedUpgradeCandidates holds an unselected root on the artifact its lock
+// selected. A release can publish several files, and another file of the same
+// release would replace a build the user did not target.
+func lockedUpgradeCandidates(
+	list []upstream.Candidate,
+	previous *document.Package,
+) []upstream.Candidate {
+	kept := make([]upstream.Candidate, 0, 1)
+	for _, candidate := range list {
+		if lockedUpgradeFile(candidate, previous) {
+			kept = append(kept, candidate)
+		}
+	}
+	if len(kept) > 0 {
+		return kept
+	}
+	locked, ok := resolve.LockedCandidate(previous)
+	if !ok {
+		return list
+	}
+	locked.CompatibilityUnknown = true
+	return []upstream.Candidate{locked}
+}
+
+func lockedUpgradeFile(candidate upstream.Candidate, previous *document.Package) bool {
+	if previous.FileID != "" {
+		return candidate.FileID == previous.FileID
+	}
+	return candidate.ReleaseID == previous.ReleaseID &&
+		candidate.Version == previous.Version &&
+		candidate.Filename == previous.Filename
 }
 
 func newerUpgradeCandidates(
@@ -343,9 +460,17 @@ func newerUpgradeCandidates(
 	}
 	var choices []upstream.Candidate
 	for _, candidate := range list {
-		order, comparable := versionpkg.Compare(orderedUpgradeVersion(candidate.Version, dialect), lockedVersion)
-		if comparable && order > 0 ||
-			!comparable && !lockedDate.IsZero() && candidate.PublishedAt.After(lockedDate) {
+		order, comparable := versionpkg.Compare(
+			orderedUpgradeVersion(candidate.Version, dialect),
+			lockedVersion,
+		)
+		switch {
+		case comparable && order > 0:
+			choices = append(choices, candidate)
+		case !lockedDate.IsZero() && candidate.PublishedAt.After(lockedDate) &&
+			(!comparable || (order == 0 && !sameUpgradeRelease(candidate, floor))):
+			// Releases can repeat a version label; publication date separates
+			// them. A strictly lower comparable version never qualifies.
 			choices = append(choices, candidate)
 		}
 	}
