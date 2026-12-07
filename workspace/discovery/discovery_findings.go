@@ -162,7 +162,7 @@ func (r *Result) SelectionFindings() []Finding {
 		return r.selectedFindings(selection)
 	case AmbiguousSelection:
 		return []Finding{AmbiguousInstallations{
-			Identities: r.candidateIdentities(),
+			Identities: installationIdentities(selection.Matches),
 		}}
 	case UnmatchedSelection:
 		return []Finding{UnmatchedInstallations{
@@ -218,11 +218,13 @@ func (r *Result) observedIdentities() []Identity {
 	return uniqueIdentities(identities)
 }
 
-func (r *Result) candidateIdentities() []Identity {
-	identities := make([]Identity, 0, len(r.Installations))
-	for index := range r.Installations {
-		installation := &r.Installations[index]
-		if !launchableInstallation(installation) {
+// installationIdentities returns the valid identities of installations,
+// without duplicates.
+func installationIdentities(installations []Installation) []Identity {
+	identities := make([]Identity, 0, len(installations))
+	for index := range installations {
+		installation := &installations[index]
+		if !installation.Identity.IsValid() {
 			continue
 		}
 		identities = append(identities, installation.Identity)
