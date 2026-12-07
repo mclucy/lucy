@@ -19,6 +19,9 @@ import (
 // count stays visible, and the dim tail marker reports the rest.
 const statusViewGridLines = 6
 
+// statusViewPathMinWidth keeps a path's identifying suffix visible in a row.
+const statusViewPathMinWidth = 2
+
 // renderStatus renders the human status view from the same document that
 // produces JSON. The caller supplies the terminal width and capability.
 func renderStatus(
@@ -324,16 +327,26 @@ func statusViewPackageRows(root string, packages []statusPackage, width int) []s
 	}
 	nameWidth = min(nameWidth, max(1, content*2/5))
 	versionWidth = min(versionWidth, max(7, content/6))
-	pathWidth := max(1, content-nameWidth-versionWidth-2*gap)
+	// Narrow widths tighten the gaps and the version column so the path
+	// keeps its suffix instead of disappearing in the final clip.
+	columnGap := gap
+	if content-nameWidth-versionWidth-2*columnGap < statusViewPathMinWidth {
+		columnGap = 1
+	}
+	versionWidth = min(
+		versionWidth,
+		max(1, content-nameWidth-2*columnGap-statusViewPathMinWidth),
+	)
+	pathWidth := max(1, content-nameWidth-versionWidth-2*columnGap)
 	lines := make([]string, 0, len(packages))
 	for _, pkg := range packages {
 		name := style.TruncateMiddle(statusViewPackageName(pkg), nameWidth)
 		version := style.TruncateMiddle(statusViewPackageVersion(pkg), versionWidth)
 		path := style.TruncateMiddle(style.DisplayPath(root, pkg.Path), pathWidth)
 		line := indent + name +
-			strings.Repeat(" ", max(0, nameWidth-ansi.StringWidth(name)+gap)) +
+			strings.Repeat(" ", max(0, nameWidth-ansi.StringWidth(name)+columnGap)) +
 			version +
-			strings.Repeat(" ", max(0, versionWidth-ansi.StringWidth(version)+gap)) +
+			strings.Repeat(" ", max(0, versionWidth-ansi.StringWidth(version)+columnGap)) +
 			path
 		lines = append(lines, statusViewClip(line, width))
 	}
