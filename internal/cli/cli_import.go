@@ -52,18 +52,11 @@ func NewImportCommand(
 			"  lucy import curseforge:all-the-mods@4567890\n" +
 			"  lucy import https://www.curseforge.com/minecraft/modpacks/all-the-mods/files/4567890\n",
 	}
-	cmd.Flags().StringP(
-		flagImportDirectoryName,
-		"d",
-		"",
-		"Directory to create the workspace in (default: the current directory when empty, otherwise a directory named after the source)",
-	)
+	cmd.Flags().StringP(flagImportDirectoryName, "d", "",
+		"Directory to create the workspace in (default: the current directory when empty, otherwise a directory named after the source)")
 	addServerExpectationFlags(cmd, importRecordText)
-	cmd.Flags().String(
-		flagImportSHA256Name,
-		"",
-		"Expected SHA-256 of the source archive, as 64 hexadecimal characters",
-	)
+	cmd.Flags().String(flagImportSHA256Name, "",
+		"Expected SHA-256 of the source archive, as 64 hexadecimal characters")
 	return (Command[operation.ImportResult]{
 		Cobra: cmd,
 		Sink:  Operation,
@@ -81,7 +74,6 @@ func actionImport(
 	apps AppProvider,
 	source string,
 ) (operation.ImportResult, error) {
-	ctx := cmd.Context()
 	opts, err := importOptions(cmd, inv, source)
 	if err != nil {
 		return nil, err
@@ -98,9 +90,9 @@ func actionImport(
 		// The prompt owns the terminal while it runs; adoption and install
 		// phases still need a renderer after it returns.
 		defer output.RestartProgress()
-		return promptRuntime(ctx, cmd, inv, observed)
+		return promptRuntime(cmd.Context(), cmd, inv, observed)
 	}
-	result, err := machine.Operations.Import(ctx, opts, machine.Network)
+	result, err := machine.Operations.Import(cmd.Context(), opts, machine.Network)
 	if err != nil {
 		return nil, output.Failure(err)
 	}
@@ -117,27 +109,17 @@ func actionImport(
 
 // renderImportResult reports one imported tree. Both outcomes share the
 // unmanaged files and review lines.
-func renderImportResult(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	result operation.ImportResult,
-) error {
-	if result == nil {
-		return nil
+func renderImportResult(_ *cobra.Command, out *Output, _ []string, result operation.ImportResult) error {
+	if result != nil {
+		writeImportReport(out.Human(), out.inv, result)
 	}
-	writeImportReport(out.Human(), out.inv, result)
 	return nil
 }
 
 // importOptions turns the command line into operation options. Local sources
 // resolve against the invocation directory; URLs and remote modpack references
 // (modrinth:, curseforge:, or project page URLs) pass through unchanged.
-func importOptions(
-	cmd *cobra.Command,
-	inv *Invocation,
-	source string,
-) (operation.ImportOptions, error) {
+func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operation.ImportOptions, error) {
 	parsed, err := operation.ParseImportSource(source)
 	if err != nil {
 		return operation.ImportOptions{}, err
@@ -153,30 +135,17 @@ func importOptions(
 	name, _ := cmd.Flags().GetString(flagServerNameName)
 	if cmd.Flags().Changed(flagServerNameName) {
 		if _, err := document.NormalizeName(name); err != nil {
-			return operation.ImportOptions{}, fmt.Errorf(
-				"--%s: %w",
-				flagServerNameName,
-				err,
-			)
+			return operation.ImportOptions{}, fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
-	} else {
-		name, err = document.NormalizeName(filepath.Base(target))
-		if err != nil {
-			return operation.ImportOptions{}, fmt.Errorf(
-				"invalid default workspace name: %w; use --%s",
-				err,
-				flagServerNameName,
-			)
-		}
+	} else if name, err = document.NormalizeName(filepath.Base(target)); err != nil {
+		return operation.ImportOptions{}, fmt.Errorf(
+			"invalid default workspace name: %w; use --%s", err, flagServerNameName)
 	}
 	sha, _ := cmd.Flags().GetString(flagImportSHA256Name)
 	sha = strings.ToLower(strings.TrimSpace(sha))
 	if cmd.Flags().Changed(flagImportSHA256Name) && !validImportSHA256(sha) {
-		return operation.ImportOptions{}, fmt.Errorf(
-			"--%s expects %d hexadecimal characters",
-			flagImportSHA256Name,
-			hex.EncodedLen(sha256.Size),
-		)
+		return operation.ImportOptions{}, fmt.Errorf("--%s expects %d hexadecimal characters",
+			flagImportSHA256Name, hex.EncodedLen(sha256.Size))
 	}
 	expectation, err := initExpectation(cmd)
 	if err != nil {
@@ -200,12 +169,12 @@ func importTarget(inv *Invocation, explicit string, source operation.ImportSourc
 	if strings.TrimSpace(explicit) != "" {
 		return resolveInvocationPath(inv.Directory, explicit), nil
 	}
-	empty, err := directoryIsEmpty(inv.Directory)
-	if err != nil {
-		return "", err
-	}
-	if empty {
+	entries, err := os.ReadDir(inv.Directory)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(entries) == 0) {
 		return filepath.Clean(inv.Directory), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", inv.Directory, err)
 	}
 	slug, err := importSlug(source)
 	if err != nil {
@@ -214,36 +183,20 @@ func importTarget(inv *Invocation, explicit string, source operation.ImportSourc
 	return filepath.Join(inv.Directory, slug), nil
 }
 
-func directoryIsEmpty(dir string) (bool, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read %s: %w", dir, err)
-	}
-	return len(entries) == 0, nil
-}
-
 // importSlug derives a directory name from a source basename.
 func importSlug(source operation.ImportSource) (string, error) {
 	base := importSourceBase(source)
 	for _, suffix := range importArchiveSuffixes {
-		if len(base) > len(suffix) &&
-			strings.EqualFold(base[len(base)-len(suffix):], suffix) {
+		if len(base) > len(suffix) && strings.EqualFold(base[len(base)-len(suffix):], suffix) {
 			base = base[:len(base)-len(suffix)]
 			break
 		}
 	}
-	slug := input.Slug(base)
-	if slug == "" {
-		return "", fmt.Errorf(
-			"cannot derive a directory name from %s; pass --%s",
-			source.String(),
-			flagImportDirectoryName,
-		)
+	if slug := input.Slug(base); slug != "" {
+		return slug, nil
 	}
-	return slug, nil
+	return "", fmt.Errorf("cannot derive a directory name from %s; pass --%s",
+		source.String(), flagImportDirectoryName)
 }
 
 func importSourceBase(source operation.ImportSource) string {
@@ -255,11 +208,9 @@ func importSourceBase(source operation.ImportSource) string {
 		if err != nil {
 			return ""
 		}
-		base := path.Base(parsed.Path)
-		if base == "/" || base == "." {
-			return ""
+		if base := path.Base(parsed.Path); base != "/" && base != "." {
+			return base
 		}
-		return base
 	case operation.Pack:
 		return source.Project
 	}
@@ -285,36 +236,20 @@ func importFacts(result operation.ImportResult) operation.ImportFacts {
 	return operation.ImportFacts{}
 }
 
-func writeImportReport(
-	w io.Writer,
-	inv *Invocation,
-	result operation.ImportResult,
-) {
+func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResult) {
 	switch result := result.(type) {
 	case *operation.Extracted:
-		fmt.Fprintf(
-			w,
-			"Extracted %s into %s\n",
-			result.Name,
-			displayCreatePath(result.Workspace, inv.Directory),
-		)
+		fmt.Fprintf(w, "Extracted %s into %s\n", result.Name,
+			displayCreatePath(result.Workspace, inv.Directory))
 		fmt.Fprintln(w, "  Server: not detected")
-		fmt.Fprintf(w, "  Files: %s\n", importFileCount(result.ServerFiles))
+		fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
 		writeImportFindings(w, result.ImportFacts)
 	case *operation.Imported:
-		fmt.Fprintf(
-			w,
-			"Imported %s into %s\n",
-			result.Name,
-			displayCreatePath(result.Workspace, inv.Directory),
-		)
+		fmt.Fprintf(w, "Imported %s into %s\n", result.Name,
+			displayCreatePath(result.Workspace, inv.Directory))
 		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
-		fmt.Fprintf(
-			w,
-			"  Files: %d server, %d client files skipped\n",
-			result.ServerFiles,
-			result.SkippedClient,
-		)
+		fmt.Fprintf(w, "  Files: %d server, %d client files skipped\n",
+			result.ServerFiles, result.SkippedClient)
 		fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
 		writeImportFindings(w, result.ImportFacts)
 	}
@@ -335,13 +270,6 @@ func writeImportFindings(w io.Writer, facts operation.ImportFacts) {
 			fmt.Fprintf(w, "    %s\n", line)
 		}
 	}
-}
-
-func importFileCount(count int) string {
-	if count == 1 {
-		return "1 file"
-	}
-	return fmt.Sprintf("%d files", count)
 }
 
 func importServerLabel(result *operation.Imported) string {

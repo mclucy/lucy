@@ -20,7 +20,6 @@ import (
 type installOutput struct {
 	*Output
 	input io.Reader
-
 	spool *log.ProcessSpool
 
 	note  string
@@ -43,10 +42,6 @@ type installOutput struct {
 	fetchedFiles  int
 }
 
-func newInstallOutput(cmd *cobra.Command, inv *Invocation) *installOutput {
-	return NewOutput(cmd, inv, Operation).installProgress()
-}
-
 func (o *Output) installProgress() *installOutput {
 	o.Progress()
 	return &installOutput{
@@ -58,7 +53,7 @@ func (o *Output) installProgress() *installOutput {
 
 // Trace returns the hooks the operation reports through.
 func (o *installOutput) Trace() *install.Trace {
-	trace := &install.Trace{
+	return &install.Trace{
 		PhaseStarted:  o.phaseStarted,
 		PhaseProgress: o.phaseProgress,
 		PhaseDone:     o.phaseDone,
@@ -71,37 +66,30 @@ func (o *installOutput) Trace() *install.Trace {
 			Rejected: o.resolveRejected,
 		},
 	}
-	return trace
 }
 
 func (o *installOutput) phaseStarted(name install.PhaseKind) {
 	o.phase = name
-	o.phaseCount = 0
-	o.phaseTotal = 0
-	o.resolved = 0
-	o.pending = 0
-	o.rejected = 0
-	o.rejectedProject = ""
+	o.phaseCount, o.phaseTotal = 0, 0
+	o.resolved, o.pending = 0, 0
+	o.rejected, o.rejectedProject = 0, ""
 	o.fetchedFiles = 0
-	o.renderer.PhaseStarted(phaseLabel(name))
+	o.renderer.PhaseStarted(phaseStyles[name].label)
 }
 
 // phaseProgress reports bounded work inside the active phase. A late update
 // from a phase that already ended is dropped, so a status line can never
 // outlive the completion that replaced it.
 func (o *installOutput) phaseProgress(name install.PhaseKind, count, total int) {
-	if name != o.phase {
-		return
+	if name == o.phase {
+		o.phaseCount, o.phaseTotal = count, total
+		o.updateStatus()
 	}
-	o.phaseCount = count
-	o.phaseTotal = total
-	o.updateStatus()
 }
 
 func (o *installOutput) phaseDone(phase install.PhaseInfo) {
 	o.phase = install.PhaseNone
-	o.phaseCount = 0
-	o.phaseTotal = 0
+	o.phaseCount, o.phaseTotal = 0, 0
 	// An empty text ends the phase without printing: a phase whose outcome
 	// has no prose must still clear the live area.
 	o.renderer.PhaseDone(phaseText(phase), phase.Elapsed)
@@ -117,9 +105,6 @@ func (o *installOutput) fetchStarted(name string, size int64) {
 }
 
 func (o *installOutput) fetchProgress(name string, read, total int64) {
-	if o.activeFetches == nil {
-		o.activeFetches = map[string][]int64{}
-	}
 	slots := o.activeFetches[name]
 	if len(slots) == 0 {
 		slots = []int64{read}
@@ -134,8 +119,7 @@ func (o *installOutput) fetchProgress(name string, read, total int64) {
 func (o *installOutput) fetchDone(name string, _ bool) {
 	if slots := o.activeFetches[name]; len(slots) > 0 {
 		o.fetchedBytes += slots[0]
-		slots = slots[1:]
-		if len(slots) == 0 {
+		if slots = slots[1:]; len(slots) == 0 {
 			delete(o.activeFetches, name)
 		} else {
 			o.activeFetches[name] = slots
@@ -147,68 +131,46 @@ func (o *installOutput) fetchDone(name string, _ bool) {
 }
 
 func (o *installOutput) resolveState(resolved, pending int) {
-	o.resolved = resolved
-	o.pending = pending
+	o.resolved, o.pending = resolved, pending
 	o.updateStatus()
 }
 
-func (o *installOutput) resolveRejected(project, _, _ string) {
+func (o *installOutput) resolveRejected(project string, _, _ string) {
 	o.rejected++
 	o.rejectedProject = project
 	o.updateStatus()
 }
 
 func (o *installOutput) updateStatus() {
-	if o.phase == install.PhaseNone {
-		return
+	if o.phase != install.PhaseNone {
+		o.renderer.Status(o.statusText())
 	}
-	o.renderer.Status(o.statusText())
 }
 
-// activeBytes sums the transfers still running. Completed transfers move into
-// fetchedBytes, so interleaved archive workers never double count.
-func (o *installOutput) activeBytes() int64 {
-	var bytes int64
-	for _, slots := range o.activeFetches {
-		for _, read := range slots {
-			bytes += read
-		}
-	}
-	return bytes
-}
-
+// statusText describes the active phase. Fetch bytes count completed
+// transfers plus running ones, so interleaved archive workers never double
+// count.
 func (o *installOutput) statusText() string {
 	var parts []string
-	if o.phase == install.PhaseResolvePackages {
-		parts = append(
-			parts,
+	switch o.phase {
+	case install.PhaseResolvePackages:
+		parts = append(parts,
 			fmt.Sprintf("%d resolved", o.resolved),
-			fmt.Sprintf("%d pending", o.pending),
-		)
-	}
-	if o.phase == install.PhaseWriteFiles && o.fetchedFiles > 0 {
-		label := fmt.Sprintf("%d files", o.fetchedFiles)
-		if o.fetchedFiles == 1 {
-			label = "1 file"
+			fmt.Sprintf("%d pending", o.pending))
+	case install.PhaseWriteFiles:
+		if o.fetchedFiles > 0 {
+			parts = append(parts, countLabel(o.fetchedFiles, "file"))
 		}
-		parts = append(parts, label)
+	case install.PhaseNone, install.PhaseResolveServer, install.PhaseIdentify,
+		install.PhaseAdopt, install.PhaseStagePackages,
+		install.PhaseRestoreBootstrap, install.PhaseInstall,
+		install.PhaseDownloadPack, install.PhaseDownloadArchive,
+		install.PhaseClassify, install.PhasePrepareLoader,
+		install.PhaseProcessors, install.PhaseRunLoader,
+		install.PhaseRuntimeImage:
 	}
-	if o.phaseTotal > 0 {
-		switch o.phase {
-		case install.PhaseClassify:
-			parts = append(parts, fmt.Sprintf("%d of %d mod files", o.phaseCount, o.phaseTotal))
-		case install.PhaseStagePackages:
-			parts = append(parts, fmt.Sprintf("%d of %d packages", o.phaseCount, o.phaseTotal))
-		case install.PhaseProcessors:
-			parts = append(parts, fmt.Sprintf("%d of %d processors", o.phaseCount, o.phaseTotal))
-		case install.PhaseNone, install.PhaseResolveServer,
-			install.PhaseResolvePackages, install.PhaseIdentify,
-			install.PhaseAdopt, install.PhaseRestoreBootstrap,
-			install.PhaseInstall, install.PhaseDownloadPack,
-			install.PhaseDownloadArchive, install.PhaseWriteFiles,
-			install.PhasePrepareLoader, install.PhaseRunLoader,
-			install.PhaseRuntimeImage:
-		}
+	if label := phaseCounts[o.phase]; label != nil && o.phaseTotal > 0 {
+		parts = append(parts, label(o.phaseCount, o.phaseTotal))
 	}
 	if fetched := o.fetchedBytes + o.activeBytes(); fetched > 0 {
 		parts = append(parts, style.FormatBytesDecimal(fetched)+" fetched")
@@ -217,6 +179,16 @@ func (o *installOutput) statusText() string {
 		parts = append(parts, fmt.Sprintf("%d builds of %s rejected", o.rejected, o.rejectedProject))
 	}
 	return strings.Join(parts, ", ")
+}
+
+func (o *installOutput) activeBytes() int64 {
+	var bytes int64
+	for _, slots := range o.activeFetches {
+		for _, read := range slots {
+			bytes += read
+		}
+	}
+	return bytes
 }
 
 func (o *installOutput) prepareResult(result *install.Result) *install.Result {
@@ -245,7 +217,7 @@ func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *instal
 			line := o.inv.Theme.Success("✓") + " Already up to date"
 			if result.TotalPackages > 0 {
 				line = o.inv.Theme.Success("✓") + " " +
-					packageCountLabel(result.TotalPackages) + " already up to date"
+					countLabel(result.TotalPackages, "package") + " already up to date"
 			}
 			o.renderer.Println(line)
 		}
@@ -268,10 +240,10 @@ func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *instal
 	// Flush the summary before warnings so the two surfaces cannot interleave.
 	o.renderer.Close()
 	for _, warning := range result.Warnings {
-		o.warn(errors.New(warning))
+		o.Warn(errors.New(warning))
 	}
 	for _, diagnostic := range result.Diagnostics {
-		o.warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))
+		o.Warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))
 	}
 	return nil
 }
@@ -291,27 +263,15 @@ func (o *installOutput) Failure(err error) error {
 		return detail
 	}
 	var committed *install.CommittedError
-	if errors.As(err, &committed) &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-		return &report.Detail{
-			Title: "interrupted",
-			Lines: detailLines(
-				note,
-				"The installation was committed, but file provisioning was interrupted.",
-				"Run lucy install again to finish.",
-			),
-			Cause: err,
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if interrupted {
+		lines := []string{"The installation stopped before it committed; staged files were rolled back."}
+		title := "interrupted"
+		if errors.As(err, &committed) {
+			title = "interrupted"
+			lines = []string{"The installation was committed, but file provisioning was interrupted.", "Run lucy install again to finish."}
 		}
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return &report.Detail{
-			Title: "interrupted",
-			Lines: detailLines(
-				note,
-				"The installation stopped before it committed; staged files were rolled back.",
-			),
-			Cause: err,
-		}
+		return &report.Detail{Title: title, Lines: detailLines(note, lines...), Cause: err}
 	}
 	if errors.Is(err, bootstrap.ErrNoJava) {
 		return &report.Detail{
@@ -345,17 +305,10 @@ func (o *installOutput) processLogNote() string {
 	if retained.Truncated {
 		o.note = fmt.Sprintf(
 			"Subprocess output (%s observed) is incomplete: %s holds %s",
-			observed,
-			retained.Path,
-			style.FormatBytesDecimal(retained.Stored),
-		)
+			observed, retained.Path, style.FormatBytesDecimal(retained.Stored))
 		return o.note
 	}
-	o.note = fmt.Sprintf(
-		"Subprocess output (%s) saved to %s",
-		observed,
-		retained.Path,
-	)
+	o.note = fmt.Sprintf("Subprocess output (%s) saved to %s", observed, retained.Path)
 	return o.note
 }
 
@@ -370,9 +323,7 @@ func (o *installOutput) Close() {
 // EndProgress closes the progress area only. A prompt or plain report owns the
 // terminal while the command keeps running, and the process log is kept for
 // the steps that follow.
-func (o *installOutput) EndProgress() {
-	o.Output.Close()
-}
+func (o *installOutput) EndProgress() { o.Output.Close() }
 
 // detailLines appends the process log note to the fixed lines of a failure
 // detail, so a human rendering and a machine document name the same evidence.
@@ -407,9 +358,7 @@ func (t processTee) Write(data []byte) (int, error) {
 	return t.spool.Write(data)
 }
 
-func (t processTee) Section(label string) {
-	t.spool.Section(label)
-}
+func (t processTee) Section(label string) { t.spool.Section(label) }
 
 func warningMessages(warnings []error) []string {
 	messages := make([]string, 0, len(warnings))
@@ -421,163 +370,123 @@ func warningMessages(warnings []error) []string {
 	return messages
 }
 
-func phaseLabel(name install.PhaseKind) string {
-	switch name {
-	case install.PhaseResolveServer:
-		return "Resolving server"
-	case install.PhaseResolvePackages:
-		return "Resolving packages"
-	case install.PhaseIdentify:
-		return "Identifying the installed server"
-	case install.PhaseAdopt:
-		return "Adopting installed packages"
-	case install.PhaseStagePackages:
-		return "Staging packages"
-	case install.PhaseRestoreBootstrap:
-		return "Restoring the bootstrap snapshot"
-	case install.PhaseInstall:
-		return "Installing"
-	case install.PhaseDownloadPack:
-		return "Downloading the modpack"
-	case install.PhaseDownloadArchive:
-		return "Downloading the archive"
-	case install.PhaseWriteFiles:
-		return "Writing server files"
-	case install.PhaseClassify:
-		return "Classifying installed mods"
-	case install.PhasePrepareLoader:
-		return "Preparing the loader"
-	case install.PhaseProcessors:
-		return "Running installer processors"
-	case install.PhaseRunLoader:
-		return "Running the loader installer"
-	case install.PhaseRuntimeImage:
-		return "Runtime image"
-	case install.PhaseNone:
-		return ""
-	}
-	return ""
+// phaseStyle names each phase for the live line and renders its outcome.
+type phaseStyle struct {
+	label string
+	done  string
+	verb  string
+	noun  string
+	style countStyle
 }
 
-func phaseText(phase install.PhaseInfo) string {
-	switch phase.Name {
-	case install.PhaseResolveServer:
-		if phase.Version == "" {
-			return fmt.Sprintf("Resolved %s", phase.Product)
+type countStyle uint8
+
+const (
+	// countNone renders the fixed done text.
+	countNone countStyle = iota
+	// countAll renders "verb N noun" or "verb N of M noun".
+	countAll
+	// countBounded omits a zero count and renders "always/all" totals.
+	countBounded
+	// countFile always names a count, singular or plural.
+	countFile
+)
+
+var phaseStyles = map[install.PhaseKind]phaseStyle{
+	install.PhaseResolveServer:    {label: "Resolving server"},
+	install.PhaseResolvePackages:  {label: "Resolving packages"},
+	install.PhaseIdentify:         {label: "Identifying the installed server", done: "Identified the installed server"},
+	install.PhaseAdopt:            {label: "Adopting installed packages", verb: "Adopted", noun: "installed file", style: countAll},
+	install.PhaseStagePackages:    {label: "Staging packages", verb: "Staged", noun: "package", style: countAll},
+	install.PhaseRestoreBootstrap: {label: "Restoring the bootstrap snapshot"},
+	install.PhaseInstall:          {label: "Installing", verb: "Installed", noun: "file", style: countBounded},
+	install.PhaseDownloadPack:     {label: "Downloading the modpack", done: "Downloaded the modpack"},
+	install.PhaseDownloadArchive:  {label: "Downloading the archive", done: "Downloaded the archive"},
+	install.PhaseWriteFiles:       {label: "Writing server files", verb: "Wrote", noun: "server file", style: countFile},
+	install.PhaseClassify:         {label: "Classifying installed mods", verb: "Kept", noun: "mod file", style: countBounded},
+	install.PhasePrepareLoader:    {label: "Preparing the loader", done: "Prepared the loader"},
+	install.PhaseProcessors:       {label: "Running installer processors", verb: "Ran", noun: "installer processor", style: countAll},
+	install.PhaseRunLoader:        {label: "Running the loader installer", done: "Ran the loader installer"},
+	install.PhaseRuntimeImage:     {label: "Runtime image", done: "Runtime image"},
+}
+
+func phaseText(info install.PhaseInfo) string {
+	prose := phaseStyles[info.Name]
+	switch {
+	case info.Name == install.PhaseResolveServer:
+		if info.Version == "" {
+			return fmt.Sprintf("Resolved %s", info.Product)
 		}
-		return fmt.Sprintf(
-			"Resolved %s %s for Minecraft %s",
-			phase.Product,
-			phase.Version,
-			phase.Minecraft,
-		)
-	case install.PhaseResolvePackages:
-		if phase.Count == 0 && phase.Total == 0 {
+		return fmt.Sprintf("Resolved %s %s for Minecraft %s", info.Product, info.Version, info.Minecraft)
+	case info.Name == install.PhaseResolvePackages:
+		switch {
+		case info.Count == 0 && info.Total == 0:
+			return ""
+		case info.Total > 0 && info.Count > info.Total:
+			return fmt.Sprintf("Resolved %d packages (%d requested, %d dependencies)",
+				info.Count, info.Total, info.Count-info.Total)
+		default:
+			return fmt.Sprintf("Resolved %d packages", info.Count)
+		}
+	case info.Name == install.PhaseRestoreBootstrap:
+		return fmt.Sprintf("Restored %d bootstrap files without running the installer", info.Count)
+	case info.Name == install.PhaseAdopt || info.Name == install.PhaseClassify:
+		if info.Total == 0 {
 			return ""
 		}
-		if phase.Total > 0 && phase.Count > phase.Total {
-			return fmt.Sprintf(
-				"Resolved %d packages (%d requested, %d dependencies)",
-				phase.Count,
-				phase.Total,
-				phase.Count-phase.Total,
-			)
-		}
-		return fmt.Sprintf("Resolved %d packages", phase.Count)
-	case install.PhaseIdentify:
-		return "Identified the installed server"
-	case install.PhaseClassify:
-		if phase.Total == 0 {
-			return ""
-		}
-		if phase.Count == phase.Total {
-			if phase.Count == 1 {
-				return "Kept 1 mod file"
-			}
-			return fmt.Sprintf("Kept all %d mod files", phase.Count)
-		}
-		return fmt.Sprintf(
-			"Kept %d of %d mod files",
-			phase.Count,
-			phase.Total,
-		)
-	case install.PhasePrepareLoader:
-		return "Prepared the loader"
-	case install.PhaseRestoreBootstrap:
-		return fmt.Sprintf("Restored %d bootstrap files without running the installer", phase.Count)
-	case install.PhaseProcessors:
-		if phase.Count == 0 {
-			return ""
-		}
-		if phase.Total > 0 && phase.Count < phase.Total {
-			return fmt.Sprintf(
-				"Ran %d of %d installer processors",
-				phase.Count,
-				phase.Total,
-			)
-		}
-		if phase.Count == 1 {
-			return "Ran 1 installer processor"
-		}
-		return fmt.Sprintf("Ran %d installer processors", phase.Count)
-	case install.PhaseStagePackages:
-		if phase.Count == 0 {
-			return ""
-		}
-		if phase.Total > 0 && phase.Count < phase.Total {
-			return fmt.Sprintf(
-				"Staged %d of %d packages",
-				phase.Count,
-				phase.Total,
-			)
-		}
-		if phase.Count == 1 {
-			return "Staged 1 package"
-		}
-		return fmt.Sprintf("Staged %d packages", phase.Count)
-	case install.PhaseDownloadPack:
-		return "Downloaded the modpack"
-	case install.PhaseDownloadArchive:
-		return "Downloaded the archive"
-	case install.PhaseWriteFiles:
-		if phase.Count == 0 {
-			return ""
-		}
-		if phase.Count == 1 {
-			return "Wrote 1 server file"
-		}
-		return fmt.Sprintf("Wrote %d server files", phase.Count)
-	case install.PhaseRunLoader:
-		return "Ran the loader installer"
-	case install.PhaseAdopt:
-		if phase.Total == 0 {
-			return ""
-		}
-		if phase.Count == phase.Total {
-			if phase.Count == 1 {
-				return "Adopted 1 installed file"
-			}
-			return fmt.Sprintf("Adopted %d installed files", phase.Count)
-		}
-		return fmt.Sprintf(
-			"Adopted %d of %d installed files",
-			phase.Count,
-			phase.Total,
-		)
-	case install.PhaseInstall:
-		if phase.Count == 0 {
-			return ""
-		}
-		if phase.Count == 1 {
-			return "Installed 1 file"
-		}
-		return fmt.Sprintf("Installed %d files", phase.Count)
-	case install.PhaseRuntimeImage:
-		return "Runtime image"
-	case install.PhaseNone:
-		return ""
 	}
-	return ""
+	switch prose.style {
+	case countNone:
+	case countAll:
+		return countedChange(prose.verb, info.Count, info.Total, prose.noun)
+	case countBounded:
+		switch {
+		case info.Count == 0:
+			return ""
+		case info.Total > 0 && info.Count < info.Total:
+			return fmt.Sprintf("%s %d of %d %ss", prose.verb, info.Count, info.Total, prose.noun)
+		case info.Count == 1:
+			return prose.verb + " 1 " + prose.noun
+		case info.Name == install.PhaseClassify:
+			return fmt.Sprintf("%s all %d %ss", prose.verb, info.Count, prose.noun)
+		default:
+			return fmt.Sprintf("%s %d %ss", prose.verb, info.Count, prose.noun)
+		}
+	case countFile:
+		if info.Count == 0 {
+			return ""
+		}
+		return prose.verb + " " + countLabel(info.Count, prose.noun)
+	}
+	return prose.done
+}
+
+// phaseCounts names bounded progress inside a phase.
+var phaseCounts = map[install.PhaseKind]func(count, total int) string{
+	install.PhaseClassify: func(c, t int) string {
+		return fmt.Sprintf("%d of %d mod files", c, t)
+	},
+	install.PhaseStagePackages: func(c, t int) string {
+		return fmt.Sprintf("%d of %d packages", c, t)
+	},
+	install.PhaseProcessors: func(c, t int) string {
+		return fmt.Sprintf("%d of %d processors", c, t)
+	},
+}
+
+// countedChange renders "Staged 1 package", "Staged 2 of 3 packages", or ""
+// for no work.
+func countedChange(verb string, count, total int, noun string) string {
+	switch {
+	case count == 0:
+		return ""
+	case total > 0 && count < total:
+		return fmt.Sprintf("%s %d of %d %ss", verb, count, total, noun)
+	case count == 1:
+		return verb + " 1 " + noun
+	default:
+		return fmt.Sprintf("%s %d %ss", verb, count, noun)
+	}
 }
 
 func serverChangeLine(change install.ServerChange, theme style.Theme) string {
@@ -585,12 +494,7 @@ func serverChangeLine(change install.ServerChange, theme style.Theme) string {
 	if upgraded, ok := change.Change.(install.Upgraded); ok {
 		version = fmt.Sprintf("%s → %s", upgraded.Previous, change.Version)
 	}
-	return fmt.Sprintf(
-		"  %s %s %s",
-		changeGlyph(change.Change, theme),
-		change.Product,
-		version,
-	)
+	return fmt.Sprintf("  %s %s %s", changeGlyph(change.Change, theme), change.Product, version)
 }
 
 func packageChangeLines(changes []install.PackageChange, theme style.Theme) []string {
@@ -600,35 +504,48 @@ func packageChangeLines(changes []install.PackageChange, theme style.Theme) []st
 	}
 	lines := make([]string, 0, len(changes))
 	for _, change := range changes {
-		version := string(change.Version)
-		switch value := change.Change.(type) {
-		case install.Added, install.Removed, install.Unchanged:
-		case install.Upgraded:
-			version = fmt.Sprintf("%s → %s", value.Previous, change.Version)
-		case install.Downgraded:
-			version = fmt.Sprintf("%s → %s", value.Previous, change.Version)
-		case install.Changed:
-			version = fmt.Sprintf("%s → %s", value.Previous, change.Version)
-		case install.Rebuilt:
-			if value.PreviousReleaseID != "" && change.ReleaseID != "" && value.PreviousReleaseID != change.ReleaseID {
-				version = fmt.Sprintf("%s (build %s → %s)", change.Version, value.PreviousReleaseID, change.ReleaseID)
-			} else {
-				version = fmt.Sprintf("%s (build changed)", change.Version)
-			}
-		}
-		line := fmt.Sprintf(
-			"  %s %-*s  %s",
-			changeGlyph(change.Change, theme),
-			width,
-			change.Name,
-			version,
-		)
+		line := fmt.Sprintf("  %s %-*s  %s",
+			changeGlyph(change.Change, theme), width, change.Name,
+			changeVersion(change))
 		if _, added := change.Change.(install.Added); added && !change.Direct && len(change.RequiredBy) > 0 {
 			line += "   " + theme.Muted("dependency of "+joinLimited(change.RequiredBy, 2))
 		}
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+func changeVersion(change install.PackageChange) string {
+	version := string(change.Version)
+	previous := func() string { return fmt.Sprintf("%s → %s", previousVersion(change.Change), change.Version) }
+	switch value := change.Change.(type) {
+	case install.Upgraded:
+		return previous()
+	case install.Downgraded:
+		return previous()
+	case install.Changed:
+		return previous()
+	case install.Rebuilt:
+		if value.PreviousReleaseID != "" && change.ReleaseID != "" && value.PreviousReleaseID != change.ReleaseID {
+			return fmt.Sprintf("%s (build %s → %s)", change.Version, value.PreviousReleaseID, change.ReleaseID)
+		}
+		return fmt.Sprintf("%s (build changed)", change.Version)
+	case install.Added, install.Removed, install.Unchanged:
+	}
+	return version
+}
+
+func previousVersion(change install.Change) string {
+	switch value := change.(type) {
+	case install.Upgraded:
+		return string(value.Previous)
+	case install.Downgraded:
+		return string(value.Previous)
+	case install.Changed:
+		return string(value.Previous)
+	case install.Added, install.Rebuilt, install.Removed, install.Unchanged:
+	}
+	return ""
 }
 
 func changeGlyph(change install.Change, theme style.Theme) string {
@@ -658,18 +575,16 @@ func joinLimited(values []string, limit int) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(values[:limit], ", "), len(values)-limit)
 }
 
-func pluralBuilds(count int) string {
-	if count == 1 {
-		return "1 build"
-	}
-	return fmt.Sprintf("%d builds", count)
-}
+func pluralBuilds(count int) string { return countLabel(count, "build") }
 
-func packageCountLabel(count int) string {
+func packageCountLabel(count int) string { return countLabel(count, "package") }
+
+// countLabel renders one counted noun with the plural rule the CLI uses.
+func countLabel(count int, noun string) string {
 	if count == 1 {
-		return "1 package"
+		return "1 " + noun
 	}
-	return fmt.Sprintf("%d packages", count)
+	return fmt.Sprintf("%d %ss", count, noun)
 }
 
 func publicationLine(result *install.Result, theme style.Theme) string {
@@ -692,11 +607,7 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 		if failure.Project != "" {
 			detail.Lines = append(detail.Lines, fmt.Sprintf(
 				"%s rejected %d builds for Minecraft %s on %s before the search stopped",
-				failure.Project,
-				failure.Candidates,
-				failure.Minecraft,
-				failure.Ecosystem,
-			))
+				failure.Project, failure.Candidates, failure.Minecraft, failure.Ecosystem))
 			appendRejectionGroups(detail, failure)
 		}
 		return detail
@@ -712,10 +623,7 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 		if failure.Candidates > 0 {
 			detail.Lines = append(detail.Lines, fmt.Sprintf(
 				"%d builds exist for Minecraft %s on %s",
-				failure.Candidates,
-				failure.Minecraft,
-				failure.Ecosystem,
-			))
+				failure.Candidates, failure.Minecraft, failure.Ecosystem))
 		}
 		if group.FirstVersion != "" && group.LastVersion != "" && group.FirstVersion != group.LastVersion {
 			detail.Lines = append(detail.Lines, group.FirstVersion+" … "+group.LastVersion)
@@ -728,17 +636,10 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 	if constraint, ok := serverConstraint(failure.Groups); ok {
 		detail.Title = fmt.Sprintf(
 			"%s requires %s %s, but this server runs %s",
-			constraint.RequiredBy,
-			constraint.Dependency,
-			constraint.Constraint,
-			constraint.Selected,
-		)
+			constraint.RequiredBy, constraint.Dependency, constraint.Constraint, constraint.Selected)
 		detail.Lines = append(detail.Lines, fmt.Sprintf(
 			"no build of %s for Minecraft %s on %s can change it",
-			failure.Project,
-			failure.Minecraft,
-			failure.Ecosystem,
-		))
+			failure.Project, failure.Minecraft, failure.Ecosystem))
 		appendRejectionGroups(detail, failure)
 		return detail
 	}
@@ -746,10 +647,7 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 	if failure.Candidates > 0 {
 		detail.Lines = append(detail.Lines, fmt.Sprintf(
 			"checked %d builds for Minecraft %s on %s",
-			failure.Candidates,
-			failure.Minecraft,
-			failure.Ecosystem,
-		))
+			failure.Candidates, failure.Minecraft, failure.Ecosystem))
 	}
 	appendRejectionGroups(detail, failure)
 	return detail
@@ -770,19 +668,18 @@ func serverConstraint(groups []resolve.RejectionGroup) (resolve.ModuleProblem, b
 func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 	for _, group := range failure.Groups {
 		text := group.Rejection.Describe()
-		_, empty := group.Rejection.(resolve.RejectedEmpty)
-		_, modules := group.Rejection.(resolve.ModuleRejection)
-		switch {
-		case empty:
-			detail.Lines = append(detail.Lines, text)
-		case modules:
-			prefix := pluralBuilds(group.Count)
+		prefix := pluralBuilds(group.Count) + ": "
+		switch group.Rejection.(type) {
+		case resolve.RejectedEmpty:
+			prefix = ""
+		case resolve.RejectedModules, resolve.RejectedServer:
 			if group.Count == failure.Candidates {
-				prefix = fmt.Sprintf("all %d", group.Count)
+				prefix = fmt.Sprintf("all %d: ", group.Count)
 			}
-			detail.Lines = append(detail.Lines, prefix+": "+text)
-		default:
-			detail.Lines = append(detail.Lines, pluralBuilds(group.Count)+": "+text)
+		case resolve.RejectedChannel, resolve.RejectedFilePattern,
+			resolve.RejectedMetadataConflict, resolve.RejectedNested,
+			resolve.RejectedPrimaryFile, resolve.RejectedVersionMismatch:
 		}
+		detail.Lines = append(detail.Lines, prefix+text)
 	}
 }

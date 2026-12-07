@@ -48,33 +48,39 @@ var configValues = union.New([]union.Variant[configValue]{
 
 func NewConfigCommand(contracts *JSONContracts, inv *Invocation) *cobra.Command {
 	group := &cobra.Command{Use: "config", Short: help.ConfigShort}
-	group.PersistentFlags().Bool(flagConfigGlobalName, false, "Use the global configuration instead of the workspace configuration")
-	get := Command[configValue]{
-		Cobra: &cobra.Command{Use: "get [key]", Short: help.ConfigGetShort, Args: cobra.MaximumNArgs(1)},
+	group.PersistentFlags().Bool(flagConfigGlobalName, false,
+		"Use the global configuration instead of the workspace configuration")
+	get := (Command[configValue]{
+		Cobra: &cobra.Command{
+			Use:   "get [key]",
+			Short: help.ConfigGetShort,
+			Args:  cobra.MaximumNArgs(1),
+		},
+		Sink: Query,
 		Run: func(cmd *cobra.Command, _ *Output, args []string) (configValue, error) {
 			return actionConfigGet(cmd, inv, args)
 		},
 		Text:       renderConfigGet,
 		Marshalers: configValues.Marshalers(),
-	}
-	set := Command[*config.WriteResult]{
-		Cobra: &cobra.Command{Use: "set <key> <value>", Short: help.ConfigSetShort, Args: cobra.ExactArgs(2)},
-		Sink:  Operation,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) (*config.WriteResult, error) {
+	}).Register(contracts, inv)
+	set := leaf(contracts, inv, &cobra.Command{
+		Use:   "set <key> <value>",
+		Short: help.ConfigSetShort,
+		Args:  cobra.ExactArgs(2),
+	}, Operation,
+		func(cmd *cobra.Command, _ *Output, args []string) (*config.WriteResult, error) {
 			return actionConfigSet(cmd, inv, args)
-		},
-		Text: renderConfigSet,
-	}
-	create := Command[*config.WriteResult]{
-		Cobra: &cobra.Command{Use: "create", Short: help.ConfigCreateShort, Args: cobra.NoArgs},
-		Sink:  Operation,
-		Run: func(cmd *cobra.Command, _ *Output, _ []string) (*config.WriteResult, error) {
+		}, renderConfigSet)
+	create := leaf(contracts, inv, &cobra.Command{
+		Use:   "create",
+		Short: help.ConfigCreateShort,
+		Args:  cobra.NoArgs,
+	}, Operation,
+		func(cmd *cobra.Command, _ *Output, _ []string) (*config.WriteResult, error) {
 			return actionConfigCreate(cmd, inv)
-		},
-		Text: renderConfigCreate,
-	}
-	create.Cobra.Flags().BoolP(flagConfigForceName, "f", false, "Overwrite an existing configuration file")
-	group.AddCommand(get.Register(contracts, inv), set.Register(contracts, inv), create.Register(contracts, inv))
+		}, renderConfigCreate)
+	create.Flags().BoolP(flagConfigForceName, "f", false, "Overwrite an existing configuration file")
+	group.AddCommand(get, set, create)
 	return group
 }
 
@@ -111,22 +117,22 @@ func actionConfigGet(cmd *cobra.Command, inv *Invocation, args []string) (config
 	return nil, fmt.Errorf("unsupported config value type %T", value)
 }
 
-func renderConfigGet(_ *cobra.Command, o *Output, _ []string, value configValue) error {
-	out := o.Human()
+func renderConfigGet(_ *cobra.Command, out *Output, _ []string, value configValue) error {
+	writer := out.Human()
 	switch value := value.(type) {
 	case configScalar:
-		_, err := fmt.Fprintln(out, value.Value)
+		_, err := fmt.Fprintln(writer, value.Value)
 		return err
 	case configLayer:
-		return writeConfigValue(out, value.Values)
+		return writeConfigValue(writer, value.Values)
 	case configJava:
-		return writeConfigValue(out, value.Java)
+		return writeConfigValue(writer, value.Java)
 	case configGitHub:
-		return writeConfigValue(out, value.GitHub)
+		return writeConfigValue(writer, value.GitHub)
 	case configCurseForge:
-		return writeConfigValue(out, value.CurseForge)
+		return writeConfigValue(writer, value.CurseForge)
 	case configStore:
-		return writeConfigValue(out, value.Store)
+		return writeConfigValue(writer, value.Store)
 	}
 	return fmt.Errorf("no configuration result")
 }
@@ -141,7 +147,8 @@ func actionConfigSet(cmd *cobra.Command, inv *Invocation, args []string) (*confi
 	if err != nil {
 		return nil, err
 	}
-	inv.Logger.Info("configuration updated", "path", result.Path, "key", key, "scope", configScopeLabel(cmd), "created", result.Created)
+	inv.Logger.Info("configuration updated", "path", result.Path, "key", key,
+		"scope", configScopeLabel(cmd), "created", result.Created)
 	return result, nil
 }
 
@@ -165,15 +172,13 @@ func actionConfigCreate(cmd *cobra.Command, inv *Invocation) (*config.WriteResul
 	if err != nil {
 		return nil, err
 	}
-	force, err := cmd.Flags().GetBool(flagConfigForceName)
-	if err != nil {
-		return nil, err
-	}
+	force, _ := cmd.Flags().GetBool(flagConfigForceName)
 	result, err := service.Create(configScope(cmd), config.CreateOptions{Force: force})
 	if err != nil {
 		return nil, err
 	}
-	inv.Logger.Info("configuration written", "path", result.Path, "scope", configScopeLabel(cmd), "created", result.Created)
+	inv.Logger.Info("configuration written", "path", result.Path,
+		"scope", configScopeLabel(cmd), "created", result.Created)
 	return result, nil
 }
 

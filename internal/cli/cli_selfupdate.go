@@ -54,16 +54,10 @@ func NewSelfUpdateCommand(
 			"Installations managed by Homebrew, Go, Docker, or Nix update through their manager.",
 		Args: cobra.NoArgs,
 	}
-	cmd.Flags().Bool(
-		flagSelfUpdateCheck,
-		false,
-		"Report the available release without changing the binary",
-	)
-	cmd.Flags().Bool(
-		flagSelfUpdateForce,
-		false,
-		"Reinstall the selected release over a non-release build or the same version",
-	)
+	cmd.Flags().Bool(flagSelfUpdateCheck, false,
+		"Report the available release without changing the binary")
+	cmd.Flags().Bool(flagSelfUpdateForce, false,
+		"Reinstall the selected release over a non-release build or the same version")
 	return (Command[selfUpdateDocument]{
 		Cobra: cmd,
 		Sink:  Operation,
@@ -84,22 +78,16 @@ func actionSelfUpdate(
 	check, _ := cmd.Flags().GetBool(flagSelfUpdateCheck)
 	force, _ := cmd.Flags().GetBool(flagSelfUpdateForce)
 	if check && force {
-		return selfUpdateDocument{}, fmt.Errorf(
-			"--%s cannot be combined with --%s",
-			flagSelfUpdateCheck,
-			flagSelfUpdateForce,
-		)
+		return selfUpdateDocument{}, fmt.Errorf("--%s cannot be combined with --%s",
+			flagSelfUpdateCheck, flagSelfUpdateForce)
 	}
 	ctx := cmd.Context()
 	machine, err := apps()
 	if err != nil {
 		return selfUpdateDocument{}, err
 	}
-	service := selfupdate.New(
-		machine.Network,
-		inv.Logger,
-		filepath.Join(filepath.Dir(machine.Paths.Cache), "self-update.lock"),
-	)
+	service := selfupdate.New(machine.Network, inv.Logger,
+		filepath.Join(filepath.Dir(machine.Paths.Cache), "self-update.lock"))
 	options := selfupdate.Options{
 		Version:  build.Version,
 		Commit:   build.Commit,
@@ -115,14 +103,9 @@ func actionSelfUpdate(
 	}
 	progress := out.Progress()
 	options.OnResolved = func(result *selfupdate.Result) {
-		fmt.Fprintf(
-			out.Human(),
-			"Updating lucy %s → %s (%s/%s)\n",
-			selfUpdateVersionLabel(result.CurrentVersion),
-			result.LatestVersion,
-			runtime.GOOS,
-			runtime.GOARCH,
-		)
+		fmt.Fprintf(out.Human(), "Updating lucy %s → %s (%s/%s)\n",
+			selfUpdateVersionLabel(result.CurrentVersion), result.LatestVersion,
+			runtime.GOOS, runtime.GOARCH)
 	}
 	options.Progress = progress.Download
 	result, err := service.Apply(ctx, options)
@@ -165,27 +148,15 @@ func renderSelfUpdate(
 	writer := out.Human()
 	switch {
 	case result.Action == "updated":
-		fmt.Fprintf(
-			writer,
-			"%s Updated lucy %s → %s\n",
-			out.inv.Theme.Success("✓"),
-			selfUpdateVersionLabel(result.CurrentVersion),
-			result.LatestVersion,
-		)
+		fmt.Fprintf(writer, "%s Updated lucy %s → %s\n", out.inv.Theme.Success("✓"),
+			selfUpdateVersionLabel(result.CurrentVersion), result.LatestVersion)
 		fmt.Fprintln(writer, "  "+out.inv.Theme.Muted(result.Executable))
 	case result.UpdateAvailable:
-		fmt.Fprintf(
-			writer,
-			"lucy %s is available (current: %s).\n",
-			result.LatestVersion,
-			selfUpdateVersionLabel(result.CurrentVersion),
-		)
+		fmt.Fprintf(writer, "lucy %s is available (current: %s).\n",
+			result.LatestVersion, selfUpdateVersionLabel(result.CurrentVersion))
 	default:
-		fmt.Fprintf(
-			writer,
-			"lucy %s is up to date.\n",
-			selfUpdateVersionLabel(result.CurrentVersion),
-		)
+		fmt.Fprintf(writer, "lucy %s is up to date.\n",
+			selfUpdateVersionLabel(result.CurrentVersion))
 	}
 	for _, note := range result.Warnings {
 		out.Info(note)

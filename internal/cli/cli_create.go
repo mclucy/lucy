@@ -130,15 +130,15 @@ type createInstall interface {
 	chosen() bool
 }
 
-// createNoInstall reports that neither --install nor --no-install was given.
-// Installation is the default, and an interactive form may still defer it.
-type createNoInstall struct{}
-
-// createInstallNow reports that the operator asked for installation.
-type createInstallNow struct{}
-
-// createInstallLater reports that the operator deferred installation.
-type createInstallLater struct{}
+type (
+	// createNoInstall reports that neither switch was given. Installation is
+	// the default, and an interactive form may still defer it.
+	createNoInstall struct{}
+	// createInstallNow reports that the operator asked for installation.
+	createInstallNow struct{}
+	// createInstallLater reports that the operator deferred installation.
+	createInstallLater struct{}
+)
 
 func (createNoInstall) isCreateInstall()    {}
 func (createNoInstall) installs() bool      { return true }
@@ -203,32 +203,11 @@ func NewCreateCommand(
 		Args: cobra.NoArgs,
 	}
 	addServerRecordFlagAliases(cmd, createRecordText, "c", "m")
-	cmd.Flags().StringP(
-		flagCreateDirectoryName,
-		"d",
-		".",
-		"Directory to create the server in",
-	)
-	cmd.Flags().Bool(
-		flagCreateInstallName,
-		false,
-		"Install the server after writing the manifest and lock (default)",
-	)
-	cmd.Flags().Bool(
-		flagCreateNoInstallName,
-		false,
-		"Only write lucy.yaml and lucy-lock.yaml; install later",
-	)
-	cmd.Flags().Bool(
-		flagCreateJavaName,
-		false,
-		"Also install the Java runtime the server asks for when no installed runtime meets it",
-	)
-	cmd.Flags().Bool(
-		flagCreateJavaRepoName,
-		false,
-		"Let --java add the Java vendor's package repository to the system package manager",
-	)
+	cmd.Flags().StringP(flagCreateDirectoryName, "d", ".", "Directory to create the server in")
+	cmd.Flags().Bool(flagCreateInstallName, false, "Install the server after writing the manifest and lock (default)")
+	cmd.Flags().Bool(flagCreateNoInstallName, false, "Only write lucy.yaml and lucy-lock.yaml; install later")
+	cmd.Flags().Bool(flagCreateJavaName, false, "Also install the Java runtime the server asks for when no installed runtime meets it")
+	cmd.Flags().Bool(flagCreateJavaRepoName, false, "Let --java add the Java vendor's package repository to the system package manager")
 	return (Command[*operation.CreateResult]{
 		Cobra: cmd,
 		Sink:  Operation,
@@ -254,8 +233,7 @@ func actionCreate(
 	interactive := NewPromptGate(cmd, inv).Available()
 	var machine *app.App
 	if interactive {
-		machine, err = apps()
-		if err != nil {
+		if machine, err = apps(); err != nil {
 			return nil, err
 		}
 		choices, err = promptCreate(ctx, cmd, machine.Router, inv.Directory, choices)
@@ -277,22 +255,15 @@ func actionCreate(
 		if err := warnCreateTarget(cmd, inv, choices); err != nil {
 			return nil, err
 		}
-		machine, err = apps()
-		if err != nil {
+		if machine, err = apps(); err != nil {
 			return nil, err
 		}
 	}
-	choices.Minecraft, err = resolveCreateMinecraft(
-		ctx,
-		machine.Router,
-		createProduct(choices.Product),
-		choices.Minecraft,
-	)
+	choices.Minecraft, err = resolveCreateMinecraft(ctx, machine.Router, createProduct(choices.Product), choices.Minecraft)
 	if err != nil {
 		return nil, err
 	}
 	opts := createOperationOptions(choices, inv.Directory)
-
 	output := out.installProgress()
 	defer output.spool.Discard()
 	opts.Trace = output.Trace()
@@ -363,9 +334,7 @@ func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
 		if inlineVersion != "" && inlineVersion != explicitVersion {
 			return createChoices{}, fmt.Errorf(
 				"--core includes @%s but --core-version is %s; use one version",
-				inlineVersion,
-				explicitVersion,
-			)
+				inlineVersion, explicitVersion)
 		}
 		inlineVersion = explicitVersion
 	}
@@ -395,15 +364,13 @@ func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
 	if !known || !product.SupportsCreate() {
 		return createChoices{}, fmt.Errorf(
 			"server software %q is not supported by create; choose minecraft, paper, purpur, fabric, quilt, forge, or neoforge",
-			productName,
-		)
+			productName)
 	}
 	if product == serverpkg.ProductMinecraft {
 		if choices.CoreVersion != "" && choices.CoreVersion != choices.Minecraft {
 			return createChoices{}, fmt.Errorf(
 				"--%s does not apply to the Minecraft core; the Minecraft version is the server version",
-				flagServerCoreVersionName,
-			)
+				flagServerCoreVersionName)
 		}
 		choices.CoreVersion = ""
 	}
@@ -460,10 +427,7 @@ func validateCreateChoices(choices createChoices) error {
 			return fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
 	}
-	if err := validateCreateMinecraft(
-		choices.Minecraft,
-		createProduct(choices.Product),
-	); err != nil {
+	if err := validateCreateMinecraft(choices.Minecraft, createProduct(choices.Product)); err != nil {
 		return fmt.Errorf("--%s: %w", flagServerMinecraftName, err)
 	}
 	if choices.Java.provisions() && !choices.Install.installs() {
@@ -472,10 +436,7 @@ func validateCreateChoices(choices createChoices) error {
 	return nil
 }
 
-func createOperationOptions(
-	choices createChoices,
-	base string,
-) operation.CreateOptions {
+func createOperationOptions(choices createChoices, base string) operation.CreateOptions {
 	product := choices.Product
 	if product == "" {
 		product = createProductMinecraft
@@ -492,22 +453,13 @@ func createOperationOptions(
 	}
 }
 
-func warnCreateTarget(
-	cmd *cobra.Command,
-	inv *Invocation,
-	choices createChoices,
-) error {
-	target, err := operation.InspectCreateTarget(
-		resolveInvocationPath(inv.Directory, choices.Directory),
-	)
+func warnCreateTarget(cmd *cobra.Command, inv *Invocation, choices createChoices) error {
+	target, err := operation.InspectCreateTarget(resolveInvocationPath(inv.Directory, choices.Directory))
 	if err != nil {
 		return err
 	}
 	if target.ManifestExists && !choices.Force {
-		return fmt.Errorf(
-			"lucy.yaml exists in %s; pass --force to replace declared intent",
-			target.Path,
-		)
+		return fmt.Errorf("lucy.yaml exists in %s; pass --force to replace declared intent", target.Path)
 	}
 	if !target.NonEmpty {
 		return nil
@@ -581,18 +533,14 @@ func validateCreateMinecraft(value string, product serverpkg.Product) error {
 	if keyword, ok := createMinecraftKeyword(value); ok {
 		if keyword != createMinecraftLatest && !product.TracksMinecraftChannels() {
 			return fmt.Errorf(
-				"%s builds for Minecraft releases only and lags behind them; "+
-					"name an exact version or use latest",
-				product,
-			)
+				"%s builds for Minecraft releases only and lags behind them; name an exact version or use latest",
+				product)
 		}
 		return nil
 	}
 	parsed := version.Version(value)
 	if parsed.CanInfer() || parsed.IsInvalid() {
-		return errors.New(
-			"enter a Minecraft version, e.g. 1.21.4, release, snapshot, or latest",
-		)
+		return errors.New("enter a Minecraft version, e.g. 1.21.4, release, snapshot, or latest")
 	}
 	return nil
 }
@@ -669,9 +617,8 @@ func expandUserPath(path string) string {
 }
 
 func displayCreateLocation(path, base string) string {
-	display := displayCreatePath(path, base)
-	if display == "." {
-		return "the current directory"
+	if display := displayCreatePath(path, base); display != "." {
+		return display
 	}
-	return display
+	return "the current directory"
 }

@@ -27,62 +27,42 @@ func NewServerCommand(
 	inv *Invocation,
 	apps AppProvider,
 ) *cobra.Command {
-	list := Command[[]serverregistry.Entry]{
-		Cobra: &cobra.Command{
-			Use:     "list",
-			Aliases: []string{"ls"},
-			Short:   help.ServerListShort,
-			Args:    cobra.NoArgs,
-		},
-		Sink: Query,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) ([]serverregistry.Entry, error) {
+	list := leaf(contracts, inv, &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   help.ServerListShort,
+		Args:    cobra.NoArgs,
+	}, Query,
+		func(cmd *cobra.Command, _ *Output, args []string) ([]serverregistry.Entry, error) {
 			return actionServerList(cmd, inv, apps, args)
-		},
-		Text: renderServerList,
-	}
-	forget := Command[serverForgetDocument]{
-		Cobra: &cobra.Command{
-			Use:   "forget <path>",
-			Short: help.ServerForgetShort,
-			Args:  cobra.ExactArgs(1),
-		},
-		Sink: Operation,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) (serverForgetDocument, error) {
+		}, renderServerList)
+	forget := leaf(contracts, inv, &cobra.Command{
+		Use:   "forget <path>",
+		Short: help.ServerForgetShort,
+		Args:  cobra.ExactArgs(1),
+	}, Operation,
+		func(cmd *cobra.Command, _ *Output, args []string) (serverForgetDocument, error) {
 			return actionServerForget(cmd, inv, apps, args)
-		},
-		Text: renderServerForget,
-	}
-	rename := Command[serverRenameDocument]{
-		Cobra: &cobra.Command{
-			Use:               "rename <server> <name>",
-			Short:             help.ServerRenameShort,
-			Args:              cobra.ExactArgs(2),
-			ValidArgsFunction: completeServerRenameArguments,
-		},
-		Sink: Operation,
-		Run: func(cmd *cobra.Command, out *Output, args []string) (serverRenameDocument, error) {
+		}, renderServerForget)
+	rename := leaf(contracts, inv, &cobra.Command{
+		Use:               "rename <server> <name>",
+		Short:             help.ServerRenameShort,
+		Args:              cobra.ExactArgs(2),
+		ValidArgsFunction: completeServerRenameArguments,
+	}, Operation,
+		func(cmd *cobra.Command, out *Output, args []string) (serverRenameDocument, error) {
 			return actionServerRename(cmd, out, inv, apps, args)
-		},
-		Text: renderServerRename,
-	}
+		}, renderServerRename)
 	serverCmd := &cobra.Command{
 		Use:   "server",
 		Short: help.ServerShort,
 		Args:  cobra.NoArgs,
 	}
-	serverCmd.AddCommand(
-		list.Register(contracts, inv),
-		forget.Register(contracts, inv),
-		rename.Register(contracts, inv),
-	)
+	serverCmd.AddCommand(list, forget, rename)
 	return serverCmd
 }
 
-func completeServerRenameArguments(
-	cmd *cobra.Command,
-	args []string,
-	toComplete string,
-) ([]string, cobra.ShellCompDirective) {
+func completeServerRenameArguments(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) != 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -91,12 +71,7 @@ func completeServerRenameArguments(
 
 // actionServerList reports the registry as it is. Unavailable targets stay in
 // the listing with their state and problem instead of being pruned or hidden.
-func actionServerList(
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	_ []string,
-) ([]serverregistry.Entry, error) {
+func actionServerList(_ *cobra.Command, _ *Invocation, apps AppProvider, _ []string) ([]serverregistry.Entry, error) {
 	machine, err := apps()
 	if err != nil {
 		return nil, err
@@ -114,52 +89,33 @@ func actionServerList(
 // renderServerList renders one aligned row per entry. A name column that is
 // empty in the registry stays visible as "-", and a problem wraps below the
 // entry instead of hiding the path.
-func renderServerList(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	entries []serverregistry.Entry,
-) error {
+func renderServerList(_ *cobra.Command, out *Output, _ []string, entries []serverregistry.Entry) error {
 	return out.Document(func(writer io.Writer, screen style.Terminal) error {
-		return writeServerList(writer, entries, out.inv.Theme, screen.Width)
-	})
-}
-
-func writeServerList(
-	out io.Writer,
-	entries []serverregistry.Entry,
-	theme style.Theme,
-	width int,
-) error {
-	if len(entries) == 0 {
-		_, err := fmt.Fprintln(out, "No servers registered")
+		if len(entries) == 0 {
+			_, err := fmt.Fprintln(writer, "No servers registered")
+			return err
+		}
+		var facts style.FactTable
+		for _, entry := range entries {
+			name := entry.Name
+			if name == "" {
+				name = "-"
+			}
+			value := string(entry.State) + "  " + entry.Path
+			if entry.Problem != "" {
+				value += "\n" + out.inv.Theme.Muted(entry.Problem)
+			}
+			facts.Add(name, value)
+		}
+		_, err := fmt.Fprintln(writer, facts.Render(screen.Width, out.inv.Theme))
 		return err
-	}
-	var facts style.FactTable
-	for _, entry := range entries {
-		name := entry.Name
-		if name == "" {
-			name = "-"
-		}
-		value := string(entry.State) + "  " + entry.Path
-		if entry.Problem != "" {
-			value += "\n" + theme.Muted(entry.Problem)
-		}
-		facts.Add(name, value)
-	}
-	_, err := fmt.Fprintln(out, facts.Render(width, theme))
-	return err
+	})
 }
 
 // actionServerForget removes a registry entry whose recorded server directory
 // is gone. The registry decides whether the target is confirmed missing; the
 // command reports the forgotten path and never deletes server data.
-func actionServerForget(
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	args []string,
-) (serverForgetDocument, error) {
+func actionServerForget(_ *cobra.Command, _ *Invocation, apps AppProvider, args []string) (serverForgetDocument, error) {
 	machine, err := apps()
 	if err != nil {
 		return serverForgetDocument{}, err
@@ -171,12 +127,7 @@ func actionServerForget(
 	return serverForgetDocument{Path: entry.Path}, nil
 }
 
-func renderServerForget(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	document serverForgetDocument,
-) error {
+func renderServerForget(_ *cobra.Command, out *Output, _ []string, document serverForgetDocument) error {
 	_, err := fmt.Fprintf(out.Human(), "forgot server %s\n", document.Path)
 	return err
 }
@@ -216,12 +167,7 @@ func actionServerRename(
 	}, nil
 }
 
-func renderServerRename(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	result serverRenameDocument,
-) error {
+func renderServerRename(_ *cobra.Command, out *Output, _ []string, result serverRenameDocument) error {
 	writer := out.Human()
 	switch {
 	case result.Previous == "":

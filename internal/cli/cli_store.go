@@ -24,49 +24,34 @@ func NewStoreCommand(
 	inv *Invocation,
 	apps AppProvider,
 ) *cobra.Command {
-	list := Command[[]storeObject]{
-		Cobra: &cobra.Command{
-			Use:     "list",
-			Aliases: []string{"ls"},
-			Short:   help.StoreListShort,
-			Args:    cobra.NoArgs,
-		},
-		Sink: Query,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) ([]storeObject, error) {
+	list := leaf(contracts, inv, &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   help.StoreListShort,
+		Args:    cobra.NoArgs,
+	}, Query,
+		func(cmd *cobra.Command, _ *Output, args []string) ([]storeObject, error) {
 			return actionStoreList(cmd, inv, apps, args)
-		},
-		Text: renderStoreList,
-	}
-	gc := Command[artifactstore.Report]{
-		Cobra: &cobra.Command{
-			Use:   "gc",
-			Short: help.StoreGCShort,
-			Args:  cobra.NoArgs,
-		},
-		Sink: Operation,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) (artifactstore.Report, error) {
+		}, renderStoreList)
+	gc := leaf(contracts, inv, &cobra.Command{
+		Use:   "gc",
+		Short: help.StoreGCShort,
+		Args:  cobra.NoArgs,
+	}, Operation,
+		func(cmd *cobra.Command, _ *Output, args []string) (artifactstore.Report, error) {
 			return actionStoreGC(cmd, inv, apps, args)
-		},
-		Text: renderStoreGC,
-	}
+		}, renderStoreGC)
 	storeCmd := &cobra.Command{
 		Use:   "store",
 		Short: help.StoreShort,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmd.Help()
-		},
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	MarkHelpOnly(storeCmd)
-	storeCmd.AddCommand(list.Register(contracts, inv), gc.Register(contracts, inv))
+	storeCmd.AddCommand(list, gc)
 	return storeCmd
 }
 
-func actionStoreList(
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	_ []string,
-) ([]storeObject, error) {
+func actionStoreList(_ *cobra.Command, inv *Invocation, apps AppProvider, _ []string) ([]storeObject, error) {
 	machine, err := apps()
 	if err != nil {
 		return nil, err
@@ -87,20 +72,12 @@ func actionStoreList(
 	})
 	presented := make([]storeObject, 0, len(objects))
 	for _, object := range objects {
-		presented = append(presented, storeObject{
-			Digest: object.Digest.String(),
-			Size:   object.Size,
-		})
+		presented = append(presented, storeObject{Digest: object.Digest.String(), Size: object.Size})
 	}
 	return presented, nil
 }
 
-func renderStoreList(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	objects []storeObject,
-) error {
+func renderStoreList(_ *cobra.Command, out *Output, _ []string, objects []storeObject) error {
 	if len(objects) == 0 {
 		_, err := fmt.Fprintln(out.Human(), "Artifact store is empty")
 		return err
@@ -110,10 +87,7 @@ func renderStoreList(
 		total += object.Size
 	}
 	var facts style.FactTable
-	facts.Add(
-		"Store",
-		fmt.Sprintf("%d objects, %s", len(objects), style.FormatBytesBinary(total)),
-	)
+	facts.Add("Store", fmt.Sprintf("%d objects, %s", len(objects), style.FormatBytesBinary(total)))
 	for _, object := range objects {
 		facts.Add(object.Digest, style.FormatBytesBinary(object.Size))
 	}
@@ -123,12 +97,7 @@ func renderStoreList(
 	})
 }
 
-func actionStoreGC(
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	_ []string,
-) (artifactstore.Report, error) {
+func actionStoreGC(_ *cobra.Command, _ *Invocation, apps AppProvider, _ []string) (artifactstore.Report, error) {
 	machine, err := apps()
 	if err != nil {
 		return artifactstore.Report{}, err
@@ -140,21 +109,12 @@ func actionStoreGC(
 	return store.GC(machine.Registry)
 }
 
-func renderStoreGC(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	result artifactstore.Report,
-) error {
+func renderStoreGC(_ *cobra.Command, out *Output, _ []string, result artifactstore.Report) error {
 	if result.Removed == 0 {
 		_, err := fmt.Fprintln(out.Human(), "Artifact store has no unreferenced objects")
 		return err
 	}
-	_, err := fmt.Fprintf(
-		out.Human(),
-		"removed %d objects, freed up %s of space\n",
-		result.Removed,
-		style.FormatBytesBinary(result.Bytes),
-	)
+	_, err := fmt.Fprintf(out.Human(), "removed %d objects, freed up %s of space\n",
+		result.Removed, style.FormatBytesBinary(result.Bytes))
 	return err
 }

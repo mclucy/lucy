@@ -89,14 +89,9 @@ func (o *Output) writeJSON(w io.Writer, value any, options ...json.Options) erro
 	return nil
 }
 
-// Warn records warnings for the result document and reports them in human mode.
-func (o *Output) Warn(err error) {
-	o.warn(err)
-}
-
-// warn records one warning for the result document and, in human mode,
+// Warn records one warning for the result document and, in human mode,
 // renders it.
-func (o *Output) warn(err error) {
+func (o *Output) Warn(err error) {
 	if err == nil {
 		return
 	}

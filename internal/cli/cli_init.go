@@ -73,7 +73,6 @@ func actionInit(
 		Expectation: expectation,
 		Force:       force,
 	}
-
 	machine, err := apps()
 	if err != nil {
 		return nil, err
@@ -118,12 +117,7 @@ func actionInit(
 
 // renderInitResult names the files initialization wrote and the server it
 // recorded.
-func renderInitResult(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	result *initResult,
-) error {
+func renderInitResult(_ *cobra.Command, out *Output, _ []string, result *initResult) error {
 	written := []string{document.ManifestFilename}
 	if result.PublishedLock {
 		written = append(written, document.LockFilename)
@@ -131,14 +125,10 @@ func renderInitResult(
 	if result.PublishedConfig {
 		written = append(written, config.WorkspaceFilename)
 	}
-	_, err := fmt.Fprintf(
-		out.Human(),
+	_, err := fmt.Fprintf(out.Human(),
 		"Wrote %s for Minecraft %s (%s)\n  Recorded %s\n",
-		writtenFilesLabel(written),
-		result.Server.Minecraft,
-		result.Server.Product,
-		packageCountLabel(result.TotalPackages),
-	)
+		writtenFilesLabel(written), result.Server.Minecraft, result.Server.Product,
+		packageCountLabel(result.TotalPackages))
 	return err
 }
 
@@ -162,17 +152,13 @@ func initializationFailure(err error, result *operation.InitResult) error {
 		if len(unreadable) == 0 {
 			return err
 		}
-		return &report.Detail{
-			Title: err.Error(),
-			Lines: unreadable,
-			Cause: err,
-		}
+		return &report.Detail{Title: err.Error(), Lines: unreadable, Cause: err}
 	}
 	detail := &report.Detail{Cause: err}
-	var commands []string
 	if selectionErr.Outcome == nil {
 		return err
 	}
+	var commands []string
 	switch outcome := selectionErr.Outcome.(type) {
 	case discovery.AmbiguousSelection:
 		detail.Title = "several server runtimes share this directory"
@@ -258,17 +244,10 @@ func initExpectation(cmd *cobra.Command) (*discovery.Expectation, error) {
 	if !known {
 		product = serverpkg.Product(strings.ToLower(core))
 	}
-	return &discovery.Expectation{
-		Product:     product,
-		Minecraft:   minecraft,
-		CoreVersion: coreVersion,
-	}, nil
+	return &discovery.Expectation{Product: product, Minecraft: minecraft, CoreVersion: coreVersion}, nil
 }
 
-func concreteInitVersion(
-	cmd *cobra.Command,
-	name string,
-) (versionpkg.Version, error) {
+func concreteInitVersion(cmd *cobra.Command, name string) (versionpkg.Version, error) {
 	raw, _ := cmd.Flags().GetString(name)
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -295,13 +274,9 @@ func promptRuntime(
 	options := make([]huh.Option[int], 0, len(observed.Installations))
 	for i := range observed.Installations {
 		installation := &observed.Installations[i]
-		if !installation.Identity.IsValid() {
-			continue
+		if installation.Identity.IsValid() {
+			options = append(options, huh.NewOption(installationIdentityLabel(installation.Identity), i))
 		}
-		options = append(options, huh.NewOption(
-			installationIdentityLabel(installation.Identity),
-			i,
-		))
 	}
 	if len(options) == 0 {
 		return nil, nil

@@ -38,52 +38,64 @@ const (
 
 // SetJSONRendering overrides the rendering selected when the output was
 // created. The command boundary uses it when flags fail before parsing.
-func (o *Output) SetJSONRendering(mode JSONRendering) {
-	o.json = mode
-}
+func (o *Output) SetJSONRendering(mode JSONRendering) { o.json = mode }
 
-type Usage uint8
+type usageKind uint8
 
 const (
-	NotUsage Usage = iota
-	UsageError
-	FrameworkUsage
+	usageNone usageKind = iota
+	usageInvalid
+	usageFramework
 )
 
-func ClassifyUsage(err error) Usage {
+// usageFrameworkPrefixes are the errors Cobra produces before a command runs.
+var usageFrameworkPrefixes = []string{
+	"flag needs an argument:", "unknown flag:", "unknown shorthand flag:",
+	"unknown command", "invalid argument",
+}
+
+// usageInvalidPrefixes are the errors a command's own arguments produce.
+var usageInvalidPrefixes = []string{
+	"accepts ", "requires at least ", "required flag(s)",
+}
+
+func classifyUsage(err error) usageKind {
 	if err == nil {
-		return NotUsage
-	}
-	if detail, ok := err.(*report.Detail); ok && detail != nil && strings.HasPrefix(detail.Code, "usage.") {
-		return UsageError
+		return usageNone
 	}
 	message := err.Error()
-	switch {
-	case strings.HasPrefix(message, "flag needs an argument:"),
-		strings.HasPrefix(message, "unknown flag:"),
-		strings.HasPrefix(message, "unknown shorthand flag:"),
-		strings.HasPrefix(message, "unknown command"),
-		strings.HasPrefix(message, "invalid argument"):
-		return FrameworkUsage
-	case strings.HasPrefix(message, "accepts "),
-		strings.HasPrefix(message, "requires at least "),
-		strings.HasPrefix(message, "required flag(s)"):
-		return UsageError
+	if slicesHasPrefix(message, usageFrameworkPrefixes) {
+		return usageFramework
+	}
+	if detail, ok := err.(*report.Detail); ok && detail != nil && strings.HasPrefix(detail.Code, "usage.") {
+		return usageInvalid
+	}
+	if slicesHasPrefix(message, usageInvalidPrefixes) {
+		return usageInvalid
 	}
 	switch wrapped := err.(type) {
 	case interface{ Unwrap() []error }:
 		for _, child := range wrapped.Unwrap() {
-			if usage := ClassifyUsage(child); usage != NotUsage {
+			if usage := classifyUsage(child); usage != usageNone {
 				return usage
 			}
 		}
 	case interface{ Unwrap() error }:
-		return ClassifyUsage(wrapped.Unwrap())
+		return classifyUsage(wrapped.Unwrap())
 	}
-	return NotUsage
+	return usageNone
 }
 
-func IsUsageError(err error) bool { return ClassifyUsage(err) != NotUsage }
+func slicesHasPrefix(message string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(message, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsUsageError(err error) bool { return classifyUsage(err) != usageNone }
 
 // UsageHint names the flags this command accepts when the framework rejected
 // an unknown flag or shorthand before the command ran. Mistaking a sibling
@@ -133,14 +145,9 @@ func localFlagNames(cmd *cobra.Command) []string {
 	collected := map[string]bool{}
 	collect := func(flags *pflag.FlagSet) {
 		flags.VisitAll(func(flag *pflag.Flag) {
-			switch flag.Name {
-			case "help", "version":
-				return
+			if flag.Name != "help" && flag.Name != "version" && !flag.Hidden {
+				collected["--"+flag.Name] = true
 			}
-			if flag.Hidden {
-				return
-			}
-			collected["--"+flag.Name] = true
 		})
 	}
 	collect(cmd.LocalNonPersistentFlags())
@@ -175,7 +182,7 @@ func (o *Output) WriteError(err error, logPath string) {
 
 func (o *Output) WriteHumanError(writer io.Writer, err error, logPath string, framework func()) {
 	detail := errorDetail(err)
-	if detail == nil && framework != nil && ClassifyUsage(err) == FrameworkUsage {
+	if detail == nil && framework != nil && classifyUsage(err) == usageFramework {
 		framework()
 		if hint := UsageHint(o.cmd, err); hint != "" {
 			fmt.Fprintf(writer, "  %s %s\n", o.inv.Theme.Note("hint:"), hint)
@@ -227,8 +234,7 @@ func newFailureFields(cmd *cobra.Command, err error, detail *report.Detail, logP
 		document.Code = code
 	}
 	if document.Hint == "" && document.Code == CodeInvalidInvocation {
-		document.Hint = UsageHint(cmd, err)
-		if document.Hint == "" {
+		if document.Hint = UsageHint(cmd, err); document.Hint == "" {
 			document.Hint = "Run --help for usage."
 		}
 	}
@@ -300,11 +306,9 @@ func errorLines(err error) []string {
 	raw := strings.Split(plain(err.Error()), "\n")
 	lines := make([]string, 0, len(raw))
 	for _, line := range raw {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			continue
+		if line = strings.TrimSuffix(line, "\r"); line != "" {
+			lines = append(lines, line)
 		}
-		lines = append(lines, line)
 	}
 	return lines
 }
@@ -313,8 +317,7 @@ func errorCode(err error) string {
 	switch {
 	case IsUsageError(err):
 		return CodeInvalidInvocation
-	case errors.Is(err, context.Canceled),
-		errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return CodeOperationCancelled
 	}
 	var failure *resolve.Failure
@@ -332,6 +335,4 @@ func errorCode(err error) string {
 	return CodeCommandFailed
 }
 
-func plain(value string) string {
-	return ansi.Strip(value)
-}
+func plain(value string) string { return ansi.Strip(value) }

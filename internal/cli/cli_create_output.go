@@ -37,29 +37,29 @@ func createFailure(output *installOutput, err error) error {
 			return createInstallFailure(output, failure, err)
 		}
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return &report.Detail{
-			Title: "creation cancelled",
-			Lines: []string{"No manifest was written."},
-			Cause: err,
-		}
+	if interrupted(err) {
+		return creationCancelled(err)
 	}
 	return output.Failure(err)
 }
 
+func interrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func creationCancelled(err error) error {
+	return &report.Detail{
+		Title: "creation cancelled",
+		Lines: []string{"No manifest was written."},
+		Cause: err,
+	}
+}
+
 // createResolveFailure explains a creation that stopped before writing
 // documents.
-func createResolveFailure(
-	output *installOutput,
-	failure *operation.CreateResolveFailure,
-	err error,
-) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return &report.Detail{
-			Title: "creation cancelled",
-			Lines: []string{"No manifest was written."},
-			Cause: err,
-		}
+func createResolveFailure(output *installOutput, failure *operation.CreateResolveFailure, err error) error {
+	if interrupted(err) {
+		return creationCancelled(err)
 	}
 	detail := &report.Detail{
 		Title: "could not create the " + createProductTitle(string(failure.Product)) + " server",
@@ -77,11 +77,26 @@ func createResolveFailure(
 		detail.Lines = append(detail.Lines, failure.Err.Error())
 	}
 	if detail.Hint == "" {
-		switch {
-		case failure.Product == serverpkg.ProductPaper:
+		switch failure.Product {
+		case serverpkg.ProductPaper:
 			detail.Hint = "Paper versions are build numbers; try 232, stable, or any."
-		case failure.Product == serverpkg.ProductPurpur:
+		case serverpkg.ProductPurpur:
 			detail.Hint = "Purpur versions are build numbers or latest."
+		case serverpkg.ProductUnknown, serverpkg.ProductMinecraft,
+			serverpkg.ProductFabric, serverpkg.ProductQuilt,
+			serverpkg.ProductForge, serverpkg.ProductNeoForge,
+			serverpkg.ProductMCDReforged, serverpkg.ProductCraftBukkit,
+			serverpkg.ProductSpigot, serverpkg.ProductFolia,
+			serverpkg.ProductLeaves, serverpkg.ProductArclight,
+			serverpkg.ProductArclightForge, serverpkg.ProductArclightNeoForge,
+			serverpkg.ProductArclightFabric, serverpkg.ProductCatServer,
+			serverpkg.ProductYouer, serverpkg.ProductSpongeVanilla,
+			serverpkg.ProductSpongeForge, serverpkg.ProductSpongeNeo,
+			serverpkg.ProductBungeeCord, serverpkg.ProductVelocity,
+			serverpkg.ProductWaterfall, serverpkg.ProductReaper,
+			serverpkg.ProductLeaf, serverpkg.ProductDivine,
+			serverpkg.ProductPufferfish:
+			detail.Hint = "Check the server software version and the Minecraft version, then retry."
 		default:
 			detail.Hint = "Check the server software version and the Minecraft version, then retry."
 		}
@@ -90,11 +105,7 @@ func createResolveFailure(
 }
 
 // createPublishFailure explains a creation that could not write its documents.
-func createPublishFailure(
-	output *installOutput,
-	failure *operation.CreatePublishFailure,
-	err error,
-) error {
+func createPublishFailure(output *installOutput, failure *operation.CreatePublishFailure, err error) error {
 	detail := &report.Detail{
 		Title: "could not write the server directory",
 		Lines: []string{"Directory: " + displayCreatePath(failure.Workspace, output.inv.Directory)},
@@ -113,11 +124,7 @@ func createPublishFailure(
 
 // createRegistrationFailure explains a published workspace that the registry
 // did not accept.
-func createRegistrationFailure(
-	output *installOutput,
-	failure *operation.CreateRegistrationFailure,
-	err error,
-) error {
+func createRegistrationFailure(output *installOutput, failure *operation.CreateRegistrationFailure, err error) error {
 	return &report.Detail{
 		Title: "the server directory was created but it was not registered",
 		Lines: []string{
@@ -132,11 +139,7 @@ func createRegistrationFailure(
 
 // createInstallFailure explains a published workspace whose installation
 // failed.
-func createInstallFailure(
-	output *installOutput,
-	failure *operation.CreateInstallFailure,
-	err error,
-) error {
+func createInstallFailure(output *installOutput, failure *operation.CreateInstallFailure, err error) error {
 	detail := &report.Detail{
 		Title: "the server directory was created but installation failed",
 		Lines: []string{
@@ -145,7 +148,7 @@ func createInstallFailure(
 		},
 		Cause: err,
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if interrupted(err) {
 		detail.Title = "installation interrupted"
 		detail.Lines = append(detail.Lines, "The server directory was created; installation did not finish.")
 	}
@@ -157,11 +160,7 @@ func createInstallFailure(
 		detail.Lines = append(detail.Lines, inner.Lines...)
 		detail.Hint = inner.Hint
 	} else {
-		detail.Lines = append(detail.Lines, failure.Err.Error())
-		detail.Lines = detailLines(
-			output.processLogNote(),
-			detail.Lines...,
-		)
+		detail.Lines = detailLines(output.processLogNote(), append(detail.Lines, failure.Err.Error())...)
 	}
 	if detail.Hint == "" {
 		detail.Hint = "Run " + createInstallCommand(failure.Workspace, output.inv.Directory) + " to finish."
@@ -179,11 +178,7 @@ func createInstallFailure(
 	return detail
 }
 
-func createSummaryLines(
-	result *operation.CreateResult,
-	theme style.Theme,
-	base string,
-) []string {
+func createSummaryLines(result *operation.CreateResult, theme style.Theme, base string) []string {
 	path := displayCreateLocation(result.Workspace, base)
 	title := createProductTitle(string(result.Server.Product))
 	minecraft := string(result.Server.Minecraft)
@@ -215,29 +210,22 @@ func createSummaryLines(
 	} else {
 		written += " (lucy-lock.yaml unchanged)"
 	}
-	lines := []string{
-		headline,
-		theme.Muted("  " + written),
-	}
+	lines := []string{headline, theme.Muted("  " + written)}
 	if result.Installed {
-		files := result.Files.Created + result.Files.Replaced
-		switch {
-		case files > 0:
-			lines = append(lines, theme.Muted("  Installed "+fileCountLabel(files)))
-		default:
+		switch files := result.Files.Created + result.Files.Replaced; files {
+		case 0:
 			lines = append(lines, theme.Muted("  Server files are current"))
+		default:
+			lines = append(lines, theme.Muted("  Installed "+countLabel(files, "file")))
 		}
 		if result.Files.Removed > 0 {
-			lines = append(lines, theme.Muted("  Removed "+fileCountLabel(result.Files.Removed)))
+			lines = append(lines, theme.Muted("  Removed "+countLabel(result.Files.Removed, "file")))
 		}
 		if line := displacedFilesLine(len(result.Files.Displaced)); line != "" {
 			lines = append(lines, theme.Muted(line))
 		}
 	} else {
-		lines = append(
-			lines,
-			"  "+theme.Note("Next:")+" "+createInstallCommand(result.Workspace, base),
-		)
+		lines = append(lines, "  "+theme.Note("Next:")+" "+createInstallCommand(result.Workspace, base))
 	}
 	return lines
 }
@@ -253,13 +241,6 @@ func createInstallCommand(workspace, base string) string {
 	return "cd " + shell.Quote(path) + " && lucy install"
 }
 
-func fileCountLabel(count int) string {
-	if count == 1 {
-		return "1 file"
-	}
-	return fmt.Sprintf("%d files", count)
-}
-
 func displacedFilesLine(count int) string {
 	if count == 0 {
 		return ""
@@ -272,11 +253,10 @@ func displacedFilesLine(count int) string {
 }
 
 func versionLabel(value version.Version) string {
-	text := strings.TrimSpace(value.String())
-	if text == "" {
-		return "any"
+	if text := strings.TrimSpace(value.String()); text != "" {
+		return text
 	}
-	return text
+	return "any"
 }
 
 // createErrorDetail uses the install presenter's richer failure mapping, then

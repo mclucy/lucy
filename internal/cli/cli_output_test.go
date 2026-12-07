@@ -174,7 +174,7 @@ func TestInstallRenderReportsWarnings(t *testing.T) {
 				selectJSON(t, cmd, rendering.flag)
 			}
 			inv := newTestInvocation()
-			output := newInstallOutput(cmd, inv)
+			output := NewOutput(cmd, inv, Operation).installProgress()
 
 			// A warning recorded while the operation ran is reported when it
 			// is recorded, so rendering the result must not repeat it.
