@@ -85,7 +85,10 @@ func imageMode(image workspacewrite.Image) uint32 {
 }
 
 func imageHash(image workspacewrite.Image) string {
-	present, _ := image.(workspacewrite.Present)
+	present, ok := image.(workspacewrite.Present)
+	if !ok {
+		return ""
+	}
 	return present.Digest.String()
 }
 
