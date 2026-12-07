@@ -87,6 +87,14 @@ func (f TrackedFile) RecoverURL() string {
 	return ""
 }
 
+func (f TrackedFile) validatePolicy() error {
+	switch f.Policy.(type) {
+	case nil, Observed, Immutable, Recoverable:
+		return nil
+	}
+	return fmt.Errorf("unsupported policy %T for %s", f.Policy, f.Path)
+}
+
 func (f *TrackedFile) AcceptHash(hash string) {
 	switch p := f.Policy.(type) {
 	case Immutable:
@@ -138,6 +146,9 @@ type trackedFileYAML struct {
 }
 
 func (f TrackedFile) MarshalYAML() (any, error) {
+	if err := f.validatePolicy(); err != nil {
+		return nil, err
+	}
 	return trackedFileYAML{Path: f.Path, Hash: f.Hash(), Immutable: f.Immutable(), RecoverURL: f.RecoverURL()}, nil
 }
 
@@ -182,6 +193,9 @@ func NormalizeTrackedFiles(files []TrackedFile) error {
 		seen[key] = struct{}{}
 		if file.Policy == nil {
 			file.Policy = Observed{}
+		}
+		if err := file.validatePolicy(); err != nil {
+			return err
 		}
 		hash := file.Hash()
 		switch p := file.Policy.(type) {
