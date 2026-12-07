@@ -81,7 +81,7 @@ A library consumer without a terminal sets `Interactive: false`. Any package-man
 
 ## Concurrency
 
-One `App` can serve concurrent operations on different workspace roots: the cache client, artifact store, and registry coordinate through their own locks, and an artifact lease protects bytes from collection while a candidate-resolving operation runs. Operations on one root are serialized by that workspace's writer lock, across goroutines and processes; do not assume that two mutations of one root interleave in a defined order. Close the `App` after all operations finish, and use one context per operation so cancellation reaches every layer.
+One `App` can serve concurrent operations on different workspace roots: the cache client, artifact store, and registry coordinate through their own locks, and an artifact lease protects bytes from collection while a candidate-resolving operation runs. Mutating operations on one root are mutually exclusive, not queued: the workspace writer lock rejects an overlapping operation with an error stating that another Lucy operation owns the workspace, across goroutines and processes. Serialize same-root requests yourself or handle that error. Close the `App` after all operations finish, and use one context per operation so cancellation reaches every layer.
 
 ## Proof
 
