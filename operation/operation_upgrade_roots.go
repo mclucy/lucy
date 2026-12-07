@@ -442,7 +442,7 @@ func (c *upgradeCatalogue) fallbackListing(
 		return nil, err
 	}
 	c.keep(previous, err)
-	locked.CompatibilityUnknown = true
+	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	return []upstream.Candidate{locked}, nil
 }
 
@@ -466,7 +466,7 @@ func lockedUpgradeCandidates(
 	if !ok {
 		return list
 	}
-	locked.CompatibilityUnknown = true
+	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	return []upstream.Candidate{locked}
 }
 
