@@ -146,6 +146,10 @@ func (s *Service) PlanUpgrade(
 	}
 	lockTarget := upgradeTarget(old, coreModules)
 	lockTarget.JavaMajor = fixedJava
+	analysis := resolve.NewAnalysisCache()
+	// The filtered Previous list keeps target pins from winning, but every
+	// locked package still supplies verified descriptor analysis.
+	analysis.SeedPrevious(old.Packages, lockTarget, lockTarget)
 	dependencies := resolve.DependenciesRequired
 	if opts.WithOptional {
 		dependencies = resolve.DependenciesOptional
@@ -161,7 +165,7 @@ func (s *Service) PlanUpgrade(
 		Materialize:    materialize,
 		Strictness:     opts.Strictness,
 		Dependencies:   dependencies,
-		Cache:          resolve.NewAnalysisCache(),
+		Cache:          analysis,
 		Logger:         s.logger,
 		Trace:          upgradeResolveTrace(opts.Trace),
 	})
