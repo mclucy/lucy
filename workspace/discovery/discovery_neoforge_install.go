@@ -88,22 +88,24 @@ func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 	case universalValid && concreteVersion(universalGameVersion):
 		gameVersion = universalGameVersion
 	default:
-		for _, candidate := range [...]versionpkg.Version{
-			neoForgeArgsGameVersion(
-				s,
-				versionDir,
-				loaderVersion,
-				hasUnixArgs,
-				hasWinArgs,
-			),
-			neoForgeInstallerGameVersion(s, loaderVersion),
-			serverGameVersion,
-			patchedGameVersion,
-		} {
-			if concreteVersion(candidate) {
-				gameVersion = candidate
-				break
-			}
+		gameVersion = neoForgeArgsGameVersion(
+			s,
+			versionDir,
+			loaderVersion,
+			hasUnixArgs,
+			hasWinArgs,
+		)
+		if !concreteVersion(gameVersion) {
+			gameVersion = neoForgeInstallerGameVersion(s, loaderVersion)
+		}
+		if !concreteVersion(gameVersion) {
+			gameVersion = serverGameVersion
+		}
+		if !concreteVersion(gameVersion) {
+			gameVersion = patchedGameVersion
+		}
+		if !concreteVersion(gameVersion) {
+			gameVersion = tupleGameVersion
 		}
 	}
 
