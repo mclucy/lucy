@@ -85,18 +85,39 @@ var importRecordText = serverRecordText{
 // addServerRecordFlags declares the flags that name a server and the versions
 // it records, including the force switch that replaces an existing manifest.
 func addServerRecordFlags(cmd *cobra.Command, text serverRecordText) {
+	addServerRecordFlagAliases(cmd, text, "", "")
+}
+
+// addServerRecordFlagAliases declares the server record flags and gives the
+// core and Minecraft flags the shorthands an established command interface
+// carries.
+func addServerRecordFlagAliases(
+	cmd *cobra.Command,
+	text serverRecordText,
+	coreAlias string,
+	minecraftAlias string,
+) {
 	cmd.Flags().BoolP(flagServerForceName, "f", false, text.Force)
-	addServerExpectationFlags(cmd, text)
+	addServerExpectationFlagAliases(cmd, text, coreAlias, minecraftAlias)
 }
 
 // addServerExpectationFlags declares the flags that narrow which server a
 // command adopts.
 func addServerExpectationFlags(cmd *cobra.Command, text serverRecordText) {
+	addServerExpectationFlagAliases(cmd, text, "", "")
+}
+
+func addServerExpectationFlagAliases(
+	cmd *cobra.Command,
+	text serverRecordText,
+	coreAlias string,
+	minecraftAlias string,
+) {
 	flags := cmd.Flags()
 	flags.String(flagServerNameName, "", text.Name)
-	flags.String(flagServerCoreName, "", text.Core)
+	flags.StringP(flagServerCoreName, coreAlias, "", text.Core)
 	flags.String(flagServerCoreVersionName, "", text.CoreVersion)
-	flags.String(flagServerMinecraftName, "", text.Minecraft)
+	flags.StringP(flagServerMinecraftName, minecraftAlias, "", text.Minecraft)
 	flags.String(flagServerMCDRVersionName, "", text.MCDRVersion)
 }
 
@@ -181,7 +202,7 @@ func NewCreateCommand(
 			"  lucy create --directory server --minecraft 1.21.4 --core paper --no-install",
 		Args: cobra.NoArgs,
 	}
-	addServerRecordFlags(cmd, createRecordText)
+	addServerRecordFlagAliases(cmd, createRecordText, "c", "m")
 	cmd.Flags().StringP(
 		flagCreateDirectoryName,
 		"d",
