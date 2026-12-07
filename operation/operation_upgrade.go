@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/javaruntime"
@@ -20,6 +21,103 @@ import (
 type UpgradePlan struct {
 	Result *install.Result
 	Apply  install.Apply
+}
+
+// pinnedRoots reads a workspace that plans a change to direct roots. Both
+// documents are required, and the lock must still match the manifest.
+func pinnedRoots(
+	w *workspaceSession,
+) (*document.Manifest, *document.Lock, install.WorkspaceDocuments, error) {
+	d, old, err := w.documents()
+	if err != nil {
+		return nil, nil, install.WorkspaceDocuments{}, err
+	}
+	if d == nil {
+		return nil, nil, install.WorkspaceDocuments{}, fmt.Errorf("lucy.yaml is required; run lucy init first")
+	}
+	if old == nil {
+		return nil, nil, install.WorkspaceDocuments{}, fmt.Errorf("lucy-lock.yaml is required; run lucy install first")
+	}
+	fingerprint, err := d.Fingerprint()
+	if err != nil {
+		return nil, nil, install.WorkspaceDocuments{}, err
+	}
+	if old.ManifestFingerprint != fingerprint {
+		return nil, nil, install.WorkspaceDocuments{}, fmt.Errorf("manifest changed since the lock; run lucy install first")
+	}
+	documents, err := w.pin()
+	if err != nil {
+		return nil, nil, install.WorkspaceDocuments{}, err
+	}
+	return d, old, documents, nil
+}
+
+// lockedResolutionTarget describes the frozen runtime of a lock.
+func (s *Service) lockedResolutionTarget(
+	ctx context.Context,
+	old *document.Lock,
+	materialize artifact.Materializer,
+) (resolve.Target, error) {
+	// The lock's core modules describe the frozen runtime. A lock that
+	// predates recording them needs the artifact, and failing to read it
+	// would make the resolution answer a different runtime.
+	coreModules, err := routing.CoreModules(
+		ctx, old.Server.Product, old.Server.Artifact, materialize,
+	)
+	if err != nil {
+		return resolve.Target{}, fmt.Errorf("read server core modules: %w", err)
+	}
+	mcdrVersion := ""
+	if old.MCDR != nil {
+		mcdrVersion = string(old.MCDR.Version)
+	}
+	return resolve.Target{
+		Product:     old.Server.Product,
+		Minecraft:   old.Server.Minecraft,
+		CoreVersion: old.Server.CoreVersion,
+		MCDRVersion: mcdrVersion,
+		CoreModules: coreModules,
+	}, nil
+}
+
+// resolutionLock builds the lock a root change publishes from the runtime the
+// previous lock recorded.
+func resolutionLock(
+	manifest *document.Manifest,
+	old *document.Lock,
+	packages []document.Package,
+) (*document.Lock, error) {
+	fingerprint, err := manifest.Fingerprint()
+	if err != nil {
+		return nil, err
+	}
+	return &document.Lock{
+		SchemaVersion:       document.LockSchemaVersion,
+		ManifestFingerprint: fingerprint,
+		Server:              old.Server,
+		MCDR:                old.MCDR,
+		Packages:            packages,
+		Files:               slices.Clone(manifest.Files),
+	}, nil
+}
+
+// bindRootRequirements copies the requirement of the declaring section onto
+// the resolved binding. One reference can appear in several sections, and each
+// binding must keep the values its own section declares.
+func bindRootRequirements(manifest *document.Manifest, packages []document.Package) {
+	for i := range packages {
+		bindings := packages[i].Requirements()
+		for j := range bindings {
+			_, requirement, ok := manifestRootRequirement(
+				manifest,
+				packages[i].Ecosystem,
+				bindings[j].Reference,
+			)
+			if ok {
+				bindings[j].Requirement = requirement
+			}
+		}
+	}
 }
 
 // PlanUpgrade resolves the chosen manifest roots to their newest compatible
@@ -59,28 +157,11 @@ func (s *Service) planUpgrade(
 	targets []string,
 	opts install.Acquisition,
 ) (*UpgradePlan, error) {
-	d, old, err := w.documents()
+	d, old, baseDocuments, err := pinnedRoots(w)
 	if err != nil {
 		return nil, err
-	}
-	if d == nil {
-		return nil, fmt.Errorf("lucy.yaml is required; run lucy init first")
-	}
-	if old == nil {
-		return nil, fmt.Errorf("lucy-lock.yaml is required; run lucy install first")
-	}
-	baseManifest, err := d.Fingerprint()
-	if err != nil {
-		return nil, err
-	}
-	if old.ManifestFingerprint != baseManifest {
-		return nil, fmt.Errorf("manifest changed since the lock; run lucy install first")
 	}
 	fixedJava, err := s.upgradePreflight(ctx, w.Root, d, old)
-	if err != nil {
-		return nil, err
-	}
-	baseDocuments, err := w.pin()
 	if err != nil {
 		return nil, err
 	}
@@ -112,10 +193,8 @@ func (s *Service) planUpgrade(
 			selector = upgradeBuildSelector(manifestRoot.Previous)
 		}
 		if err := resolutionManifest.SetRootSelector(
-			manifestRoot.Environment,
-			manifestRoot.Ecosystem,
-			manifestRoot.Reference,
-			selector,
+			manifestRoot.Environment, manifestRoot.Ecosystem,
+			manifestRoot.Reference, selector,
 		); err != nil {
 			return nil, err
 		}
@@ -124,25 +203,15 @@ func (s *Service) planUpgrade(
 		return nil, err
 	}
 	materialize, fetch := s.install.Materializer(opts)
-	coreModules, err := routing.CoreModules(
-		ctx,
-		old.Server.Product,
-		old.Server.Artifact,
-		materialize,
-	)
+	lockTarget, err := s.lockedResolutionTarget(ctx, old, materialize)
 	if err != nil {
-		return nil, fmt.Errorf("read server core modules: %w", err)
+		return nil, err
 	}
-	lockTarget := upgradeTarget(old, coreModules)
 	lockTarget.JavaMajor = fixedJava
 	analysis := resolve.NewAnalysisCache()
 	// The filtered Previous list keeps target pins from winning, but every
 	// locked package still supplies verified descriptor analysis.
 	analysis.SeedPrevious(old.Packages, lockTarget, lockTarget)
-	var trace resolve.Trace
-	if opts.Trace != nil {
-		trace = opts.Trace.Resolve
-	}
 	catalogue := &upgradeCatalogue{fallback: len(targets) == 0}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
 		Context:        ctx,
@@ -157,7 +226,7 @@ func (s *Service) planUpgrade(
 		Dependencies:   resolve.DependenciesRequired,
 		Cache:          analysis,
 		Logger:         s.logger,
-		Trace:          trace,
+		Trace:          resolveTrace(opts.Trace),
 	})
 	if err != nil {
 		return nil, err
@@ -202,19 +271,15 @@ func (s *Service) planUpgrade(
 		return nil, err
 	}
 	bindRootRequirements(finalManifest, packages)
-	finalFingerprint, err := finalManifest.Fingerprint()
+	resolved, err := resolutionLock(finalManifest, old, packages)
 	if err != nil {
 		return nil, err
 	}
-	resolved := &document.Lock{
-		SchemaVersion:       document.LockSchemaVersion,
-		ManifestFingerprint: finalFingerprint,
-		Server:              old.Server,
-		MCDR:                old.MCDR,
-		Packages:            packages,
-		Files:               slices.Clone(finalManifest.Files),
+	baseManifest, err := d.Fingerprint()
+	if err != nil {
+		return nil, err
 	}
-	publishManifest := finalFingerprint != baseManifest
+	publishManifest := resolved.ManifestFingerprint != baseManifest
 	preview := install.Preview{
 		Base:            baseDocuments,
 		Manifest:        finalManifest,
@@ -298,13 +363,19 @@ func selectedRootPackage(packages []document.Package, choice rootChoice) *docume
 	return nil
 }
 
+func resolveTrace(trace *install.Trace) resolve.Trace {
+	if trace == nil {
+		return resolve.Trace{}
+	}
+	return trace.Resolve
+}
+
 func upgradeFloating(v versionpkg.Version) bool {
 	switch v {
 	case "", versionpkg.Any, versionpkg.Beta, versionpkg.Stable, "latest":
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 func (s *Service) upgradePreflight(

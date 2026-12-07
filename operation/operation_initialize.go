@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,11 +28,17 @@ import (
 // Initialize adopts the server already present in root: it observes the
 // runtime and packages, resolves the lock, and publishes the manifest, lock,
 // and installation receipt as one workspace transaction.
-func (s *Service) Initialize(ctx context.Context, root string, opts InitOptions) (result *InitResult, resultErr error) {
+func (s *Service) Initialize(ctx context.Context, root string, opts InitOptions) (*InitResult, error) {
 	return s.initialize(ctx, root, opts, new(artifact.Analyses), nil)
 }
 
-func (s *Service) initialize(ctx context.Context, root string, opts InitOptions, analyses *artifact.Analyses, known map[string]upstream.Lookup) (result *InitResult, resultErr error) {
+func (s *Service) initialize(
+	ctx context.Context,
+	root string,
+	opts InitOptions,
+	analyses *artifact.Analyses,
+	known map[string]upstream.Lookup,
+) (result *InitResult, resultErr error) {
 	root, err := absoluteRoot(root)
 	if err != nil {
 		return nil, err
@@ -69,7 +76,6 @@ func (s *Service) initializeWorkspace(
 	if err != nil {
 		return nil, err
 	}
-
 	manifest, err := initialManifest(w, opts)
 	if err != nil {
 		return nil, err
@@ -124,9 +130,7 @@ func (s *Service) initializeWorkspace(
 	if err := ctx.Err(); err != nil {
 		return initResult(observed), err
 	}
-	fatalIdentification, identificationWarnings := identificationOutcome(
-		identificationErrors,
-	)
+	fatalIdentification, identificationWarnings := identificationOutcome(identificationErrors)
 	if fatalIdentification != nil {
 		return initResult(observed), fatalIdentification
 	}
@@ -142,11 +146,7 @@ func (s *Service) initializeWorkspace(
 		return initResult(observed), err
 	}
 	adoptedPackages, adoptedReleases, reportedMissing, inspected, err := s.adoptInstalledPackages(
-		ctx,
-		root,
-		manifest,
-		observed,
-		known,
+		ctx, root, manifest, observed, known,
 	)
 	if err != nil {
 		return initResult(observed), err
@@ -162,30 +162,14 @@ func (s *Service) initializeWorkspace(
 		return initResult(observed), err
 	}
 	resolved, err := s.resolveAdoptedLock(
-		ctx,
-		root,
-		manifest,
-		old,
-		opts,
-		observed,
-		runtimeObserved,
-		adoptedReleases,
-		reportedMissing,
+		ctx, root, manifest, old, opts, observed, runtimeObserved, adoptedReleases, reportedMissing,
 	)
 	if err != nil {
 		return initResult(observed), err
 	}
 	return s.publishInitialization(
-		ctx,
-		root,
-		manifest,
-		old,
-		resolved,
-		adoptedPackages,
-		runtimeObserved,
-		observed,
-		opts,
-		documents,
+		ctx, root, manifest, old, resolved, adoptedPackages,
+		runtimeObserved, observed, opts, documents,
 	)
 }
 
@@ -301,16 +285,13 @@ func (s *Service) applyRuntimeIdentity(
 			errNoServerDetected,
 		)
 	}
-
 	identity := selection.Installation.Identity
 	primary := identity.PrimaryRef()
 	manifest.Server.Minecraft = selection.MinecraftVersion()
 	if detected := selection.Product(); detected != serverpkg.ProductUnknown {
 		manifest.Server.Core.Product = detected
 	} else {
-		manifest.Server.Core.Product = serverpkg.Product(
-			primary.Name.String(),
-		)
+		manifest.Server.Core.Product = serverpkg.Product(primary.Name.String())
 	}
 	if primary.Version != "" &&
 		!primary.Version.IsInvalid() &&
@@ -320,10 +301,7 @@ func (s *Service) applyRuntimeIdentity(
 	if paperLineageProduct(manifest.Server.Core.Product) &&
 		!concreteVersion(manifest.Server.Core.ProductVersion) {
 		build, found, err := s.identifyInstalledCoreBuild(
-			ctx,
-			root,
-			selection.Installation,
-			manifest.Server.Core.Product,
+			ctx, root, selection.Installation, manifest.Server.Core.Product,
 		)
 		if err != nil {
 			return err
@@ -365,8 +343,7 @@ func identificationOutcome(errs []error) (error, []error) {
 	var fatal error
 	warnings := make([]error, 0, len(errs))
 	for _, err := range errs {
-		if errors.Is(err, context.Canceled) ||
-			errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			fatal = err
 			continue
 		}
@@ -383,19 +360,14 @@ func (s *Service) applyDetectedVersions(
 	observed *workspace.Workspace,
 ) error {
 	if manifest.Server.Minecraft == "" || manifest.Server.Minecraft.IsInvalid() {
-		return fmt.Errorf(
-			"the detected server has no concrete Minecraft version",
-		)
+		return fmt.Errorf("the detected server has no concrete Minecraft version")
 	}
 	if manifest.Server.Core.Product == serverpkg.ProductUnknown {
 		manifest.Server.Core.Product = serverpkg.ProductMinecraft
-		s.logger.Debug(
-			"core product defaulted",
-			"product", manifest.Server.Core.Product,
-		)
+		s.logger.Debug("core product defaulted", "product", manifest.Server.Core.Product)
 	}
 	mcdrVersion := version.Version(opts.MCDRVersion)
-	detectedMCDR := observed != nil && observed.Wrappers != nil
+	detectedMCDR := observed.Wrappers != nil
 	if mcdrVersion == "" && detectedMCDR {
 		observedVersion := observed.Wrappers.Version
 		if observedVersion.IsInvalid() || observedVersion.CanInfer() {
@@ -409,10 +381,7 @@ func (s *Service) applyDetectedVersions(
 			))
 		} else {
 			mcdrVersion = observedVersion
-			s.logger.Debug(
-				"MCDR version from workspace detection",
-				"version", mcdrVersion,
-			)
+			s.logger.Debug("MCDR version from workspace detection", "version", mcdrVersion)
 		}
 	}
 	if mcdrVersion != "" || detectedMCDR {
@@ -462,10 +431,12 @@ func (s *Service) resolveAdoptedLock(
 	if err != nil {
 		return nil, err
 	}
-	if observed != nil && resolution != nil {
+	if resolution != nil {
 		warnings := resolution.Warnings
 		if len(reportedMissing) > 0 {
-			warnings = dropReportedMissingModules(warnings, reportedMissing)
+			warnings = slices.DeleteFunc(warnings, func(warning string) bool {
+				return reportedModuleRequirement(warning, reportedMissing)
+			})
 		}
 		for _, warning := range warnings {
 			observed.Warnings = append(observed.Warnings, errors.New(warning))
@@ -474,28 +445,9 @@ func (s *Service) resolveAdoptedLock(
 	return resolution.Resolved, nil
 }
 
-// dropReportedMissingModules drops resolution warnings for absent modules the
-// adoption report already named. Every other warning stays.
-func dropReportedMissingModules(
-	warnings []string,
-	reported map[string]struct{},
-) []string {
-	kept := warnings[:0]
-	for _, warning := range warnings {
-		if reportedModuleRequirement(warning, reported) {
-			continue
-		}
-		kept = append(kept, warning)
-	}
-	return kept
-}
-
 // reportedModuleRequirement reports whether a missing-module warning names a
 // requirement the adoption report already covers.
-func reportedModuleRequirement(
-	warning string,
-	reported map[string]struct{},
-) bool {
+func reportedModuleRequirement(warning string, reported map[string]struct{}) bool {
 	_, tail, ok := strings.Cut(warning, " requires ")
 	if !ok {
 		return false
@@ -570,14 +522,8 @@ func (s *Service) publishInitialization(
 		// that may predate the ambiguity prompt or network identification.
 		// Installation membership binds the same observed runtime without
 		// turning a member path into a selection key.
-		fresh := workspace.Observe(
-			ctx,
-			root,
-			discovery.InferredRequest{},
-			nil,
-		)
-		freshInstallation := fresh.Discovery.FindInstallation(runtimeObserved.members)
-		if err := runtimeObserved.verify(freshInstallation); err != nil {
+		fresh := workspace.Observe(ctx, root, discovery.InferredRequest{}, nil)
+		if err := runtimeObserved.verify(fresh.Discovery.FindInstallation(runtimeObserved.members)); err != nil {
 			return initResult(observed), err
 		}
 		runtimeFiles = runtimeObserved.files
@@ -610,11 +556,7 @@ func (s *Service) publishInitialization(
 		return initResult(observed), adoptErr
 	}
 
-	result := &InitResult{
-		Document:      manifest,
-		Lock:          resolved,
-		PublishedLock: publishLock,
-	}
+	result := &InitResult{Document: manifest, Lock: resolved, PublishedLock: publishLock}
 	if observed != nil {
 		result.Warnings = observed.Warnings
 		result.Discovery = observed.Discovery
@@ -626,8 +568,7 @@ func (s *Service) publishInitialization(
 	}
 	// Registration is required even when the transaction committed but its
 	// cleanup or post-commit verification failed: the published lock must stay
-	// traceable by the artifact store's sweep. The original committed error is
-	// returned after registration, never replaced by it.
+	// traceable by the artifact store's sweep.
 	duplicates, regErr := s.registerWorkspace(root)
 	if regErr != nil {
 		regErr = fmt.Errorf("register server: %w", regErr)
@@ -639,8 +580,7 @@ func (s *Service) publishInitialization(
 	for _, duplicate := range duplicates {
 		result.Warnings = append(result.Warnings, fmt.Errorf(
 			"server name %q is already used by %s; --server cannot choose between them",
-			duplicate.Name,
-			duplicate.Path,
+			duplicate.Name, duplicate.Path,
 		))
 	}
 	if adoptErr != nil {

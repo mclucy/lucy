@@ -2,13 +2,8 @@ package operation
 
 import (
 	"context"
-	"crypto/md5"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -70,25 +65,20 @@ func (o *runtimeObservation) verify(installation *discovery.Installation) error 
 		installation.Identity.PrimaryRef().Version != o.coreVersion {
 		return errors.New("the observed runtime identity changed during initialization")
 	}
-	if !o.sameMembership(installation.Files) {
+	if len(installation.Files) != len(o.members) {
 		return errors.New("the observed runtime membership changed during initialization")
+	}
+	for _, file := range installation.Files {
+		if role, ok := o.members[file.Path]; !ok || role != file.Role {
+			return errors.New("the observed runtime membership changed during initialization")
+		}
 	}
 	return nil
 }
 
-func (o *runtimeObservation) sameMembership(files []discovery.File) bool {
-	if len(files) != len(o.members) {
-		return false
-	}
-	for _, file := range files {
-		role, ok := o.members[file.Path]
-		if !ok || role != file.Role {
-			return false
-		}
-	}
-	return true
-}
-
+// adoptedRuntimeFiles records the bytes of every regular file of a selected
+// installation. A launcher alias stays unowned; discovery selects the canonical
+// target when one exists.
 func adoptedRuntimeFiles(
 	installation *discovery.Installation,
 ) ([]install.AdoptedRuntimeFile, error) {
@@ -103,8 +93,6 @@ func adoptedRuntimeFiles(
 		}
 		if !info.Mode().IsRegular() {
 			if info.Mode()&os.ModeSymlink != 0 {
-				// A launcher alias stays unowned; discovery selects the
-				// canonical target when one exists.
 				continue
 			}
 			return nil, fmt.Errorf("runtime file %s is not a regular file", f.Path)
@@ -140,25 +128,17 @@ func concreteVersion(v version.Version) bool {
 	return v != "" && !v.IsInvalid() && !v.CanInfer()
 }
 
+// paperLineageProducts identify an installed build by the digest of the core
+// jar. Every other product reports its build in its identity.
+var paperLineageProducts = map[serverpkg.Product]string{
+	serverpkg.ProductPaper:  "sha256",
+	serverpkg.ProductPurpur: "md5",
+	serverpkg.ProductFolia:  "sha256",
+}
+
 func paperLineageProduct(product serverpkg.Product) bool {
-	switch product {
-	case serverpkg.ProductPaper, serverpkg.ProductPurpur, serverpkg.ProductFolia:
-		return true
-	case serverpkg.ProductUnknown, serverpkg.ProductMinecraft,
-		serverpkg.ProductFabric, serverpkg.ProductQuilt,
-		serverpkg.ProductForge, serverpkg.ProductNeoForge,
-		serverpkg.ProductMCDReforged, serverpkg.ProductCraftBukkit,
-		serverpkg.ProductSpigot, serverpkg.ProductLeaves,
-		serverpkg.ProductArclight, serverpkg.ProductArclightForge,
-		serverpkg.ProductArclightNeoForge, serverpkg.ProductArclightFabric,
-		serverpkg.ProductCatServer, serverpkg.ProductYouer,
-		serverpkg.ProductSpongeVanilla, serverpkg.ProductSpongeForge,
-		serverpkg.ProductSpongeNeo, serverpkg.ProductBungeeCord,
-		serverpkg.ProductVelocity, serverpkg.ProductWaterfall,
-		serverpkg.ProductReaper, serverpkg.ProductLeaf,
-		serverpkg.ProductDivine, serverpkg.ProductPufferfish:
-	}
-	return false
+	_, ok := paperLineageProducts[product]
+	return ok
 }
 
 // identifyInstalledCoreBuild asks the source which build the installed Paper
@@ -172,15 +152,15 @@ func (s *Service) identifyInstalledCoreBuild(
 	if installation == nil || installation.CorePath == "" {
 		return "", false, nil
 	}
-	hasher, err := coreDigestHasher(product)
-	if err != nil {
-		return "", false, err
+	algorithm, known := paperLineageProducts[product]
+	if !known {
+		return "", false, fmt.Errorf("product %s has no build digest", product)
 	}
 	path := installation.CorePath
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	digest, err := digestFile(hasher, path)
+	hashes, err := install.DigestFile(path, map[string]string{algorithm: ""})
 	if err != nil {
 		return "", false, fmt.Errorf("read %s jar: %w", product, err)
 	}
@@ -188,47 +168,10 @@ func (s *Service) identifyInstalledCoreBuild(
 		ctx,
 		product,
 		installation.Identity.MinecraftVersion(),
-		digest,
+		hashes[algorithm],
 	)
 	if err != nil {
 		return "", false, fmt.Errorf("identify installed %s build: %w", product, err)
 	}
 	return build, found, nil
-}
-
-// coreDigestHasher selects the digest algorithm that identifies one
-// paper-lineage product build.
-func coreDigestHasher(product serverpkg.Product) (hash.Hash, error) {
-	switch product {
-	case serverpkg.ProductPaper, serverpkg.ProductFolia:
-		return sha256.New(), nil
-	case serverpkg.ProductPurpur:
-		return md5.New(), nil
-	case serverpkg.ProductUnknown, serverpkg.ProductMinecraft,
-		serverpkg.ProductFabric, serverpkg.ProductQuilt,
-		serverpkg.ProductForge, serverpkg.ProductNeoForge,
-		serverpkg.ProductMCDReforged, serverpkg.ProductCraftBukkit,
-		serverpkg.ProductSpigot, serverpkg.ProductLeaves,
-		serverpkg.ProductArclight, serverpkg.ProductArclightForge,
-		serverpkg.ProductArclightNeoForge, serverpkg.ProductArclightFabric,
-		serverpkg.ProductCatServer, serverpkg.ProductYouer,
-		serverpkg.ProductSpongeVanilla, serverpkg.ProductSpongeForge,
-		serverpkg.ProductSpongeNeo, serverpkg.ProductBungeeCord,
-		serverpkg.ProductVelocity, serverpkg.ProductWaterfall,
-		serverpkg.ProductReaper, serverpkg.ProductLeaf,
-		serverpkg.ProductDivine, serverpkg.ProductPufferfish:
-	}
-	return nil, fmt.Errorf("product %s has no build digest", product)
-}
-
-func digestFile(hasher hash.Hash, path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	_, copyErr := io.Copy(hasher, file)
-	if err := errors.Join(copyErr, file.Close()); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

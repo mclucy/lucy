@@ -1,10 +1,12 @@
 package operation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,40 +32,56 @@ type rootChoice struct {
 	Previous    *document.Package
 }
 
+// eachManifestRoot visits every declared root, server packages first.
+func eachManifestRoot(
+	d *document.Manifest,
+	fn func(serverpkg.Environment, catalog.Ecosystem, string, document.Requirement) error,
+) error {
+	for _, ecosystem := range slices.Sorted(maps.Keys(d.Server.Packages)) {
+		for ref, requirement := range d.Server.Packages[ecosystem] {
+			if err := fn(serverpkg.EnvironmentServer, ecosystem, ref, requirement); err != nil {
+				return err
+			}
+		}
+	}
+	if d.MCDR == nil {
+		return nil
+	}
+	for ref, requirement := range d.MCDR.Packages {
+		if err := fn(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func rootChoices(d *document.Manifest, old *document.Lock) ([]rootChoice, error) {
 	var roots []rootChoice
-	for _, ecosystem := range sortedEcosystems(d.Server.Packages) {
-		for ref, requirement := range d.Server.Packages[ecosystem] {
-			if requirement.State == document.RequirementDisabled {
-				continue
-			}
-			root, err := newRootChoice(serverpkg.EnvironmentServer, ecosystem, ref, requirement, old)
-			if err != nil {
-				return nil, err
-			}
-			roots = append(roots, root)
+	err := eachManifestRoot(d, func(
+		environment serverpkg.Environment,
+		ecosystem catalog.Ecosystem,
+		ref string,
+		requirement document.Requirement,
+	) error {
+		if requirement.State == document.RequirementDisabled {
+			return nil
 		}
+		root, err := newRootChoice(environment, ecosystem, ref, requirement, old)
+		if err != nil {
+			return err
+		}
+		roots = append(roots, root)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if d.MCDR != nil {
-		for ref, requirement := range d.MCDR.Packages {
-			if requirement.State == document.RequirementDisabled {
-				continue
-			}
-			root, err := newRootChoice(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement, old)
-			if err != nil {
-				return nil, err
-			}
-			roots = append(roots, root)
-		}
-	}
-	sort.Slice(roots, func(i, j int) bool {
-		if n := strings.Compare(string(roots[i].Environment), string(roots[j].Environment)); n != 0 {
-			return n < 0
-		}
-		if n := strings.Compare(string(roots[i].Ecosystem), string(roots[j].Ecosystem)); n != 0 {
-			return n < 0
-		}
-		return roots[i].Reference < roots[j].Reference
+	slices.SortFunc(roots, func(a, b rootChoice) int {
+		return cmp.Or(
+			strings.Compare(string(a.Environment), string(b.Environment)),
+			strings.Compare(string(a.Ecosystem), string(b.Ecosystem)),
+			strings.Compare(a.Reference, b.Reference),
+		)
 	})
 	return roots, nil
 }
@@ -192,63 +210,11 @@ func upgradePreviousPackages(
 	}
 	kept := make([]document.Package, 0, len(previous))
 	for i := range previous {
-		if drop[&previous[i]] {
-			continue
+		if !drop[&previous[i]] {
+			kept = append(kept, previous[i])
 		}
-		kept = append(kept, previous[i])
 	}
 	return kept
-}
-
-func upgradeTarget(old *document.Lock, coreModules []catalog.DescriptorModule) resolve.Target {
-	mcdrVersion := ""
-	if old.MCDR != nil {
-		mcdrVersion = string(old.MCDR.Version)
-	}
-	return resolve.Target{
-		Product:     old.Server.Product,
-		Minecraft:   old.Server.Minecraft,
-		CoreVersion: old.Server.CoreVersion,
-		MCDRVersion: mcdrVersion,
-		CoreModules: coreModules,
-	}
-}
-
-// bindRootRequirements copies the requirement of the declaring section onto
-// the resolved binding. One reference can appear in several sections, and each
-// binding must keep the values its own section declares.
-func bindRootRequirements(d *document.Manifest, packages []document.Package) {
-	for i := range packages {
-		bindings := packages[i].Requirements()
-		for j := range bindings {
-			binding := &bindings[j]
-			_, requirement, ok := manifestRootRequirement(
-				d,
-				packages[i].Ecosystem,
-				binding.Reference,
-			)
-			if !ok {
-				continue
-			}
-			binding.Requirement = requirement
-		}
-		packages[i].Binding = document.BindPackage(
-			bindings,
-			packages[i].Dependents(),
-			packages[i].Demand(),
-		)
-	}
-}
-
-func sortedEcosystems(packages map[catalog.Ecosystem]map[string]document.Requirement) []catalog.Ecosystem {
-	ecosystems := make([]catalog.Ecosystem, 0, len(packages))
-	for ecosystem := range packages {
-		ecosystems = append(ecosystems, ecosystem)
-	}
-	sort.Slice(ecosystems, func(i, j int) bool {
-		return ecosystems[i] < ecosystems[j]
-	})
-	return ecosystems
 }
 
 func upgradeBuildSelector(previous *document.Package) versionpkg.Version {

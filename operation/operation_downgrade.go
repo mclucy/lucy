@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/resolve"
 	serverpkg "github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/upstream/routing"
 )
 
 // DowngradeOptions selects an older published version for direct manifest
@@ -87,24 +85,7 @@ func (s *Service) downgradeWorkspace(
 	opts DowngradeOptions,
 	steps int,
 ) (*install.Result, error) {
-	d, old, err := w.documents()
-	if err != nil {
-		return nil, err
-	}
-	if d == nil {
-		return nil, fmt.Errorf("lucy.yaml is required; run lucy init first")
-	}
-	if old == nil {
-		return nil, fmt.Errorf("lucy-lock.yaml is required; run lucy install first")
-	}
-	baseManifest, err := d.Fingerprint()
-	if err != nil {
-		return nil, err
-	}
-	if old.ManifestFingerprint != baseManifest {
-		return nil, fmt.Errorf("manifest changed since the lock; run lucy install first")
-	}
-	baseDocuments, err := w.pin()
+	d, old, baseDocuments, err := pinnedRoots(w)
 	if err != nil {
 		return nil, err
 	}
@@ -113,17 +94,9 @@ func (s *Service) downgradeWorkspace(
 		return nil, err
 	}
 	materialize, fetch := s.install.Materializer(opts.Install.Acquisition)
-	// The lock's core modules describe the frozen runtime. A lock that
-	// predates recording them needs the artifact, and failing to read it
-	// would make the resolution answer a different runtime.
-	coreModules, err := routing.CoreModules(
-		ctx,
-		old.Server.Product,
-		old.Server.Artifact,
-		materialize,
-	)
+	lockTarget, err := s.lockedResolutionTarget(ctx, old, materialize)
 	if err != nil {
-		return nil, fmt.Errorf("read server core modules: %w", err)
+		return nil, err
 	}
 	nextManifest, err := d.Clone()
 	if err != nil {
@@ -131,7 +104,9 @@ func (s *Service) downgradeWorkspace(
 	}
 	var manifestChanges []install.ManifestChange
 	for _, target := range targets {
-		if err := nextManifest.SetRootSelector(target.Environment, target.Ecosystem, target.Reference, target.Version); err != nil {
+		if err := nextManifest.SetRootSelector(
+			target.Environment, target.Ecosystem, target.Reference, target.Version,
+		); err != nil {
 			return nil, err
 		}
 		if target.Requirement.Selector == target.Version {
@@ -147,14 +122,9 @@ func (s *Service) downgradeWorkspace(
 	if err != nil {
 		return nil, err
 	}
-	lockTarget := upgradeTarget(old, coreModules)
 	dependencies := opts.Install.Dependencies.ResolveMode()
 	if dependencies == resolve.DependenciesDeclaredOnly {
 		dependencies = resolve.DependenciesRequired
-	}
-	var trace resolve.Trace
-	if opts.Install.Acquisition.Trace != nil {
-		trace = opts.Install.Acquisition.Trace.Resolve
 	}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
 		Context:        ctx,
@@ -168,7 +138,7 @@ func (s *Service) downgradeWorkspace(
 		Dependencies:   dependencies,
 		Cache:          resolve.NewAnalysisCache(),
 		Logger:         s.logger,
-		Trace:          trace,
+		Trace:          resolveTrace(opts.Install.Acquisition.Trace),
 	})
 	if err != nil {
 		return nil, err
@@ -185,17 +155,9 @@ func (s *Service) downgradeWorkspace(
 		return nil, err
 	}
 	bindRootRequirements(nextManifest, packages)
-	nextFingerprint, err := nextManifest.Fingerprint()
+	resolved, err := resolutionLock(nextManifest, old, packages)
 	if err != nil {
 		return nil, err
-	}
-	resolved := &document.Lock{
-		SchemaVersion:       document.LockSchemaVersion,
-		ManifestFingerprint: nextFingerprint,
-		Server:              old.Server,
-		MCDR:                old.MCDR,
-		Packages:            packages,
-		Files:               slices.Clone(nextManifest.Files),
 	}
 	if err := resolved.Validate(); err != nil {
 		return nil, err
