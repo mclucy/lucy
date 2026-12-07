@@ -157,7 +157,7 @@ func NewHybridIdentity(
 	minecraft versionpkg.Version,
 	loaders ...catalog.VersionedRef,
 ) Identity {
-	return productIdentity(product, version, minecraft, loaders...)
+	return productIdentity(product, version, normalizedVersion(minecraft), loaders...)
 }
 
 // NewCoreIdentity is a server core observed by product name only, such as
@@ -189,7 +189,7 @@ func productIdentity(
 			Name:      catalog.Name(product),
 			Version:   normalizedVersion(version),
 		},
-		minecraft: normalizedVersion(minecraft),
+		minecraft: minecraft,
 		loaders:   canonicalLoaders(loaders),
 	}
 }
