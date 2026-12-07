@@ -81,7 +81,55 @@ func readHistory(root string, repair bool) (events []Event, resultErr error) {
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	if repair {
+		if err := repairHistoryTail(file); err != nil {
+			return nil, err
+		}
+	}
+	return decodeHistory(file)
+}
+
+// repairHistory truncates an incomplete trailing line, so the history a
+// capture takes next parses as whole events.
+func repairHistory(root string) error {
+	if err := workspacewrite.SafePath(root, historyName); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(root, historyName), os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.Join(repairHistoryTail(file), file.Close())
+}
+
+func repairHistoryTail(file *os.File) error {
 	reader := bufio.NewReader(file)
+	offset := int64(0)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			if len(line) == 0 {
+				return nil
+			}
+			if err := file.Truncate(offset); err != nil {
+				return err
+			}
+			return fsutil.Barrier(file)
+		}
+		if err != nil {
+			return err
+		}
+		offset += int64(len(line))
+	}
+}
+
+// decodeHistory parses whole event lines. A trailing partial line is an
+// error: the caller either repaired it or captured an image that holds it.
+func decodeHistory(source io.Reader) (events []Event, err error) {
+	reader := bufio.NewReader(source)
 	events = make([]Event, 0)
 	identities := map[string]bool{}
 	offset := int64(0)
@@ -89,15 +137,7 @@ func readHistory(root string, repair bool) (events []Event, resultErr error) {
 		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			if len(line) != 0 {
-				if !repair {
-					return nil, fmt.Errorf("incomplete file history tail; run a mutating file command to recover it")
-				}
-				if err := file.Truncate(offset); err != nil {
-					return nil, err
-				}
-				if err := fsutil.Barrier(file); err != nil {
-					return nil, err
-				}
+				return nil, fmt.Errorf("incomplete file history tail; run a mutating file command to recover it")
 			}
 			return events, nil
 		}
@@ -118,6 +158,23 @@ func readHistory(root string, repair bool) (events []Event, resultErr error) {
 		events = append(events, event)
 		offset += int64(len(line))
 	}
+}
+
+// decodeHistoryImage decodes the events a captured history image holds, so the
+// new sequence and the append precondition describe the same history.
+func decodeHistoryImage(
+	store *cas.Store,
+	image workspacewrite.Image,
+) (events []Event, resultErr error) {
+	if _, present := image.(workspacewrite.Present); !present {
+		return []Event{}, nil
+	}
+	reader, err := imageReader(store, image)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, reader.Close()) }()
+	return decodeHistory(reader)
 }
 
 func validateEvent(previous []Event, event Event) error {

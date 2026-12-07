@@ -68,8 +68,7 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	if err := store.Cleanup(); err != nil {
 		return result, err
 	}
-	events, err := readHistory(root, true)
-	if err != nil {
+	if err := repairHistory(root); err != nil {
 		return result, err
 	}
 	beforeManifest, err := capture(root, files, store, documentpkg.ManifestFilename)
@@ -164,6 +163,10 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 		return result, err
 	}
 	record(beforeHistory)
+	events, err := decodeHistoryImage(store, beforeHistory)
+	if err != nil {
+		return result, err
+	}
 	event := Event{
 		Sequence:  uint64(len(events) + 1),
 		Time:      time.Now().UTC(),
