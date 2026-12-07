@@ -207,7 +207,7 @@ func Read(root string) (*Receipt, error) {
 
 func receiptReadError(path string, err error) error {
 	return fmt.Errorf(
-		"cannot read installation receipt %s: %w; remove it and rerun `lucy init` (use `--force` if `lucy.yaml` exists)",
+		"cannot read installation receipt %s: %w; remove it and rerun `lucy init` (use `--force` only after backing up `lucy.yaml`, because it replaces the manifest)",
 		path, err,
 	)
 }
