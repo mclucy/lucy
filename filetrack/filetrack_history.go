@@ -231,6 +231,8 @@ func revertRevision(
 			"accepted revision %s is not available for %s",
 			hash, path,
 		)
+	default:
+		return acceptedRevision{}, fmt.Errorf("unsupported revert target %T", target)
 	}
 	current := currentRevision(events, path, acceptedHash)
 	if previous, ok := revisionAt(events, path, current.parent); ok {
