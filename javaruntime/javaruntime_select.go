@@ -232,6 +232,13 @@ func Select(
 	}, nil
 }
 
+// HomesUnder lists the Java homes under a managed runtime directory. Each
+// child directory that holds a runtime counts, including the macOS bundle
+// layout. Pass the result to Discover or Select as additional homes.
+func HomesUnder(root string) []string {
+	return toolchain.JavaHomesUnder(root)
+}
+
 // Discover includes explicitly supplied homes in ordinary machine discovery.
 func Discover(ctx context.Context, logger *log.Logger, additionalHomes ...string) ([]Runtime, error) {
 	inventory, err := toolchain.DiscoverJava(ctx, additionalHomes...)

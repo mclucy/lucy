@@ -53,6 +53,10 @@ type Dependencies struct {
 	// Settings opens the workspace configuration layered over the machine
 	// settings. Nil selects automatic Java with no configured home.
 	Settings func(root string) (*config.Service, error)
+	// JavaRoots names directories whose child directories are Java homes,
+	// such as a managed runtime directory outside the platform data
+	// directory. Runtime discovery includes them.
+	JavaRoots []string
 }
 
 // Service owns one installation pipeline: configured routing, the artifact
@@ -69,6 +73,7 @@ type Service struct {
 	link        linkmode.Mode
 	artifacts   func() (*artifactstore.Store, error)
 	settings    func(root string) (*config.Service, error)
+	javaRoots   []string
 }
 
 // NewService constructs the installation service from its explicit
@@ -85,6 +90,7 @@ func NewService(deps Dependencies) *Service {
 		link:        deps.Link,
 		artifacts:   deps.Artifacts,
 		settings:    deps.Settings,
+		javaRoots:   deps.JavaRoots,
 	}
 }
 
@@ -398,5 +404,11 @@ func (s *Service) CheckJava(
 	if err != nil {
 		return nil, err
 	}
-	return javaruntime.Select(ctx, configured, javaruntime.RequirementOf(locked, s.logger), s.logger)
+	return javaruntime.Select(
+		ctx,
+		configured,
+		javaruntime.RequirementOf(locked, s.logger),
+		s.logger,
+		s.javaHomes()...,
+	)
 }

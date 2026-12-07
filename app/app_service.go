@@ -120,6 +120,7 @@ func New(options Options) (*App, error) {
 		Link:        linkMode,
 		Artifacts:   machine.ArtifactStore,
 		Settings:    machine.Settings,
+		JavaRoots:   []string{filepath.Join(paths.Data, "java")},
 	})
 	machine.Operations = operation.NewService(installer, router, registry, options.Logger)
 	machine.JavaHost = javainstall.NewHost(network, options.Logger, filepath.Join(paths.Data, "java"))
