@@ -309,7 +309,7 @@ func validateRequest(request Request) error {
 	case RecoverRequest:
 		return requireSelection(value.Selection)
 	}
-	return nil
+	return fmt.Errorf("unknown file operation")
 }
 
 func requirePaths(paths []string) error {
