@@ -104,6 +104,13 @@ func actionInstall(
 	if addJavaRepository && !installJava {
 		return fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
 	}
+	if locked && withOptional {
+		return fmt.Errorf(
+			"--%s cannot be combined with --%s",
+			flagInstallLockedName,
+			flagInstallWithOptionalName,
+		)
+	}
 
 	mode := install.Converge{
 		Basis: install.Basis{

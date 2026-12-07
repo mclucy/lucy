@@ -126,6 +126,14 @@ func actionAdd(
 
 	ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 
+	if locked && withOptional {
+		return fmt.Errorf(
+			"--%s cannot be combined with --%s",
+			flagLockedName,
+			flagWithOptionalName,
+		)
+	}
+
 	mode := install.Converge{
 		Basis: install.Basis{
 			Acquisition: install.Acquisition{Offline: offline},
