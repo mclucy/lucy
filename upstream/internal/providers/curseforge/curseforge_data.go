@@ -61,29 +61,17 @@ type stringDataResponse struct {
 
 // modResponse is the CurseForge Mod schema.
 type modResponse struct {
-	ID                   int32          `json:"id"`
-	GameId               int32          `json:"gameId"`
-	Name                 string         `json:"name"`
-	Slug                 string         `json:"slug"`
-	Links                modLinks       `json:"links"`
-	Summary              string         `json:"summary"`
-	Status               int32          `json:"status"`
-	DownloadCount        int64          `json:"downloadCount"`
-	IsFeatured           bool           `json:"isFeatured"`
-	CategoryID           int32          `json:"primaryCategoryId"`
-	ClassId              *int32         `json:"classId"`
-	Authors              []modAuthor    `json:"authors"`
-	Logo                 *modAsset      `json:"logo"`
-	MainFileId           int32          `json:"mainFileId"`
-	LatestFiles          []fileResponse `json:"latestFiles"`
-	LatestFilesIndexes   []fileIndex    `json:"latestFilesIndexes"`
-	DateCreated          string         `json:"dateCreated"`
-	DateModified         string         `json:"dateModified"`
-	DateReleased         string         `json:"dateReleased"`
-	AllowModDistribution *bool          `json:"allowModDistribution"`
-	GamePopularityRank   int32          `json:"gamePopularityRank"`
-	IsAvailable          bool           `json:"isAvailable"`
-	ThumbsUpCount        int32          `json:"thumbsUpCount"`
+	ID                 int32       `json:"id"`
+	Name               string      `json:"name"`
+	Slug               string      `json:"slug"`
+	Links              modLinks    `json:"links"`
+	Summary            string      `json:"summary"`
+	DownloadCount      int64       `json:"downloadCount"`
+	ClassId            *int32      `json:"classId"`
+	Authors            []modAuthor `json:"authors"`
+	LatestFilesIndexes []fileIndex `json:"latestFilesIndexes"`
+	DateModified       string      `json:"dateModified"`
+	IsAvailable        bool        `json:"isAvailable"`
 }
 
 type rawProjectInformation struct {
@@ -167,15 +155,6 @@ type modAuthor struct {
 	URL  string `json:"url"`
 }
 
-type modAsset struct {
-	ID           int32  `json:"id"`
-	ModId        int32  `json:"modId"`
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	ThumbnailUrl string `json:"thumbnailUrl"`
-	URL          string `json:"url"`
-}
-
 // --- File-level structs ---
 
 // filesResponse wraps /v1/mods/{modId}/files response.
@@ -192,18 +171,14 @@ type filesDataResponse struct {
 
 // fileResponse is the CurseForge File schema.
 type fileResponse struct {
-	ID            int32      `json:"id"`
-	GameId        int32      `json:"gameId"`
-	ModId         int32      `json:"modId"`
-	IsAvailable   bool       `json:"isAvailable"`
-	DisplayName   string     `json:"displayName"`
-	FileName      string     `json:"fileName"`
-	ChannelCode   int32      `json:"releaseType"` // 1=Release, 2=Beta, 3=Alpha
-	FileStatus    int32      `json:"fileStatus"`
-	Hashes        []fileHash `json:"hashes"`
-	FileDate      string     `json:"fileDate"`
-	FileLength    int64      `json:"fileLength"`
-	DownloadCount int64      `json:"downloadCount"`
+	ID          int32      `json:"id"`
+	ModId       int32      `json:"modId"`
+	IsAvailable bool       `json:"isAvailable"`
+	DisplayName string     `json:"displayName"`
+	FileName    string     `json:"fileName"`
+	ChannelCode int32      `json:"releaseType"` // 1=Release, 2=Beta, 3=Alpha
+	Hashes      []fileHash `json:"hashes"`
+	FileDate    string     `json:"fileDate"`
 	// Docs: https://docs.curseforge.com/rest-api/#get-mod-files
 	DownloadUrl      *string          `json:"downloadUrl"` // CAN BE NULL
 	GameVersions     []string         `json:"gameVersions"`
