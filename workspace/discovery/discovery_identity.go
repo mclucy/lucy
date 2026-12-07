@@ -282,6 +282,14 @@ func (i Identity) MinecraftVersion() versionpkg.Version {
 // the primary loader component, the loader components, and Minecraft.
 func (i Identity) RuntimeComponents() []catalog.VersionedRef {
 	components := i.Components()
+	observed := make([]catalog.VersionedRef, 0, len(components))
+	for _, component := range components {
+		if component.Version == "" || component.Version == versionpkg.Unknown {
+			continue
+		}
+		observed = append(observed, component)
+	}
+	components = observed
 	if i.primary.Name == "minecraft" {
 		components = ensureRuntimeComponent(components, catalog.VersionedRef{
 			Ecosystem: catalog.EcosystemMinecraft,
