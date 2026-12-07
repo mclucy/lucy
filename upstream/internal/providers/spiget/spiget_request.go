@@ -36,13 +36,9 @@ func (p *Provider) requestJSON(
 func (p *Provider) searchResources(
 	ctx context.Context,
 	query string,
-) (
-	searchResponse,
-	error,
-) {
-	u := searchResourcesURL(query)
+) (searchResponse, error) {
 	resp := searchResponse{}
-	if err := p.requestJSON(ctx, u, &resp, nil); err != nil {
+	if err := p.requestJSON(ctx, searchResourcesURL(query), &resp, nil); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -92,23 +88,24 @@ func (p *Provider) listVersions(
 func searchResourcesURL(query string) string {
 	values := url.Values{}
 	values.Set("size", "20")
-	return spigetAPIBaseURL + "/search/resources/" + url.PathEscape(query) + "?" + values.Encode()
+	base := spigetAPIBaseURL + "/search/resources/" + url.PathEscape(query)
+	return base + "?" + values.Encode()
 }
 
 func resourceURL(id int64) string {
 	return spigetAPIBaseURL + "/resources/" + strconv.FormatInt(id, 10)
 }
 
-// resourceDownloadURL returns the resource-scoped download endpoint. Spiget
-// redirects it to the CDN copy of the resource's CURRENT file; the endpoint
-// accepts no version selector, so it is only used for the current version.
+// resourceDownloadURL returns the resource-scoped download endpoint, which
+// redirects to the CDN copy of the resource's current file. It accepts no
+// version selector, so it is only used for the current version.
 func resourceDownloadURL(resourceID int64) string {
 	return resourceURL(resourceID) + "/download"
 }
 
 // currentVersionID reports which published version the resource's file belongs
-// to. Spiget exposes it as the resource's version pointer and repeats it as the
-// version query of file.url; either identifies the single external download.
+// to. Spiget exposes it as the version pointer and repeats it in the version
+// query of file.url.
 func (r resourceResponse) currentVersionID() int64 {
 	if r.Version.ID > 0 {
 		return r.Version.ID

@@ -18,8 +18,7 @@ type Provider struct {
 	logger  *log.Logger
 }
 
-// New constructs a Spiget provider. network supplies the cached HTTP
-// transport; construction performs no requests.
+// New constructs a Spiget provider. network supplies the cached HTTP transport.
 func New(network *cache.Client, logger *log.Logger) *Provider {
 	return &Provider{network: network, logger: logger}
 }
@@ -30,7 +29,10 @@ func (p *Provider) Provider() catalog.Provider {
 
 // Builds lists every published resource version. Spiget exposes no per-version
 // game versions, loaders, or channel, so those stay unknown.
-func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build, error) {
+func (p *Provider) Builds(
+	ctx context.Context,
+	project string,
+) ([]upstream.Build, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -42,7 +44,6 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 	if err != nil {
 		return nil, err
 	}
-
 	builds := make([]upstream.Build, 0, len(versions))
 	for _, v := range versions {
 		builds = append(builds, v.ToBuild())
@@ -50,12 +51,18 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 	return builds, nil
 }
 
-func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.SearchResponse, error) {
+func (p *Provider) Search(
+	ctx context.Context,
+	q upstream.Query,
+) (upstream.SearchResponse, error) {
 	// Spiget publishes server resources only; the audience needs no filter.
-	if q.FilterEcosystem == catalog.EcosystemBukkit || q.FilterEcosystem == catalog.EcosystemPaper {
-		p.logger.Debug("spiget: platform filter is not supported upstream; search will run without a platform query parameter")
+	if q.FilterEcosystem == catalog.EcosystemBukkit ||
+		q.FilterEcosystem == catalog.EcosystemPaper {
+		p.logger.Debug(
+			"spiget: platform filter is not supported upstream; " +
+				"search will run without a platform query parameter",
+		)
 	}
-
 	resp, err := p.searchResources(ctx, q.Keyword)
 	if err != nil {
 		return upstream.SearchResponse{}, err
@@ -63,13 +70,15 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.Searc
 	return resp.ToSearchResults(p.Provider()), nil
 }
 
-func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error) {
+func (p *Provider) Info(
+	ctx context.Context,
+	ref catalog.Ref,
+) (catalog.Metadata, error) {
 	resource, err := p.resolveResourceByProjectName(ctx, ref.Name)
 	if err != nil {
 		return catalog.Metadata{}, err
 	}
-	info := resource.ToProjectInformation()
-	return info, nil
+	return resource.ToProjectInformation(), nil
 }
 
 var (

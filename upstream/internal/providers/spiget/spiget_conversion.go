@@ -20,15 +20,8 @@ const (
 	spigotWebsiteBaseURL = "https://www.spigotmc.org/"
 )
 
-type decodedHTML struct {
-	Text  string
-	Valid bool
-}
-
-// ToSearchResults exposes Spiget's numeric resource ID as the project
-// identity. SpigotMC publishes several resources under one display name, so a
-// normalized name is not stable or installable; the ID is, and the display name
-// travels as the result title.
+// ToSearchResults exposes the numeric resource ID as the project identity, the
+// only stable, installable coordinate Spiget offers.
 func (s searchResponse) ToSearchResults(source catalog.Provider) upstream.SearchResponse {
 	return providerapi.SearchResults(source, s)
 }
@@ -52,38 +45,28 @@ func (r resourceResponse) ToProjectInformation() catalog.Metadata {
 		decodeBase64HTML(r.Description),
 		decodeBase64HTML(r.Documentation),
 	)
-
 	info := catalog.Metadata{
 		Title:       r.Name,
 		Brief:       r.Tag,
 		Description: description,
 		URLs:        make([]catalog.URL, 0, len(r.Links)+2),
 	}
-
 	appendLinkURLs(&info, r.Links)
 	if r.SourceCodeLink != "" {
-		info.URLs = append(
-			info.URLs,
-			catalog.URL{
-				Name: "Source", Type: catalog.URLSource, URL: r.SourceCodeLink,
-			},
-		)
+		info.URLs = append(info.URLs, catalog.URL{
+			Name: "Source", Type: catalog.URLSource, URL: r.SourceCodeLink,
+		})
 	}
 	if r.DonationLink != "" {
-		info.URLs = append(
-			info.URLs,
-			catalog.URL{
-				Name: "Donate", Type: catalog.URLSponsor, URL: r.DonationLink,
-			},
-		)
+		info.URLs = append(info.URLs, catalog.URL{
+			Name: "Donate", Type: catalog.URLSponsor, URL: r.DonationLink,
+		})
 	}
-
 	return info
 }
 
 // ToBuild maps one Spiget resource version to a build. Spiget version records
-// carry no game versions, loaders, or channel; resource-level tested versions
-// are not build-specific and stay out of the build.
+// carry no game versions, loaders, or channel.
 func (v versionResponse) ToBuild() upstream.Build {
 	build := upstream.Build{
 		Version:   strings.TrimSpace(v.Name),
@@ -96,8 +79,7 @@ func (v versionResponse) ToBuild() upstream.Build {
 }
 
 // spigetVersion reports the human version label, falling back to the numeric
-// version ID when the publisher left the label empty. The ID is always kept
-// separately as the release and file identity.
+// version ID when the publisher left the label empty.
 func spigetVersion(name string, id int64) versionpkg.Version {
 	if name = strings.TrimSpace(name); name != "" {
 		return versionpkg.Version(name)
@@ -108,10 +90,10 @@ func spigetVersion(name string, id int64) versionpkg.Version {
 	return versionpkg.Unknown
 }
 
-// artifactFilename names the local file for one published version. Spiget's API
-// reports the archive type but never the uploaded file name, so a Spiget-hosted
-// version gets a name derived from provider fields. An external download URL
-// names the file itself, so its last path element is used unchanged.
+// artifactFilename names the local file for one published version. Spiget
+// never reports the uploaded file name, so a Spiget-hosted version gets a name
+// derived from provider fields. An external download URL names the file
+// itself, so its last path element is used unchanged.
 func artifactFilename(
 	resourceID int64,
 	projectName, versionName string,
@@ -132,16 +114,11 @@ func artifactFilename(
 	if label != "" {
 		base += "-" + label
 	}
-	if ext := normalizedFileExtension(fileType); ext != "" {
-		return base + ext
-	}
-	return base
+	return base + normalizedFileExtension(fileType)
 }
 
 // archiveFilename returns the file name of a direct plugin-archive URL, or ""
-// when the URL does not address one. Spiget's external URLs sometimes point at
-// a release page rather than an archive; installing such a page would not
-// produce a plugin.
+// when the URL addresses a release page instead of a plugin.
 func archiveFilename(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -192,28 +169,27 @@ func normalizedFileExtension(fileType string) string {
 	return "." + trimmed
 }
 
-func decodeBase64HTML(encoded string) decodedHTML {
+func decodeBase64HTML(encoded string) string {
 	encoded = strings.TrimSpace(encoded)
 	if encoded == "" {
-		return decodedHTML{}
+		return ""
 	}
 	decoded, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return decodedHTML{}
+		return ""
 	}
-	return decodedHTML{Text: string(decoded), Valid: true}
+	return string(decoded)
 }
 
-func combineHTMLSections(description, documentation decodedHTML) string {
+func combineHTMLSections(description, documentation string) string {
 	switch {
-	case description.Valid && documentation.Valid:
-		return description.Text + "\n\n<hr />\n\n<h2>Documentation</h2>\n" + documentation.Text
-	case description.Valid:
-		return description.Text
-	case documentation.Valid:
-		return documentation.Text
+	case description != "" && documentation != "":
+		return description +
+			"\n\n<hr />\n\n<h2>Documentation</h2>\n" + documentation
+	case description != "":
+		return description
 	default:
-		return ""
+		return documentation
 	}
 }
 
@@ -240,13 +216,12 @@ func normalizeSpigetURL(raw string) string {
 		return raw
 	}
 	if strings.HasPrefix(raw, "/") {
-		return spigotWebsiteBaseURL[:len(spigotWebsiteBaseURL)-1] + raw
+		return strings.TrimSuffix(spigotWebsiteBaseURL, "/") + raw
 	}
-	if strings.HasPrefix(raw, "threads/") || strings.HasPrefix(
-		raw,
-		"resources/",
-	) || strings.HasPrefix(raw, "members/") {
-		return spigotWebsiteBaseURL + raw
+	for _, prefix := range []string{"threads/", "resources/", "members/"} {
+		if strings.HasPrefix(raw, prefix) {
+			return spigotWebsiteBaseURL + raw
+		}
 	}
 	return raw
 }
@@ -260,15 +235,12 @@ func classifySpigetLink(key string) (string, catalog.URLType) {
 	case "discussion":
 		return "Discussion", catalog.URLForum
 	}
-
-	decoded := decodeBase64HTML(key)
-	if decoded.Valid {
-		if _, err := url.ParseRequestURI(decoded.Text); err == nil {
+	if decoded := decodeBase64HTML(key); decoded != "" {
+		if _, err := url.ParseRequestURI(decoded); err == nil {
 			return "Link", catalog.URLMisc
 		}
-		return prettifyLinkName(decoded.Text), catalog.URLMisc
+		return prettifyLinkName(decoded), catalog.URLMisc
 	}
-
 	return prettifyLinkName(key), catalog.URLMisc
 }
 
@@ -277,7 +249,6 @@ func prettifyLinkName(name string) string {
 	if name == "" {
 		return "Link"
 	}
-	replacer := strings.NewReplacer("-", " ", "_", " ")
-	name = replacer.Replace(name)
+	name = strings.NewReplacer("-", " ", "_", " ").Replace(name)
 	return strings.ToUpper(name[:1]) + name[1:]
 }
