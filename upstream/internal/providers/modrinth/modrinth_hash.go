@@ -18,46 +18,28 @@ import (
 
 // https://docs.modrinth.com/api/operations/versionfromhash/
 // https://docs.modrinth.com/api/operations/versionsfromhashes/
-// https://docs.modrinth.com/api/operations/getversions/
-// https://docs.modrinth.com/api/operations/getprojects/
 
 const versionFileURLPrefix = "https://api.modrinth.com/v2/version_file/"
 
 var _ upstream.HashLookup = (*Provider)(nil)
 
-// ReleaseByHash identifies an installed artifact by its SHA-1 hash and
-// returns the release it was published as, in one lookup. An unrecognized hash
-// is a miss with no error.
+// ReleaseByHash identifies an installed artifact by its SHA-1 hash, in one
+// lookup. An unrecognized hash is a miss with no error.
 func (p *Provider) ReleaseByHash(
 	ctx context.Context,
 	artifact upstream.ArtifactFingerprint,
-) (
-	upstream.Release,
-	bool,
-	error,
-) {
+) (upstream.Release, bool, error) {
 	hashBytes, err := artifact.SHA1()
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
 	hash := hex.EncodeToString(hashBytes[:])
-	u := versionFileURLPrefix + hash + "?algorithm=sha1"
-
-	p.logger.Debug("modrinth hash lookup: " + u)
-
-	var data []byte
-	outcome := retry.Do(
+	data, outcome := p.attemptBytes(
 		ctx,
-		retry.Default,
-		func(ctx context.Context) retry.Attempt {
-			res, err := p.requestBytes(ctx, u)
-			if res != nil && res.StatusCode == http.StatusOK {
-				data = res.Data
-			}
-			return retry.AttemptFrom(res, err)
-		},
+		versionFileURLPrefix+hash+"?algorithm=sha1",
 	)
-	if outcome.Status == 0 {
+	switch {
+	case outcome.Status == 0:
 		if outcome.Err == nil {
 			return upstream.Release{}, false, fmt.Errorf(
 				"modrinth: hash lookup returned no response",
@@ -67,11 +49,9 @@ func (p *Provider) ReleaseByHash(
 			"modrinth: request failed: %w",
 			outcome.Err,
 		)
-	}
-	if outcome.Status == http.StatusNotFound {
+	case outcome.Status == http.StatusNotFound:
 		return upstream.Release{}, false, nil
-	}
-	if outcome.Status != http.StatusOK {
+	case outcome.Status != http.StatusOK:
 		statusErr := fmt.Errorf(
 			"modrinth: hash lookup: %w",
 			outcome.FinalError(nil),
@@ -83,26 +63,22 @@ func (p *Provider) ReleaseByHash(
 			)
 		}
 		return upstream.Release{}, false, statusErr
-	}
-	if outcome.Err != nil {
+	case outcome.Err != nil:
 		return upstream.Release{}, false, fmt.Errorf(
 			"modrinth: request failed: %w",
 			outcome.Err,
 		)
 	}
-
 	var ver versionResponse
 	if err := json.Unmarshal(data, &ver); err != nil {
 		return upstream.Release{}, false, err
 	}
-
 	// Validate the match before asking for the project, so an entry whose
 	// files cannot identify the installed artifact costs one request.
 	file, err := requireVersionFile(&ver, hash)
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
-
 	project, err := p.getProjectById(ctx, ver.ProjectId)
 	if err != nil {
 		return upstream.Release{}, false, err
@@ -125,7 +101,6 @@ func (p *Provider) ReleaseByHash(
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
-
 	return p.releaseFromVersion(project, &ver, candidate), true, nil
 }
 
@@ -168,8 +143,8 @@ func (p *Provider) ReleasesByHash(
 	if len(artifacts) == 0 {
 		return lookups
 	}
-	// One fingerprint keeps the original single-hash path, which is the
-	// query the endpoint offers for it.
+	// One fingerprint keeps the original single-hash path, which is the query
+	// the endpoint offers for it.
 	if len(artifacts) == 1 {
 		release, matched, err := p.ReleaseByHash(ctx, artifacts[0])
 		lookups[0] = upstream.ArtifactReleaseLookup{
@@ -185,7 +160,6 @@ func (p *Provider) ReleasesByHash(
 		}
 		return lookups
 	}
-
 	hashes := make([]string, len(artifacts))
 	resolved := make([]bool, len(artifacts))
 	unique := make([]string, 0, len(artifacts))
@@ -199,7 +173,6 @@ func (p *Provider) ReleasesByHash(
 		resolved[i] = true
 		unique = append(unique, hashes[i])
 	}
-
 	matches, versionErrors, throttle := retry.Batch[string, versionFileMatch]{
 		Size:  batchSize,
 		Split: retry.SplitBatches,
@@ -212,27 +185,18 @@ func (p *Provider) ReleasesByHash(
 		},
 	}.All(ctx, unique)
 	if throttle != nil {
-		// The project and dependency fan-outs need more requests. Stop here
+		// The project and dependency fan-outs need more requests, so stop
 		// instead of reaching the provider before its delay passes.
-		failPending(
-			lookups,
-			hashes,
-			resolved,
-			matches,
-			versionErrors,
-			throttle,
-		)
+		failPending(lookups, hashes, resolved, matches, versionErrors, throttle)
 		return lookups
 	}
-
 	matched := make([]*versionResponse, 0, len(matches))
 	projectIds := make([]string, 0, len(matches))
 	for _, match := range matches {
-		if match.err != nil {
-			continue
+		if match.err == nil {
+			matched = append(matched, match.version)
+			projectIds = append(projectIds, match.version.ProjectId)
 		}
-		matched = append(matched, match.version)
-		projectIds = append(projectIds, match.version.ProjectId)
 	}
 	projects, projectErrors := p.getProjectsByIds(ctx, projectIds)
 	var dependencies versionByIdLookup
@@ -245,7 +209,6 @@ func (p *Provider) ReleasesByHash(
 	} else {
 		dependencies = p.pinnedVersionLookup(ctx, matched)
 	}
-
 	for i := range artifacts {
 		if !resolved[i] {
 			continue
@@ -269,15 +232,15 @@ func (p *Provider) ReleasesByHash(
 		ver := match.version
 		project := projects[ver.ProjectId]
 		if project == nil {
-			lookups[i].Err = projectErrors[ver.ProjectId]
-			if lookups[i].Err == nil {
-				lookups[i].Err = fmt.Errorf("%w: %s", ErrNoProject, ver.ProjectId)
+			err := projectErrors[ver.ProjectId]
+			if err == nil {
+				err = fmt.Errorf("%w: %s", ErrNoProject, ver.ProjectId)
 			}
 			lookups[i].Err = fmt.Errorf(
 				"modrinth: project lookup for %s (hash %s): %w",
 				ver.ProjectId,
 				hash,
-				lookups[i].Err,
+				err,
 			)
 			continue
 		}
@@ -312,8 +275,8 @@ func (p *Provider) ReleasesByHash(
 }
 
 // failPending reports the throttle for every input whose release lookup
-// stopped before it could complete. A hash from a batch that was answered
-// stays a clean miss when the API omitted it.
+// stopped before it could complete. A hash from an answered batch stays a
+// clean miss when the API omitted it.
 func failPending(
 	lookups []upstream.ArtifactReleaseLookup,
 	hashes []string,
@@ -327,23 +290,21 @@ func failPending(
 			continue
 		}
 		hash := hashes[i]
-		if match, found := matches[hash]; found {
-			if match.err != nil {
-				lookups[i].Err = match.err
-				continue
-			}
+		match, found := matches[hash]
+		switch {
+		case found && match.err != nil:
+			lookups[i].Err = match.err
+		case found:
 			lookups[i].Err = fmt.Errorf(
 				"modrinth: release lookup for hash %s stopped after throttle: %w",
 				hash,
 				throttle,
 			)
-			continue
-		}
-		if err := versionErrors[hash]; err != nil {
+		case versionErrors[hash] != nil:
 			lookups[i].Err = fmt.Errorf(
 				"modrinth: hash lookup for %s: %w",
 				hash,
-				err,
+				versionErrors[hash],
 			)
 		}
 	}
@@ -360,15 +321,18 @@ func firstThrottled(errs map[string]error) error {
 }
 
 // requireVersionFile returns the file whose sha1 matches the requested digest.
-// A record without a project or without that exact file cannot identify the
-// installed artifact, so it is an invalid response for the lookup, not a
-// miss.
+// A record without a project or that exact file is an invalid response for the
+// lookup, not a miss.
 func requireVersionFile(
 	version *versionResponse,
 	hash string,
 ) (fileResponse, error) {
 	if version == nil {
-		return fileResponse{}, fmt.Errorf("%w: null version for hash %s", ErrInvalidAPIResponse, hash)
+		return fileResponse{}, fmt.Errorf(
+			"%w: null version for hash %s",
+			ErrInvalidAPIResponse,
+			hash,
+		)
 	}
 	if version.ProjectId == "" {
 		return fileResponse{}, fmt.Errorf(
@@ -390,10 +354,8 @@ func requireVersionFile(
 	return file, nil
 }
 
-// fileBySha1 picks the file whose sha1 equals hash, case-insensitive. The
-// matched file stands in for the artifact, so a version whose files carry no
-// matching sha1 has no match: another file's bytes cannot stand in for the
-// installed artifact.
+// fileBySha1 picks the file whose sha1 equals hash, case-insensitive. Another
+// file's bytes cannot stand in for the installed artifact.
 func fileBySha1(files []fileResponse, hash string) (fileResponse, bool) {
 	i := slices.IndexFunc(files, func(f fileResponse) bool {
 		return strings.EqualFold(f.Hashes.Sha1, hash)
@@ -406,9 +368,11 @@ func fileBySha1(files []fileResponse, hash string) (fileResponse, bool) {
 
 func ecosystemFromModrinthLoaders(loaders []string) catalog.Ecosystem {
 	for _, loader := range loaders {
-		p := catalog.Ecosystem(loader)
-		if p.IsModding() || p == catalog.EcosystemBukkit || p == catalog.EcosystemPaper {
-			return p
+		ecosystem := catalog.Ecosystem(loader)
+		if ecosystem.IsModding() ||
+			ecosystem == catalog.EcosystemBukkit ||
+			ecosystem == catalog.EcosystemPaper {
+			return ecosystem
 		}
 	}
 	if len(loaders) > 0 {

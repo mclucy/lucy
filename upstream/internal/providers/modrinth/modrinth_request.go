@@ -153,11 +153,6 @@ func (p *Provider) versionFilesByHash(
 	return out, nil
 }
 
-// responseStatusError classifies one response that is not retried.
-func responseStatusError(res *cache.BytesResponse) error {
-	return retry.AttemptFrom(res, nil).FinalError(nil)
-}
-
 // versionsByIdsUrl and projectsByIdsUrl serialize IDs as one JSON array in a
 // query parameter, as the Modrinth API expects.
 func versionsByIdsUrl(ids []string) string {
@@ -196,6 +191,26 @@ func (p *Provider) requestBytes(
 	rawURL string,
 ) (*cache.BytesResponse, error) {
 	return p.reader().Bytes(ctx, rawURL)
+}
+
+// attemptBytes retries one GET and keeps the body of a successful response.
+func (p *Provider) attemptBytes(
+	ctx context.Context,
+	rawURL string,
+) ([]byte, retry.Attempt) {
+	var data []byte
+	outcome := retry.Do(
+		ctx,
+		retry.Default,
+		func(ctx context.Context) retry.Attempt {
+			res, err := p.requestBytes(ctx, rawURL)
+			if res != nil && res.StatusCode == http.StatusOK {
+				data = res.Data
+			}
+			return retry.AttemptFrom(res, err)
+		},
+	)
+	return data, outcome
 }
 
 // requestJSON decodes one GET response. A non-2xx status is classified even
