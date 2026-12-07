@@ -266,13 +266,16 @@ func (s *Service) ApplyUpgrade(
 		return nil, err
 	}
 	if !check.Satisfied() {
-		if len(check.Problems) > 0 {
+		if problems := check.Problems(); len(problems) > 0 {
 			return nil, fmt.Errorf(
 				"Java runtime does not satisfy the upgrade: %s",
-				strings.Join(check.Problems, "; "),
+				strings.Join(problems, "; "),
 			)
 		}
-		return nil, fmt.Errorf("Java %d is required; run lucy install --java", check.Target)
+		return nil, fmt.Errorf(
+			"Java %d is required; run lucy install --java",
+			check.Target().Major,
+		)
 	}
 	return s.install.ApplyPlan(ctx, root, plan, opts)
 }
