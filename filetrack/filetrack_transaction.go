@@ -188,7 +188,8 @@ func marshalEvent(event Event) (string, error) {
 
 // commit publishes the journal, applies every effect, verifies the published
 // state, and only then moves the commit point. A failed apply rolls the journal
-// back before returning.
+// back before returning. A failure after the commit point leaves the journal
+// for the next operation to clean up and does not fail the transition.
 func commit(
 	root string,
 	files *os.Root,
@@ -238,7 +239,12 @@ func commit(
 		return err
 	}
 	failed = false
-	return workspacewrite.CleanupCommittedJournal(files, journal)
+	if err := workspacewrite.CleanupCommittedJournal(files, journal); err != nil {
+		// The commit point is on disk, so the transition holds; the next
+		// operation finishes the cleanup through recovery.
+		logger.Warn(err)
+	}
+	return nil
 }
 
 func applyEntry(
