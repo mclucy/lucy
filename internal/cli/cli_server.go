@@ -27,41 +27,54 @@ func NewServerCommand(
 	inv *Invocation,
 	apps AppProvider,
 ) *cobra.Command {
-	serverListCmd := &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
-		Short:   help.ServerListShort,
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+	list := Command[[]serverregistry.Entry]{
+		Cobra: &cobra.Command{
+			Use:     "list",
+			Aliases: []string{"ls"},
+			Short:   help.ServerListShort,
+			Args:    cobra.NoArgs,
+		},
+		Sink: Query,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) ([]serverregistry.Entry, error) {
 			return actionServerList(cmd, inv, apps, args)
 		},
+		Text: renderServerList,
 	}
-	serverForgetCmd := &cobra.Command{
-		Use:   "forget <path>",
-		Short: help.ServerForgetShort,
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+	forget := Command[serverForgetDocument]{
+		Cobra: &cobra.Command{
+			Use:   "forget <path>",
+			Short: help.ServerForgetShort,
+			Args:  cobra.ExactArgs(1),
+		},
+		Sink: Operation,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) (serverForgetDocument, error) {
 			return actionServerForget(cmd, inv, apps, args)
 		},
+		Text: renderServerForget,
 	}
-	serverRenameCmd := &cobra.Command{
-		Use:               "rename <server> <name>",
-		Short:             help.ServerRenameShort,
-		Args:              cobra.ExactArgs(2),
-		ValidArgsFunction: completeServerRenameArguments,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionServerRename(cmd, inv, apps, args)
+	rename := Command[serverRenameDocument]{
+		Cobra: &cobra.Command{
+			Use:               "rename <server> <name>",
+			Short:             help.ServerRenameShort,
+			Args:              cobra.ExactArgs(2),
+			ValidArgsFunction: completeServerRenameArguments,
 		},
+		Sink: Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (serverRenameDocument, error) {
+			return actionServerRename(cmd, out, inv, apps, args)
+		},
+		Text: renderServerRename,
 	}
 	serverCmd := &cobra.Command{
 		Use:   "server",
 		Short: help.ServerShort,
 		Args:  cobra.NoArgs,
 	}
-	RegisterResult[[]serverregistry.Entry](contracts, serverListCmd)
-	RegisterResult[serverForgetDocument](contracts, serverForgetCmd)
-	RegisterResult[serverRenameDocument](contracts, serverRenameCmd)
-	serverCmd.AddCommand(serverListCmd, serverForgetCmd, serverRenameCmd)
+	serverCmd.AddCommand(
+		list.Register(contracts, inv),
+		forget.Register(contracts, inv),
+		rename.Register(contracts, inv),
+	)
 	return serverCmd
 }
 
@@ -83,30 +96,35 @@ func actionServerList(
 	inv *Invocation,
 	apps AppProvider,
 	_ []string,
-) error {
-	output := NewOutput(cmd, inv, Query)
+) ([]serverregistry.Entry, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	entries, err := machine.Registry.List()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if output.JSON() {
-		if entries == nil {
-			entries = []serverregistry.Entry{}
-		}
-		return output.WriteJSON(entries)
+	if entries == nil {
+		entries = []serverregistry.Entry{}
 	}
-	return output.Document(func(out io.Writer, screen style.Terminal) error {
-		return writeServerList(out, entries, inv.Theme, screen.Width)
+	return entries, nil
+}
+
+// renderServerList renders one aligned row per entry. A name column that is
+// empty in the registry stays visible as "-", and a problem wraps below the
+// entry instead of hiding the path.
+func renderServerList(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	entries []serverregistry.Entry,
+) error {
+	return out.Document(func(writer io.Writer, screen style.Terminal) error {
+		return writeServerList(writer, entries, out.inv.Theme, screen.Width)
 	})
 }
 
-// writeServerList renders one aligned row per entry. A name column that is
-// empty in the registry stays visible as "-", and a problem wraps below the
-// entry instead of hiding the path.
 func writeServerList(
 	out io.Writer,
 	entries []serverregistry.Entry,
@@ -141,20 +159,25 @@ func actionServerForget(
 	inv *Invocation,
 	apps AppProvider,
 	args []string,
-) error {
-	output := NewOutput(cmd, inv, Operation)
+) (serverForgetDocument, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return serverForgetDocument{}, err
 	}
 	entry, err := machine.Registry.Forget(args[0])
 	if err != nil {
-		return err
+		return serverForgetDocument{}, err
 	}
-	if output.JSON() {
-		return output.WriteJSON(serverForgetDocument{Path: entry.Path})
-	}
-	_, err = fmt.Fprintf(output.Human(), "forgot server %s\n", entry.Path)
+	return serverForgetDocument{Path: entry.Path}, nil
+}
+
+func renderServerForget(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	document serverForgetDocument,
+) error {
+	_, err := fmt.Fprintf(out.Human(), "forgot server %s\n", document.Path)
 	return err
 }
 
@@ -163,46 +186,52 @@ func actionServerForget(
 // warning instead of rejecting the rename.
 func actionServerRename(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
 	apps AppProvider,
 	args []string,
-) error {
-	output := NewOutput(cmd, inv, Operation)
+) (serverRenameDocument, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return serverRenameDocument{}, err
 	}
 	entry, err := machine.Registry.Resolve(args[0])
 	if err != nil {
-		return err
+		return serverRenameDocument{}, err
 	}
 	name, err := document.NormalizeName(args[1])
 	if err != nil {
-		return err
+		return serverRenameDocument{}, err
 	}
 	previous, err := machine.Operations.RenameServer(entry.Path, name)
 	if err != nil {
-		return err
+		return serverRenameDocument{}, err
 	}
-	registerWorkspace(entry.Path, output, inv, apps)
-
-	result := serverRenameDocument{
+	registerWorkspace(entry.Path, out, inv, apps)
+	return serverRenameDocument{
 		Previous: previous,
 		Name:     name,
 		Path:     entry.Path,
-		Warnings: output.Warnings(),
-	}
-	if output.JSON() {
-		return output.WriteJSON(result)
-	}
-	out := output.Human()
+		Warnings: out.Warnings(),
+	}, nil
+}
+
+func renderServerRename(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result serverRenameDocument,
+) error {
+	writer := out.Human()
 	switch {
-	case previous == "":
-		_, err = fmt.Fprintf(out, "named server %s\n", name)
-	case previous == name:
-		_, err = fmt.Fprintf(out, "server is already named %s\n", name)
+	case result.Previous == "":
+		_, err := fmt.Fprintf(writer, "named server %s\n", result.Name)
+		return err
+	case result.Previous == result.Name:
+		_, err := fmt.Fprintf(writer, "server is already named %s\n", result.Name)
+		return err
 	default:
-		_, err = fmt.Fprintf(out, "renamed %s to %s\n", previous, name)
+		_, err := fmt.Fprintf(writer, "renamed %s to %s\n", result.Previous, result.Name)
+		return err
 	}
-	return err
 }

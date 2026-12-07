@@ -100,8 +100,8 @@ func TestImportOptionsKeepsExplicitName(t *testing.T) {
 	}
 	inv := &Invocation{Directory: dir}
 	cmd := &cobra.Command{}
-	cmd.Flags().String(flagInitNameName, "", "")
-	if err := cmd.Flags().Set(flagInitNameName, "keep-me"); err != nil {
+	cmd.Flags().String(flagServerNameName, "", "")
+	if err := cmd.Flags().Set(flagServerNameName, "keep-me"); err != nil {
 		t.Fatal(err)
 	}
 	opts, err := importOptions(cmd, inv, "server.zip")

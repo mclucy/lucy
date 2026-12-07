@@ -41,32 +41,38 @@ func NewJavaCommand(
 		},
 	}
 	MarkHelpOnly(javaCmd)
-	javaListCmd := &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
-		Short:   help.JavaListShort,
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+	list := Command[javaListView]{
+		Cobra: &cobra.Command{
+			Use:     "list",
+			Aliases: []string{"ls"},
+			Short:   help.JavaListShort,
+			Args:    cobra.NoArgs,
+		},
+		Sink: Query,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) (javaListView, error) {
 			return actionJavaList(cmd, inv, apps, args)
 		},
+		Text: renderJavaList,
 	}
-	javaUseCmd := &cobra.Command{
-		Use:   "use [version|auto]",
-		Short: help.JavaUseShort,
-		Long:  help.JavaUseLong,
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+	use := Command[*operation.JavaChangeResult]{
+		Cobra: &cobra.Command{
+			Use:   "use [version|auto]",
+			Short: help.JavaUseShort,
+			Long:  help.JavaUseLong,
+			Args:  cobra.MaximumNArgs(1),
+		},
+		Sink: Operation,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) (*operation.JavaChangeResult, error) {
 			return actionJavaUse(cmd, inv, apps, args)
 		},
+		Text: renderJavaUse,
 	}
-	RegisterResult[javaListView](contracts, javaListCmd)
-	RegisterResult[*operation.JavaChangeResult](contracts, javaUseCmd)
-	javaUseCmd.Flags().String(
+	use.Cobra.Flags().String(
 		flagJavaDistributionName,
 		"",
 		"Pin a Java distribution in lucy.yaml, or auto to accept any",
 	)
-	javaCmd.AddCommand(javaListCmd, javaUseCmd)
+	javaCmd.AddCommand(list.Register(contracts, inv), use.Register(contracts, inv))
 	return javaCmd
 }
 
@@ -88,30 +94,30 @@ func actionJavaList(
 	inv *Invocation,
 	apps AppProvider,
 	_ []string,
-) error {
+) (javaListView, error) {
 	root := inv.Directory
 	ctx := cmd.Context()
 	requirement, err := lockedJavaRequirement(root, inv)
 	if err != nil {
-		return err
+		return javaListView{}, err
 	}
 	runtimes, err := javaruntime.Discover(ctx, inv.Logger)
 	if err != nil {
-		return err
+		return javaListView{}, err
 	}
 	view := javaListView{Requirement: requirement, Runtimes: []javaRuntimeView{}}
 	if requirement != nil {
 		machine, err := apps()
 		if err != nil {
-			return err
+			return javaListView{}, err
 		}
 		settings, err := machine.Settings(root)
 		if err != nil {
-			return err
+			return javaListView{}, err
 		}
 		home, configPath, err := settings.JavaHome()
 		if err != nil {
-			return err
+			return javaListView{}, err
 		}
 		if view.Selection, err = javaruntime.Select(
 			ctx,
@@ -119,7 +125,7 @@ func actionJavaList(
 			*requirement,
 			inv.Logger,
 		); err != nil {
-			return err
+			return javaListView{}, err
 		}
 	}
 	for _, runtime := range runtimes {
@@ -134,36 +140,41 @@ func actionJavaList(
 		}
 		view.Runtimes = append(view.Runtimes, entry)
 	}
-	output := NewOutput(cmd, inv, Query)
-	if output.JSON() {
-		return output.WriteJSON(view)
-	}
-	if err := output.Document(func(out io.Writer, _ style.Terminal) error {
-		if requirement == nil {
+	return view, nil
+}
+
+func renderJavaList(
+	cmd *cobra.Command,
+	out *Output,
+	_ []string,
+	view javaListView,
+) error {
+	if err := out.Document(func(writer io.Writer, _ style.Terminal) error {
+		if view.Requirement == nil {
 			fmt.Fprintf(
-				out,
+				writer,
 				"No %s; run lucy install to resolve the Java the server asks for.\n",
 				document.LockFilename,
 			)
 		} else {
-			writeJavaRequirement(out, requirement, inv.Theme)
+			writeJavaRequirement(writer, view.Requirement, out.inv.Theme)
 		}
 		if configured, ok := view.Selection.(javaruntime.Configured); ok {
-			fmt.Fprintf(out, "%s selects %s\n", configured.ConfigPath, configured.Home)
+			fmt.Fprintf(writer, "%s selects %s\n", configured.ConfigPath, configured.Home)
 		}
-		fmt.Fprintln(out)
+		fmt.Fprintln(writer)
 		if len(view.Runtimes) == 0 {
-			fmt.Fprintln(out, "No Java runtime found.")
+			fmt.Fprintln(writer, "No Java runtime found.")
 		}
 		for _, entry := range view.Runtimes {
-			writeJavaRuntime(out, entry, requirement != nil, inv.Theme)
+			writeJavaRuntime(writer, entry, view.Requirement != nil, out.inv.Theme)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
 	if view.Selection != nil {
-		reporter := report.New(cmd.ErrOrStderr(), inv.Theme)
+		reporter := report.New(cmd.ErrOrStderr(), out.inv.Theme)
 		for _, warning := range javaWarnings(view.Selection) {
 			reporter.Warn(warning)
 		}
@@ -231,20 +242,20 @@ func actionJavaUse(
 	inv *Invocation,
 	apps AppProvider,
 	args []string,
-) error {
+) (*operation.JavaChangeResult, error) {
 	root := inv.Directory
 	ctx := cmd.Context()
 	machine, err := apps()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	change, err := javaChangeFromFlags(cmd, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if change == nil {
 		if !NewPromptGate(cmd, inv).Available() {
-			return fmt.Errorf(
+			return nil, fmt.Errorf(
 				"specify a Java version, auto, or --%s; interactive selection is unavailable "+
 					"with --no-interactive or without a terminal",
 				flagJavaDistributionName,
@@ -252,22 +263,31 @@ func actionJavaUse(
 		}
 		policy, err := promptJavaChange(ctx, root, NewPromptGate(cmd, inv), inv.Logger)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		change = func(document.JavaSelection) document.JavaSelection { return policy }
 	}
-	result, err := machine.Operations.SetJava(root, change)
-	if err != nil {
+	return machine.Operations.SetJava(root, change)
+}
+
+func renderJavaUse(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result *operation.JavaChangeResult,
+) error {
+	writer := out.Human()
+	if _, err := fmt.Fprintf(
+		writer,
+		"%s: %s\n",
+		document.ManifestFilename,
+		javaOverrideLabel(result.Java),
+	); err != nil {
 		return err
 	}
-	output := NewOutput(cmd, inv, Operation)
-	if output.JSON() {
-		return output.WriteJSON(result)
-	}
-	out := output.Human()
-	fmt.Fprintf(out, "%s: %s\n", document.ManifestFilename, javaOverrideLabel(result.Java))
 	if result.PublishedManifest {
-		fmt.Fprintf(out, "Run lucy install to update %s.\n", document.LockFilename)
+		_, err := fmt.Fprintf(writer, "Run lucy install to update %s.\n", document.LockFilename)
+		return err
 	}
 	return nil
 }

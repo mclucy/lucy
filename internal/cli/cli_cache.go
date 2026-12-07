@@ -16,21 +16,29 @@ func NewCacheCommand(
 	inv *Invocation,
 	apps AppProvider,
 ) *cobra.Command {
-	cacheLsCmd := &cobra.Command{
-		Use:     "ls",
-		Aliases: []string{"list"},
-		Short:   help.CacheLsShort,
-		RunE: func(cmd *cobra.Command, args []string) error {
+	ls := Command[[]*cache.Entry]{
+		Cobra: &cobra.Command{
+			Use:     "ls",
+			Aliases: []string{"list"},
+			Short:   help.CacheLsShort,
+		},
+		Sink: Query,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) ([]*cache.Entry, error) {
 			return actionCacheLs(cmd, inv, apps, args)
 		},
+		Text: renderCacheLs,
 	}
-	cacheClearCmd := &cobra.Command{
-		Use:     "clear",
-		Aliases: []string{"rm"},
-		Short:   help.CacheClearShort,
-		RunE: func(cmd *cobra.Command, args []string) error {
+	clear := Command[cache.ResetReport]{
+		Cobra: &cobra.Command{
+			Use:     "clear",
+			Aliases: []string{"rm"},
+			Short:   help.CacheClearShort,
+		},
+		Sink: Operation,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) (cache.ResetReport, error) {
 			return actionCacheClear(cmd, inv, apps, args)
 		},
+		Text: renderCacheClear,
 	}
 	cacheCmd := &cobra.Command{
 		Use:   "cache",
@@ -40,9 +48,7 @@ func NewCacheCommand(
 		},
 	}
 	MarkHelpOnly(cacheCmd)
-	RegisterResult[[]*cache.Entry](contracts, cacheLsCmd)
-	RegisterResult[cache.ResetReport](contracts, cacheClearCmd)
-	cacheCmd.AddCommand(cacheLsCmd, cacheClearCmd)
+	cacheCmd.AddCommand(ls.Register(contracts, inv), clear.Register(contracts, inv))
 	return cacheCmd
 }
 
@@ -51,26 +57,27 @@ func actionCacheLs(
 	inv *Invocation,
 	apps AppProvider,
 	_ []string,
-) error {
-	output := NewOutput(cmd, inv, Query)
+) ([]*cache.Entry, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	entries := machine.Network.All()
-	if output.JSON() {
-		return output.WriteJSON(entries)
-	}
+	return machine.Network.All(), nil
+}
 
+func renderCacheLs(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	entries []*cache.Entry,
+) error {
 	if len(entries) == 0 {
-		_, err := fmt.Fprintln(output.Human(), "Cache is empty")
+		_, err := fmt.Fprintln(out.Human(), "Cache is empty")
 		return err
 	}
-
 	slices.SortFunc(entries, func(a, b *cache.Entry) int {
 		return b.CreatedAt.Compare(a.CreatedAt)
 	})
-
 	var facts style.FactTable
 	facts.Add("Cache", fmt.Sprintf("%d entries", len(entries)))
 	for _, entry := range entries {
@@ -80,16 +87,12 @@ func actionCacheLs(
 				"%s  %s  %s",
 				entry.Kind,
 				style.FormatBytesBinary(entry.Size),
-				inv.Theme.Muted(style.FormatTTL(entry.Expiration)),
+				out.inv.Theme.Muted(style.FormatTTL(entry.Expiration)),
 			),
 		)
 	}
-
-	return output.Document(func(out io.Writer, screen style.Terminal) error {
-		_, err := fmt.Fprintln(
-			out,
-			facts.Render(screen.Width, inv.Theme),
-		)
+	return out.Document(func(writer io.Writer, screen style.Terminal) error {
+		_, err := fmt.Fprintln(writer, facts.Render(screen.Width, out.inv.Theme))
 		return err
 	})
 }
@@ -99,31 +102,34 @@ func actionCacheClear(
 	inv *Invocation,
 	apps AppProvider,
 	_ []string,
-) error {
-	output := NewOutput(cmd, inv, Operation)
+) (cache.ResetReport, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return cache.ResetReport{}, err
 	}
 	cleared, err := machine.Network.ClearAll()
 	if err != nil {
-		return fmt.Errorf("failed to clear cache: %w", err)
+		return cache.ResetReport{}, fmt.Errorf("failed to clear cache: %w", err)
 	}
+	return cleared, nil
+}
 
-	if output.JSON() {
-		return output.WriteJSON(cleared)
-	}
-
+func renderCacheClear(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	cleared cache.ResetReport,
+) error {
 	// The cache backend only collects the successful removals; the command
 	// presents them, in the order the reset walked the cache directory.
-	out := output.Human()
+	writer := out.Human()
 	for _, removed := range cleared.Removed {
-		if _, err := fmt.Fprintf(out, "removed %s\n", removed); err != nil {
+		if _, err := fmt.Fprintf(writer, "removed %s\n", removed); err != nil {
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(
-		out,
+	_, err := fmt.Fprintf(
+		writer,
 		"all cache items cleared\nremoved %d files, freed up %s of space\n",
 		cleared.FileCount,
 		style.FormatBytesBinary(cleared.TotalFreedSize),

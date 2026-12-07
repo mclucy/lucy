@@ -19,15 +19,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	flagInitForceName       = "force"
-	flagInitNameName        = "name"
-	flagInitMCDRVersionName = "mcdr-version"
-	flagInitCoreName        = "core"
-	flagInitCoreVersionName = "core-version"
-	flagInitMinecraftName   = "minecraft"
-)
-
 func NewInitCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
@@ -37,43 +28,16 @@ func NewInitCommand(
 		Use:   "init",
 		Short: help.InitShort,
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionInit(cmd, inv, apps, args)
-		},
 	}
-	RegisterResult[*initResult](contracts, cmd)
-	cmd.Flags().BoolP(
-		flagInitForceName,
-		"f",
-		false,
-		"Overwrite an existing manifest without asking",
-	)
-	cmd.Flags().String(
-		flagInitNameName,
-		"",
-		"Server name to record (default: the directory name, or the existing name with --force)",
-	)
-	cmd.Flags().String(
-		flagInitMCDRVersionName,
-		"",
-		"MCDReforged version to record",
-	)
-	cmd.Flags().String(
-		flagInitCoreName,
-		"",
-		"Expect this server product; no match fails and lists the observed runtimes",
-	)
-	cmd.Flags().String(
-		flagInitCoreVersionName,
-		"",
-		"Expect this exact server product version",
-	)
-	cmd.Flags().String(
-		flagInitMinecraftName,
-		"",
-		"Expect this exact Minecraft version",
-	)
-	return cmd
+	addServerRecordFlags(cmd, initRecordText)
+	return (Command[*initResult]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (*initResult, error) {
+			return actionInit(cmd, out, inv, apps, args)
+		},
+		Text: renderInitResult,
+	}).Register(contracts, inv)
 }
 
 // initResult adds workspace configuration publication to the install result
@@ -85,47 +49,37 @@ type initResult struct {
 
 func actionInit(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
 	apps AppProvider,
 	_ []string,
-) error {
+) (*initResult, error) {
 	ctx := cmd.Context()
-	name := flagStringInit(cmd, flagInitNameName)
-	if cmd.Flags().Changed(flagInitNameName) {
+	name, _ := cmd.Flags().GetString(flagServerNameName)
+	if cmd.Flags().Changed(flagServerNameName) {
 		if _, err := document.NormalizeName(name); err != nil {
-			return fmt.Errorf("--%s: %w", flagInitNameName, err)
+			return nil, fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
 	}
 	expectation, err := initExpectation(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	mcdrVersion, _ := cmd.Flags().GetString(flagServerMCDRVersionName)
+	force, _ := cmd.Flags().GetBool(flagServerForceName)
 	opts := operation.InitOptions{
 		Name:        name,
-		MCDRVersion: flagStringInit(cmd, flagInitMCDRVersionName),
+		MCDRVersion: mcdrVersion,
 		Expectation: expectation,
-		Force:       flagBoolInit(cmd, flagInitForceName),
+		Force:       force,
 	}
-	return initializeWorkspace(ctx, cmd, inv, apps, opts)
-}
 
-// initializeWorkspace initializes one workspace and owns its presentation.
-// Warnings observed during initialization surface on stderr once, failures
-// return to the command framework, and success reports the files written from
-// the returned document instead of rereading them.
-func initializeWorkspace(
-	ctx context.Context,
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	opts operation.InitOptions,
-) error {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	output := newInstallOutput(cmd, inv)
-	defer output.Close()
+	output := out.installProgress()
+	defer output.spool.Discard()
 	opts.Trace = output.Trace()
 	opts.PromptRuntime = func(observed discovery.Result) (*discovery.Installation, error) {
 		output.EndProgress()
@@ -136,32 +90,40 @@ func initializeWorkspace(
 	}
 	result, err := machine.Operations.Initialize(ctx, inv.Directory, opts)
 	if err != nil {
-		return output.Failure(initializationFailure(err, result))
+		return nil, output.Failure(initializationFailure(err, result))
 	}
-	output.Close()
-	reportSetupWarnings(output.Output, result.Warnings)
-	reportDiscoveryFindings(&result.Discovery, output.Output)
-	if output.JSON() {
-		return output.Output.WriteJSON(&initResult{
-			Result: &install.Result{
-				Schema:  install.ResultSchema,
-				Outcome: install.Adopted{},
-				Server: install.ServerChange{
-					Change:    install.Unchanged{},
-					Product:   result.Lock.Server.Product,
-					Minecraft: result.Lock.Server.Minecraft,
-					Version:   result.Lock.Server.CoreVersion,
-				},
-				Packages:          []install.PackageChange{},
-				Phases:            []install.Phase{},
-				TotalPackages:     len(result.Lock.Packages),
-				PublishedManifest: true,
-				PublishedLock:     result.PublishedLock,
-				Warnings:          output.Warnings(),
+	output.EndProgress()
+	reportSetupWarnings(out, result.Warnings)
+	reportDiscoveryFindings(&result.Discovery, out)
+	return &initResult{
+		Result: &install.Result{
+			Schema:  install.ResultSchema,
+			Outcome: install.Adopted{},
+			Server: install.ServerChange{
+				Change:    install.Unchanged{},
+				Product:   result.Lock.Server.Product,
+				Minecraft: result.Lock.Server.Minecraft,
+				Version:   result.Lock.Server.CoreVersion,
 			},
-			PublishedConfig: result.PublishedConfig,
-		})
-	}
+			Packages:          []install.PackageChange{},
+			Phases:            []install.Phase{},
+			TotalPackages:     len(result.Lock.Packages),
+			PublishedManifest: true,
+			PublishedLock:     result.PublishedLock,
+			Warnings:          out.Warnings(),
+		},
+		PublishedConfig: result.PublishedConfig,
+	}, nil
+}
+
+// renderInitResult names the files initialization wrote and the server it
+// recorded.
+func renderInitResult(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result *initResult,
+) error {
 	written := []string{document.ManifestFilename}
 	if result.PublishedLock {
 		written = append(written, document.LockFilename)
@@ -169,15 +131,15 @@ func initializeWorkspace(
 	if result.PublishedConfig {
 		written = append(written, config.WorkspaceFilename)
 	}
-	fmt.Fprintf(
-		output.Human(),
+	_, err := fmt.Fprintf(
+		out.Human(),
 		"Wrote %s for Minecraft %s (%s)\n  Recorded %s\n",
 		writtenFilesLabel(written),
-		result.Document.Server.Minecraft,
-		result.Document.Server.Core.Product,
-		packageCountLabel(len(result.Lock.Packages)),
+		result.Server.Minecraft,
+		result.Server.Product,
+		packageCountLabel(result.TotalPackages),
 	)
-	return nil
+	return err
 }
 
 // writtenFilesLabel names the files a command wrote in running prose.
@@ -276,12 +238,13 @@ func observedInstallationLines(installations []discovery.Installation) []string 
 // initExpectation builds the invocation filter from the selection flags. It
 // never supplies facts; discovery still has to observe a matching runtime.
 func initExpectation(cmd *cobra.Command) (*discovery.Expectation, error) {
-	core := strings.TrimSpace(flagStringInit(cmd, flagInitCoreName))
-	coreVersion, err := concreteInitVersion(cmd, flagInitCoreVersionName)
+	core, _ := cmd.Flags().GetString(flagServerCoreName)
+	core = strings.TrimSpace(core)
+	coreVersion, err := concreteInitVersion(cmd, flagServerCoreVersionName)
 	if err != nil {
 		return nil, err
 	}
-	minecraft, err := concreteInitVersion(cmd, flagInitMinecraftName)
+	minecraft, err := concreteInitVersion(cmd, flagServerMinecraftName)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +252,7 @@ func initExpectation(cmd *cobra.Command) (*discovery.Expectation, error) {
 		return nil, nil
 	}
 	if coreVersion != "" && core == "" {
-		return nil, fmt.Errorf("--%s needs --%s", flagInitCoreVersionName, flagInitCoreName)
+		return nil, fmt.Errorf("--%s needs --%s", flagServerCoreVersionName, flagServerCoreName)
 	}
 	product, known := serverpkg.ParseProduct(core)
 	if !known {
@@ -306,7 +269,8 @@ func concreteInitVersion(
 	cmd *cobra.Command,
 	name string,
 ) (versionpkg.Version, error) {
-	raw := strings.TrimSpace(flagStringInit(cmd, name))
+	raw, _ := cmd.Flags().GetString(name)
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
 	}
@@ -355,14 +319,4 @@ func promptRuntime(
 		return nil, nil
 	}
 	return &observed.Installations[selected], nil
-}
-
-func flagStringInit(cmd *cobra.Command, name string) string {
-	value, _ := cmd.Flags().GetString(name)
-	return value
-}
-
-func flagBoolInit(cmd *cobra.Command, name string) bool {
-	value, _ := cmd.Flags().GetBool(name)
-	return value
 }

@@ -21,13 +21,13 @@ import (
 )
 
 const (
-	flagCreateForceName       = "force"
-	flagCreateCoreName        = "core"
-	flagCreateCoreVersionName = "core-version"
-	flagCreateMcName          = "minecraft"
-	flagCreateMCDRVersionName = "mcdr-version"
+	flagServerForceName       = "force"
+	flagServerCoreName        = "core"
+	flagServerCoreVersionName = "core-version"
+	flagServerMinecraftName   = "minecraft"
+	flagServerMCDRVersionName = "mcdr-version"
+	flagServerNameName        = "name"
 	flagCreateDirectoryName   = "directory"
-	flagCreateNameName        = "name"
 	flagCreateInstallName     = "install"
 	flagCreateNoInstallName   = "no-install"
 	flagCreateJavaName        = "java"
@@ -44,6 +44,129 @@ const (
 	createMinecraftSnapshot = "snapshot"
 )
 
+// serverRecordText holds the help text of the flags that name a server and
+// the versions it records. Create selects a new server; init and import
+// expect one that already exists.
+type serverRecordText struct {
+	Force       string
+	Name        string
+	Core        string
+	CoreVersion string
+	Minecraft   string
+	MCDRVersion string
+}
+
+var createRecordText = serverRecordText{
+	Force:       "Replace an existing manifest in the target directory",
+	Name:        "Server name to record (default: the target directory name)",
+	Core:        "Server software, optionally with a version (e.g. paper@232, fabric@0.16.9)",
+	CoreVersion: "Server software version or version rule",
+	Minecraft:   "Target Minecraft version (e.g. 1.21.4), release, snapshot, or latest",
+	MCDRVersion: "Record this MCDReforged version",
+}
+
+var initRecordText = serverRecordText{
+	Force:       "Overwrite an existing manifest without asking",
+	Name:        "Server name to record (default: the directory name, or the existing name with --force)",
+	Core:        "Expect this server product; no match fails and lists the observed runtimes",
+	CoreVersion: "Expect this exact server product version",
+	Minecraft:   "Expect this exact Minecraft version",
+	MCDRVersion: "MCDReforged version to record",
+}
+
+var importRecordText = serverRecordText{
+	Name:        "Server name to record (default: the target directory name)",
+	Core:        initRecordText.Core,
+	CoreVersion: initRecordText.CoreVersion,
+	Minecraft:   initRecordText.Minecraft,
+	MCDRVersion: "MCDReforged version to record",
+}
+
+// addServerRecordFlags declares the flags that name a server and the versions
+// it records, including the force switch that replaces an existing manifest.
+func addServerRecordFlags(cmd *cobra.Command, text serverRecordText) {
+	cmd.Flags().BoolP(flagServerForceName, "f", false, text.Force)
+	addServerExpectationFlags(cmd, text)
+}
+
+// addServerExpectationFlags declares the flags that narrow which server a
+// command adopts.
+func addServerExpectationFlags(cmd *cobra.Command, text serverRecordText) {
+	flags := cmd.Flags()
+	flags.String(flagServerNameName, "", text.Name)
+	flags.String(flagServerCoreName, "", text.Core)
+	flags.String(flagServerCoreVersionName, "", text.CoreVersion)
+	flags.String(flagServerMinecraftName, "", text.Minecraft)
+	flags.String(flagServerMCDRVersionName, "", text.MCDRVersion)
+}
+
+// createInstall records how the command was told to install the new server.
+//
+//sumtype:decl
+type createInstall interface {
+	isCreateInstall()
+	installs() bool
+	chosen() bool
+}
+
+// createNoInstall reports that neither --install nor --no-install was given.
+// Installation is the default, and an interactive form may still defer it.
+type createNoInstall struct{}
+
+// createInstallNow reports that the operator asked for installation.
+type createInstallNow struct{}
+
+// createInstallLater reports that the operator deferred installation.
+type createInstallLater struct{}
+
+func (createNoInstall) isCreateInstall()    {}
+func (createNoInstall) installs() bool      { return true }
+func (createNoInstall) chosen() bool        { return false }
+func (createInstallNow) isCreateInstall()   {}
+func (createInstallNow) installs() bool     { return true }
+func (createInstallNow) chosen() bool       { return true }
+func (createInstallLater) isCreateInstall() {}
+func (createInstallLater) installs() bool   { return false }
+func (createInstallLater) chosen() bool     { return true }
+
+// createJava records whether creation provisions the Java runtime the server
+// asks for.
+//
+//sumtype:decl
+type createJava interface {
+	isCreateJava()
+	provisions() bool
+	repositoryAllowed() bool
+}
+
+type (
+	createNoJava        struct{}
+	createProvisionJava struct{ AddRepository bool }
+)
+
+func (createNoJava) isCreateJava()           {}
+func (createNoJava) provisions() bool        { return false }
+func (createNoJava) repositoryAllowed() bool { return false }
+func (createProvisionJava) isCreateJava()    {}
+func (createProvisionJava) provisions() bool { return true }
+func (p createProvisionJava) repositoryAllowed() bool {
+	return p.AddRepository
+}
+
+// createChoices carries the values the command has settled before the form or
+// the operation. Product is the selector value.
+type createChoices struct {
+	Directory   string
+	Name        string
+	Product     string
+	Minecraft   string
+	CoreVersion string
+	MCDRVersion string
+	Force       bool
+	Install     createInstall
+	Java        createJava
+}
+
 func NewCreateCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
@@ -57,49 +180,13 @@ func NewCreateCommand(
 			"  lucy create --minecraft 1.21.4 --core paper\n" +
 			"  lucy create --directory server --minecraft 1.21.4 --core paper --no-install",
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionCreate(cmd, inv, apps, args)
-		},
 	}
-	RegisterResult[*operation.CreateResult](contracts, cmd)
-	cmd.Flags().BoolP(
-		flagCreateForceName,
-		"f",
-		false,
-		"Replace an existing manifest in the target directory",
-	)
-	cmd.Flags().StringP(
-		flagCreateCoreName,
-		"c",
-		"",
-		"Server software, optionally with a version (e.g. paper@232, fabric@0.16.9)",
-	)
-	cmd.Flags().String(
-		flagCreateCoreVersionName,
-		"",
-		"Server software version or version rule",
-	)
-	cmd.Flags().StringP(
-		flagCreateMcName,
-		"m",
-		"",
-		"Target Minecraft version (e.g. 1.21.4), release, snapshot, or latest",
-	)
-	cmd.Flags().String(
-		flagCreateMCDRVersionName,
-		"",
-		"Record this MCDReforged version",
-	)
+	addServerRecordFlags(cmd, createRecordText)
 	cmd.Flags().StringP(
 		flagCreateDirectoryName,
 		"d",
 		".",
 		"Directory to create the server in",
-	)
-	cmd.Flags().String(
-		flagCreateNameName,
-		"",
-		"Server name to record (default: the target directory name)",
 	)
 	cmd.Flags().Bool(
 		flagCreateInstallName,
@@ -121,67 +208,57 @@ func NewCreateCommand(
 		false,
 		"Let --java add the Java vendor's package repository to the system package manager",
 	)
-	return cmd
-}
-
-// createChoices carries the values the command has settled before the form or
-// the operation. Product is the selector value.
-type createChoices struct {
-	Directory         string
-	Name              string
-	Product           string
-	Minecraft         string
-	CoreVersion       string
-	MCDRVersion       string
-	Force             bool
-	Install           bool
-	InstallChosen     bool
-	Java              bool
-	AddJavaRepository bool
+	return (Command[*operation.CreateResult]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (*operation.CreateResult, error) {
+			return actionCreate(cmd, out, inv, apps, args)
+		},
+		Text: renderCreateResult,
+	}).Register(contracts, inv)
 }
 
 func actionCreate(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
 	apps AppProvider,
 	_ []string,
-) error {
+) (*operation.CreateResult, error) {
 	ctx := cmd.Context()
 	choices, err := choicesFromCreateFlags(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	interactive := NewPromptGate(cmd, inv).Available()
 	var machine *app.App
 	if interactive {
 		machine, err = apps()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		choices, err = promptCreate(ctx, cmd, machine.Router, inv.Directory, choices)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				return &report.Detail{
+				return nil, &report.Detail{
 					Title: "creation cancelled",
 					Lines: []string{"Nothing was written."},
 					Cause: err,
 				}
 			}
-			return err
+			return nil, err
 		}
-		if err := validateCreateChoices(choices); err != nil {
-			return err
-		}
-	} else if err := validateCreateChoices(choices); err != nil {
-		return err
+	}
+	if err := validateCreateChoices(choices); err != nil {
+		return nil, err
 	}
 	if !interactive {
 		if err := warnCreateTarget(cmd, inv, choices); err != nil {
-			return err
+			return nil, err
 		}
 		machine, err = apps()
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	choices.Minecraft, err = resolveCreateMinecraft(
@@ -191,60 +268,77 @@ func actionCreate(
 		choices.Minecraft,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	opts := createOperationOptions(choices, inv.Directory)
 
-	output := newCreateOutput(cmd, inv)
-	defer output.Close()
+	output := out.installProgress()
+	defer output.spool.Discard()
 	opts.Trace = output.Trace()
-	if choices.Java && choices.Install {
+	if choices.Java.provisions() && choices.Install.installs() {
 		opts.InstallOptions.ProvisionJava = output.provisionJava(
 			machine.JavaHost,
 			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
-				AllowRepository: choices.AddJavaRepository,
+				AllowRepository: choices.Java.repositoryAllowed(),
 			},
 			false,
 		)
 	}
 	result, err := machine.Operations.Create(ctx, opts)
 	if err != nil {
-		return output.Failure(err)
+		return nil, createFailure(output, err)
 	}
-	return output.Render(result)
+	if out.JSON() {
+		result.Warnings = append(result.Warnings, out.Warnings()...)
+	}
+	return result, nil
+}
+
+// renderCreateResult prints one creation outcome. Warnings and diagnostics
+// follow the summary on stderr.
+func renderCreateResult(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result *operation.CreateResult,
+) error {
+	if result == nil {
+		return nil
+	}
+	out.Progress()
+	lines := createSummaryLines(result, out.inv.Theme, out.inv.Directory)
+	out.renderer.Println(append([]string{""}, lines...)...)
+	out.Close()
+	for _, warning := range result.Warnings {
+		out.Warn(errors.New(warning))
+	}
+	for _, diagnostic := range result.Diagnostics {
+		out.Warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))
+	}
+	return nil
 }
 
 func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
-	installFlag, _ := cmd.Flags().GetBool(flagCreateInstallName)
-	noInstallFlag, _ := cmd.Flags().GetBool(flagCreateNoInstallName)
-	installSet := cmd.Flags().Changed(flagCreateInstallName)
-	noInstallSet := cmd.Flags().Changed(flagCreateNoInstallName)
-	installChosen := installSet || noInstallSet
-	if installSet && noInstallSet && installFlag == noInstallFlag {
-		return createChoices{}, errors.New("--install and --no-install contradict each other")
+	install, err := createInstallFromFlags(cmd)
+	if err != nil {
+		return createChoices{}, err
 	}
-	install := true
-	if cmd.Flags().Changed(flagCreateInstallName) {
-		install = installFlag
+	java, err := createJavaFromFlags(cmd)
+	if err != nil {
+		return createChoices{}, err
 	}
-	if cmd.Flags().Changed(flagCreateNoInstallName) {
-		install = !noInstallFlag
-	}
-	javaFlag, _ := cmd.Flags().GetBool(flagCreateJavaName)
-	javaRepository, _ := cmd.Flags().GetBool(flagCreateJavaRepoName)
-	if javaRepository && !javaFlag {
-		return createChoices{}, fmt.Errorf("--%s needs --%s", flagCreateJavaRepoName, flagCreateJavaName)
-	}
-	name := strings.TrimSpace(flagStringCreate(cmd, flagCreateNameName))
-	if cmd.Flags().Changed(flagCreateNameName) {
+	name, _ := cmd.Flags().GetString(flagServerNameName)
+	name = strings.TrimSpace(name)
+	if cmd.Flags().Changed(flagServerNameName) {
 		if _, err := document.NormalizeName(name); err != nil {
-			return createChoices{}, fmt.Errorf("--%s: %w", flagCreateNameName, err)
+			return createChoices{}, fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
 	}
-	coreRaw := flagStringCreate(cmd, flagCreateCoreName)
+	coreRaw, _ := cmd.Flags().GetString(flagServerCoreName)
 	productName, inlineVersion := parseCoreDistributionCreate(coreRaw)
-	if explicitVersion := flagStringCreate(cmd, flagCreateCoreVersionName); explicitVersion != "" {
+	explicitVersion, _ := cmd.Flags().GetString(flagServerCoreVersionName)
+	if explicitVersion != "" {
 		if inlineVersion != "" && inlineVersion != explicitVersion {
 			return createChoices{}, fmt.Errorf(
 				"--core includes @%s but --core-version is %s; use one version",
@@ -254,22 +348,24 @@ func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
 		}
 		inlineVersion = explicitVersion
 	}
+	directory, _ := cmd.Flags().GetString(flagCreateDirectoryName)
+	minecraft, _ := cmd.Flags().GetString(flagServerMinecraftName)
+	mcdrVersion, _ := cmd.Flags().GetString(flagServerMCDRVersionName)
+	force, _ := cmd.Flags().GetBool(flagServerForceName)
 	choices := createChoices{
-		Directory:         flagStringCreate(cmd, flagCreateDirectoryName),
-		Name:              name,
-		Minecraft:         strings.TrimSpace(flagStringCreate(cmd, flagCreateMcName)),
-		CoreVersion:       strings.TrimSpace(inlineVersion),
-		MCDRVersion:       strings.TrimSpace(flagStringCreate(cmd, flagCreateMCDRVersionName)),
-		Force:             flagBoolCreate(cmd, flagCreateForceName),
-		Install:           install,
-		InstallChosen:     installChosen,
-		Java:              javaFlag,
-		AddJavaRepository: javaRepository,
+		Directory:   directory,
+		Name:        name,
+		Minecraft:   strings.TrimSpace(minecraft),
+		CoreVersion: strings.TrimSpace(inlineVersion),
+		MCDRVersion: strings.TrimSpace(mcdrVersion),
+		Force:       force,
+		Install:     install,
+		Java:        java,
 	}
 	productName = strings.TrimSpace(productName)
 	if productName == "" {
 		if choices.CoreVersion != "" {
-			return createChoices{}, fmt.Errorf("--%s needs --%s", flagCreateCoreVersionName, flagCreateCoreName)
+			return createChoices{}, fmt.Errorf("--%s needs --%s", flagServerCoreVersionName, flagServerCoreName)
 		}
 		choices.Product = createProductMinecraft
 		return choices, nil
@@ -285,7 +381,7 @@ func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
 		if choices.CoreVersion != "" && choices.CoreVersion != choices.Minecraft {
 			return createChoices{}, fmt.Errorf(
 				"--%s does not apply to the Minecraft core; the Minecraft version is the server version",
-				flagCreateCoreVersionName,
+				flagServerCoreVersionName,
 			)
 		}
 		choices.CoreVersion = ""
@@ -294,22 +390,62 @@ func choicesFromCreateFlags(cmd *cobra.Command) (createChoices, error) {
 	return choices, nil
 }
 
+// installChoice turns an interactive confirm answer into a chosen variant.
+func installChoice(now bool) createInstall {
+	if now {
+		return createInstallNow{}
+	}
+	return createInstallLater{}
+}
+
+// createInstallFromFlags maps the two install switches onto one choice. The
+// flags keep their names; contradictory boolean assignments fail.
+func createInstallFromFlags(cmd *cobra.Command) (createInstall, error) {
+	installSet := cmd.Flags().Changed(flagCreateInstallName)
+	noInstallSet := cmd.Flags().Changed(flagCreateNoInstallName)
+	install, _ := cmd.Flags().GetBool(flagCreateInstallName)
+	noInstall, _ := cmd.Flags().GetBool(flagCreateNoInstallName)
+	if installSet && noInstallSet && install == noInstall {
+		return nil, errors.New("--install and --no-install contradict each other")
+	}
+	switch {
+	case installSet:
+		return installChoice(install), nil
+	case noInstallSet:
+		return installChoice(!noInstall), nil
+	default:
+		return createNoInstall{}, nil
+	}
+}
+
+func createJavaFromFlags(cmd *cobra.Command) (createJava, error) {
+	java, _ := cmd.Flags().GetBool(flagCreateJavaName)
+	repository, _ := cmd.Flags().GetBool(flagCreateJavaRepoName)
+	if repository && !java {
+		return nil, fmt.Errorf("--%s needs --%s", flagCreateJavaRepoName, flagCreateJavaName)
+	}
+	if !java {
+		return createNoJava{}, nil
+	}
+	return createProvisionJava{AddRepository: repository}, nil
+}
+
 func validateCreateChoices(choices createChoices) error {
 	if strings.TrimSpace(choices.Directory) == "" {
 		return errors.New("choose a directory with --directory")
 	}
 	if choices.Name != "" {
 		if _, err := document.NormalizeName(choices.Name); err != nil {
-			return fmt.Errorf("--%s: %w", flagCreateNameName, err)
+			return fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
 	}
 	if err := validateCreateMinecraft(
 		choices.Minecraft,
 		createProduct(choices.Product),
 	); err != nil {
-		return fmt.Errorf("--%s: %w", flagCreateMcName, err)
+		return fmt.Errorf("--%s: %w", flagServerMinecraftName, err)
 	}
-	if choices.Java && !choices.Install {
+	if choices.Java.provisions() && !choices.Install.installs() {
 		return errors.New("--java needs installation; omit --no-install or choose Install")
 	}
 	return nil
@@ -331,7 +467,7 @@ func createOperationOptions(
 		ProductVersion: choices.CoreVersion,
 		MCDRVersion:    choices.MCDRVersion,
 		Force:          choices.Force,
-		Install:        choices.Install,
+		Install:        choices.Install.installs(),
 	}
 }
 
@@ -386,16 +522,6 @@ func parseCoreDistributionCreate(raw string) (distribution, coreVersion string) 
 		return dist, ver
 	}
 	return raw, ""
-}
-
-func flagStringCreate(cmd *cobra.Command, name string) string {
-	value, _ := cmd.Flags().GetString(name)
-	return value
-}
-
-func flagBoolCreate(cmd *cobra.Command, name string) bool {
-	value, _ := cmd.Flags().GetBool(name)
-	return value
 }
 
 // createProduct names the server product a choice selects, defaulting to
@@ -475,7 +601,7 @@ func resolveCreateMinecraft(
 		resolved, err = router.LatestMojangMinecraft(ctx, true)
 	}
 	if err != nil {
-		return "", fmt.Errorf("--%s: %w", flagCreateMcName, err)
+		return "", fmt.Errorf("--%s: %w", flagServerMinecraftName, err)
 	}
 	return resolved.String(), nil
 }
@@ -491,8 +617,6 @@ func displayCreatePath(path, base string) string {
 	return relative
 }
 
-// displayCreateLocation names the current directory in prose instead of
-// leaving a bare dot in a sentence.
 // resolveInvocationPath anchors a user-supplied path at the invocation
 // directory. Handlers never rely on the process working directory.
 func resolveInvocationPath(base, path string) string {

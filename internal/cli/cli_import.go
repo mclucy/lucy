@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -52,62 +51,83 @@ func NewImportCommand(
 			"  lucy import https://modrinth.com/modpack/all-the-mods/version/1.2.0\n" +
 			"  lucy import curseforge:all-the-mods@4567890\n" +
 			"  lucy import https://www.curseforge.com/minecraft/modpacks/all-the-mods/files/4567890\n",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionImport(cmd, inv, apps, args[0])
-		},
 	}
-	RegisterResult[operation.ImportResult](contracts, cmd)
 	cmd.Flags().StringP(
 		flagImportDirectoryName,
 		"d",
 		"",
 		"Directory to create the workspace in (default: the current directory when empty, otherwise a directory named after the source)",
 	)
-	cmd.Flags().String(
-		flagInitNameName,
-		"",
-		"Server name to record (default: the target directory name)",
-	)
-	cmd.Flags().String(
-		flagInitMCDRVersionName,
-		"",
-		"MCDReforged version to record",
-	)
+	addServerExpectationFlags(cmd, importRecordText)
 	cmd.Flags().String(
 		flagImportSHA256Name,
 		"",
 		"Expected SHA-256 of the source archive, as 64 hexadecimal characters",
 	)
-	cmd.Flags().String(
-		flagInitCoreName,
-		"",
-		"Expect this server product; no match fails and lists the observed runtimes",
-	)
-	cmd.Flags().String(
-		flagInitCoreVersionName,
-		"",
-		"Expect this exact server product version",
-	)
-	cmd.Flags().String(
-		flagInitMinecraftName,
-		"",
-		"Expect this exact Minecraft version",
-	)
-	return cmd
+	return (Command[operation.ImportResult]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (operation.ImportResult, error) {
+			return actionImport(cmd, out, inv, apps, args[0])
+		},
+		Text: renderImportResult,
+	}).Register(contracts, inv)
 }
 
 func actionImport(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
 	apps AppProvider,
 	source string,
-) error {
+) (operation.ImportResult, error) {
 	ctx := cmd.Context()
 	opts, err := importOptions(cmd, inv, source)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return importWorkspace(ctx, cmd, inv, apps, opts)
+	machine, err := apps()
+	if err != nil {
+		return nil, err
+	}
+	output := out.installProgress()
+	defer output.spool.Discard()
+	opts.Trace = output.Trace()
+	opts.PromptRuntime = func(observed discovery.Result) (*discovery.Installation, error) {
+		output.EndProgress()
+		// The prompt owns the terminal while it runs; adoption and install
+		// phases still need a renderer after it returns.
+		defer output.RestartProgress()
+		return promptRuntime(ctx, cmd, inv, observed)
+	}
+	result, err := machine.Operations.Import(ctx, opts, machine.Network)
+	if err != nil {
+		return nil, output.Failure(err)
+	}
+	output.EndProgress()
+	facts := importFacts(result)
+	warnings := make([]error, len(facts.Warnings))
+	for index, message := range facts.Warnings {
+		warnings[index] = errors.New(message)
+	}
+	reportSetupWarnings(out, warnings)
+	reportDiscoveryFindings(&facts.Discovery, out)
+	return result, nil
+}
+
+// renderImportResult reports one imported tree. Both outcomes share the
+// unmanaged files and review lines.
+func renderImportResult(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result operation.ImportResult,
+) error {
+	if result == nil {
+		return nil
+	}
+	writeImportReport(out.Human(), out.inv, result)
+	return nil
 }
 
 // importOptions turns the command line into operation options. Local sources
@@ -125,20 +145,17 @@ func importOptions(
 	if local, ok := parsed.(operation.Local); ok {
 		parsed = operation.Local{Path: resolveInvocationPath(inv.Directory, local.Path)}
 	}
-	target, err := importTarget(
-		inv,
-		flagStringInit(cmd, flagImportDirectoryName),
-		parsed,
-	)
+	directory, _ := cmd.Flags().GetString(flagImportDirectoryName)
+	target, err := importTarget(inv, directory, parsed)
 	if err != nil {
 		return operation.ImportOptions{}, err
 	}
-	name := flagStringInit(cmd, flagInitNameName)
-	if cmd.Flags().Changed(flagInitNameName) {
+	name, _ := cmd.Flags().GetString(flagServerNameName)
+	if cmd.Flags().Changed(flagServerNameName) {
 		if _, err := document.NormalizeName(name); err != nil {
 			return operation.ImportOptions{}, fmt.Errorf(
 				"--%s: %w",
-				flagInitNameName,
+				flagServerNameName,
 				err,
 			)
 		}
@@ -148,13 +165,12 @@ func importOptions(
 			return operation.ImportOptions{}, fmt.Errorf(
 				"invalid default workspace name: %w; use --%s",
 				err,
-				flagInitNameName,
+				flagServerNameName,
 			)
 		}
 	}
-	sha := strings.ToLower(
-		strings.TrimSpace(flagStringInit(cmd, flagImportSHA256Name)),
-	)
+	sha, _ := cmd.Flags().GetString(flagImportSHA256Name)
+	sha = strings.ToLower(strings.TrimSpace(sha))
 	if cmd.Flags().Changed(flagImportSHA256Name) && !validImportSHA256(sha) {
 		return operation.ImportOptions{}, fmt.Errorf(
 			"--%s expects %d hexadecimal characters",
@@ -166,11 +182,12 @@ func importOptions(
 	if err != nil {
 		return operation.ImportOptions{}, err
 	}
+	mcdrVersion, _ := cmd.Flags().GetString(flagServerMCDRVersionName)
 	return operation.ImportOptions{
 		Source:      parsed,
 		Directory:   target,
 		Name:        name,
-		MCDRVersion: flagStringInit(cmd, flagInitMCDRVersionName),
+		MCDRVersion: mcdrVersion,
 		SHA256:      sha,
 		Expectation: expectation,
 	}, nil
@@ -255,46 +272,6 @@ func validImportSHA256(value string) bool {
 	}
 	_, err := hex.DecodeString(value)
 	return err == nil
-}
-
-func importWorkspace(
-	ctx context.Context,
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	opts operation.ImportOptions,
-) error {
-	machine, err := apps()
-	if err != nil {
-		return err
-	}
-	output := newInstallOutput(cmd, inv)
-	defer output.Close()
-	opts.Trace = output.Trace()
-	opts.PromptRuntime = func(observed discovery.Result) (*discovery.Installation, error) {
-		output.EndProgress()
-		// The prompt owns the terminal while it runs; adoption and install
-		// phases still need a renderer after it returns.
-		defer output.RestartProgress()
-		return promptRuntime(ctx, cmd, inv, observed)
-	}
-	result, err := machine.Operations.Import(ctx, opts, machine.Network)
-	if err != nil {
-		return output.Failure(err)
-	}
-	output.EndProgress()
-	facts := importFacts(result)
-	warnings := make([]error, len(facts.Warnings))
-	for index, message := range facts.Warnings {
-		warnings[index] = errors.New(message)
-	}
-	reportSetupWarnings(output.Output, warnings)
-	reportDiscoveryFindings(&facts.Discovery, output.Output)
-	if output.JSON() {
-		return output.Output.WriteJSON(result)
-	}
-	writeImportReport(output.Human(), inv, result)
-	return nil
 }
 
 // importFacts reads the facts both import outcomes report.
