@@ -52,18 +52,11 @@ type FileFabricModIdentifier struct {
 	// also use other shapes, which the loader ignores.
 	License FileLicense `json:"license"`
 
-	// Icon may be a path or a size-to-path map. The loader treats it as
-	// presentation, so lucy does not read it.
-	Icon        string            `json:"-"`
 	Environment FabricEnvironment `json:"environment"`
 	Provides    []string          `json:"provides"`
 	Jars        []struct {
 		File string `json:"file"`
 	} `json:"jars"`
-	Entrypoints      map[string][]string `json:"-"`
-	Mixins           []string            `json:"-"`
-	AccessWidener    string              `json:"accessWidener"`
-	LanguageAdapters map[string]string   `json:"-"`
 
 	// Depends > Recommends > Suggests
 	// Breaks > Conflicts
@@ -72,6 +65,4 @@ type FileFabricModIdentifier struct {
 	Suggests   map[string]fn.SingleOrSlice[string] `json:"suggests"`
 	Breaks     map[string]fn.SingleOrSlice[string] `json:"breaks"`
 	Conflicts  map[string]fn.SingleOrSlice[string] `json:"conflicts"`
-
-	Custom any `json:"-"`
 }

@@ -14,15 +14,11 @@ type FileModLoaderAuthors []string
 
 // FileModLoaderIdentifier is for 1.13+ forge & neoforge mods. This is a toml file.
 type FileModLoaderIdentifier struct {
-	ModLoader       string                          `toml:"modLoader"`
-	LoaderVersion   string                          `toml:"loaderVersion"`
 	IssueTrackerURL string                          `toml:"issueTrackerURL"`
-	LogoFile        string                          `toml:"logoFile"`
 	License         string                          `toml:"license"`
 	ClientSideOnly  bool                            `toml:"clientSideOnly"`
 	Mods            []forgeModInfo                  `toml:"mods"`
 	Dependencies    map[string][]ForgeModDependency `toml:"dependencies"`
-	ModProperties   map[string]string               `toml:"-"` // ignored
 }
 
 // ParseFileModLoaderIdentifier decodes a Forge-family descriptor. Published
@@ -41,21 +37,17 @@ func ParseFileModLoaderIdentifier(data []byte) (FileModLoaderIdentifier, error) 
 	return identifier, nil
 }
 
-// normalizeForgeDescriptor projects the fields the schema reads through the
-// same accessors FML uses. FML reads a descriptor with NightConfig: a path
-// resolves through tables only, so a list at an intermediate segment makes the
-// path absent, while getConfigList requires a list at its final path and
-// getConfigElement rejects a list of tables at a single-element path. The
-// projection keeps only the schema fields and coerces list/scalar shapes, so
-// go-toml decodes the documented struct.
+// normalizeForgeDescriptor keeps only the schema fields and coerces list and
+// scalar shapes the way FML reads them. FML resolves a path through tables
+// only, so a list at an intermediate segment makes the path absent, and it
+// requires a list where the schema declares one.
 func normalizeForgeDescriptor(data []byte) ([]byte, error) {
 	var document map[string]any
 	if err := toml.Unmarshal(data, &document); err != nil {
 		return nil, err
 	}
 	normalized := map[string]any{}
-	copyForgeStrings(normalized, document,
-		"modLoader", "loaderVersion", "issueTrackerURL", "logoFile", "license")
+	copyForgeStrings(normalized, document, "issueTrackerURL", "license")
 	if clientOnly, ok := document["clientSideOnly"].(bool); ok {
 		normalized["clientSideOnly"] = clientOnly
 	}
@@ -87,7 +79,10 @@ func configList(document map[string]any, path ...string) ([]any, bool, error) {
 	}
 	list, ok := value.([]any)
 	if !ok {
-		return nil, true, fmt.Errorf("configuration path %v is invalid: expecting a collection", strings.Join(path, "."))
+		return nil, true, fmt.Errorf(
+			"configuration path %v is invalid: expecting a collection",
+			strings.Join(path, "."),
+		)
 	}
 	return list, true, nil
 }
@@ -112,11 +107,8 @@ func configPath(document map[string]any, path ...string) (any, bool) {
 
 func normalizeForgeMods(document map[string]any) ([]any, error) {
 	entries, exists, err := configList(document, "mods")
-	if err != nil {
+	if err != nil || !exists {
 		return nil, err
-	}
-	if !exists {
-		return nil, nil
 	}
 	mods := make([]any, 0, len(entries))
 	for _, entry := range entries {
@@ -126,8 +118,7 @@ func normalizeForgeMods(document map[string]any) ([]any, error) {
 		}
 		mod := map[string]any{}
 		copyForgeStrings(mod, table,
-			"modId", "version", "displayName", "itemIcon", "displayURL",
-			"updateJSONURL", "logoFile", "credits", "description")
+			"modId", "version", "displayName", "displayURL", "description")
 		if clientOnly, ok := table["clientSideOnly"].(bool); ok {
 			mod["clientSideOnly"] = clientOnly
 		}
@@ -156,9 +147,8 @@ func normalizeForgeAuthors(value any) []any {
 			}
 		}
 		return kept
-	default:
-		return nil
 	}
+	return nil
 }
 
 // normalizeForgeDependencies reads dependencies.<modId> for every declared mod,
@@ -203,16 +193,16 @@ func normalizeForgeDependencyEntries(entries []any) ([]any, error) {
 		}
 		modID, _ := table["modId"].(string)
 		// Forge reads mandatory as a Boolean, so a string must not become false.
-		if value, ok := table["mandatory"]; ok {
+		value, mandatory := table["mandatory"]
+		if mandatory {
 			if _, ok := value.(bool); !ok {
 				return nil, fmt.Errorf("dependency %v: mandatory must be a boolean", modID)
 			}
 		}
 		dependency := map[string]any{}
-		copyForgeStrings(dependency, table,
-			"modId", "type", "versionRange", "ordering", "side")
-		if mandatory, ok := table["mandatory"].(bool); ok {
-			dependency["mandatory"] = mandatory
+		copyForgeStrings(dependency, table, "modId", "type", "versionRange", "ordering", "side")
+		if mandatory {
+			dependency["mandatory"] = value
 		}
 		if len(dependency) > 0 {
 			normalized = append(normalized, dependency)
@@ -233,11 +223,7 @@ type forgeModInfo struct {
 	ModID          string               `toml:"modId"`
 	Version        string               `toml:"version"`
 	DisplayName    string               `toml:"displayName"`
-	ItemIcon       string               `toml:"itemIcon"`
 	DisplayURL     string               `toml:"displayURL"`
-	UpdateJSONURL  string               `toml:"updateJSONURL"`
-	LogoFile       string               `toml:"logoFile"`
-	Credits        string               `toml:"credits"`
 	Authors        FileModLoaderAuthors `toml:"authors"`
 	Description    string               `toml:"description"`
 	ClientSideOnly bool                 `toml:"clientSideOnly"`
