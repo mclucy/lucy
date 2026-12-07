@@ -41,13 +41,53 @@
             },
             "needs": {
               "items": {
-                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+                "oneOf": [
+                  {
+                    "properties": {
+                      "ref": {
+                        "type": "string"
+                      },
+                      "constraint": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "required"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "ref",
+                      "kind"
+                    ]
+                  }
+                ]
               },
               "type": "array"
             },
             "optional": {
               "items": {
-                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+                "oneOf": [
+                  {
+                    "properties": {
+                      "ref": {
+                        "type": "string"
+                      },
+                      "constraint": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "optional"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "ref",
+                      "kind"
+                    ]
+                  }
+                ]
               },
               "type": "array"
             },
