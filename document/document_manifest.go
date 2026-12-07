@@ -287,11 +287,12 @@ func (m *Manifest) CanonicalBytes() ([]byte, error) {
 	return yaml.Dump(m)
 }
 
-// Clone returns a deep copy a planner may rewrite without changing m.
+// Clone returns a deep copy a planner may rewrite without changing m. The copy
+// is normalized; m keeps the fields it was read with.
 func (m *Manifest) Clone() (*Manifest, error) {
-	data, err := m.CanonicalBytes()
+	data, err := yaml.Dump(m)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode manifest copy: %w", err)
 	}
 	return DecodeManifest(bytes.NewReader(data))
 }
