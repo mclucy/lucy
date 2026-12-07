@@ -49,7 +49,7 @@ func (h *Host) Execute(
 		h.logInstalled(p.Summary(), err)
 		return "", err
 	}
-	return "", nil
+	return "", fmt.Errorf("unsupported install plan %T", plan)
 }
 
 func (h *Host) executeManaged(
