@@ -6,11 +6,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-const mcdrConfigFileName = "config.yml"
+const (
+	mcdrConfigFileName      = "config.yml"
+	mcdrVersionProbeTimeout = 10 * time.Second
+)
 
 // detectWrappers reads the MCDR wrapper of a server directory and the
 // recoverable warnings seen while reading it. A nil result means no MCDR.
@@ -46,8 +50,10 @@ func detectMCDRWrapper(ctx context.Context, dir string) (*MCDREnv, []error) {
 	}
 
 	version := versionpkg.Unknown
+	probeCtx, cancel := context.WithTimeout(ctx, mcdrVersionProbeTimeout)
+	defer cancel()
 	if output, err := exec.CommandContext(
-		ctx,
+		probeCtx,
 		"mcdreforged",
 		"--version",
 	).Output(); err == nil {
