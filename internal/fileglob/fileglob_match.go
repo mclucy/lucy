@@ -80,52 +80,55 @@ func MatchPaths(pattern string, paths []string) ([]string, error) {
 // points select the same paths.
 type matcher struct {
 	pattern string
-	// fixed holds the component depths at which a segment selects a leading
-	// dot literally.
-	fixed map[int]struct{}
-	// flex is the first depth at which a segment after ** can select a leading
-	// dot; a negative value means the pattern has no such segment.
-	flex int
 }
 
 func newMatcher(pattern string) (matcher, error) {
-	matcher := matcher{
-		pattern: globPattern(pattern),
-		fixed:   make(map[int]struct{}),
-		flex:    -1,
-	}
+	matcher := matcher{pattern: globPattern(pattern)}
 	if !doublestar.ValidatePattern(matcher.pattern) {
 		return matcher, fmt.Errorf("%w %q", ErrInvalidPattern, pattern)
-	}
-	flexible := false
-	depth := 0
-	for _, segment := range strings.Split(matcher.pattern, "/") {
-		if segment == "**" {
-			flexible = true
-			continue
-		}
-		if explicitDotSegment(segment) {
-			if flexible {
-				if matcher.flex < 0 || depth < matcher.flex {
-					matcher.flex = depth
-				}
-			} else {
-				matcher.fixed[depth] = struct{}{}
-			}
-		}
-		depth++
 	}
 	return matcher, nil
 }
 
-// allowsHidden reports whether a dot-prefixed entry at depth can become a
-// match. A preceding ** shifts an explicit-dot segment to any later depth, so
-// the rule allows every depth from the minimum.
-func (m matcher) allowsHidden(depth int) bool {
-	if _, explicit := m.fixed[depth]; explicit {
-		return true
+// couldMatchPrefix reports whether path can be a prefix of a path the pattern
+// selects. A hidden component needs an explicit dot in the segment that
+// matches it.
+func (m matcher) couldMatchPrefix(path string) bool {
+	if reservedPath(path) {
+		return false
 	}
-	return m.flex >= 0 && depth >= m.flex
+	type position struct{ segment, component int }
+	segments := strings.Split(m.pattern, "/")
+	components := strings.Split(path, "/")
+	memo := make(map[position]bool, len(segments)*len(components))
+	var search func(segment, component int) bool
+	search = func(segment, component int) bool {
+		if component == len(components) {
+			return true
+		}
+		at := position{segment: segment, component: component}
+		if known, ok := memo[at]; ok {
+			return known
+		}
+		selects := false
+		if segment < len(segments) {
+			switch {
+			case segments[segment] == "**":
+				selects = search(segment+1, component) ||
+					!hiddenComponent(components[component]) &&
+						search(segment, component+1)
+			default:
+				matched, err := doublestar.Match(segments[segment], components[component])
+				selects = err == nil && matched &&
+					(!hiddenComponent(components[component]) ||
+						explicitDotSegment(segments[segment])) &&
+					search(segment+1, component+1)
+			}
+		}
+		memo[at] = selects
+		return selects
+	}
+	return search(0, 0)
 }
 
 // matches reports whether the pattern selects name. Reserved paths never

@@ -27,21 +27,15 @@ func (p *prunedFS) Open(name string) (fs.File, error) {
 	}
 	return &prunedDirectory{
 		ReadDirFile: directory,
-		allowHidden: p.matcher.allowsHidden(depth(name)),
+		path:        name,
+		matcher:     p.matcher,
 	}, nil
-}
-
-// depth returns the component count of a relative fs path below the root.
-func depth(name string) int {
-	if name == "." || name == "" {
-		return 0
-	}
-	return strings.Count(name, "/") + 1
 }
 
 type prunedDirectory struct {
 	fs.ReadDirFile
-	allowHidden bool
+	path    string
+	matcher matcher
 }
 
 func (d *prunedDirectory) ReadDir(n int) ([]fs.DirEntry, error) {
@@ -68,10 +62,17 @@ func (d *prunedDirectory) retain(entry fs.DirEntry) bool {
 	if reservedName(name) {
 		return false
 	}
-	if !strings.HasPrefix(name, ".") {
+	if !strings.HasPrefix(name, ".") || !entry.IsDir() {
 		return true
 	}
-	return d.allowHidden
+	return d.matcher.couldMatchPrefix(d.childPath(name))
+}
+
+func (d *prunedDirectory) childPath(name string) string {
+	if d.path == "." || d.path == "" {
+		return name
+	}
+	return d.path + "/" + name
 }
 
 // reservedPath reports whether a path contains reserved state. A pattern never
