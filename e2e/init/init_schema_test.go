@@ -20,6 +20,7 @@ func TestJSONContracts(t *testing.T) {
 		{"schema", "--json-compact"},
 		{"schema", "status", "--json-compact"},
 		{"schema", "--error", "--json-compact"},
+		{"config", "create"},
 		{"config", "get", "--json-compact"},
 		{"config", "get", "store", "--json-compact"},
 		{"config", "get", "java.home", "--json-compact"},
