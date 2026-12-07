@@ -28,7 +28,8 @@
         {
           "properties": {
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "const": 1
             },
             "code": {
               "type": "string"
@@ -69,7 +70,8 @@
         {
           "properties": {
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "const": 1
             },
             "code": {
               "type": "string"
@@ -110,7 +112,8 @@
         {
           "properties": {
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "const": 1
             },
             "code": {
               "type": "string"
@@ -151,7 +154,8 @@
         {
           "properties": {
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "const": 1
             },
             "code": {
               "type": "string"
@@ -192,7 +196,8 @@
         {
           "properties": {
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "const": 1
             },
             "code": {
               "type": "string"

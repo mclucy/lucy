@@ -161,6 +161,9 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 	if definition, ok := definitions[typeName(reflect.TypeFor[install.Result]())]; ok {
 		pinInstallResultSchema(definition, reflect.TypeFor[install.Result]())
 	}
+	if definition, ok := definitions[typeName(reflect.TypeFor[cli.Failure]())]; ok {
+		pinFailureSchema(definition)
+	}
 	root := choices[0]
 	if len(choices) > 1 {
 		root = &jsonschema.Schema{AnyOf: choices}
@@ -188,6 +191,20 @@ func pinInstallResultSchema(schema *jsonschema.Schema, typ reflect.Type) {
 		return
 	}
 	property.Const = install.ResultSchema
+}
+
+// pinFailureSchema fixes every failure variant to the wire version it emits.
+// The version field distinguishes schema revisions, so a contract that accepts
+// every integer cannot validate compatibility.
+func pinFailureSchema(schema *jsonschema.Schema) {
+	for _, variant := range schema.OneOf {
+		if variant.Properties == nil {
+			continue
+		}
+		if property, ok := variant.Properties.Get("schema"); ok {
+			property.Const = cli.ErrorSchema
+		}
+	}
 }
 
 // carriesInstallResult reports whether typ's JSON object includes the shared
