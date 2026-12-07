@@ -10,22 +10,10 @@ import (
 // disqualify a package: leaves describe the dependency graph, not
 // removability.
 func (g *Graph) Leaves() []*ArtifactNode {
-	shipped := g.shippedModules()
-	leaves := make([]*ArtifactNode, 0, len(g.Nodes))
-	for _, node := range g.Nodes {
-		artifact, ok := node.(*ArtifactNode)
-		if !ok {
-			continue
-		}
-		if slices.ContainsFunc(shipped[artifact.Key()], func(module *ModuleNode) bool {
-			return len(module.Children) > 0
-		}) {
-			continue
-		}
-		if slices.ContainsFunc(artifact.Children, func(child Node) bool {
-			_, isArtifact := child.(*ArtifactNode)
-			return isArtifact
-		}) {
+	artifacts, owner := g.artifactOwners()
+	leaves := make([]*ArtifactNode, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		if dependsOnAnotherArtifact(artifact, owner) {
 			continue
 		}
 		leaves = append(leaves, artifact)
@@ -34,25 +22,20 @@ func (g *Graph) Leaves() []*ArtifactNode {
 	return leaves
 }
 
-// shippedModules maps an artifact key to the module nodes it introduced.
-func (g *Graph) shippedModules() map[string][]*ModuleNode {
-	shipped := make(map[string][]*ModuleNode)
-	for _, node := range g.Nodes {
-		module, ok := node.(*ModuleNode)
-		if !ok {
-			continue
+// dependsOnAnotherArtifact reports whether node, or a module it ships, names a
+// node that another artifact owns. An intra-artifact edge between shipped
+// modules stays inside the artifact and keeps it a leaf.
+func dependsOnAnotherArtifact(
+	node Node,
+	owner map[string]*ArtifactNode,
+) bool {
+	self := owner[node.Key()]
+	for _, child := range nodeChildren(node) {
+		if owner[child.Key()] != self {
+			return true
 		}
-		owner, ok := g.Nodes[nodeKey(
-			module.Environment,
-			module.Ecosystem,
-			module.Artifact,
-		)].(*ArtifactNode)
-		if !ok {
-			continue
-		}
-		shipped[owner.Key()] = append(shipped[owner.Key()], module)
 	}
-	return shipped
+	return false
 }
 
 // OrderedArtifacts returns every artifact node in dependency-first order.
