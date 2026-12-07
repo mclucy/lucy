@@ -259,8 +259,9 @@ func JournalCommitted(root string) (bool, error) {
 	return journal != nil && journal.Committed, nil
 }
 
-// PublishJournal replaces the pending journal atomically.
-func PublishJournal(root string, journal *Journal) error {
+// PublishJournal replaces the pending journal atomically inside the workspace
+// root, so a replaced parent directory cannot redirect the write.
+func PublishJournal(root string, journal *Journal) (resultErr error) {
 	wire, err := journalWire(*journal)
 	if err != nil {
 		return err
@@ -269,7 +270,17 @@ func PublishJournal(root string, journal *Journal) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.AtomicWrite(filepath.Join(root, JournalName), raw, 0o600)
+	files, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
+	return fsutil.WriteRoot(
+		files,
+		JournalName,
+		bytes.NewReader(raw),
+		fsutil.WriteOptions{Mode: 0o600, Replace: true},
+	)
 }
 
 // ReplayJournal rewrites the state recorded by a previously detected journal.
