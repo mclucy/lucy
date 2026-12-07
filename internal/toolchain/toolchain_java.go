@@ -91,9 +91,7 @@ func JavaHomesUnder(root string) []string {
 		}
 		return false
 	}
-	if add(root) {
-		return homes
-	}
+	add(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return homes
