@@ -336,21 +336,23 @@ func ReplayJournal(
 		if err != nil {
 			return err
 		}
+		// A file that still holds its before image needs no after image, and
+		// its backup may already be gone after an interrupted cleanup.
+		if ImagesMatch(current, entry.Before, true) {
+			continue
+		}
 		after, err := entry.afterImage(files, backup)
 		if err != nil {
 			return err
 		}
-		switch classifyJournalEntry(current, entry.Before, after) {
-		case journalEntryUnapplied:
-			continue
-		case journalEntryApplied:
-			if err := checkPreImage(files, backup, entry); err != nil {
-				return err
-			}
-			plan = append(plan, entry)
-		case journalEntryModified:
+		if classifyJournalEntry(current, entry.Before, after) != journalEntryApplied {
 			refused = append(refused, entry.Path)
+			continue
 		}
+		if err := checkPreImage(files, backup, entry); err != nil {
+			return err
+		}
+		plan = append(plan, entry)
 	}
 	if len(refused) > 0 {
 		return fmt.Errorf(
