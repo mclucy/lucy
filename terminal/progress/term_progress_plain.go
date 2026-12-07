@@ -1,8 +1,8 @@
 package progress
 
 import (
+	"bytes"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -167,22 +167,33 @@ func (p *plain) writeLineLocked(line string) {
 
 type plainLogWriter struct{ renderer *plain }
 
+// maxLogPending bounds the fragment of a line a writer retains before emitting
+// it. A child that writes a long line, or progress without newlines, is split
+// instead of growing the buffer without limit.
+const maxLogPending = 64 << 10
+
 func (w plainLogWriter) Write(data []byte) (int, error) {
 	w.renderer.mu.Lock()
 	defer w.renderer.mu.Unlock()
 	if w.renderer.closed {
 		return io.Discard.Write(data)
 	}
-	w.renderer.logPending += string(data)
-	for {
-		line, rest, complete := strings.Cut(w.renderer.logPending, "\n")
-		if !complete {
+	size := len(data)
+	for len(data) > 0 {
+		newline := bytes.IndexByte(data, '\n')
+		if newline < 0 {
+			w.renderer.logPending += string(data)
 			break
 		}
-		w.renderer.writeLogLineLocked(line)
-		w.renderer.logPending = rest
+		w.renderer.writeLogLineLocked(w.renderer.logPending + string(data[:newline]))
+		w.renderer.logPending = ""
+		data = data[newline+1:]
 	}
-	return len(data), nil
+	for len(w.renderer.logPending) > maxLogPending {
+		w.renderer.writeLogLineLocked(w.renderer.logPending[:maxLogPending] + " …")
+		w.renderer.logPending = w.renderer.logPending[maxLogPending:]
+	}
+	return size, nil
 }
 
 func (p *plain) writeLogLineLocked(line string) {
