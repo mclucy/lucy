@@ -287,6 +287,49 @@ func (m *Manifest) CanonicalBytes() ([]byte, error) {
 	return yaml.Dump(m)
 }
 
+// Clone returns a deep copy a planner may rewrite without changing m.
+func (m *Manifest) Clone() (*Manifest, error) {
+	data, err := m.CanonicalBytes()
+	if err != nil {
+		return nil, err
+	}
+	return DecodeManifest(bytes.NewReader(data))
+}
+
+// SetRootSelector sets the version selector of one direct requirement. The
+// MCDR environment names the MCDR block; every other environment uses the
+// server package map.
+func (m *Manifest) SetRootSelector(
+	environment server.Environment,
+	ecosystem catalog.Ecosystem,
+	ref string,
+	selector version.Version,
+) error {
+	if environment == server.EnvironmentMCDR {
+		if m.MCDR == nil {
+			return fmt.Errorf("manifest has no MCDR runtime")
+		}
+		requirement, ok := m.MCDR.Packages[ref]
+		if !ok {
+			return fmt.Errorf("manifest root %s is missing", ref)
+		}
+		requirement.Selector = selector
+		m.MCDR.Packages[ref] = requirement
+		return nil
+	}
+	packages, ok := m.Server.Packages[ecosystem]
+	if !ok {
+		return fmt.Errorf("manifest ecosystem %s is missing", ecosystem)
+	}
+	requirement, ok := packages[ref]
+	if !ok {
+		return fmt.Errorf("manifest root %s is missing", ref)
+	}
+	requirement.Selector = selector
+	packages[ref] = requirement
+	return nil
+}
+
 // MergeBytes writes m into existing. Comments the existing manifest carries
 // survive, so a rewrite never replaces what a user wrote.
 func (m *Manifest) MergeBytes(existing []byte) ([]byte, error) {

@@ -84,7 +84,7 @@ func (s *Service) planUpgrade(
 	if err != nil {
 		return nil, err
 	}
-	roots, err := upgradeRoots(d, old)
+	roots, err := rootChoices(d, old)
 	if err != nil {
 		return nil, err
 	}
@@ -92,11 +92,11 @@ func (s *Service) planUpgrade(
 	if err != nil {
 		return nil, err
 	}
-	resolutionManifest, err := cloneManifest(d)
+	resolutionManifest, err := d.Clone()
 	if err != nil {
 		return nil, err
 	}
-	finalManifest, err := cloneManifest(d)
+	finalManifest, err := d.Clone()
 	if err != nil {
 		return nil, err
 	}
@@ -111,8 +111,7 @@ func (s *Service) planUpgrade(
 		} else {
 			selector = upgradeBuildSelector(manifestRoot.Previous)
 		}
-		if err := setRootSelector(
-			resolutionManifest,
+		if err := resolutionManifest.SetRootSelector(
 			manifestRoot.Environment,
 			manifestRoot.Ecosystem,
 			manifestRoot.Reference,
@@ -185,8 +184,7 @@ func (s *Service) planUpgrade(
 			continue
 		}
 		pin := upgradePinSelector(manifestRoot.Previous, chosen, selector)
-		if err := setRootSelector(
-			finalManifest,
+		if err := finalManifest.SetRootSelector(
 			manifestRoot.Environment,
 			manifestRoot.Ecosystem,
 			manifestRoot.Reference,
@@ -281,14 +279,14 @@ func (s *Service) ApplyUpgrade(
 	return s.install.Sync(ctx, root, apply)
 }
 
-func selectedRootPackage(packages []document.Package, root upgradeRoot) *document.Package {
+func selectedRootPackage(packages []document.Package, choice rootChoice) *document.Package {
 	for i := range packages {
 		p := &packages[i]
-		if p.Environment != root.Environment || p.Ecosystem != root.Ecosystem {
+		if p.Environment != choice.Environment || p.Ecosystem != choice.Ecosystem {
 			continue
 		}
 		for _, binding := range p.Requirements() {
-			if binding.Reference == root.Reference {
+			if binding.Reference == choice.Reference {
 				return p
 			}
 		}

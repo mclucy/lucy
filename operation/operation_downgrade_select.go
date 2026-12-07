@@ -18,15 +18,9 @@ import (
 
 // downgradeTarget is one direct manifest root pinned to a chosen older build.
 type downgradeTarget struct {
-	Environment serverpkg.Environment
-	Ecosystem   catalog.Ecosystem
-	Reference   string
-	Requirement document.Requirement
-	Provider    catalog.Provider
-	Project     string
-	Previous    *document.Package
-	Version     versionpkg.Version
-	Candidate   upstream.Candidate
+	rootChoice
+	Version   versionpkg.Version
+	Candidate upstream.Candidate
 }
 
 // downgradePreviousKey identifies one locked upstream package. Two manifest
@@ -87,7 +81,7 @@ func (s *Service) selectDowngradeTargets(
 		if requirement.State == document.RequirementDisabled {
 			return nil, fmt.Errorf("package %s is disabled in the manifest; enable it before downgrading", ref)
 		}
-		previous := downgradePreviousPackage(old, environment, ecosystem, ref)
+		previous := lockedRootPackage(old, environment, ecosystem, ref)
 		if previous == nil {
 			return nil, fmt.Errorf("lock has no package for manifest root %s; run lucy install first", ref)
 		}
@@ -124,15 +118,17 @@ func (s *Service) selectDowngradeTargets(
 			return nil, err
 		}
 		targets = append(targets, downgradeTarget{
-			Environment: environment,
-			Ecosystem:   ecosystem,
-			Reference:   ref,
-			Requirement: requirement,
-			Provider:    provider,
-			Project:     project,
-			Previous:    previous,
-			Version:     version,
-			Candidate:   candidate,
+			rootChoice: rootChoice{
+				Environment: environment,
+				Ecosystem:   ecosystem,
+				Reference:   ref,
+				Requirement: requirement,
+				Provider:    provider,
+				Project:     project,
+				Previous:    previous,
+			},
+			Version:   version,
+			Candidate: candidate,
 		})
 	}
 	return targets, nil
@@ -152,26 +148,6 @@ func manifestRootRequirement(
 	}
 	requirement, ok := d.Server.Packages[ecosystem][ref]
 	return serverpkg.EnvironmentServer, requirement, ok
-}
-
-func downgradePreviousPackage(
-	old *document.Lock,
-	environment serverpkg.Environment,
-	ecosystem catalog.Ecosystem,
-	ref string,
-) *document.Package {
-	for i := range old.Packages {
-		p := &old.Packages[i]
-		if p.Environment != environment || p.Ecosystem != ecosystem {
-			continue
-		}
-		for _, binding := range p.Requirements() {
-			if binding.Reference == ref {
-				return p
-			}
-		}
-	}
-	return nil
 }
 
 // selectDowngradeVersion picks the older version label at the requested step
@@ -405,7 +381,7 @@ func sameDowngradeCandidate(a, b upstream.Candidate) bool {
 // selection chose, not merely another build carrying the same version label.
 func verifyDowngradeSelection(packages []document.Package, targets []downgradeTarget) error {
 	for _, target := range targets {
-		selected := downgradeSelectedPackage(packages, target)
+		selected := selectedRootPackage(packages, target.rootChoice)
 		if selected == nil {
 			return fmt.Errorf("resolution did not select %s", target.Reference)
 		}
@@ -430,33 +406,4 @@ func verifyDowngradeSelection(packages []document.Package, targets []downgradeTa
 		}
 	}
 	return nil
-}
-
-func downgradeSelectedPackage(packages []document.Package, target downgradeTarget) *document.Package {
-	for i := range packages {
-		p := &packages[i]
-		if p.Environment != target.Environment || p.Ecosystem != target.Ecosystem {
-			continue
-		}
-		for _, binding := range p.Requirements() {
-			if binding.Reference == target.Reference {
-				return p
-			}
-		}
-	}
-	return nil
-}
-
-func setDowngradeSelector(
-	d *document.Manifest,
-	target downgradeTarget,
-	selector versionpkg.Version,
-) error {
-	return setRootSelector(
-		d,
-		target.Environment,
-		target.Ecosystem,
-		target.Reference,
-		selector,
-	)
 }

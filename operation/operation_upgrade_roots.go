@@ -1,7 +1,6 @@
 package operation
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +19,8 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-type upgradeRoot struct {
+// rootChoice is one enabled direct manifest root and its locked build.
+type rootChoice struct {
 	Environment serverpkg.Environment
 	Ecosystem   catalog.Ecosystem
 	Reference   string
@@ -30,14 +30,14 @@ type upgradeRoot struct {
 	Previous    *document.Package
 }
 
-func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, error) {
-	var roots []upgradeRoot
+func rootChoices(d *document.Manifest, old *document.Lock) ([]rootChoice, error) {
+	var roots []rootChoice
 	for _, ecosystem := range sortedEcosystems(d.Server.Packages) {
 		for ref, requirement := range d.Server.Packages[ecosystem] {
 			if requirement.State == document.RequirementDisabled {
 				continue
 			}
-			root, err := newUpgradeRoot(serverpkg.EnvironmentServer, ecosystem, ref, requirement, old)
+			root, err := newRootChoice(serverpkg.EnvironmentServer, ecosystem, ref, requirement, old)
 			if err != nil {
 				return nil, err
 			}
@@ -49,7 +49,7 @@ func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, erro
 			if requirement.State == document.RequirementDisabled {
 				continue
 			}
-			root, err := newUpgradeRoot(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement, old)
+			root, err := newRootChoice(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement, old)
 			if err != nil {
 				return nil, err
 			}
@@ -68,22 +68,25 @@ func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, erro
 	return roots, nil
 }
 
-func newUpgradeRoot(
+func newRootChoice(
 	environment serverpkg.Environment,
 	ecosystem catalog.Ecosystem,
 	ref string,
 	requirement document.Requirement,
 	old *document.Lock,
-) (upgradeRoot, error) {
+) (rootChoice, error) {
 	provider, project, err := document.ParseReference(ref)
 	if err != nil {
-		return upgradeRoot{}, err
+		return rootChoice{}, err
 	}
-	previous := previousRootPackage(old, environment, ecosystem, ref, provider, project)
+	previous := lockedRootPackage(old, environment, ecosystem, ref)
 	if previous == nil {
-		return upgradeRoot{}, fmt.Errorf("lock has no package for manifest root %s; run lucy install first", ref)
+		previous = lockedProjectPackage(old, environment, ecosystem, provider, project)
 	}
-	return upgradeRoot{
+	if previous == nil {
+		return rootChoice{}, fmt.Errorf("lock has no package for manifest root %s; run lucy install first", ref)
+	}
+	return rootChoice{
 		Environment: environment,
 		Ecosystem:   ecosystem,
 		Reference:   ref,
@@ -94,13 +97,12 @@ func newUpgradeRoot(
 	}, nil
 }
 
-func previousRootPackage(
+// lockedRootPackage finds the package whose binding names ref.
+func lockedRootPackage(
 	old *document.Lock,
 	environment serverpkg.Environment,
 	ecosystem catalog.Ecosystem,
 	ref string,
-	provider catalog.Provider,
-	project string,
 ) *document.Package {
 	for i := range old.Packages {
 		p := &old.Packages[i]
@@ -113,6 +115,18 @@ func previousRootPackage(
 			}
 		}
 	}
+	return nil
+}
+
+// lockedProjectPackage finds a package by its upstream identity, for a
+// manifest root whose reference spelling differs from the locked binding.
+func lockedProjectPackage(
+	old *document.Lock,
+	environment serverpkg.Environment,
+	ecosystem catalog.Ecosystem,
+	provider catalog.Provider,
+	project string,
+) *document.Package {
 	for i := range old.Packages {
 		p := &old.Packages[i]
 		if p.Environment == environment && p.Ecosystem == ecosystem &&
@@ -123,7 +137,7 @@ func previousRootPackage(
 	return nil
 }
 
-func upgradeTargets(roots []upgradeRoot, targets []string) (map[string]bool, error) {
+func upgradeTargets(roots []rootChoice, targets []string) (map[string]bool, error) {
 	if len(targets) == 0 {
 		selected := make(map[string]bool, len(roots))
 		for _, root := range roots {
@@ -167,7 +181,7 @@ func upgradeTargets(roots []upgradeRoot, targets []string) (map[string]bool, err
 // instead of the newest compatible one. Non-target roots are pinned by selector.
 func upgradePreviousPackages(
 	previous []document.Package,
-	roots []upgradeRoot,
+	roots []rootChoice,
 	selected map[string]bool,
 ) []document.Package {
 	drop := make(map[*document.Package]bool, len(roots))
@@ -224,46 +238,6 @@ func bindRootRequirements(d *document.Manifest, packages []document.Package) {
 			packages[i].Demand(),
 		)
 	}
-}
-
-func setRootSelector(
-	d *document.Manifest,
-	environment serverpkg.Environment,
-	ecosystem catalog.Ecosystem,
-	ref string,
-	selector versionpkg.Version,
-) error {
-	if environment == serverpkg.EnvironmentMCDR {
-		if d.MCDR == nil {
-			return fmt.Errorf("manifest has no MCDR runtime")
-		}
-		requirement, ok := d.MCDR.Packages[ref]
-		if !ok {
-			return fmt.Errorf("manifest root %s is missing", ref)
-		}
-		requirement.Selector = selector
-		d.MCDR.Packages[ref] = requirement
-		return nil
-	}
-	packages, ok := d.Server.Packages[ecosystem]
-	if !ok {
-		return fmt.Errorf("manifest ecosystem %s is missing", ecosystem)
-	}
-	requirement, ok := packages[ref]
-	if !ok {
-		return fmt.Errorf("manifest root %s is missing", ref)
-	}
-	requirement.Selector = selector
-	packages[ref] = requirement
-	return nil
-}
-
-func cloneManifest(d *document.Manifest) (*document.Manifest, error) {
-	data, err := d.CanonicalBytes()
-	if err != nil {
-		return nil, err
-	}
-	return document.DecodeManifest(bytes.NewReader(data))
 }
 
 func sortedEcosystems(packages map[catalog.Ecosystem]map[string]document.Requirement) []catalog.Ecosystem {
@@ -366,7 +340,7 @@ func (c *upgradeCatalogue) warnings(roots []upgradeRoot) []error {
 // root whose catalogue fails at its locked build.
 func upgradeCandidateSource(
 	next resolve.CandidateSource,
-	roots []upgradeRoot,
+	roots []rootChoice,
 	selected map[string]bool,
 	catalogue *upgradeCatalogue,
 ) resolve.CandidateSource {

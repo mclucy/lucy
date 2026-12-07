@@ -123,13 +123,13 @@ func (s *Service) downgradeWorkspace(
 	if err != nil {
 		return nil, fmt.Errorf("read server core modules: %w", err)
 	}
-	nextManifest, err := cloneManifest(d)
+	nextManifest, err := d.Clone()
 	if err != nil {
 		return nil, err
 	}
 	var manifestChanges []install.ManifestChange
 	for _, target := range targets {
-		if err := setDowngradeSelector(nextManifest, target, target.Version); err != nil {
+		if err := nextManifest.SetRootSelector(target.Environment, target.Ecosystem, target.Reference, target.Version); err != nil {
 			return nil, err
 		}
 		if target.Requirement.Selector == target.Version {
