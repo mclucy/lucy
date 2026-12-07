@@ -86,14 +86,29 @@ func (h *PythonHost) launcherPython(root, launcher string) (pythonCommand, error
 	if rest != "" && len(args) == 0 {
 		args = []string{rest}
 	}
-	if filepath.IsAbs(executable) {
-		return pythonCommand{path: executable, args: args}, nil
+	interpreter := executable
+	if !filepath.IsAbs(interpreter) {
+		interpreter, err = h.LookPath(executable)
+		if err != nil {
+			return pythonCommand{}, fmt.Errorf("find Python interpreter %q: %w", executable, err)
+		}
 	}
-	resolved, err := h.LookPath(executable)
-	if err != nil {
-		return pythonCommand{}, fmt.Errorf("find Python interpreter %q: %w", executable, err)
+	if !isPythonCommand(interpreter) {
+		return pythonCommand{}, fmt.Errorf(
+			"launcher %s starts %s (shebang %q), which is not a Python interpreter",
+			path,
+			interpreter,
+			line,
+		)
 	}
-	return pythonCommand{path: resolved, args: args}, nil
+	return pythonCommand{path: interpreter, args: args}, nil
+}
+
+// isPythonCommand reports whether path names a Python executable. A shim such
+// as pyenv's mcdreforged starts a shell instead of Python.
+func isPythonCommand(path string) bool {
+	name := strings.TrimSuffix(strings.ToLower(filepath.Base(path)), ".exe")
+	return strings.HasPrefix(name, "python")
 }
 
 func splitInterpreter(line string) (executable, rest string) {
