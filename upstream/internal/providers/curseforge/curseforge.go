@@ -1,10 +1,8 @@
 // Package curseforge provides functions to interact with CurseForge API.
 //
-// CurseForge identifies mods by numeric modId, not by slug. Slug resolution
-// is done via the search endpoint with the slug query parameter.
-//
-// All API requests require an x-api-key header. The key is supplied once to
-// New and never read from ambient global state.
+// CurseForge identifies mods by numeric modId, not by slug; slug resolution
+// uses the search endpoint's slug query. All API requests require an x-api-key
+// header, supplied once to New and never read from ambient global state.
 package curseforge
 
 import (
@@ -25,8 +23,8 @@ type Provider struct {
 	apiKey  string
 }
 
-// New constructs a CurseForge provider over network, logger, and apiKey.
-// Construction performs no network requests and decodes no key.
+// New constructs a CurseForge provider. Construction performs no network
+// requests and decodes no key.
 func New(
 	network *cache.Client,
 	logger *log.Logger,
@@ -47,16 +45,15 @@ func (p *Provider) Search(
 	ctx context.Context,
 	q upstream.Query,
 ) (upstream.SearchResponse, error) {
-	// CurseForge exposes no client/server search facet; the audience cannot be
-	// applied upstream and is left to post-filtering. An ecosystem that
-	// accepts more than one loader (Quilt accepts Fabric) needs one request
-	// per loader filter, merged by project identity.
-	search := searchResponse{}
+	// CurseForge exposes no client/server search facet, so the audience is
+	// left to post-filtering. A runtime that loads more than one loader
+	// (Quilt loads Fabric) needs one request per loader filter, merged by
+	// project identity.
+	var search searchResponse
 	seen := make(map[int32]bool)
 	for _, loaderType := range modLoaderTypes(q.FilterEcosystem) {
 		u := searchUrlForLoader(catalog.Name(q.Keyword), loaderType)
 		p.logger.Debug("searching via curseforge api: " + u)
-
 		var resp searchResponse
 		if err := p.get(ctx, u, &resp); err != nil {
 			return upstream.SearchResponse{}, err
@@ -92,8 +89,7 @@ func (p *Provider) Info(
 	if err != nil {
 		return catalog.Metadata{}, err
 	}
-	info := rawProjectInformation{
+	return rawProjectInformation{
 		mod: mod, description: description,
-	}.ToProjectInformation()
-	return info, nil
+	}.ToProjectInformation(), nil
 }

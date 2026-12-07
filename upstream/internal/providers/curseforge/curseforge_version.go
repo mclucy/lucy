@@ -11,7 +11,7 @@ import (
 const modFilesPageSize = 50
 
 // listAllFiles pages through every file of a mod for the given compatibility
-// filter. An empty gameVersion and zero loaderType list all files unfiltered.
+// filter.
 func (p *Provider) listAllFiles(
 	ctx context.Context,
 	modID int32,
@@ -56,9 +56,9 @@ func (p *Provider) getModFileById(
 	return &resp.Data, nil
 }
 
-// getModFilesByIds returns many files in one POST /v1/mods/files request.
-// An omitted file is left out of the result so the caller can report an error
-// for that file. Responses that omit requested files are not cached.
+// getModFilesByIds returns many files in one POST /v1/mods/files request. An
+// omitted file is left out so the caller can report an error for it. Responses
+// that omit requested files are not cached.
 // Docs: https://docs.curseforge.com/rest-api/#get-files
 func (p *Provider) getModFilesByIds(
 	ctx context.Context,
