@@ -41,6 +41,9 @@ func NewService(client *http.Client, logger *log.Logger) *Service {
 // Run prepares every selected file before making any accepted-state change.
 func (s *Service) Run(ctx context.Context, root string, request Request) (result Result, resultErr error) {
 	request = requestValue(request)
+	if err := validateRequest(request); err != nil {
+		return result, err
+	}
 	operation := request.operation()
 	result.Event.Operation = operation
 	root, err := filepath.Abs(root)
@@ -282,6 +285,48 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	}
 	result.Event = event
 	return result, nil
+}
+
+// validateRequest rejects a request that names no target, so an empty
+// selection cannot report a completed transition.
+func validateRequest(request Request) error {
+	switch value := request.(type) {
+	case TrackRequest:
+		return requirePaths(value.Paths)
+	case UntrackRequest:
+		return requirePaths(value.Paths)
+	case LockRequest:
+		return requirePaths(value.Paths)
+	case UnlockRequest:
+		return requirePaths(value.Paths)
+	case RevertRequest:
+		if value.Path == "" {
+			return fmt.Errorf("file operation requires a path")
+		}
+		return nil
+	case UpdateRequest:
+		return requireSelection(value.Selection)
+	case RecoverRequest:
+		return requireSelection(value.Selection)
+	}
+	return nil
+}
+
+func requirePaths(paths []string) error {
+	if len(paths) == 0 {
+		return fmt.Errorf("file operation requires a path")
+	}
+	return nil
+}
+
+func requireSelection(selection Selection) error {
+	if paths, ok := selection.(Paths); ok && len(paths) > 0 {
+		return nil
+	}
+	if _, ok := selection.(All); ok {
+		return nil
+	}
+	return fmt.Errorf("file operation requires a path or all")
 }
 
 // requestValue replaces a pointer request with its value and unwraps the
