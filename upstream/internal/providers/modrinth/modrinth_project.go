@@ -27,10 +27,8 @@ func (p *Provider) getProjectById(
 }
 
 // getProjectsByIds resolves project IDs in deterministic bounded batches. A
-// failed batch records its error against every ID it carried; an ID the API
-// omits has neither an entry nor an error. A throttle ends the fan-out; the
-// batches not yet sent record the same throttle instead of asking the provider
-// again before its delay passes.
+// failed batch records its error against every ID it carried; an omitted ID has
+// neither an entry nor an error. A throttle ends the fan-out.
 func (p *Provider) getProjectsByIds(
 	ctx context.Context,
 	ids []string,
@@ -93,9 +91,8 @@ func sideLabel(label string) upstream.Side {
 
 // withProjectNameFallback reads the project name as written, then its
 // separator variants, and stops at the first hit. The written name goes first
-// because a Modrinth project ID is case-sensitive and a slug may itself contain
-// underscores; normalization still lets a spelling such as "fabric_api" or
-// "fabric api" address "fabric-api".
+// because a Modrinth project ID is case-sensitive and a slug may contain
+// underscores.
 func withProjectNameFallback[T any](
 	ctx context.Context,
 	name catalog.Name,
