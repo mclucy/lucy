@@ -54,10 +54,8 @@ func runPool(
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	for _, err := range errs {
-		if err != nil {
-			return false, err
-		}
+	if stoppedAt < count {
+		return false, errs[stoppedAt]
 	}
-	return stoppedAt == count, nil
+	return true, nil
 }
