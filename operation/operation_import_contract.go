@@ -14,6 +14,9 @@ import (
 // ImportOptions describes one external server source and its target workspace.
 // Directory must be an absolute path that is absent or empty.
 type ImportOptions struct {
+	// Source is the archive to import. Local.Path must be absolute; a value
+	// from ParseImportSource is unresolved, so join it with the caller's
+	// working directory first.
 	Source        ImportSource
 	Directory     string
 	Name          string
@@ -28,6 +31,7 @@ type ImportOptions struct {
 type ImportFacts struct {
 	Workspace     string           `json:"workspace"`
 	Source        string           `json:"source"`
+	Format        string           `json:"format"`
 	Name          string           `json:"name"`
 	ServerFiles   int              `json:"server_files"`
 	SkippedClient int              `json:"skipped_client"`
@@ -95,5 +99,10 @@ func (s *Service) Import(
 	opts ImportOptions,
 	network *cache.Client,
 ) (ImportResult, error) {
+	source, err := importSourceValue(opts.Source)
+	if err != nil {
+		return nil, err
+	}
+	opts.Source = source
 	return s.importSource(ctx, opts, network)
 }

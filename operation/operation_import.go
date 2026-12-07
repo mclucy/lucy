@@ -218,6 +218,17 @@ var errImportNotInitialized = errors.New(
 		"Run `lucy init` once the modpack is set up",
 )
 
+// importSourceFormat names the archive layout the import read.
+func importSourceFormat(source importpack.Source) string {
+	switch source.(type) {
+	case importpack.Mrpack:
+		return "mrpack"
+	case importpack.ServerTree:
+		return "tree"
+	}
+	return ""
+}
+
 // importSource adopts an external server archive as a new workspace. The
 // archive is materialized and initialized in a private staging directory
 // beside the target, so the target is untouched until every check that can
@@ -459,6 +470,7 @@ func (s *Service) importSource(
 		ImportFacts: ImportFacts{
 			Workspace:     target,
 			Source:        source,
+			Format:        importSourceFormat(materialized.Source),
 			Name:          manifest.Name,
 			ServerFiles:   materialized.ServerFiles,
 			SkippedClient: materialized.SkippedClient,
@@ -481,6 +493,7 @@ func (s *Service) importSource(
 	warnings = append(warnings, removalWarnings...)
 	warnings = append(warnings, loaderWarnings...)
 	result = imported
+	finalizeImportResult(result, warnings)
 
 	duplicates, regErr := s.registerWorkspace(target)
 	if regErr != nil {
@@ -560,6 +573,7 @@ func publishUninitializedImport(
 	result := &Extracted{ImportFacts: ImportFacts{
 		Workspace:     target,
 		Source:        source,
+		Format:        importSourceFormat(materialized.Source),
 		Name:          name,
 		ServerFiles:   materialized.ServerFiles,
 		SkippedClient: materialized.SkippedClient,

@@ -66,8 +66,8 @@ const (
 )
 
 // ParseImportSource classifies source as a local path, an http(s) archive
-// address, or a provider modpack. A local path is returned unresolved; the
-// caller anchors it at its invocation directory.
+// address, or a provider modpack. A local path is returned unresolved; callers
+// anchor it with the invocation directory and pass the absolute path to Import.
 func ParseImportSource(source string) (ImportSource, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
@@ -227,6 +227,37 @@ func isDecimal(value string) bool {
 	return true
 }
 
+// importSourceValue normalizes a non-nil source pointer to the value the import
+// phases select on. A typed nil is not a source.
+func importSourceValue(source ImportSource) (ImportSource, error) {
+	switch value := source.(type) {
+	case nil:
+		return nil, errors.New("import source is required")
+	case Local:
+		return value, nil
+	case *Local:
+		if value == nil {
+			return nil, errors.New("import source is required")
+		}
+		return *value, nil
+	case URL:
+		return value, nil
+	case *URL:
+		if value == nil {
+			return nil, errors.New("import source is required")
+		}
+		return *value, nil
+	case Pack:
+		return value, nil
+	case *Pack:
+		if value == nil {
+			return nil, errors.New("import source is required")
+		}
+		return *value, nil
+	}
+	return nil, fmt.Errorf("unsupported import source %T", source)
+}
+
 // resolveImportSource returns a local archive path for source and a release
 // function for any temporary download.
 func (s *Service) resolveImportSource(
@@ -299,8 +330,11 @@ func archiveDownload(source URL, sha256 string) (importDownload, error) {
 	if filename == "" || filename == "." || filename == "/" {
 		filename = "import-source"
 	}
+	// A signed URL carries its token in the query, so errors name only the
+	// address a reader can act on. The request keeps the full URL.
+	label := parsed.Scheme + "://" + parsed.Host + parsed.Path
 	return importDownload{
-		Source:   source.URL,
+		Source:   label,
 		URL:      source.URL,
 		Filename: filename,
 		SHA256:   sha256,
