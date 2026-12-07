@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.cli.treeNode": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "artifact": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "ecosystem": {
+          "type": "string"
+        },
+        "module": {
+          "type": "boolean"
+        },
+        "root": {
+          "type": "boolean"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.treeNode"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "environment",
+        "ecosystem"
+      ]
+    }
+  },
+  "properties": {
+    "roots": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.treeNode"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "roots"
+  ],
+  "title": "lucy tree JSON result"
+}

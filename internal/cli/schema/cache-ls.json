@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.cache.Entry": {
+      "properties": {
+        "kind": {
+          "type": "integer"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "integrity": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.cache.Integrity"
+        },
+        "expiration": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "key": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind",
+        "filename",
+        "size",
+        "content_hash",
+        "integrity",
+        "expiration",
+        "key",
+        "created_at"
+      ]
+    },
+    "github.com.mclucy.lucy.cache.Integrity": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "unverified"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "expected": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "sha1"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "expected",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "expected": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "sha256"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "expected",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "expected": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "sha512"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "expected",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "items": {
+    "$ref": "#/$defs/github.com.mclucy.lucy.cache.Entry"
+  },
+  "type": "array",
+  "title": "lucy cache ls JSON result"
+}

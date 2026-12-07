@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "removed": {
+      "type": "integer"
+    },
+    "bytes": {
+      "type": "integer"
+    },
+    "snapshots_removed": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "removed",
+    "bytes",
+    "snapshots_removed"
+  ],
+  "title": "lucy store gc JSON result"
+}

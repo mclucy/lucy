@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.cli.leafNode": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "ecosystem": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "environment",
+        "ecosystem"
+      ]
+    }
+  },
+  "properties": {
+    "leaves": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.leafNode"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "leaves"
+  ],
+  "title": "lucy leaves JSON result"
+}

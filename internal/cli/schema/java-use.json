@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.document.JavaPolicy": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "auto"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "major": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "major"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "major",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "major": {
+              "type": "integer"
+            },
+            "distribution": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "branded"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "distribution",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "properties": {
+    "java": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.document.JavaPolicy"
+    },
+    "published_manifest": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "java",
+    "published_manifest"
+  ],
+  "title": "lucy java use JSON result"
+}

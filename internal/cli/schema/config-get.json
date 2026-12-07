@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.configValue",
+  "$defs": {
+    "github.com.mclucy.lucy.config.CurseForge": {
+      "properties": {
+        "api_key": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "api_key"
+      ]
+    },
+    "github.com.mclucy.lucy.config.GitHub": {
+      "properties": {
+        "proxy": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "proxy"
+      ]
+    },
+    "github.com.mclucy.lucy.config.Java": {
+      "properties": {
+        "home": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "home"
+      ]
+    },
+    "github.com.mclucy.lucy.config.Store": {
+      "properties": {
+        "link": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "link"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.cli.configValue": {
+      "oneOf": [
+        {
+          "properties": {
+            "java": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.config.Java"
+            },
+            "github": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.config.GitHub"
+            },
+            "curseforge": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.config.CurseForge"
+            },
+            "store": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.config.Store"
+            },
+            "kind": {
+              "const": "layer"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "java",
+            "github",
+            "curseforge",
+            "store",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "home": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "java"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "home",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "proxy": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "github"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "proxy",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "api_key": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "curseforge"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "api_key",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "link": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "store"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "link",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "scalar"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "value",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "title": "lucy config get JSON result"
+}

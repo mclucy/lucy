@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.cli.storeObject": {
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "digest",
+        "size"
+      ]
+    }
+  },
+  "items": {
+    "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.storeObject"
+  },
+  "type": "array",
+  "title": "lucy store list JSON result"
+}

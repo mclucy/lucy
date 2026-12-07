@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.cli.search.searchResultDocument": {
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.upstream.SearchResult"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider",
+        "items"
+      ]
+    },
+    "github.com.mclucy.lucy.upstream.SearchResult": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "downloads": {
+          "type": "integer"
+        },
+        "last_updated": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "project",
+        "provider",
+        "downloads"
+      ]
+    }
+  },
+  "items": {
+    "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.search.searchResultDocument"
+  },
+  "type": "array",
+  "title": "lucy search JSON result"
+}

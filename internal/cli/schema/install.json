@@ -1,0 +1,544 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.filetrack.Diagnostic": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path",
+        "message"
+      ]
+    },
+    "github.com.mclucy.lucy.install.Change": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "added"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "removed"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "previous": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "upgraded"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "previous": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "downgraded"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "previous": {
+              "type": "string"
+            },
+            "previous_release_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "rebuilt"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "previous": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "changed"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unchanged"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.install.FetchSummary": {
+      "properties": {
+        "cached": {
+          "type": "integer"
+        },
+        "downloaded": {
+          "type": "integer"
+        },
+        "bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "cached",
+        "downloaded",
+        "bytes"
+      ]
+    },
+    "github.com.mclucy.lucy.install.FileChanges": {
+      "properties": {
+        "created": {
+          "type": "integer"
+        },
+        "replaced": {
+          "type": "integer"
+        },
+        "removed": {
+          "type": "integer"
+        },
+        "displaced": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "created",
+        "replaced",
+        "removed",
+        "displaced"
+      ]
+    },
+    "github.com.mclucy.lucy.install.ManifestChange": {
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "previous_selector": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "reference",
+        "previous_selector",
+        "selector"
+      ]
+    },
+    "github.com.mclucy.lucy.install.Outcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "replayed"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "resolved"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "rebound"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "adopted"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.install.PackageChange": {
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "release_id": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.install.Change"
+        },
+        "direct": {
+          "type": "boolean"
+        },
+        "required_by": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "provider",
+        "change",
+        "direct"
+      ]
+    },
+    "github.com.mclucy.lucy.install.Phase": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "seconds"
+      ]
+    },
+    "github.com.mclucy.lucy.install.ServerChange": {
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.install.Change"
+        },
+        "product": {
+          "type": "string"
+        },
+        "minecraft": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "change"
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Check": {
+      "oneOf": [
+        {
+          "properties": {
+            "home": {
+              "type": "string"
+            },
+            "config_path": {
+              "type": "string"
+            },
+            "runtime": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Runtime"
+            },
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "target": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Target"
+            },
+            "kind": {
+              "const": "configured"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "home",
+            "config_path",
+            "target",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "runtime": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Runtime"
+            },
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "target": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Target"
+            },
+            "kind": {
+              "const": "installed"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "runtime",
+            "target",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "target": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Target"
+            },
+            "kind": {
+              "const": "unavailable"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "target",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Runtime": {
+      "properties": {
+        "home": {
+          "type": "string"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "major": {
+          "type": "integer"
+        },
+        "distribution": {
+          "type": "string"
+        },
+        "implementor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "home",
+        "executable",
+        "version",
+        "major"
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Target": {
+      "properties": {
+        "major": {
+          "type": "integer"
+        },
+        "distribution": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "major"
+      ]
+    }
+  },
+  "properties": {
+    "schema": {
+      "type": "integer"
+    },
+    "outcome": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.install.Outcome"
+    },
+    "server": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.install.ServerChange"
+    },
+    "packages": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.install.PackageChange"
+      },
+      "type": "array"
+    },
+    "manifest_changes": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.install.ManifestChange"
+      },
+      "type": "array"
+    },
+    "files": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.install.FileChanges"
+    },
+    "fetch": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.install.FetchSummary"
+    },
+    "phases": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.install.Phase"
+      },
+      "type": "array"
+    },
+    "diagnostics": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Diagnostic"
+      },
+      "type": "array"
+    },
+    "java": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Check"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "total_packages": {
+      "type": "integer"
+    },
+    "published_manifest": {
+      "type": "boolean"
+    },
+    "published_lock": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "schema",
+    "outcome",
+    "server",
+    "packages",
+    "files",
+    "fetch",
+    "phases",
+    "total_packages",
+    "published_manifest",
+    "published_lock"
+  ],
+  "title": "lucy install JSON result"
+}

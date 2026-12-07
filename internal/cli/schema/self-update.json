@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "schema": {
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "current_version": {
+      "type": "string"
+    },
+    "current_commit": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": "string"
+    },
+    "latest_channel": {
+      "type": "string"
+    },
+    "latest_commit": {
+      "type": "string"
+    },
+    "update_available": {
+      "type": "boolean"
+    },
+    "action": {
+      "type": "string"
+    },
+    "asset": {
+      "type": "string"
+    },
+    "checksum": {
+      "type": "string"
+    },
+    "executable": {
+      "type": "string"
+    },
+    "release_url": {
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "schema",
+    "kind",
+    "current_version",
+    "update_available",
+    "action"
+  ],
+  "title": "lucy self-update JSON result"
+}

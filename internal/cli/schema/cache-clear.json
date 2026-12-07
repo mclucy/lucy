@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "TotalFreedSize": {
+      "type": "integer"
+    },
+    "FileCount": {
+      "type": "integer"
+    },
+    "Removed": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "TotalFreedSize",
+    "FileCount",
+    "Removed"
+  ],
+  "title": "lucy cache clear JSON result"
+}
