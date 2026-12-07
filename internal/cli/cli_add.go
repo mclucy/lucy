@@ -131,7 +131,7 @@ func actionAdd(
 	ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 
 	if locked && withOptional {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"--%s cannot be combined with --%s",
 			flagLockedName,
 			flagWithOptionalName,

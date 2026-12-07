@@ -109,7 +109,7 @@ func actionInstall(
 		return nil, fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
 	}
 	if locked && withOptional {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"--%s cannot be combined with --%s",
 			flagInstallLockedName,
 			flagInstallWithOptionalName,
