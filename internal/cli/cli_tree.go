@@ -32,16 +32,17 @@ func NewTreeCommand(
 		inv,
 		treeCmd,
 		func(
-			cmd *cobra.Command,
+			_ *cobra.Command,
 			output *Output,
 			graph *depgraph.Graph,
 			warnings []string,
 		) treeOutput {
-			maxDepth, _ := cmd.Flags().GetInt(flagTreeDepthName)
-			if output.JSON() {
-				maxDepth = 0
+			if !output.JSON() {
+				// The human tree streams from the graph, so its default
+				// unlimited depth keeps no path occurrence in memory.
+				return treeOutput{graph: graph, Warnings: warnings}
 			}
-			return treeDocument(graph, warnings, maxDepth)
+			return treeDocument(graph, warnings)
 		},
 		renderTreeResult,
 	)
@@ -53,20 +54,35 @@ func renderTreeResult(
 	_ []string,
 	result treeOutput,
 ) error {
-	maxDepth, _ := cmd.Flags().GetInt("depth")
+	maxDepth, _ := cmd.Flags().GetInt(flagTreeDepthName)
 	out := output.Human()
-	for i, root := range result.Roots {
-		writeTreeNode(out, root, i == len(result.Roots)-1, "", maxDepth, 0)
+	if result.graph == nil {
+		return nil
+	}
+	roots := result.graph.Roots
+	for i, root := range roots {
+		writeGraphNode(
+			out,
+			root,
+			i == len(roots)-1,
+			"",
+			make(map[string]bool),
+			maxDepth,
+			0,
+		)
 	}
 	return nil
 }
 
-// writeTreeNode renders one machine node as the human tree.
-func writeTreeNode(
+// writeGraphNode renders one graph node as the human tree. Traversal keeps one
+// visited map per root, so memory follows the rendered depth rather than the
+// number of distinct paths through a shared dependency.
+func writeGraphNode(
 	w io.Writer,
-	node *treeNode,
+	node depgraph.Node,
 	isLast bool,
 	prefix string,
+	visited map[string]bool,
 	maxDepth int,
 	depth int,
 ) {
@@ -74,8 +90,9 @@ func writeTreeNode(
 	if isLast {
 		branch = "└── "
 	}
-	label := treeNodeLabel(node)
-	if node.shown {
+	label := treeNodeLabel(treeNodeFrom(node))
+	key := node.Key()
+	if visited[key] {
 		fmt.Fprintf(w, "%s%s%s [shown above]\n", prefix, branch, label)
 		return
 	}
@@ -83,20 +100,24 @@ func writeTreeNode(
 	if maxDepth > 0 && depth >= maxDepth {
 		return
 	}
+	visited[key] = true
 	childPrefix := prefix + "│   "
 	if isLast {
 		childPrefix = prefix + "    "
 	}
-	for i, child := range node.Children {
-		writeTreeNode(
+	children := nodeChildren(node)
+	for i, child := range children {
+		writeGraphNode(
 			w,
 			child,
-			i == len(node.Children)-1,
+			i == len(children)-1,
 			childPrefix,
+			visited,
 			maxDepth,
 			depth+1,
 		)
 	}
+	delete(visited, key)
 }
 
 // treeNodeLabel renders one node from its explicit identity; nothing is
@@ -125,26 +146,29 @@ type treeNode struct {
 	Root        bool        `json:"root,omitzero"`
 	Children    []*treeNode `json:"children,omitempty"`
 
-	// shown marks a node the document reported earlier, so the human tree
-	// prints it once instead of expanding the same subtree again.
+	// shown marks a node whose subtree the document already expanded earlier
+	// in the same path. It is not encoded; an omitted child list states it.
 	shown bool
 }
 
-// treeOutput is the complete machine-readable `tree` result.
+// treeOutput is the complete machine-readable `tree` result. The human view
+// keeps the loaded graph instead of the projected document, because the
+// document repeats every shared dependency once per path.
 type treeOutput struct {
 	Roots    []*treeNode `json:"roots"`
 	Warnings []string    `json:"warnings,omitempty"`
+
+	graph *depgraph.Graph
 }
 
 func treeDocument(
 	graph *depgraph.Graph,
 	warnings []string,
-	maxDepth int,
 ) treeOutput {
 	visited := make(map[string]bool)
 	jsonRoots := make([]*treeNode, 0, len(graph.Roots))
 	for _, root := range graph.Roots {
-		jsonRoots = append(jsonRoots, buildJSONNode(root, visited, 0, maxDepth))
+		jsonRoots = append(jsonRoots, buildJSONNode(root, visited))
 	}
 	return treeOutput{
 		Roots:    jsonRoots,
@@ -152,14 +176,11 @@ func treeDocument(
 	}
 }
 
-// buildJSONNode projects one graph node and its descendants. A positive
-// maxDepth stops expansion at that depth, so a shallow human tree never
-// allocates the paths below it.
+// buildJSONNode projects one graph node and its descendants. The machine
+// document is the complete graph.
 func buildJSONNode(
 	node depgraph.Node,
 	visited map[string]bool,
-	depth int,
-	maxDepth int,
 ) *treeNode {
 	t := treeNodeFrom(node)
 	key := node.Key()
@@ -169,12 +190,12 @@ func buildJSONNode(
 	}
 	visited[key] = true
 	children := nodeChildren(node)
-	if len(children) > 0 && (maxDepth <= 0 || depth < maxDepth) {
+	if len(children) > 0 {
 		t.Children = make([]*treeNode, 0, len(children))
 		for _, child := range children {
 			t.Children = append(
 				t.Children,
-				buildJSONNode(child, visited, depth+1, maxDepth),
+				buildJSONNode(child, visited),
 			)
 		}
 	}
