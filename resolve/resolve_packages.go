@@ -765,9 +765,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				if err := ctx.Err(); err != nil {
 					return stop(err)
 				}
-				if !isPin {
-					return hardFail(analysis.fatal)
-				}
+				// The failure stays local: an untried candidate of this
+				// request may still settle a graph.
 				lastErr, operational = analysis.fatal, true
 				explained = false
 				continue
