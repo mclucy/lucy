@@ -107,6 +107,12 @@ func (p *Provider) ReleaseByHash(
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
+	if project.Slug == "" {
+		return upstream.Release{}, false, fmt.Errorf(
+			"modrinth: project %s has no slug",
+			ver.ProjectId,
+		)
+	}
 
 	candidate, err := p.candidateFromVersion(
 		ctx,
@@ -152,8 +158,8 @@ func (p *Provider) releaseFromVersion(
 // API omits is a miss. Transient failures are retried with backoff and can
 // split into smaller batches. A throttle that asks for a delay ends the
 // lookup: no smaller batch, later batch, or follow-on fan-out is sent before
-// that delay passes. A returned entry without a project or a file carrying the
-// requested digest is an incomplete lookup, not a miss.
+// that delay passes. A returned entry without a project, a project slug, or a
+// file carrying the requested digest is an incomplete lookup, not a miss.
 func (p *Provider) ReleasesByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
@@ -272,6 +278,14 @@ func (p *Provider) ReleasesByHash(
 				ver.ProjectId,
 				hash,
 				lookups[i].Err,
+			)
+			continue
+		}
+		if project.Slug == "" {
+			lookups[i].Err = fmt.Errorf(
+				"modrinth: project %s (hash %s) has no slug",
+				ver.ProjectId,
+				hash,
 			)
 			continue
 		}
