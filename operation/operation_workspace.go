@@ -80,17 +80,15 @@ func (w *workspaceSession) previousDocument() (*documentpkg.Lock, error) {
 	return w.previous, w.previousErr
 }
 
-// documents returns both recovered declarations.
+// documents returns both recovered declarations, decoded from the same capture
+// that an apply checks, so a planner never publishes over bytes it did not
+// read.
 func (w *workspaceSession) documents() (*documentpkg.Manifest, *documentpkg.Lock, error) {
-	manifest, err := w.manifestDocument()
+	documents, err := w.pin()
 	if err != nil {
 		return nil, nil, err
 	}
-	previous, err := w.previousDocument()
-	if err != nil {
-		return nil, nil, err
-	}
-	return manifest, previous, nil
+	return documents.Decode()
 }
 
 // pin captures the manifest, lock, and receipt bytes this session observed.
