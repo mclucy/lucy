@@ -402,9 +402,10 @@ func (p *Provider) applyAuthoritativeFile(
 
 // fillReleases resolves each matched file's project through POST /v1/mods and
 // converts the pair into a release. An exact match whose project the API omits
-// is an incomplete lookup: the release has no project identity to name. A
-// throttle stops the project fan-out without sending the batches that remain;
-// releases already resolved from earlier batches are still returned.
+// or serves without a slug is an incomplete lookup: the release has no project
+// identity to name. A throttle stops the project fan-out without sending the
+// batches that remain; releases already resolved from earlier batches are
+// still returned.
 func (p *Provider) fillReleases(
 	ctx context.Context,
 	files map[uint32]fileResponse,
@@ -464,6 +465,18 @@ func (p *Provider) fillReleases(
 					"curseforge: project %d is missing from the mods lookup for exact file %d",
 					file.ModId,
 					file.ID,
+				),
+			)
+			continue
+		}
+		if mod.Slug == "" {
+			failFingerprint(
+				results,
+				indexByFingerprint,
+				fingerprint,
+				fmt.Errorf(
+					"curseforge: project %d has no slug",
+					file.ModId,
 				),
 			)
 			continue

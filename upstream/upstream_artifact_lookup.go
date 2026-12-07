@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mclucy/lucy/catalog"
@@ -52,10 +53,12 @@ type ArtifactReleaseLookup struct {
 //sumtype:decl
 type Lookup interface{ isLookup() }
 
-// Resolved names the release the artifact was published as.
+// Resolved names the release the artifact was published as. Errors holds the
+// provider attempts that failed before this one identified the artifact.
 type Resolved struct {
 	Release  Release
 	Provider catalog.Provider
+	Errors   []ProviderError
 }
 
 func (Resolved) isLookup() {}
@@ -65,13 +68,18 @@ type Miss struct{}
 
 func (Miss) isLookup() {}
 
-// Failed reports the provider attempts that did not finish. When every
-// attempt fails, the artifact has no identification rather than a clean miss.
+// Failed reports the provider attempts that did not identify the artifact.
+// When every attempt fails, the artifact has no identification rather than a
+// clean miss.
 type Failed struct {
 	Errors []ProviderError
 }
 
 func (Failed) isLookup() {}
+
+// errUnnamedMatch reports a provider that matched an artifact to a project it
+// cannot name.
+var errUnnamedMatch = errors.New("returned a match that names no project")
 
 // LookupArtifacts resolves fingerprints to published releases in input order.
 // It returns one outcome per input, or nil when there are none.
@@ -139,6 +147,10 @@ func LookupArtifacts(
 				// A release that names no project cannot identify the
 				// artifact, so a later provider still gets a chance.
 				if answer.Release.Ref.Name == "" {
+					failures[position] = append(
+						failures[position],
+						ProviderError{Provider: provider, Err: errUnnamedMatch},
+					)
 					continue
 				}
 				if accept != nil && !accept(answer.Release) {
@@ -159,6 +171,7 @@ func LookupArtifacts(
 			outcomes[i] = Resolved{
 				Release:  releases[i],
 				Provider: providers[i],
+				Errors:   failures[i],
 			}
 		case len(failures[i]) > 0:
 			outcomes[i] = Failed{Errors: failures[i]}

@@ -104,6 +104,13 @@ func lookupArtifactUpstream(
 
 	switch lookup := hashLookup.(type) {
 	case upstream.Resolved:
+		for _, providerErr := range lookup.Errors {
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"could not look up this file on %s: %v",
+				providerErr.Provider.Title(),
+				providerErr.Err,
+			))
+		}
 		ref := lookup.Release.Ref
 		result.Ref = &ref
 	case upstream.Miss:
