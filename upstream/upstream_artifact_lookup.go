@@ -80,9 +80,10 @@ func (Failed) isLookup() {}
 // not resolve continue to the next one, so a provider is asked about an
 // artifact only while no earlier provider has identified it. A lookup failure
 // is recorded against just the fingerprints that lookup was asked about, and
-// resolution continues with later lookups. accept filters a matched release; a
-// rejected match leaves the fingerprint unresolved for later lookups. A nil
-// accept accepts every match.
+// resolution continues with later lookups. A matched release must name its
+// project; an unnamed match leaves the fingerprint unresolved for later
+// lookups. accept further filters a named release, and a nil accept accepts
+// every named match.
 func LookupArtifacts(
 	ctx context.Context,
 	fingerprints []ArtifactFingerprint,
@@ -135,6 +136,11 @@ func LookupArtifacts(
 					ProviderError{Provider: provider, Err: answer.Err},
 				)
 			case answer.Matched:
+				// A release that names no project cannot identify the
+				// artifact, so a later provider still gets a chance.
+				if answer.Release.Ref.Name == "" {
+					continue
+				}
 				if accept != nil && !accept(answer.Release) {
 					continue
 				}

@@ -147,13 +147,7 @@ func (r *Router) ResolveArtifactsByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
 ) []upstream.Lookup {
-	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups(), namedRelease)
-}
-
-// namedRelease accepts a matched release only when it names its project, which
-// identification and adoption require.
-func namedRelease(release upstream.Release) bool {
-	return release.Ref.Name != ""
+	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups(), nil)
 }
 
 func joinProviderErrors(providerErrors []upstream.ProviderError) error {
