@@ -12,6 +12,9 @@
             "source": {
               "type": "string"
             },
+            "format": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -57,6 +60,7 @@
           "required": [
             "workspace",
             "source",
+            "format",
             "name",
             "server_files",
             "skipped_client",
@@ -70,6 +74,9 @@
               "type": "string"
             },
             "source": {
+              "type": "string"
+            },
+            "format": {
               "type": "string"
             },
             "name": {
@@ -129,6 +136,7 @@
           "required": [
             "workspace",
             "source",
+            "format",
             "name",
             "server_files",
             "skipped_client",
