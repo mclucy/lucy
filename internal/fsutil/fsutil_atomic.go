@@ -52,9 +52,7 @@ func publishRoot(root *os.Root, from, to string, replace bool) error {
 	if !filepath.IsLocal(from) || !filepath.IsLocal(to) {
 		return fmt.Errorf("rename paths must stay inside their root")
 	}
-	from = filepath.Clean(from)
-	to = filepath.Clean(to)
-	for _, name := range []string{from, to} {
+	for _, name := range []string{filepath.Clean(from), filepath.Clean(to)} {
 		info, err := root.Lstat(name)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -72,7 +70,7 @@ func publishRoot(root *os.Root, from, to string, replace bool) error {
 			}
 		}
 	}
-	return renameRoot(root, from, to, replace)
+	return renameRoot(root, filepath.Clean(from), filepath.Clean(to), replace)
 }
 
 // AtomicWrite replaces a file atomically and retains its permissions.
@@ -92,10 +90,11 @@ func AtomicWrite(path string, data []byte, defaultMode os.FileMode) error {
 }
 
 func atomicCopy(reader io.Reader, path string, mode os.FileMode) (resultErr error) {
-	if err := MkdirAllPrivate(filepath.Dir(path)); err != nil {
+	dir := filepath.Dir(path)
+	if err := MkdirAllPrivate(dir); err != nil {
 		return fmt.Errorf("create file parent: %w", err)
 	}
-	root, err := os.OpenRoot(filepath.Dir(path))
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("open file parent: %w", err)
 	}
@@ -124,27 +123,13 @@ type WriteOptions struct {
 // staged inside the workspace staging directory when root is a workspace and
 // beside the destination otherwise, so a publish never crosses a filesystem.
 func WriteRoot(root *os.Root, relative string, reader io.Reader, opts WriteOptions) error {
-	if !filepath.IsLocal(relative) {
-		return fmt.Errorf("output path must stay inside the workspace")
-	}
-	parent := filepath.Dir(relative)
-	if err := root.MkdirAll(parent, 0o700); err != nil {
-		return err
-	}
-	stageRel, err := stagingRelative(root, parent)
+	stage, err := stageTarget(root, relative)
 	if err != nil {
 		return err
 	}
-	return publish(
-		root,
-		filepath.Join(stageRel, stagedName(filepath.Base(relative))),
-		relative,
-		func(stage string) error {
-			return writeStage(root, stage, reader, opts.Mode)
-		},
-		opts.Replace,
-		opts.Check,
-	)
+	return publish(root, stage, relative, func(stage string) error {
+		return writeStage(root, stage, reader, opts.Mode)
+	}, opts.Replace, opts.Check)
 }
 
 // WriteFileRoot publishes the content of src at a path confined to root under
@@ -156,27 +141,29 @@ func WriteFileRoot(
 	link linkmode.Mode,
 	opts WriteOptions,
 ) error {
-	if !filepath.IsLocal(relative) {
-		return fmt.Errorf("output path must stay inside the workspace")
-	}
-	parent := filepath.Dir(relative)
-	if err := root.MkdirAll(parent, 0o700); err != nil {
-		return err
-	}
-	stageRel, err := stagingRelative(root, parent)
+	stage, err := stageTarget(root, relative)
 	if err != nil {
 		return err
 	}
-	return publish(
-		root,
-		filepath.Join(stageRel, stagedName(filepath.Base(relative))),
-		relative,
-		func(stage string) error {
-			return stageFile(root, stage, src, opts.Mode, link)
-		},
-		opts.Replace,
-		opts.Check,
-	)
+	return publish(root, stage, relative, func(stage string) error {
+		return stageFile(root, stage, src, opts.Mode, link)
+	}, opts.Replace, opts.Check)
+}
+
+// stageTarget validates a confined destination and names its staged copy.
+func stageTarget(root *os.Root, relative string) (string, error) {
+	if !filepath.IsLocal(relative) {
+		return "", fmt.Errorf("output path must stay inside the workspace")
+	}
+	parent := filepath.Dir(relative)
+	if err := root.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	stageRel, err := stagingRelative(root, parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(stageRel, stagedName(filepath.Base(relative))), nil
 }
 
 // stageFile places the content of src at the staged name inside root. A
@@ -227,25 +214,12 @@ func writeStage(root *os.Root, stage string, reader io.Reader, mode os.FileMode)
 	}
 	complete := false
 	defer func() {
+		if file != nil {
+			resultErr = errors.Join(resultErr, file.Close())
+			file = nil
+		}
 		if !complete {
 			resultErr = errors.Join(resultErr, removeStaged(root, stage))
-		}
-	}()
-	if err := fillStage(file, reader, mode); err != nil {
-		return err
-	}
-	complete = true
-	return nil
-}
-
-// fillStage writes reader into an open staged file, applies mode, orders the
-// content before publication, and closes the file. It closes the file even on
-// failure.
-func fillStage(file *os.File, reader io.Reader, mode os.FileMode) (resultErr error) {
-	closed := false
-	defer func() {
-		if !closed {
-			resultErr = errors.Join(resultErr, file.Close())
 		}
 	}()
 	if _, err := io.Copy(file, reader); err != nil {
@@ -258,10 +232,11 @@ func fillStage(file *os.File, reader io.Reader, mode os.FileMode) (resultErr err
 		return fmt.Errorf("sync staged file: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		closed = true
+		file = nil
 		return fmt.Errorf("close staged file: %w", err)
 	}
-	closed = true
+	file = nil
+	complete = true
 	return nil
 }
 
@@ -355,7 +330,7 @@ func SweepStaging(root *os.Root) (removed []string, resultErr error) {
 		return nil, fmt.Errorf("read staging directory: %w", resultErr)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !IsStagingName(entry.Name()) {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), StagingPrefix) {
 			continue
 		}
 		name := filepath.Join(StagingRelative, entry.Name())
@@ -366,10 +341,4 @@ func SweepStaging(root *os.Root) (removed []string, resultErr error) {
 		removed = append(removed, name)
 	}
 	return removed, resultErr
-}
-
-// IsStagingName reports whether name is a staged copy from the current policy.
-// Crash debris carries such a name and is inert.
-func IsStagingName(name string) bool {
-	return strings.HasPrefix(name, StagingPrefix)
 }
