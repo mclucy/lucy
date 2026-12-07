@@ -78,6 +78,20 @@ type analysisResult struct {
 	descriptor error
 }
 
+type analysisFuture struct {
+	done chan struct{}
+	// started marks the owner that actually performs the read, so the search
+	// can take over a queued speculative read instead of waiting behind it.
+	started bool
+	result  analysisResult
+}
+
+type listingFuture struct {
+	done chan struct{}
+	list []upstream.Candidate
+	err  error
+}
+
 // prefetcher warms the candidate listings and artifact analyses the search has
 // learned about, so their upstream cost overlaps the sequential search. The
 // work is best effort: results land in the shared caches, the search reads a
@@ -91,7 +105,12 @@ type prefetcher struct {
 	shared      *CandidateCache
 	target      Target
 	slots       chan struct{}
-	wg          sync.WaitGroup
+
+	mu       sync.Mutex
+	listings map[listingKey]*listingFuture
+	analyses map[analysisKey]*analysisFuture
+
+	wg sync.WaitGroup
 }
 
 func newPrefetcher(
@@ -113,6 +132,8 @@ func newPrefetcher(
 		shared:      shared,
 		target:      request.Target,
 		slots:       make(chan struct{}, prefetchLimit),
+		listings:    make(map[listingKey]*listingFuture),
+		analyses:    make(map[analysisKey]*analysisFuture),
 	}
 }
 
@@ -153,22 +174,32 @@ func (p *prefetcher) prefetchRequests(
 	}
 }
 
-// startListing warms one listing in the background.
+// startListing registers one listing before it starts, so the search can
+// consume it whether it asks first or last.
 func (p *prefetcher) startListing(key listingKey) {
-	if p.source == nil {
+	if p.source == nil || p.shared.contains(key) {
 		return
 	}
-	if p.shared.contains(key) {
+	p.mu.Lock()
+	if _, ok := p.listings[key]; ok {
+		p.mu.Unlock()
 		return
 	}
+	future := &listingFuture{done: make(chan struct{})}
+	p.listings[key] = future
+	p.mu.Unlock()
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
 		if !p.acquire() {
+			future.err = p.ctx.Err()
+			close(future.done)
 			return
 		}
 		defer p.release()
-		if p.shared.contains(key) {
+		if list, ok := p.shared.lookup(key); ok {
+			future.list = list
+			close(future.done)
 			return
 		}
 		list, err := p.source(
@@ -178,18 +209,19 @@ func (p *prefetcher) startListing(key listingKey) {
 			key.minecraft,
 			key.ecosystem,
 		)
-		if err != nil {
-			return
+		future.list, future.err = list, err
+		if err == nil {
+			p.shared.store(key, list)
+			if len(list) > 0 {
+				p.startAnalysis(list[0], key.ecosystem)
+			}
 		}
-		p.shared.store(key, list)
-		if len(list) > 0 {
-			p.startAnalysis(list[0], key.ecosystem)
-		}
+		close(future.done)
 	}()
 }
 
-// list returns the candidate listing for key, reading upstream when no warm
-// listing answered.
+// list returns the candidate listing for key, joining the speculative one
+// already running.
 func (p *prefetcher) list(
 	ctx context.Context,
 	key projectKey,
@@ -198,23 +230,40 @@ func (p *prefetcher) list(
 	if list, ok := p.shared.lookup(listing); ok {
 		return list, nil
 	}
-	list, err := p.source(
-		ctx,
-		listing.provider,
-		listing.project,
-		listing.minecraft,
-		listing.ecosystem,
-	)
-	if err != nil {
-		return nil, err
+	p.startListing(listing)
+	p.mu.Lock()
+	future := p.listings[listing]
+	p.mu.Unlock()
+	if future == nil {
+		// Another search published the listing between the two lookups.
+		if list, ok := p.shared.lookup(listing); ok {
+			return list, nil
+		}
+		return p.source(
+			ctx,
+			listing.provider,
+			listing.project,
+			listing.minecraft,
+			listing.ecosystem,
+		)
 	}
-	p.shared.store(listing, list)
-	return list, nil
+	select {
+	case <-future.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if future.err != nil {
+		if list, ok := p.shared.lookup(listing); ok {
+			return list, nil
+		}
+		return nil, future.err
+	}
+	return slices.Clone(future.list), nil
 }
 
-// startAnalysis warms one artifact analysis in the background. A cached entry
-// needs no work, so a pinned candidate whose lock records its modules stays
-// untouched.
+// startAnalysis registers one artifact analysis and runs it in the background.
+// A cached entry needs no work, so a pinned candidate whose lock records its
+// modules stays untouched.
 func (p *prefetcher) startAnalysis(
 	candidate upstream.Candidate,
 	ecosystem catalog.Ecosystem,
@@ -227,22 +276,46 @@ func (p *prefetcher) startAnalysis(
 	if p.cache.has(key, candidate.Artifact.Hashes) {
 		return
 	}
+	p.mu.Lock()
+	if _, ok := p.analyses[key]; ok {
+		p.mu.Unlock()
+		return
+	}
+	future := &analysisFuture{done: make(chan struct{})}
+	p.analyses[key] = future
+	p.mu.Unlock()
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
 		if !p.acquire() {
+			p.mu.Lock()
+			if !future.started {
+				future.started = true
+				future.result = analysisResult{fatal: p.ctx.Err()}
+				close(future.done)
+			}
+			p.mu.Unlock()
 			return
 		}
 		defer p.release()
-		if p.cache.has(key, candidate.Artifact.Hashes) {
+		p.mu.Lock()
+		if future.started {
+			// The search took the read over; it publishes the result.
+			p.mu.Unlock()
 			return
 		}
-		p.analyzeSerial(p.ctx, candidate, loader, key)
+		future.started = true
+		p.mu.Unlock()
+		result := p.analyzeSerial(p.ctx, candidate, loader, key)
+		p.mu.Lock()
+		future.result = result
+		close(future.done)
+		p.mu.Unlock()
 	}()
 }
 
-// analyze returns the analysis of one candidate, reusing a warm result when
-// the cache already holds it.
+// analyze returns the analysis of one candidate. It joins a speculative read
+// when one is running, and reads synchronously otherwise.
 func (p *prefetcher) analyze(
 	ctx context.Context,
 	candidate upstream.Candidate,
@@ -253,7 +326,36 @@ func (p *prefetcher) analyze(
 	if entry, ok := p.cache.get(key, candidate.Artifact.Hashes); ok {
 		return analysisResult{modules: entry.modules, hashes: entry.hashes}
 	}
-	return p.analyzeSerial(ctx, candidate, loader, key)
+	p.mu.Lock()
+	future := p.analyses[key]
+	if future != nil && !future.started {
+		// A queued speculative read has not started, so the search performs
+		// it now instead of waiting behind unrelated artifacts.
+		future.started = true
+		p.mu.Unlock()
+		result := p.analyzeSerial(ctx, candidate, loader, key)
+		p.mu.Lock()
+		future.result = result
+		close(future.done)
+		p.mu.Unlock()
+		return result
+	}
+	p.mu.Unlock()
+	if future == nil {
+		return p.analyzeSerial(ctx, candidate, loader, key)
+	}
+	select {
+	case <-future.done:
+	case <-ctx.Done():
+		return analysisResult{fatal: ctx.Err()}
+	}
+	result := future.result
+	if result.fatal == nil && result.descriptor == nil &&
+		!matchesAnalysisHashes(result.hashes, candidate.Artifact.Hashes) {
+		// The speculative read addressed bytes the caller did not ask for.
+		return p.analyzeSerial(ctx, candidate, loader, key)
+	}
+	return result
 }
 
 // analyzeSerial performs one candidate analysis: reuse verified bytes when the
