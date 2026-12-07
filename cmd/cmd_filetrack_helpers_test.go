@@ -254,9 +254,11 @@ type fileChangeView struct {
 }
 
 type fileResultView struct {
-	Operation string           `json:"operation"`
-	Changes   []fileChangeView `json:"changes"`
-	Skipped   []string         `json:"skipped"`
+	Event struct {
+		Operation string           `json:"operation"`
+		Changes   []fileChangeView `json:"changes"`
+	} `json:"event"`
+	Skipped []string `json:"skipped"`
 }
 
 type fileStatusView struct {

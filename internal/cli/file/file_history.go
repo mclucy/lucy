@@ -13,25 +13,31 @@ import (
 )
 
 func newHistoryCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
-	_ cli.AppProvider,
 ) *cobra.Command {
-	return &cobra.Command{
-		Use:   "history [path]",
-		Short: HistoryShort,
-		Long:  HistoryLong,
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileHistory(cmd, inv, args)
+	return (cli.Command[[]filetrack.Event]{
+		Cobra: &cobra.Command{
+			Use:   "history [path]",
+			Short: HistoryShort,
+			Long:  HistoryLong,
+			Args:  cobra.MaximumNArgs(1),
 		},
-	}
+		Sink: cli.Query,
+		Run: func(_ *cobra.Command, _ *cli.Output, args []string) (
+			[]filetrack.Event,
+			error,
+		) {
+			return actionFileHistory(inv, args)
+		},
+		Text: renderFileHistory,
+	}).Register(contracts, inv)
 }
 
 func actionFileHistory(
-	cmd *cobra.Command,
 	inv *cli.Invocation,
 	args []string,
-) error {
+) ([]filetrack.Event, error) {
 	path := ""
 	if len(args) == 1 {
 		path = args[0]
@@ -39,59 +45,43 @@ func actionFileHistory(
 
 	events, err := filetrack.History(inv.Directory, path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if events == nil {
 		events = []filetrack.Event{}
 	}
+	return events, nil
+}
 
-	output := cli.NewOutput(cmd, inv, cli.Query)
-	if output.JSON() {
-		return output.WriteJSON(events)
-	}
-
-	return output.Document(func(out io.Writer, _ style.Terminal) error {
+func renderFileHistory(
+	_ *cobra.Command,
+	out *cli.Output,
+	_ []string,
+	events []filetrack.Event,
+) error {
+	return out.Document(func(writer io.Writer, _ style.Terminal) error {
 		if len(events) == 0 {
-			fmt.Fprintln(out, "No file tracking history.")
+			fmt.Fprintln(writer, "No file tracking history.")
 			return nil
 		}
 
 		for _, event := range events {
 			fmt.Fprintf(
-				out,
+				writer,
 				"#%d  %s  %s\n",
 				event.Sequence,
 				event.Time.UTC().Format(time.RFC3339),
 				event.Operation,
 			)
 			for _, change := range event.Changes {
-				writeHistoryChange(out, change)
+				writeChangeLine(
+					writer,
+					event.Operation,
+					change,
+					"    ",
+				)
 			}
 		}
 		return nil
 	})
-}
-
-func writeHistoryChange(out io.Writer, change filetrack.Change) {
-	if change.Accepted && change.After != nil && change.After.Hash() != "" {
-		fmt.Fprintf(
-			out,
-			"    %s accepted %s as revision %d\n",
-			change.Path,
-			change.After.Hash(),
-			change.Revision,
-		)
-	} else if change.Revision != 0 && change.After != nil {
-		fmt.Fprintf(out, "    %s active revision %d: %s\n", change.Path, change.Revision, change.After.Hash())
-	}
-	if change.BackupHash != "" {
-		fmt.Fprintf(
-			out,
-			"    %s working backup %s\n",
-			change.Path,
-			change.BackupHash,
-		)
-	} else if change.Revision == 0 {
-		fmt.Fprintf(out, "    %s\n", change.Path)
-	}
 }

@@ -12,19 +12,26 @@ import (
 )
 
 func newListCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
-	apps cli.AppProvider,
 ) *cobra.Command {
-	return &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
-		Short:   ListShort,
-		Long:    ListLong,
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileList(cmd, inv, apps, args)
+	return (cli.Command[fileListDocument]{
+		Cobra: &cobra.Command{
+			Use:     "list",
+			Aliases: []string{"ls"},
+			Short:   ListShort,
+			Long:    ListLong,
+			Args:    cobra.NoArgs,
 		},
-	}
+		Sink: cli.Query,
+		Run: func(_ *cobra.Command, out *cli.Output, _ []string) (
+			fileListDocument,
+			error,
+		) {
+			return actionFileList(out, inv)
+		},
+		Text: renderFileList,
+	}).Register(contracts, inv)
 }
 
 type fileListDocument struct {
@@ -33,51 +40,53 @@ type fileListDocument struct {
 }
 
 func actionFileList(
-	cmd *cobra.Command,
+	out *cli.Output,
 	inv *cli.Invocation,
-	_ cli.AppProvider,
-	_ []string,
-) error {
+) (fileListDocument, error) {
 	files, err := filetrack.DeclaredFiles(inv.Directory)
 	if err != nil {
-		return err
+		return fileListDocument{}, err
 	}
 
 	statuses, err := filetrack.Inspect(inv.Directory, files)
 	if err != nil {
-		return err
+		return fileListDocument{}, err
 	}
 	if statuses == nil {
 		statuses = []filetrack.Status{}
 	}
 
-	output := cli.NewOutput(cmd, inv, cli.Query)
 	for _, status := range statuses {
 		if status.Immutable && status.State == "modified" {
-			output.Warn(fmt.Errorf("%s: immutable contents differ; use lucy file update to accept them or lucy file recover to restore the accepted revision", status.Path))
+			out.Warn(fmt.Errorf("%s: immutable contents differ; use lucy file update to accept them or lucy file recover to restore the accepted revision", status.Path))
 		}
 	}
-	if output.JSON() {
-		return output.WriteJSON(fileListDocument{
-			Statuses: statuses,
-			Warnings: output.Warnings(),
-		})
-	}
+	return fileListDocument{
+		Statuses: statuses,
+		Warnings: out.Warnings(),
+	}, nil
+}
 
-	return output.Document(func(out io.Writer, _ style.Terminal) error {
-		if len(statuses) == 0 {
-			fmt.Fprintln(out, "No tracked files.")
+func renderFileList(
+	_ *cobra.Command,
+	out *cli.Output,
+	_ []string,
+	document fileListDocument,
+) error {
+	return out.Document(func(writer io.Writer, _ style.Terminal) error {
+		if len(document.Statuses) == 0 {
+			fmt.Fprintln(writer, "No tracked files.")
 			return nil
 		}
 
 		pathWidth, stateWidth := 0, 0
-		for _, status := range statuses {
+		for _, status := range document.Statuses {
 			pathWidth = max(pathWidth, len(status.Path))
 			stateWidth = max(stateWidth, len(status.State))
 		}
-		for _, status := range statuses {
+		for _, status := range document.Statuses {
 			fmt.Fprintf(
-				out,
+				writer,
 				"%-*s  %-9s  %-*s  %s\n",
 				pathWidth,
 				status.Path,
