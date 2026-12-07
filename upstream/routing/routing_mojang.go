@@ -17,6 +17,10 @@ import (
 // mojangVersionManifestURL is Mojang's version index.
 const mojangVersionManifestURL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 
+// legacyJavaAdvisory is the Java major version for versions whose metadata
+// predates the javaVersion block.
+const legacyJavaAdvisory = 8
+
 type mojangVersionDetail struct {
 	JavaVersion *struct {
 		MajorVersion int `json:"majorVersion"`
@@ -40,16 +44,13 @@ func (r *Router) mojangVersionManifest(
 	if err != nil {
 		return nil, fmt.Errorf("fetch mojang version manifest failed: %w", err)
 	}
-
 	manifest := &fileschema.ApiMojangMinecraftVersionManifest{}
 	if err := json.Unmarshal(data, manifest); err != nil {
 		return nil, fmt.Errorf("parse mojang version manifest failed: %w", err)
 	}
-
 	if len(manifest.Versions) == 0 {
 		return nil, errors.New("mojang version manifest has no versions")
 	}
-
 	return manifest, nil
 }
 
@@ -64,17 +65,14 @@ func resolveMojangVersionEntry(
 	if target == "" || target.CanInfer() || target == version.Unknown {
 		selected = manifest.Latest.Release
 	}
-
 	if strings.EqualFold(selected, "snapshot") {
 		selected = manifest.Latest.Snapshot
 	}
-
 	for i := range manifest.Versions {
 		if manifest.Versions[i].ID == selected {
 			return manifest.Versions[i].ID, manifest.Versions[i].URL, nil
 		}
 	}
-
 	return "", "", fmt.Errorf(
 		"minecraft version %s not found in mojang manifest",
 		target.String(),
@@ -99,7 +97,6 @@ func (r *Router) fetchMojangVersionDetail(
 			err,
 		)
 	}
-
 	detail := &mojangVersionDetail{}
 	if err := json.Unmarshal(data, detail); err != nil {
 		return nil, fmt.Errorf(
@@ -107,50 +104,52 @@ func (r *Router) fetchMojangVersionDetail(
 			err,
 		)
 	}
-
 	return detail, nil
 }
 
-// legacyJavaAdvisory is the Java major version for versions whose metadata
-// predates the javaVersion block.
-const legacyJavaAdvisory = 8
+// mojangVersion resolves a selector to the manifest ID and version metadata in
+// one pass.
+func (r *Router) mojangVersion(
+	ctx context.Context,
+	target version.Version,
+) (string, *mojangVersionDetail, error) {
+	manifest, err := r.mojangVersionManifest(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	versionID, versionURL, err := resolveMojangVersionEntry(manifest, target)
+	if err != nil {
+		return "", nil, err
+	}
+	detail, err := r.fetchMojangVersionDetail(ctx, versionURL)
+	if err != nil {
+		return "", nil, err
+	}
+	return versionID, detail, nil
+}
 
 // javaAdvisory returns the Java major version Mojang's launcher ships for the
 // Minecraft version. Lucy treats it as an advisory minimum.
 //
-// Versions from 13w24a through 1.6.4 carry no javaVersion block. That metadata
-// field arrived later, and Mojang pairs the versions on both sides of the gap
-// with JRE 8, so those versions fall back to 8.
+// Versions from 13w24a through 1.6.4 carry no javaVersion block. Mojang pairs
+// the versions on both sides of that gap with JRE 8, so they fall back to 8.
 func (r *Router) javaAdvisory(
 	ctx context.Context,
 	minecraft version.Version,
 ) (int, error) {
-	manifest, err := r.mojangVersionManifest(ctx)
+	versionID, detail, err := r.mojangVersion(ctx, minecraft)
 	if err != nil {
 		return 0, err
 	}
-
-	versionID, versionURL, err := resolveMojangVersionEntry(manifest, minecraft)
-	if err != nil {
-		return 0, err
-	}
-
-	detail, err := r.fetchMojangVersionDetail(ctx, versionURL)
-	if err != nil {
-		return 0, err
-	}
-
 	if detail.JavaVersion == nil {
 		return legacyJavaAdvisory, nil
 	}
-
 	if detail.JavaVersion.MajorVersion <= 0 {
 		return 0, fmt.Errorf(
 			"minecraft version %s declares no java major version",
 			versionID,
 		)
 	}
-
 	return detail.JavaVersion.MajorVersion, nil
 }
 
@@ -160,28 +159,16 @@ func (r *Router) minecraftArtifact(
 	ctx context.Context,
 	minecraft version.Version,
 ) (catalog.Artifact, error) {
-	manifest, err := r.mojangVersionManifest(ctx)
+	versionID, detail, err := r.mojangVersion(ctx, minecraft)
 	if err != nil {
 		return catalog.Artifact{}, err
 	}
-
-	versionID, versionURL, err := resolveMojangVersionEntry(manifest, minecraft)
-	if err != nil {
-		return catalog.Artifact{}, err
-	}
-
-	detail, err := r.fetchMojangVersionDetail(ctx, versionURL)
-	if err != nil {
-		return catalog.Artifact{}, err
-	}
-
 	if detail.Downloads.Server == nil {
 		return catalog.Artifact{}, fmt.Errorf(
 			"minecraft version %s does not provide a dedicated server jar",
 			versionID,
 		)
 	}
-
 	return catalog.Artifact{
 		Provider:  catalog.ProviderMojang,
 		ProjectID: "minecraft",

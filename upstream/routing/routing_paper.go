@@ -26,8 +26,7 @@ const (
 )
 
 // fillMetadata performs a Fill metadata request. Fill asks clients to identify
-// themselves, while the router's generic Metadata helper sends no User-Agent;
-// keep this narrowly scoped so other providers' request behavior is unchanged.
+// themselves, while the generic Metadata helper sends no User-Agent.
 func (r *Router) fillMetadata(
 	ctx context.Context,
 	endpoint string,
@@ -61,8 +60,7 @@ func (r *Router) fillMetadataResponse(
 }
 
 // fillBuildsEndpoint builds a Fill v3 build-list URL. An empty channel keeps
-// the unfiltered list; Fill's channel query is repeatable and only accepts its
-// own channel enums.
+// the unfiltered list.
 func fillBuildsEndpoint(project, minecraft, channel string) string {
 	endpoint := fillProjectBase + project + "/versions/" + minecraft + "/builds"
 	if channel != "" {
@@ -91,7 +89,7 @@ func (r *Router) identifyFillBuild(
 	minecraft version.Version,
 	sha256 string,
 ) (version.Version, bool, error) {
-	// Fill has no digest lookup and GraphQL only moves the same build list
+	// Fill has no digest lookup, and GraphQL only moves the same build list
 	// behind an experimental schema, so the version's build list is the
 	// narrowest documented request for matching a jar's checksum.
 	var builds []paperBuild
@@ -130,8 +128,7 @@ func (r *Router) identifyFoliaBuild(
 // resolvePaper selects a Paper build for one Minecraft version. A pinned build
 // uses Fill's single-build document, and a stable floating request filters the
 // build list by channel. A channel-agnostic floating request keeps the full
-// list: /builds/latest could name a build without a server download and skip an
-// older usable one, and the channel rules only apply to the stable sentinel.
+// list: /builds/latest could name a build without a server download.
 func (r *Router) resolvePaper(
 	ctx context.Context,
 	req upstream.ServerProductRequest,
@@ -152,7 +149,6 @@ func (r *Router) resolvePaper(
 		}
 		return nil
 	}
-
 	channel := ""
 	if req.ProductVersion == version.Stable {
 		channel = "STABLE"
@@ -162,15 +158,11 @@ func (r *Router) resolvePaper(
 	if err := r.fillMetadata(ctx, endpoint, &builds); err != nil {
 		return err
 	}
-	slices.SortFunc(builds, func(a, b paperBuild) int { return cmp.Compare(b.ID, a.ID) })
+	slices.SortFunc(builds, func(a, b paperBuild) int {
+		return cmp.Compare(b.ID, a.ID)
+	})
 	for _, build := range builds {
 		if req.ProductVersion == version.Stable && build.Channel != "STABLE" {
-			r.logger.Debug(
-				"routing: paper build skipped",
-				"minecraft", req.Minecraft,
-				"build", build.ID,
-				"reason", "unstable build channel",
-			)
 			continue
 		}
 		if r.adoptPaperBuild(req, out, build) {
@@ -181,8 +173,8 @@ func (r *Router) resolvePaper(
 }
 
 // paperBuildByID reads one build document. Fill answers 404 for an unknown
-// build; reading the status directly keeps that absence distinct from transport
-// and cache failures.
+// build; reading the status directly keeps that absence distinct from
+// transport and cache failures.
 func (r *Router) paperBuildByID(
 	ctx context.Context,
 	minecraft string,
@@ -210,7 +202,7 @@ func (r *Router) paperBuildByID(
 }
 
 // adoptPaperBuild records a candidate whose server download is published. It
-// reports whether the build is usable so callers can keep scanning the list.
+// reports whether the build is usable.
 func (r *Router) adoptPaperBuild(
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
@@ -218,16 +210,11 @@ func (r *Router) adoptPaperBuild(
 ) bool {
 	asset, ok := build.Downloads["server:default"]
 	if !ok {
-		r.logger.Debug(
-			"routing: paper build skipped",
-			"minecraft", req.Minecraft,
-			"build", build.ID,
-			"reason", "no server download",
-		)
 		return false
 	}
 	v := strconv.Itoa(build.ID)
-	out.ProductVersion, out.Bootstrap = version.Version(v), server.BootstrapMethodPaperclip
+	out.ProductVersion = version.Version(v)
+	out.Bootstrap = server.BootstrapMethodPaperclip
 	out.Artifact = catalog.Artifact{
 		Provider:  catalog.ProviderPaperMC,
 		ProjectID: "paper",
@@ -249,7 +236,11 @@ func (r *Router) adoptPaperBuild(
 }
 
 func noPaperBuildError(req upstream.ServerProductRequest) error {
-	return fmt.Errorf("no Paper build %s for Minecraft %s", req.ProductVersion, req.Minecraft)
+	return fmt.Errorf(
+		"no Paper build %s for Minecraft %s",
+		req.ProductVersion,
+		req.Minecraft,
+	)
 }
 
 func (r *Router) resolveGithubProduct(
@@ -261,7 +252,8 @@ func (r *Router) resolveGithubProduct(
 	var repo struct {
 		ID int64 `json:"id"`
 	}
-	if err := r.Metadata(ctx, "https://api.github.com/repos/"+req.Repository, &repo); err != nil {
+	api := "https://api.github.com/repos/" + req.Repository
+	if err := r.Metadata(ctx, api, &repo); err != nil {
 		return err
 	}
 	var releases []struct {
@@ -276,100 +268,78 @@ func (r *Router) resolveGithubProduct(
 			Digest string `json:"digest"`
 		} `json:"assets"`
 	}
-	if err := r.Metadata(ctx, "https://api.github.com/repos/"+req.Repository+"/releases?per_page=100", &releases); err != nil {
+	if err := r.Metadata(ctx, api+"/releases?per_page=100", &releases); err != nil {
 		return err
 	}
-	for _, rl := range releases {
-		reason := ""
+	for _, release := range releases {
 		switch {
-		case rl.Draft:
-			reason = "draft release"
-		case !floating(req.ProductVersion) && rl.Tag != req.ProductVersion.String():
-			reason = "release tag mismatch"
-		case req.ProductVersion == version.Stable && rl.Prerelease:
-			reason = "prerelease excluded"
-		}
-		if reason != "" {
-			r.logger.Debug(
-				"routing: github release skipped",
-				"repository", req.Repository,
-				"release", rl.Tag,
-				"reason", reason,
-			)
+		case release.Draft:
+			continue
+		case !floating(req.ProductVersion) &&
+			release.Tag != req.ProductVersion.String():
+			continue
+		case req.ProductVersion == version.Stable && release.Prerelease:
 			continue
 		}
-		for _, a := range rl.Assets {
-			reason := ""
-			if !strings.HasSuffix(a.Name, ".jar") {
-				reason = "not a jar asset"
-			} else if req.FilePattern != "" {
-				matched, e := filepath.Match(req.FilePattern, a.Name)
-				if e != nil {
-					return e
-				}
-				if !matched {
-					reason = "file pattern mismatch"
-				}
-			}
-			if reason != "" {
-				r.logger.Debug(
-					"routing: github release asset skipped",
-					"repository", req.Repository,
-					"release", rl.Tag,
-					"asset", a.Name,
-					"reason", reason,
-				)
+		for _, asset := range release.Assets {
+			if !strings.HasSuffix(asset.Name, ".jar") {
 				continue
 			}
+			if req.FilePattern != "" {
+				matched, err := filepath.Match(req.FilePattern, asset.Name)
+				if err != nil {
+					return err
+				}
+				if !matched {
+					continue
+				}
+			}
 			hashes := map[string]string{}
-			if h, ok := strings.CutPrefix(a.Digest, "sha256:"); ok {
-				hashes["sha256"] = h
+			if digest, ok := strings.CutPrefix(asset.Digest, "sha256:"); ok {
+				hashes["sha256"] = digest
 			}
 			candidate := catalog.Artifact{
 				Provider:  catalog.ProviderGitHub,
 				ProjectID: strconv.FormatInt(repo.ID, 10),
-				ReleaseID: strconv.FormatInt(rl.ID, 10),
-				FileID:    strconv.FormatInt(a.ID, 10),
-				Version:   version.Version(rl.Tag),
-				Filename:  a.Name,
-				URL:       a.URL,
+				ReleaseID: strconv.FormatInt(release.ID, 10),
+				FileID:    strconv.FormatInt(asset.ID, 10),
+				Version:   version.Version(release.Tag),
+				Filename:  asset.Name,
+				URL:       asset.URL,
 				Hashes:    hashes,
 			}
 			trial := *out
-			trial.ProductVersion = version.Version(rl.Tag)
+			trial.ProductVersion = version.Version(release.Tag)
 			trial.Bootstrap = server.BootstrapMethodPaperclip
-			materialized, e := acquire(ctx, &candidate)
-			if e != nil {
-				return e
+			materialized, err := acquire(ctx, &candidate)
+			if err != nil {
+				return err
 			}
 			candidate.Hashes = materialized.Hashes
 			trial.Artifact = candidate
-			if e := paperclipInput(&trial, materialized.Path); e != nil {
-				r.logger.Debug(
-					"routing: github fork candidate rejected",
-					"repository", req.Repository,
-					"release", rl.Tag,
-					"asset", a.Name,
-					"reason", "paperclip download context unusable",
-				)
+			if err := paperclipInput(&trial, materialized.Path); err != nil {
 				continue
 			}
 			*out = trial
 			r.logger.Debug(
 				"routing: github fork core selected",
 				"repository", req.Repository,
-				"release", rl.Tag,
-				"asset", a.Name,
+				"release", release.Tag,
+				"asset", asset.Name,
 			)
 			return nil
 		}
 	}
-	return fmt.Errorf("no GitHub Paper fork artifact for Minecraft %s in %s", req.Minecraft, req.Repository)
+	return fmt.Errorf(
+		"no GitHub Paper fork artifact for Minecraft %s in %s",
+		req.Minecraft,
+		req.Repository,
+	)
 }
 
 // paperclipInput records the Mojang server jar the Paperclip core downloads.
-// Its download context names that jar, while bootstrap places it in the cache
-// under the version this input carries, so this verifies the declared name.
+// Its download context names that jar, and bootstrap places it in the cache
+// under the version this input carries.
 func paperclipInput(out *upstream.ServerProductResolution, corePath string) error {
 	z, err := zip.OpenReader(corePath)
 	if err != nil {
@@ -389,17 +359,19 @@ func paperclipInput(out *upstream.ServerProductResolution, corePath string) erro
 	}
 	expected := "mojang_" + out.Minecraft.String() + ".jar"
 	if fields[2] != expected {
-		return fmt.Errorf("core targets %s, requested Minecraft %s", fields[2], out.Minecraft)
+		return fmt.Errorf(
+			"core targets %s, requested Minecraft %s",
+			fields[2],
+			out.Minecraft,
+		)
 	}
-	out.Inputs = []catalog.Artifact{
-		{
-			Provider:  catalog.ProviderMojang,
-			ProjectID: "minecraft",
-			Version:   out.Minecraft,
-			Filename:  fields[2],
-			URL:       fields[1],
-			Hashes:    map[string]string{"sha256": fields[0]},
-		},
-	}
+	out.Inputs = []catalog.Artifact{{
+		Provider:  catalog.ProviderMojang,
+		ProjectID: "minecraft",
+		Version:   out.Minecraft,
+		Filename:  fields[2],
+		URL:       fields[1],
+		Hashes:    map[string]string{"sha256": fields[0]},
+	}}
 	return nil
 }

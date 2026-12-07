@@ -8,6 +8,18 @@ import (
 	"github.com/mclucy/lucy/upstream"
 )
 
+// Builds lists the published versions of an explicitly identified project.
+func (r *Router) Builds(
+	ctx context.Context,
+	ref catalog.Ref,
+) ([]upstream.Build, error) {
+	entry, ok := r.providers[ref.Provider]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, ref.Provider)
+	}
+	return entry.Builds(ctx, ref.Name.String())
+}
+
 // Candidates routes explicit project identities, never context aliases.
 func (r *Router) Candidates(
 	ctx context.Context,
@@ -15,21 +27,9 @@ func (r *Router) Candidates(
 	project, minecraft string,
 	loader catalog.Ecosystem,
 ) ([]upstream.Candidate, error) {
-	r.logger.Debug(
-		"routing: catalogue candidates requested",
-		"registry", registry,
-		"project", project,
-		"minecraft", minecraft,
-		"loader", loader,
-	)
 	entry, ok := r.providers[registry]
 	if !ok {
-		r.logger.Debug(
-			"routing: catalogue registry rejected",
-			"registry", registry,
-			"reason", "provider is not configured",
-		)
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, registry)
 	}
-	return entry.registry.Candidates(ctx, project, minecraft, loader)
+	return entry.Candidates(ctx, project, minecraft, loader)
 }

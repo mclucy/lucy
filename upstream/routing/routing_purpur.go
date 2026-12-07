@@ -74,12 +74,6 @@ func (r *Router) resolvePurpur(
 		Hashes: map[string]string{"md5": info.MD5},
 	}
 	out.Bootstrap = server.BootstrapMethodPaperclip
-	r.logger.Debug(
-		"routing: server product route selected",
-		"product", req.Product,
-		"provider", catalog.ProviderPurpur,
-		"build", info.Build,
-	)
 	return nil
 }
 
@@ -101,8 +95,8 @@ func (r *Router) purpurBuilds(
 }
 
 // identifyPurpurBuild matches a Purpur jar digest against the published builds
-// for a Minecraft version. Init walks builds from newest to oldest until one
-// matches. Failed builds omit the digest, and an empty digest never matches.
+// for a Minecraft version. Failed builds omit the digest, and an empty digest
+// never matches.
 func (r *Router) identifyPurpurBuild(
 	ctx context.Context,
 	minecraft version.Version,
@@ -117,13 +111,10 @@ func (r *Router) identifyPurpurBuild(
 	}
 	for index := len(builds) - 1; index >= 0; index-- {
 		build := builds[index]
-		if build.Build == "" {
+		if build.Build == "" || build.MD5 == "" {
 			continue
 		}
 		if build.Version != "" && build.Version != minecraft.String() {
-			continue
-		}
-		if build.MD5 == "" {
 			continue
 		}
 		if strings.EqualFold(build.MD5, md5) {

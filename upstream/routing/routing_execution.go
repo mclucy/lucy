@@ -12,10 +12,8 @@ import (
 
 var ErrNoProviderSucceeded = errors.New("no provider succeeded")
 
-// SearchMany executes search on all providers in parallel.
-//
-// Each provider contributes one upstream.SearchResponse item in the returned
-// slice, kept separate from the other providers' results.
+// SearchMany executes search on all providers in parallel. Each provider
+// contributes one SearchResponse, kept separate from the others' results.
 func (r *Router) SearchMany(
 	ctx context.Context,
 	providers []upstream.Registry,
@@ -24,17 +22,10 @@ func (r *Router) SearchMany(
 	if len(providers) == 0 {
 		return nil, nil
 	}
-
-	type slot struct {
-		res    upstream.SearchResponse
-		err    upstream.ProviderError
-		ok     bool
-		failed bool
-	}
-
-	slots := make([]slot, len(providers))
+	results := make([]upstream.SearchResponse, len(providers))
+	failures := make([]upstream.ProviderError, len(providers))
+	failed := make([]bool, len(providers))
 	var wg sync.WaitGroup
-
 	for i, provider := range providers {
 		wg.Go(func() {
 			res, err := provider.Search(ctx, query)
@@ -45,40 +36,34 @@ func (r *Router) SearchMany(
 				)
 			}
 			if err != nil {
-				slots[i] = slot{
-					failed: true,
-					err: upstream.ProviderError{
-						Provider: provider.Provider(),
-						Err:      err,
-					},
+				failures[i] = upstream.ProviderError{
+					Provider: provider.Provider(),
+					Err:      err,
 				}
+				failed[i] = true
 				return
 			}
 			if res.Provider == catalog.ProviderUnknown {
 				res.Provider = provider.Provider()
 			}
-			slots[i] = slot{ok: true, res: res}
+			results[i] = res
 		})
 	}
-
 	wg.Wait()
-
-	results := make([]upstream.SearchResponse, 0, len(providers))
+	successful := make([]upstream.SearchResponse, 0, len(providers))
 	providerErrors := make([]upstream.ProviderError, 0)
-	for _, item := range slots {
-		if item.ok {
-			results = append(results, item.res)
+	for i := range providers {
+		if failed[i] {
+			providerErrors = append(providerErrors, failures[i])
+			continue
 		}
-		if item.failed {
-			providerErrors = append(providerErrors, item.err)
-		}
+		successful = append(successful, results[i])
 	}
-
-	return results, providerErrors
+	return successful, providerErrors
 }
 
-// GetInfoFirstSuccess executes info on all providers in parallel and returns the
-// first successful result. Ref.Provider records the provider that answered.
+// GetInfoFirstSuccess executes info on all providers in parallel and returns
+// the first successful result. Ref.Provider records the provider that answered.
 func (r *Router) GetInfoFirstSuccess(
 	ctx context.Context,
 	providers []upstream.Registry,
@@ -90,45 +75,39 @@ func (r *Router) GetInfoFirstSuccess(
 	if err := ctx.Err(); err != nil {
 		return upstream.Info{}, nil, err
 	}
-
-	resChan := make(chan upstream.Info, len(providers))
-	errChan := make(chan upstream.ProviderError, len(providers))
-
+	infos := make(chan upstream.Info, len(providers))
+	failures := make(chan upstream.ProviderError, len(providers))
 	for _, provider := range providers {
 		go func(provider upstream.Registry) {
 			metadata, err := provider.Info(ctx, ref)
 			if err != nil {
-				errChan <- upstream.ProviderError{Provider: provider.Provider(), Err: fmt.Errorf("information failed: %w", err)}
+				failures <- upstream.ProviderError{
+					Provider: provider.Provider(),
+					Err:      fmt.Errorf("information failed: %w", err),
+				}
 				return
 			}
-			resChan <- upstream.Info{
+			infos <- upstream.Info{
 				Ref:      catalog.Ref{Name: ref.Name, Provider: provider.Provider()},
 				Metadata: metadata,
 			}
 		}(provider)
 	}
-
 	providerErrors := make([]upstream.ProviderError, 0, len(providers))
-	pending := len(providers)
-
-	for pending > 0 {
+	for pending := len(providers); pending > 0; pending-- {
 		select {
-		case result := <-resChan:
-			return result, providerErrors, nil
-		case providerErr := <-errChan:
+		case info := <-infos:
+			return info, providerErrors, nil
+		case providerErr := <-failures:
 			providerErrors = append(providerErrors, providerErr)
-			pending--
 		case <-ctx.Done():
 			return upstream.Info{}, providerErrors, ctx.Err()
 		}
 	}
-
 	return upstream.Info{}, providerErrors, joinProviderErrors(providerErrors)
 }
 
 // ResolveArtifactByHash resolves one artifact's canonical upstream release.
-// Lookups run in policy order; a failed or missing match does not stop later
-// lookups.
 func (r *Router) ResolveArtifactByHash(
 	ctx context.Context,
 	artifact upstream.ArtifactFingerprint,
@@ -154,9 +133,9 @@ func joinProviderErrors(providerErrors []upstream.ProviderError) error {
 	if len(providerErrors) == 0 {
 		return ErrNoProviderSucceeded
 	}
-	joined := make([]error, 0, len(providerErrors))
-	for _, providerErr := range providerErrors {
-		joined = append(joined, providerErr)
+	joined := make([]error, len(providerErrors))
+	for i, providerErr := range providerErrors {
+		joined[i] = providerErr
 	}
 	return errors.Join(joined...)
 }

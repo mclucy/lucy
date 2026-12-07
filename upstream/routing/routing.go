@@ -2,12 +2,11 @@
 // selection and execution policy.
 //
 // Responsibilities:
-//   - Resolve ProviderUnspecified against an Ecosystem into ordered provider
-//     candidates.
+//   - Resolve ProviderUnspecified against an Ecosystem into ordered providers.
 //   - Map an explicit Provider to its registry capability.
-//   - Route search, project metadata, package catalogues, hash lookups, import
-//     packs, and server products.
-//   - Return typed selection errors for invalid/unsupported inputs.
+//   - Route search, project metadata, candidates, hash lookups, import packs,
+//     and server products.
+//   - Return typed selection errors for invalid or unsupported inputs.
 //
 // Non-responsibilities:
 //   - Do not aggregate or merge upstream result payloads.
@@ -45,15 +44,6 @@ type packImporter interface {
 	) (upstream.ImportPack, error)
 }
 
-// provider bundles the capabilities one configured provider publishes.
-type provider struct {
-	registry upstream.Registry
-	// hashes identifies artifact content; nil when the provider has none.
-	hashes upstream.HashLookup
-	// packs publishes server packs; nil when the provider publishes none.
-	packs packImporter
-}
-
 // Router binds configured provider instances to their capabilities and applies
 // provider selection policy. One Router belongs to one invocation: providers
 // own the network cache, logger, and API keys they were constructed with.
@@ -61,7 +51,7 @@ type Router struct {
 	logger  *log.Logger
 	network *cache.Client
 
-	providers map[catalog.Provider]provider
+	providers map[catalog.Provider]upstream.Registry
 	loaders   map[server.Product]*loadermeta.Provider
 	routes    map[server.Product]serverProductRoute
 }
@@ -69,29 +59,21 @@ type Router struct {
 // New constructs a router over provider instances. network carries HTTP and
 // cache configuration for metadata and artifact requests; logger may be nil.
 // curseforgeAPIKey is the effective key: an empty key leaves CurseForge
-// unregistered. Construction performs no network requests and decodes no key.
+// unregistered. Construction performs no network requests.
 func New(
 	network *cache.Client,
 	logger *log.Logger,
 	curseforgeAPIKey string,
 ) *Router {
 	modrinthProvider := modrinth.New(network, logger)
-	hangarProvider := hangar.New(network, logger)
-	spigetProvider := spiget.New(network, logger)
-	mcdrProvider := mcdr.New(network, logger)
-
 	router := &Router{
 		logger:  logger,
 		network: network,
-		providers: map[catalog.Provider]provider{
-			catalog.ProviderModrinth: {
-				registry: modrinthProvider,
-				hashes:   modrinthProvider,
-				packs:    modrinthProvider,
-			},
-			catalog.ProviderHangar: {registry: hangarProvider},
-			catalog.ProviderSpiget: {registry: spigetProvider},
-			catalog.ProviderMCDR:   {registry: mcdrProvider},
+		providers: map[catalog.Provider]upstream.Registry{
+			catalog.ProviderModrinth: modrinthProvider,
+			catalog.ProviderHangar:   hangar.New(network, logger),
+			catalog.ProviderSpiget:   spiget.New(network, logger),
+			catalog.ProviderMCDR:     mcdr.New(network, logger),
 		},
 		loaders: make(
 			map[server.Product]*loadermeta.Provider,
@@ -103,12 +85,11 @@ func New(
 	}
 	router.routes = router.serverProductRoutes()
 	if key := strings.TrimSpace(curseforgeAPIKey); key != "" {
-		curseforgeProvider := curseforge.New(network, logger, key)
-		router.providers[catalog.ProviderCurseForge] = provider{
-			registry: curseforgeProvider,
-			hashes:   curseforgeProvider,
-			packs:    curseforgeProvider,
-		}
+		router.providers[catalog.ProviderCurseForge] = curseforge.New(
+			network,
+			logger,
+			key,
+		)
 	}
 	return router
 }
@@ -123,57 +104,29 @@ func (r *Router) curseforgeAvailable() bool {
 func (r *Router) HashLookups() []upstream.HashLookup {
 	lookups := make([]upstream.HashLookup, 0, len(r.providers))
 	for _, key := range providersInPriorityOrder {
-		if entry := r.providers[key]; entry.hashes != nil {
-			lookups = append(lookups, entry.hashes)
+		if entry, ok := r.providers[key].(upstream.HashLookup); ok {
+			lookups = append(lookups, entry)
 		}
 	}
 	return lookups
 }
 
-// ResolveSearchProviders resolves search providers for the platform. With a
-// platform filter active, explicit registry selection is validated against
-// registry capability data.
+// ResolveSearchProviders resolves search providers for the platform. With an
+// explicit registry, the platform filter validates registry capability.
 func (r *Router) ResolveSearchProviders(
 	platform catalog.Ecosystem,
 	registry catalog.Provider,
 ) ([]upstream.Registry, error) {
-	if registry != catalog.ProviderUnspecified {
-		if err := validateSearchRegistryEcosystem(registry, platform); err != nil {
-			r.logger.Debug(
-				"routing: search registry rejected for platform",
-				"registry", registry,
-				"platform", platform,
-				"reason", "registry does not support platform",
-			)
-			return nil, err
-		}
-		entry, ok := r.providers[registry]
-		if !ok {
-			r.logger.Debug(
-				"routing: explicit search registry rejected",
-				"registry", registry,
-				"reason", "provider is not configured",
-			)
-			return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, registry)
-		}
-		return []upstream.Registry{entry.registry}, nil
-	}
-
-	keys := providersForEcosystem(platform, r.curseforgeAvailable())
-	if len(keys) == 0 {
-		r.logger.Debug(
-			"routing: search providers unavailable for platform",
-			"platform", platform,
-			"reason", "no provider supports platform search",
+	if registry != catalog.ProviderUnspecified &&
+		platform.IsSearchable() &&
+		!EcosystemSupportedBy(registry, platform) {
+		return nil, fmt.Errorf(
+			"registry %s does not support platform %s",
+			registry,
+			platform,
 		)
-		return nil, fmt.Errorf("%w: %s", ErrInvalidEcosystem, platform)
 	}
-	r.logger.Debug(
-		"routing: search providers selected for platform",
-		"platform", platform,
-		"providers", keys,
-	)
-	return r.registries(keys), nil
+	return r.resolveProviders(platform, registry, true)
 }
 
 // ResolveInfoProviders resolves info providers for the platform and
@@ -182,63 +135,40 @@ func (r *Router) ResolveInfoProviders(
 	platform catalog.Ecosystem,
 	provider catalog.Provider,
 ) ([]upstream.Registry, error) {
+	return r.resolveProviders(platform, provider, false)
+}
+
+// resolveProviders maps an optional explicit provider, or an ecosystem, to
+// ordered registry entries. search selects the search-specific debug context.
+func (r *Router) resolveProviders(
+	platform catalog.Ecosystem,
+	provider catalog.Provider,
+	search bool,
+) ([]upstream.Registry, error) {
 	if provider != catalog.ProviderUnspecified {
 		entry, ok := r.providers[provider]
 		if !ok {
-			r.logger.Debug(
-				"routing: explicit info provider rejected",
-				"provider", provider,
-				"reason", "provider is not configured",
-			)
 			return nil, fmt.Errorf("%w: %s", ErrUnsupportedProvider, provider)
 		}
-		return []upstream.Registry{entry.registry}, nil
+		return []upstream.Registry{entry}, nil
 	}
-
 	keys := providersForEcosystem(platform, r.curseforgeAvailable())
 	if len(keys) == 0 {
-		r.logger.Debug(
-			"routing: info providers unavailable for ecosystem",
-			"platform", platform,
-			"reason", "unsupported ecosystem",
-		)
 		return nil, fmt.Errorf("%w: %s", ErrInvalidEcosystem, platform)
 	}
-	r.logger.Debug(
-		"routing: info providers selected from ecosystem candidates",
-		"platform", platform,
-		"providers", keys,
-	)
-	return r.registries(keys), nil
-}
-
-func (r *Router) registries(keys []catalog.Provider) []upstream.Registry {
 	registries := make([]upstream.Registry, 0, len(keys))
 	for _, key := range keys {
 		if entry, ok := r.providers[key]; ok {
-			registries = append(registries, entry.registry)
+			registries = append(registries, entry)
 		}
 	}
-	return registries
-}
-
-func validateSearchRegistryEcosystem(
-	registry catalog.Provider,
-	platform catalog.Ecosystem,
-) error {
-	if !platform.IsSearchable() {
-		return nil
-	}
-
-	if EcosystemSupportedBy(registry, platform) {
-		return nil
-	}
-
-	return fmt.Errorf(
-		"registry %s does not support platform %s",
-		registry,
-		platform,
+	r.logger.Debug(
+		"routing: providers selected from ecosystem candidates",
+		"platform", platform,
+		"search", search,
+		"providers", keys,
 	)
+	return registries, nil
 }
 
 // ResolveImportPack resolves a registry project and optional version selector
@@ -250,20 +180,16 @@ func (r *Router) ResolveImportPack(
 	project, version string,
 ) (upstream.ImportPack, error) {
 	entry, ok := r.providers[provider]
-	if !ok || entry.packs == nil {
-		if provider == catalog.ProviderCurseForge {
-			return upstream.ImportPack{}, curseforge.ErrNoApiKey
-		}
-		r.logger.Debug(
-			"routing: import pack rejected",
-			"provider", provider,
-			"reason", "provider is not configured or publishes no server pack",
-		)
+	if provider == catalog.ProviderCurseForge && !ok {
+		return upstream.ImportPack{}, curseforge.ErrNoApiKey
+	}
+	packs, ok := entry.(packImporter)
+	if !ok {
 		return upstream.ImportPack{}, fmt.Errorf(
 			"%w: %s",
 			ErrUnsupportedProvider,
 			provider,
 		)
 	}
-	return entry.packs.ResolveImportPack(ctx, project, version)
+	return packs.ResolveImportPack(ctx, project, version)
 }
