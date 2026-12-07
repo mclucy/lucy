@@ -15,9 +15,3 @@ func (p Progress) progressed(stage string, done, total int) {
 		p(stage, done, total)
 	}
 }
-
-func (p Progress) finished(stage string, total int) {
-	if p != nil {
-		p(stage, total, total)
-	}
-}

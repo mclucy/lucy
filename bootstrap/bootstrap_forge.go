@@ -153,9 +153,6 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 		processed++
 		progress.progressed("processors", processed, serverProcessors)
 	}
-	if serverProcessors > 0 {
-		progress.finished("processors", serverProcessors)
-	}
 	// Profile extraction processors generate the native server launch scripts.
 	argsPath := forgeArgsPath(server.Product, server.Minecraft.String(), server.CoreVersion.String())
 	if _, err := os.Stat(filepath.Join(root, "run.sh")); err != nil {
