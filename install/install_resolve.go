@@ -195,7 +195,7 @@ func (s *Service) resolveInstall(
 		}
 	}
 	if len(adopted) > 0 {
-		cache, err := prepareAdoptedArtifacts(ctx, root, adopted, packageRequest.Target, s.artifacts)
+		cache, err := prepareAdoptedArtifacts(ctx, root, adopted, packageRequest.Target, s.ArtifactStore)
 		if err != nil {
 			return nil, err
 		}

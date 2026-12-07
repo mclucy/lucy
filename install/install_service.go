@@ -186,7 +186,7 @@ func (s *Service) resolveMode(ctx context.Context, root string, m Resolve) (*Res
 		// adopted packages and runtime files whose trusted digest proves the
 		// requested artifact are imported; a missing artifact is not fetched
 		// merely because the lock was reused.
-		if err := replayAdoptedArtifacts(ctx, absolute, m.Adopted, s.artifacts); err != nil {
+		if err := replayAdoptedArtifacts(ctx, absolute, m.Adopted, s.ArtifactStore); err != nil {
 			return nil, err
 		}
 		store := s.newDownloadStore(m.Acquisition, absolute, m.LocalRuntime, result)
