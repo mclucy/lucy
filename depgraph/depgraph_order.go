@@ -5,9 +5,10 @@ import (
 )
 
 // Leaves returns artifact nodes that declare no dependencies. An artifact is
-// a leaf when none of the modules it ships has a dependency child. Being
-// selected by a manifest requirement does not disqualify a package: leaves
-// describe the dependency graph, not removability.
+// a leaf when neither a module it ships nor the artifact itself depends on
+// another artifact. Being selected by a manifest requirement does not
+// disqualify a package: leaves describe the dependency graph, not
+// removability.
 func (g *Graph) Leaves() []*ArtifactNode {
 	shipped := g.shippedModules()
 	leaves := make([]*ArtifactNode, 0, len(g.Nodes))
@@ -18,6 +19,12 @@ func (g *Graph) Leaves() []*ArtifactNode {
 		}
 		if slices.ContainsFunc(shipped[artifact.Key()], func(module *ModuleNode) bool {
 			return len(module.Children) > 0
+		}) {
+			continue
+		}
+		if slices.ContainsFunc(artifact.Children, func(child Node) bool {
+			_, isArtifact := child.(*ArtifactNode)
+			return isArtifact
 		}) {
 			continue
 		}

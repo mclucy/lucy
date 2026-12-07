@@ -120,16 +120,17 @@ type normalizedPackage struct {
 	version      string
 	filename     string
 	modules      []catalog.DescriptorModule
+	dependencies []document.PackageDependency
 	requirements []string
 	root         bool
 }
 
 // Build builds the graph from a lock's resolved packages.
 //
-// Roots are the artifacts selected by an enabled manifest requirement. Module
-// dependency edges come from each artifact's native module descriptors. The
-// server core and bootstrap inputs are lock inputs, not packages, so they never
-// become graph nodes.
+// Roots are the artifacts selected by an enabled manifest requirement. Edges
+// come from each artifact's native module descriptors and from the project
+// relationships the lock records. The server core and bootstrap inputs are
+// lock inputs, not packages, so they never become graph nodes.
 func Build(lock *document.Lock) *Graph {
 	packages := normalizePackages(lock)
 	return buildGraph(packages)
@@ -139,13 +140,14 @@ func normalizePackages(lock *document.Lock) []normalizedPackage {
 	packs := make([]normalizedPackage, 0, len(lock.Packages))
 	for _, pkg := range lock.Packages {
 		p := normalizedPackage{
-			environment: pkg.Environment,
-			ecosystem:   pkg.Ecosystem,
-			provider:    pkg.Provider,
-			projectID:   pkg.ProjectID,
-			version:     pkg.Version.String(),
-			filename:    pkg.Filename,
-			modules:     pkg.Modules,
+			environment:  pkg.Environment,
+			ecosystem:    pkg.Ecosystem,
+			provider:     pkg.Provider,
+			projectID:    pkg.ProjectID,
+			version:      pkg.Version.String(),
+			filename:     pkg.Filename,
+			modules:      pkg.Modules,
+			dependencies: pkg.Dependencies,
 		}
 		for _, binding := range pkg.Requirements() {
 			if binding.Reference == "" {
@@ -170,7 +172,8 @@ func buildGraph(packages []normalizedPackage) *Graph {
 	// artifacts keeps package order so children come out the same on every
 	// build.
 	artifacts := make([]*ArtifactNode, 0, len(packages))
-	dependencies := make(map[string][]catalog.DescriptorDependency)
+	moduleDependencies := make(map[string][]catalog.DescriptorDependency)
+	projectDependencies := make(map[string][]document.PackageDependency)
 	// shipped maps an artifact key to the module nodes it introduced.
 	shipped := make(map[string][]*ModuleNode)
 
@@ -214,8 +217,12 @@ func buildGraph(packages []normalizedPackage) *Graph {
 				graph.Nodes[moduleKey] = moduleNode
 				shipped[key] = append(shipped[key], moduleNode)
 			}
-			dependencies[moduleKey] = module.Dependencies
+			moduleDependencies[moduleKey] = module.Dependencies
 		}
+		projectDependencies[key] = append(
+			projectDependencies[key],
+			pkg.dependencies...,
+		)
 	}
 
 	// Every artifact hangs the modules it ships, so a tree that reaches an
@@ -227,8 +234,22 @@ func buildGraph(packages []normalizedPackage) *Graph {
 		}
 	}
 
+	// A release also records project-level dependencies outside its module
+	// descriptors, and the lock keeps them.
+	for _, artifact := range artifacts {
+		for _, dep := range projectDependencies[artifact.Key()] {
+			child := resolveProjectDependency(graph, artifact, dep)
+			if child == nil || child == artifact ||
+				slices.Contains(artifact.Children, Node(child)) {
+				continue
+			}
+			artifact.Children = append(artifact.Children, child)
+			child.Parents = append(child.Parents, artifact)
+		}
+	}
+
 	// Dependency edges stay inside one environment/ecosystem scope.
-	for key, deps := range dependencies {
+	for key, deps := range moduleDependencies {
 		node, ok := graph.Nodes[key].(*ModuleNode)
 		if !ok {
 			continue
@@ -250,6 +271,27 @@ func buildGraph(packages []normalizedPackage) *Graph {
 
 	sortArtifacts(graph.Roots)
 	return graph
+}
+
+// resolveProjectDependency maps a recorded project relationship onto the
+// artifact that provides it in the declaring artifact's scope.
+func resolveProjectDependency(
+	graph *Graph,
+	artifact *ArtifactNode,
+	dep document.PackageDependency,
+) *ArtifactNode {
+	if dep.Provider == catalog.ProviderUnspecified || dep.ProjectID == "" {
+		return nil
+	}
+	node, _ := graph.Nodes[nodeKey(
+		artifact.Environment,
+		artifact.Ecosystem,
+		artifactCoordinate(dep.Provider, dep.ProjectID),
+	)].(*ArtifactNode)
+	if node == artifact {
+		return nil
+	}
+	return node
 }
 
 // resolveDependencyNode maps a declared dependency onto a graph node. A native
