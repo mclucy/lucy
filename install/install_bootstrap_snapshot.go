@@ -104,15 +104,6 @@ func snapshotOutputs(snap snapshot.Snapshot) []bootstrap.Output {
 	return outputs
 }
 
-// openSnapshotStore opens the artifact store that owns the snapshot index.
-func openSnapshotStore() (*artifactstore.Store, error) {
-	store, err := artifactstore.Open()
-	if err != nil {
-		return nil, fmt.Errorf("open artifact store snapshots: %w", err)
-	}
-	return store, nil
-}
-
 // serverRootPath validates the locked server directory and returns the
 // directory a bootstrap method writes inside the staging root. A handcrafted
 // lock may omit the directory, which means the staging root itself.

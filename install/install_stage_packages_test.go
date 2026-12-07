@@ -38,7 +38,11 @@ func TestStagePackagesReportsProgressDuringConcurrentFetches(t *testing.T) {
 			counts = append(counts, count)
 		},
 	}
-	store := &downloadStore{network: acquireTestCache(t), trace: trace}
+	store := &downloadStore{
+		network:   acquireTestCache(t),
+		trace:     trace,
+		artifacts: adoptedTestArtifacts(t),
+	}
 	service := &Service{}
 	if _, _, err := service.stagePackages(t.Context(), t.TempDir(), t.TempDir(), locked, store, nil, false); err != nil {
 		t.Fatal(err)

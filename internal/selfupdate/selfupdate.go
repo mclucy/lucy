@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/log"
 )
@@ -61,19 +60,22 @@ type Result struct {
 
 // Service resolves and applies lucy releases for one platform.
 type Service struct {
-	doer   Doer
-	logger *log.Logger
-	goos   string
-	goarch string
+	doer     Doer
+	logger   *log.Logger
+	goos     string
+	goarch   string
+	lockPath string
 }
 
 // New constructs a service. logger may be nil, which records nothing.
-func New(doer Doer, logger *log.Logger) *Service {
+// lockPath names the file that serializes updates across processes.
+func New(doer Doer, logger *log.Logger, lockPath string) *Service {
 	return &Service{
-		doer:   doer,
-		logger: logger,
-		goos:   runtime.GOOS,
-		goarch: runtime.GOARCH,
+		doer:     doer,
+		logger:   logger,
+		goos:     runtime.GOOS,
+		goarch:   runtime.GOARCH,
+		lockPath: lockPath,
 	}
 }
 
@@ -145,7 +147,7 @@ func (s *Service) Apply(ctx context.Context, opts Options) (*Result, error) {
 	}
 	result.Executable = detection.Executable
 
-	lock, err := acquireLock()
+	lock, err := acquireLock(s.lockPath)
 	if err != nil {
 		return nil, err
 	}
@@ -182,8 +184,7 @@ func (s *Service) logDebug(message string, args ...any) {
 	}
 }
 
-func acquireLock() (*fsutil.FileLock, error) {
-	lockPath := filepath.Join(filepath.Dir(cache.DefaultRoot()), "self-update.lock")
+func acquireLock(lockPath string) (*fsutil.FileLock, error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("prepare the update lock: %w", err)
 	}

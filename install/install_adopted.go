@@ -104,15 +104,15 @@ func prepareAdoptedArtifacts(
 	root string,
 	adopted []AdoptedRelease,
 	target resolve.Target,
+	artifacts func() (*artifactstore.Store, error),
 ) (*resolve.AnalysisCache, error) {
 	if len(adopted) == 0 {
 		return nil, nil
 	}
-	store, err := artifactstore.Open()
+	store, err := artifacts()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 	cache := resolve.NewAnalysisCache()
 	for _, release := range adopted {
 		if err := ctx.Err(); err != nil {
@@ -145,15 +145,15 @@ func replayAdoptedArtifacts(
 	ctx context.Context,
 	root string,
 	adopted []AdoptedRelease,
+	artifacts func() (*artifactstore.Store, error),
 ) error {
 	if len(adopted) == 0 {
 		return nil
 	}
-	store, err := artifactstore.Open()
+	store, err := artifacts()
 	if err != nil {
 		return err
 	}
-	defer store.Close()
 	for _, release := range adopted {
 		if err := ctx.Err(); err != nil {
 			return err

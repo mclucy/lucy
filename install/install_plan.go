@@ -297,6 +297,7 @@ func (s *Service) newDownloadStore(
 		logger:      s.logger,
 		githubProxy: s.githubProxy,
 		injected:    acquisition.Materialize,
+		artifacts:   s.artifacts,
 		local:       newLocalRuntimeFiles(root, local),
 	}
 }

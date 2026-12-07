@@ -116,9 +116,10 @@ func compositeServices(t *testing.T) (*filetrack.Service, *install.Service, *Ser
 	t.Helper()
 	tracker := filetrack.NewService(&http.Client{}, nil)
 	installer := install.NewService(install.Dependencies{
-		Tracker:  tracker,
-		Registry: operationTestRegistry(t),
-		Link:     linkmode.Clone,
+		Tracker:   tracker,
+		Registry:  operationTestRegistry(t),
+		Link:      linkmode.Clone,
+		Artifacts: operationTestArtifacts(t),
 	})
 	return tracker, installer, NewService(installer, nil, nil, nil)
 }

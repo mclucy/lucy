@@ -21,7 +21,7 @@ var ErrRuntimeImageUnavailable = errors.New("runtime image unavailable")
 
 // storedRuntimeImage returns the runtime image the stored snapshot of the
 // recipe describes, without materializing it.
-func storedRuntimeImage(
+func (s *Service) storedRuntimeImage(
 	ctx context.Context,
 	locked *document.Lock,
 ) ([]bootstrap.Output, bool) {
@@ -29,11 +29,10 @@ func storedRuntimeImage(
 	if err != nil {
 		return nil, false
 	}
-	store, err := openSnapshotStore()
+	store, err := s.ArtifactStore()
 	if err != nil {
 		return nil, false
 	}
-	defer store.Close()
 	snap, ok, err := store.LookupSnapshot(ctx, key)
 	if err != nil || !ok {
 		return nil, false
@@ -69,7 +68,7 @@ func (s *Service) RuntimeImage(
 	// A stored snapshot already names every runtime file's digest and mode.
 	// Adoption compares the workspace against those values, so restoring the
 	// bytes here would only repeat a read the comparison performs.
-	if image, ok := storedRuntimeImage(ctx, locked); ok {
+	if image, ok := s.storedRuntimeImage(ctx, locked); ok {
 		return image, nil
 	}
 
@@ -106,6 +105,7 @@ func (s *Service) RuntimeImage(
 		storeOnly: true,
 		logger:    s.logger,
 		injected:  acquisition.Materialize,
+		artifacts: s.artifacts,
 	}
 	// Staging attaches the verified digests without rewriting the caller's lock.
 	resolved := *locked

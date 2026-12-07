@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/artifact"
-	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/workspacewrite"
@@ -172,11 +171,10 @@ func (s *downloadStore) importLocal(
 	file *localRuntimeFile,
 	expected map[string]string,
 ) error {
-	store, err := artifactstore.Open()
+	store, err := s.artifactStore()
 	if err != nil {
 		return err
 	}
-	defer store.Close()
 	object, _, err := importFile(store, file.path, file.rel, expected)
 	if err != nil {
 		return err

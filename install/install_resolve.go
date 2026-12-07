@@ -85,7 +85,7 @@ func (s *Service) resolveInstall(
 			return nil, err
 		}
 		elapsed := time.Since(start)
-		result.addPhase("server", elapsed)
+		result.addPhase(PhaseResolveServer, elapsed)
 		basis.Trace.phaseDone(PhaseInfo{
 			Name:      PhaseResolveServer,
 			Elapsed:   elapsed,
@@ -195,7 +195,7 @@ func (s *Service) resolveInstall(
 		}
 	}
 	if len(adopted) > 0 {
-		cache, err := prepareAdoptedArtifacts(ctx, root, adopted, packageRequest.Target)
+		cache, err := prepareAdoptedArtifacts(ctx, root, adopted, packageRequest.Target, s.artifacts)
 		if err != nil {
 			return nil, err
 		}
@@ -228,7 +228,7 @@ func (s *Service) resolveInstall(
 		return nil, err
 	}
 	elapsed := time.Since(start)
-	result.addPhase("packages", elapsed)
+	result.addPhase(PhaseResolvePackages, elapsed)
 	basis.Trace.phaseDone(PhaseInfo{
 		Name:    PhaseResolvePackages,
 		Elapsed: elapsed,

@@ -63,14 +63,15 @@ func testWorkspace(t *testing.T) (string, *document.Manifest, *document.Lock) {
 	return root, d, lock
 }
 
-func testInstallService() *Service {
-	return &Service{}
+func testInstallService(t *testing.T) *Service {
+	t.Helper()
+	return &Service{artifacts: adoptedTestArtifacts(t)}
 }
 
 func TestResolveReplaysUnchangedLock(t *testing.T) {
 	root, d, lock := testWorkspace(t)
 	holdWorkspaceLock(t, root)
-	result, err := testInstallService().Sync(context.Background(), root, Resolve{
+	result, err := testInstallService(t).Sync(context.Background(), root, Resolve{
 		Basis: Basis{Manifest: d, Previous: lock},
 	})
 	if err != nil {
@@ -169,7 +170,7 @@ func TestPlanFromResolutionUsesCapturedBase(t *testing.T) {
 	if err := checkBaseAt(t, root, plan); err != nil {
 		t.Fatalf("checkBase() error = %v, want a plan the workspace satisfies", err)
 	}
-	if _, err := testInstallService().Sync(context.Background(), root, Preview{
+	if _, err := testInstallService(t).Sync(context.Background(), root, Preview{
 		Manifest: d,
 		Previous: lock,
 		Resolved: &resolved,

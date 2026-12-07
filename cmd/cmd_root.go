@@ -12,10 +12,8 @@ import (
 	"strings"
 
 	"charm.land/fang/v2"
-	"github.com/mclucy/lucy/cache"
+	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/config"
-	"github.com/mclucy/lucy/filetrack"
-	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cipher"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/compile"
@@ -24,14 +22,11 @@ import (
 	"github.com/mclucy/lucy/internal/cli/info"
 	"github.com/mclucy/lucy/internal/cli/search"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
-	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
-	"github.com/mclucy/lucy/operation"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/mclucy/lucy/terminal/style"
-	"github.com/mclucy/lucy/upstream/routing"
 	"github.com/spf13/cobra"
 )
 
@@ -80,6 +75,7 @@ type Runner struct {
 	agentHelpInjected bool
 	invocation        *cli.Invocation
 	dependencies      *cli.Dependencies
+	app               *app.App
 	httpClient        *http.Client
 	ownsHTTPClient    bool
 	directory         string
@@ -250,14 +246,13 @@ func (r *Runner) configurePresentation(cmd *cobra.Command) {
 }
 
 func (r *Runner) configureServices(cmd *cobra.Command) error {
-	registry, registryErr := serverregistry.New()
-	r.dependencies.Registry = registry
-	r.dependencies.RegistryError = registryErr
-	if cmd.Name() != "__complete" && cmd.Name() != "__completeNoDesc" &&
-		cmd.Root().PersistentFlags().Changed(cli.FlagServer) && registryErr != nil {
-		return registryErr
-	}
-	if err := cli.ResolveServer(cmd, registry, r.invocation); err != nil {
+	paths, pathErr := (app.Paths{}).Resolve()
+	if pathErr != nil {
+		if !toleratesUnreadableSettings(cmd) {
+			return pathErr
+		}
+		r.invocation.Logger.Warn(pathErr)
+	} else if err := cli.ResolveServer(cmd, serverregistry.NewAt(paths.Data), r.invocation); err != nil {
 		return err
 	}
 	settings, err := config.New(r.invocation.Directory, r.invocation.Logger)
@@ -288,24 +283,25 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 		"github_proxy_configured", proxy != "",
 		"curseforge_key_configured", configuredKey,
 	)
-	network := cache.New(cache.DefaultRoot(), cache.DefaultCacheConfig(), r.httpClient, r.invocation.Logger)
-	router := routing.New(network, r.invocation.Logger, key)
-	files := filetrack.NewService(r.httpClient, r.invocation.Logger)
-	installer := install.NewService(install.Dependencies{
-		Source:      router,
-		Network:     network,
-		Tracker:     files,
-		Python:      install.NewPythonHost(),
-		Registry:    registry,
-		Logger:      r.invocation.Logger,
-		GitHubProxy: proxy,
-		Link:        link,
+	machine, err := app.New(app.Options{
+		Paths:         paths,
+		Logger:        r.invocation.Logger,
+		HTTPClient:    r.httpClient,
+		LinkMode:      link,
+		GitHubProxy:   proxy,
+		CurseForgeKey: key,
 	})
-	r.dependencies.Network = network
-	r.dependencies.Router = router
-	r.dependencies.Files = files
-	r.dependencies.Operations = operation.NewService(installer, router, registry, r.invocation.Logger)
-	r.dependencies.JavaHost = javainstall.NewHost(network, r.invocation.Logger, "")
+	if err != nil {
+		return err
+	}
+	r.app = machine
+	r.dependencies.Network = machine.Network
+	r.dependencies.Router = machine.Router
+	r.dependencies.Files = machine.Files
+	r.dependencies.Operations = machine.Operations
+	r.dependencies.Registry = machine.Registry
+	r.dependencies.RegistryError = nil
+	r.dependencies.JavaHost = machine.JavaHost
 	return nil
 }
 
@@ -517,14 +513,14 @@ func (r *Runner) writeLogPath(w io.Writer) {
 
 // Close releases the invocation's diagnostics and owned HTTP connections.
 func (r *Runner) Close() error {
-	var cacheErr error
-	if r.dependencies.Network != nil {
-		cacheErr = r.dependencies.Network.Close()
+	var serviceErr error
+	if r.app != nil {
+		serviceErr = r.app.Close()
 	}
 	if r.ownsHTTPClient {
 		r.httpClient.CloseIdleConnections()
 	}
-	return errors.Join(cacheErr, r.invocation.Logger.Close())
+	return errors.Join(serviceErr, r.invocation.Logger.Close())
 }
 
 // WriteError renders a failure through the same mode-aware funnel outside

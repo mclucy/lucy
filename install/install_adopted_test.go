@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/mclucy/lucy/artifact"
+	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
 	versionpkg "github.com/mclucy/lucy/version"
@@ -20,6 +21,21 @@ import (
 
 // adoptedTestIsolateHome keeps the per-user artifact store and configuration
 // inside the test process.
+// adoptedTestArtifacts returns one private artifact store for the test.
+func adoptedTestArtifacts(t *testing.T) func() (*artifactstore.Store, error) {
+	t.Helper()
+	store, err := artifactstore.OpenAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("open test artifact store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close test artifact store: %v", err)
+		}
+	})
+	return func() (*artifactstore.Store, error) { return store, nil }
+}
+
 func adoptedTestIsolateHome(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
@@ -63,10 +79,13 @@ func TestLocalRuntimeSourceKeepsRequestedDigestsPerMaterialization(t *testing.T)
 	path := filepath.Join(root, "server.jar")
 	adoptedTestWrite(t, path, data)
 	digests := adoptedTestDigests(data)
-	store := &downloadStore{local: newLocalRuntimeFiles(root, []AdoptedRuntimeFile{{
-		Path:           path,
-		ExpectedSHA256: digests["sha256"],
-	}})}
+	store := &downloadStore{
+		local: newLocalRuntimeFiles(root, []AdoptedRuntimeFile{{
+			Path:           path,
+			ExpectedSHA256: digests["sha256"],
+		}}),
+		artifacts: adoptedTestArtifacts(t),
+	}
 	ctx := context.Background()
 
 	first, matched, err := store.localMaterialize(ctx, &catalog.Artifact{
@@ -124,6 +143,7 @@ func TestLocalRuntimeSourceKeepsRequestedDigestsPerMaterialization(t *testing.T)
 // pinned.
 func TestReplayAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T) {
 	adoptedTestIsolateHome(t)
+	artifacts := adoptedTestArtifacts(t)
 	root := t.TempDir()
 	alphaBytes := []byte("adopted alpha bytes\n")
 	betaBytes := []byte("adopted beta bytes\n")
@@ -155,13 +175,13 @@ func TestReplayAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T)
 		release("alpha", alpha),
 		release("beta", beta),
 	}
-	if err := replayAdoptedArtifacts(context.Background(), root, releases); err != nil {
+	if err := replayAdoptedArtifacts(context.Background(), root, releases, artifacts); err != nil {
 		t.Fatalf("replayAdoptedArtifacts() error = %v", err)
 	}
 
 	// Both packages must be reachable from the store by the observed SHA-256,
 	// with no transfer cache and no injected materializer.
-	store := &downloadStore{offline: true}
+	store := &downloadStore{offline: true, artifacts: artifacts}
 	for id, want := range map[string][]byte{"alpha": alphaBytes, "beta": betaBytes} {
 		materialized, err := store.materializeFor(t.Context(), &catalog.Artifact{
 			Filename: id + ".jar",
@@ -179,7 +199,7 @@ func TestReplayAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T)
 		broken := release("alpha", alpha)
 		broken.Candidate.Hashes = map[string]string{"sha1": strings.Repeat("0", 40)}
 		if err := replayAdoptedArtifacts(
-			context.Background(), root, []AdoptedRelease{broken},
+			context.Background(), root, []AdoptedRelease{broken}, artifacts,
 		); err == nil {
 			t.Fatal("a candidate digest mismatch was accepted")
 		}
@@ -189,7 +209,7 @@ func TestReplayAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T)
 		broken := release("alpha", alpha)
 		broken.SHA256 = beta["sha256"]
 		if err := replayAdoptedArtifacts(
-			context.Background(), root, []AdoptedRelease{broken},
+			context.Background(), root, []AdoptedRelease{broken}, artifacts,
 		); err == nil {
 			t.Fatal("an observed sha256 mismatch was accepted")
 		}
@@ -202,6 +222,7 @@ func TestReplayAdoptedArtifactsVerifiesObservedAndRequestedDigests(t *testing.T)
 // no injected materializer and no transfer cache.
 func TestResolveReuseAddsProvenSHA256AndReplaysOffline(t *testing.T) {
 	adoptedTestIsolateHome(t)
+	artifacts := adoptedTestArtifacts(t)
 	root, manifest, lock := testWorkspace(t)
 	holdWorkspaceLock(t, root)
 
@@ -213,7 +234,7 @@ func TestResolveReuseAddsProvenSHA256AndReplaysOffline(t *testing.T) {
 	originalSHA1 := strings.ToUpper(digests["sha1"])
 	lock.Server.Artifact.Hashes = map[string]string{"sha1": originalSHA1}
 
-	result, err := testInstallService().Sync(context.Background(), root, Resolve{
+	result, err := (&Service{artifacts: artifacts}).Sync(context.Background(), root, Resolve{
 		Basis: Basis{Manifest: manifest, Previous: lock},
 		LocalRuntime: []AdoptedRuntimeFile{{
 			Path:           corePath,
@@ -242,7 +263,7 @@ func TestResolveReuseAddsProvenSHA256AndReplaysOffline(t *testing.T) {
 
 	// An offline replay has no injected materializer and an empty transfer
 	// cache; only the proven store object can answer it.
-	store := &downloadStore{offline: true}
+	store := &downloadStore{offline: true, artifacts: artifacts}
 	materialized, err := store.materializeFor(t.Context(), &resolved.Server.Artifact, "server core")
 	if err != nil {
 		t.Fatalf("materialize enriched core offline: %v", err)
@@ -256,7 +277,7 @@ func TestResolveReuseAddsProvenSHA256AndReplaysOffline(t *testing.T) {
 
 	// A lock that already pins the proven SHA-256 must keep its exact bytes
 	// and pointer identity.
-	againResult, err := testInstallService().Sync(context.Background(), root, Resolve{
+	againResult, err := (&Service{artifacts: artifacts}).Sync(context.Background(), root, Resolve{
 		Basis: Basis{Manifest: manifest, Previous: resolved},
 		LocalRuntime: []AdoptedRuntimeFile{{
 			Path:           corePath,

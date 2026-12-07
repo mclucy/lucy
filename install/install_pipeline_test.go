@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/mclucy/lucy/artifact"
+	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
@@ -100,12 +101,29 @@ func installTestMaterializer(t *testing.T, files map[string][]byte) artifact.Mat
 	}
 }
 
+// installTestArtifacts returns one private artifact store for a test service,
+// so no test touches the per-user store.
+func installTestArtifacts(t *testing.T) func() (*artifactstore.Store, error) {
+	t.Helper()
+	store, err := artifactstore.OpenAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("open test artifact store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close test artifact store: %v", err)
+		}
+	})
+	return func() (*artifactstore.Store, error) { return store, nil }
+}
+
 func installTestService(t *testing.T) *install.Service {
 	t.Helper()
 	return install.NewService(install.Dependencies{
-		Tracker:  filetrack.NewService(&http.Client{}, nil),
-		Registry: installTestRegistry(t),
-		Link:     linkmode.Clone,
+		Tracker:   filetrack.NewService(&http.Client{}, nil),
+		Registry:  installTestRegistry(t),
+		Link:      linkmode.Clone,
+		Artifacts: installTestArtifacts(t),
 	})
 }
 
@@ -206,10 +224,11 @@ func TestResolveInstallUsesInjectedSourceAndArtifacts(t *testing.T) {
 	}}
 	tracker := filetrack.NewService(&http.Client{}, nil)
 	service := install.NewService(install.Dependencies{
-		Source:   source,
-		Tracker:  tracker,
-		Registry: installTestRegistry(t),
-		Link:     linkmode.Clone,
+		Source:    source,
+		Tracker:   tracker,
+		Registry:  installTestRegistry(t),
+		Link:      linkmode.Clone,
+		Artifacts: installTestArtifacts(t),
 	})
 	materialize := installTestMaterializer(t, map[string][]byte{"server.jar": core})
 	result, err := service.Sync(t.Context(), root, install.Converge{

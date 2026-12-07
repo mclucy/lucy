@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/cache"
-	"github.com/mclucy/lucy/internal/toolchain"
 	"github.com/mclucy/lucy/log"
 )
 
@@ -131,10 +130,6 @@ type Host struct {
 
 	managed string
 
-	managedOnce sync.Once
-	managedPath string
-	managedErr  error
-
 	releaseOnce sync.Once
 	release     map[string]string
 
@@ -149,7 +144,7 @@ type Host struct {
 // until planning or execution needs a fact. network carries the invocation's
 // HTTP transport and cache, and logger records planning decisions; a nil
 // logger records nothing. managedRoot is the directory that holds downloaded
-// Java runtimes; an empty value selects the per-user default.
+// Java runtimes; it must be supplied by the caller that owns the machine root.
 func NewHost(
 	network *cache.Client,
 	logger *log.Logger,
@@ -166,13 +161,10 @@ func NewHost(
 
 // managedRoot returns the directory that holds downloaded Java runtimes.
 func (h *Host) managedRoot() (string, error) {
-	if h.managed != "" {
-		return h.managed, nil
+	if h.managed == "" {
+		return "", errors.New("managed Java root is unavailable")
 	}
-	h.managedOnce.Do(func() {
-		h.managedPath, h.managedErr = toolchain.ManagedJavaRoot()
-	})
-	return h.managedPath, h.managedErr
+	return h.managed, nil
 }
 
 // systemRelease returns the fields of /etc/os-release. An absent file yields
