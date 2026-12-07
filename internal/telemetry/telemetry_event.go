@@ -33,34 +33,51 @@ type eventPayload struct {
 	SchemaVersion  int         `json:"schema_version"`
 }
 
-type reportPayload struct {
-	ReportID       string   `json:"report_id"`
-	InstallationID string   `json:"installation_id"`
-	InvocationID   string   `json:"invocation_id,omitempty"`
-	Kind           string   `json:"kind"`
-	Agent          string   `json:"agent,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	Stack          []string `json:"stack,omitempty"`
-	CreatedAt      string   `json:"created_at"`
-	SchemaVersion  int      `json:"schema_version"`
-	Body           string   `json:"body"`
-}
-
-type preparedEvent struct {
-	invocationID string
-	operation    string
-	outcome      Outcome
-	occurredAt   time.Time
-}
-
-type preparedReport struct {
-	kind         reportWireKind
-	invocationID string
-	agent        string
-	model        string
-	stack        []string
-	body         string
-	createdAt    time.Time
+func buildEventPayload(client *Client, event Event, state *persistedState, now time.Time) (payloadResult, error) {
+	invocationID, err := normalizeUUID(event.InvocationID)
+	if err != nil {
+		return payloadResult{}, fmt.Errorf("%w: invocation id: %v", ErrInvalidEvent, err)
+	}
+	operation, err := normalizeCommand(event.Operation)
+	if err != nil {
+		return payloadResult{}, fmt.Errorf("%w: operation must be a command path without arguments", ErrInvalidEvent)
+	}
+	outcome, err := outcomeValue(event.Outcome)
+	if err != nil {
+		return payloadResult{}, err
+	}
+	if err := validateOutcome(outcome); err != nil {
+		return payloadResult{}, err
+	}
+	occurredAt := event.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = now
+	}
+	payload := eventPayload{
+		InvocationID:   invocationID,
+		InstallationID: state.InstallationID,
+		OccurredAt:     occurredAt.UTC().Format(time.RFC3339),
+		Operation:      operation,
+		LucyVersion:    client.version,
+		LucyCommit:     client.commit,
+		Channel:        client.channel,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		SchemaVersion:  SchemaVersion,
+	}
+	switch value := outcome.(type) {
+	case Success:
+		payload.Outcome = wireSuccess
+		duration := value.Duration.Milliseconds()
+		payload.DurationMS = &duration
+	case Failure:
+		payload.Outcome = wireFailure
+		payload.ErrorCode = value.Code
+	case Canceled:
+		payload.Outcome = wireCanceled
+		payload.ErrorCode = string(value.Reason)
+	}
+	return payloadResult{Payload: payload}, nil
 }
 
 func validateOutcome(outcome Outcome) error {
@@ -73,7 +90,7 @@ func validateOutcome(outcome Outcome) error {
 			return fmt.Errorf("%w: duration out of range", ErrInvalidEvent)
 		}
 	case Failure:
-		if !validCode(value.Code, 64) {
+		if !validToken(value.Code, 64, "-_.:") {
 			return fmt.Errorf("%w: invalid error code", ErrInvalidEvent)
 		}
 		switch value.Kind {
@@ -123,60 +140,4 @@ func (reason CancelReason) valid() bool {
 		return true
 	}
 	return false
-}
-
-func (c *Client) prepareEvent(event Event, now time.Time) (preparedEvent, error) {
-	invocationID, err := normalizeUUID(event.InvocationID)
-	if err != nil {
-		return preparedEvent{}, fmt.Errorf("%w: invocation id: %v", ErrInvalidEvent, err)
-	}
-	operation, err := normalizeCommand(event.Operation)
-	if err != nil {
-		return preparedEvent{}, fmt.Errorf("%w: operation must be a command path without arguments", ErrInvalidEvent)
-	}
-	if err := validateOutcome(event.Outcome); err != nil {
-		return preparedEvent{}, err
-	}
-	outcome, err := outcomeValue(event.Outcome)
-	if err != nil {
-		return preparedEvent{}, err
-	}
-	occurredAt := event.OccurredAt
-	if occurredAt.IsZero() {
-		occurredAt = now
-	}
-	return preparedEvent{
-		invocationID: invocationID,
-		operation:    operation,
-		outcome:      outcome,
-		occurredAt:   occurredAt.UTC(),
-	}, nil
-}
-
-func (c *Client) buildEventPayload(event preparedEvent, state *persistedState) eventPayload {
-	payload := eventPayload{
-		InvocationID:   event.invocationID,
-		InstallationID: state.InstallationID,
-		OccurredAt:     event.occurredAt.Format(time.RFC3339),
-		Operation:      event.operation,
-		LucyVersion:    c.version,
-		LucyCommit:     c.commit,
-		Channel:        c.channel,
-		OS:             runtime.GOOS,
-		Arch:           runtime.GOARCH,
-		SchemaVersion:  SchemaVersion,
-	}
-	switch value := event.outcome.(type) {
-	case Success:
-		payload.Outcome = wireSuccess
-		duration := value.Duration.Milliseconds()
-		payload.DurationMS = &duration
-	case Failure:
-		payload.Outcome = wireFailure
-		payload.ErrorCode = value.Code
-	case Canceled:
-		payload.Outcome = wireCanceled
-		payload.ErrorCode = string(value.Reason)
-	}
-	return payload
 }

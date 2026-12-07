@@ -35,28 +35,15 @@ type wireResponse struct {
 	Rejected []wireRejection `json:"rejected"`
 }
 
-type attemptKind int
-
-const (
-	attemptSucceeded attemptKind = iota + 1
-	attemptRejected
-	attemptUncertain
-)
-
-type attemptOutcome struct {
-	kind         attemptKind
-	attempted    bool
-	accepted     []string
-	rejected     []wireRejection
-	requestBytes int64
-}
-
+// httpError classifies one failed HTTP attempt. uncertain means the server may
+// have accepted the batch; a rejected response is the only confirmed failure.
 type httpError struct {
 	status       int
 	detail       string
 	retryable    bool
 	batchInvalid bool
 	throttled    bool
+	uncertain    bool
 }
 
 func (failure *httpError) Error() string {
@@ -64,12 +51,6 @@ func (failure *httpError) Error() string {
 		return fmt.Sprintf("telemetry: server returned %d: %s", failure.status, failure.detail)
 	}
 	return "telemetry: request failed: " + failure.detail
-}
-
-type uploadResult struct {
-	accepted     []string
-	rejected     []wireRejection
-	batchInvalid bool
 }
 
 func (c *Client) checkHealth(ctx context.Context) error {
@@ -93,26 +74,23 @@ func (c *Client) checkHealth(ctx context.Context) error {
 	return nil
 }
 
-// TransportStats accumulation for one upload run. The caller merges it into
-// freshly loaded state after the network work finishes.
-func (delta *TransportStats) recordAttempt(outcome attemptOutcome) {
+// recordAttempt accumulates one HTTP attempt. requestBytes is zero only when
+// the request could not be built, which is not an attempt.
+func (delta *TransportStats) recordAttempt(requestBytes int64, err error) {
+	if requestBytes == 0 && err != nil {
+		return
+	}
 	delta.Requests++
-	delta.RequestBodyBytes += outcome.requestBytes
-	delta.LastRequestBodyBytes = outcome.requestBytes
-	switch outcome.kind {
-	case attemptSucceeded:
+	delta.RequestBodyBytes += requestBytes
+	delta.LastRequestBodyBytes = requestBytes
+	switch failure, isHTTP := errors.AsType[*httpError](err); {
+	case err == nil:
 		delta.Succeeded++
-	case attemptRejected:
+	case isHTTP && !failure.uncertain:
 		delta.RejectedRequests++
-	case attemptUncertain:
+	default:
 		delta.Uncertain++
 	}
-}
-
-// recordThrottledAttempt counts one retryable delivery attempt the server
-// identified as intake-limited, by HTTP 429 or an intake_limited rejection.
-func (delta *TransportStats) recordThrottledAttempt() {
-	delta.Throttles++
 }
 
 func (delta TransportStats) applyTo(state *persistedState) {
@@ -129,73 +107,79 @@ func (delta TransportStats) applyTo(state *persistedState) {
 	}
 }
 
-func (c *Client) uploadRecords(ctx context.Context, body []byte) (uploadResult, TransportStats, error) {
-	var delta TransportStats
+// uploadRecords posts one batch, retrying retryable failures with backoff.
+func (c *Client) uploadRecords(
+	ctx context.Context,
+	body []byte,
+) (accepted []string, rejected []wireRejection, delta TransportStats, err error) {
+	if len(body) > maxRequestBytes {
+		return nil, nil, delta, fmt.Errorf("telemetry: request body is %d bytes, limit %d", len(body), maxRequestBytes)
+	}
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		outcome, err := c.postOnce(ctx, body)
-		if outcome.attempted {
-			delta.recordAttempt(outcome)
+		accepted, rejected, requestBytes, postErr := c.postOnce(ctx, body)
+		delta.recordAttempt(requestBytes, postErr)
+		if failure, isHTTP := errors.AsType[*httpError](postErr); isHTTP && failure.throttled {
+			delta.Throttles++
 		}
-		if failure, isHTTP := errors.AsType[*httpError](err); isHTTP && failure.throttled {
-			delta.recordThrottledAttempt()
+		if postErr == nil {
+			return accepted, rejected, delta, nil
 		}
-		if err == nil {
-			return uploadResult{
-				accepted: outcome.accepted,
-				rejected: outcome.rejected,
-			}, delta, nil
-		}
-		lastErr = err
-		failure, isHTTP := errors.AsType[*httpError](err)
-		retryable := isHTTP && failure.retryable
-		if !retryable || attempt == maxAttempts || ctx.Err() != nil {
-			if isHTTP {
-				return uploadResult{batchInvalid: failure.batchInvalid}, delta, err
-			}
-			return uploadResult{}, delta, err
+		lastErr = postErr
+		failure, isHTTP := errors.AsType[*httpError](postErr)
+		if !isHTTP || !failure.retryable || attempt == maxAttempts || ctx.Err() != nil {
+			return nil, nil, delta, postErr
 		}
 		delay := retryBackoff
-		for step := 1; step < attempt; step++ {
+		for range attempt - 1 {
 			delay = min(delay*2, 2*time.Second)
 		}
 		if err := sleepContext(ctx, delay); err != nil {
-			return uploadResult{}, delta, err
+			return nil, nil, delta, err
 		}
 	}
-	return uploadResult{}, delta, lastErr
+	return nil, nil, delta, lastErr
 }
 
-func (c *Client) postOnce(ctx context.Context, body []byte) (attemptOutcome, error) {
-	if len(body) > maxRequestBytes {
-		return attemptOutcome{}, fmt.Errorf("telemetry: request body is %d bytes, limit %d", len(body), maxRequestBytes)
-	}
+func (c *Client) postOnce(
+	ctx context.Context,
+	body []byte,
+) (accepted []string, rejected []wireRejection, requestBytes int64, err error) {
 	requestContext, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, c.endpoint+"/v1/records", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(
+		requestContext,
+		http.MethodPost,
+		c.endpoint+"/v1/records",
+		bytes.NewReader(body),
+	)
 	if err != nil {
-		return attemptOutcome{}, err
+		return nil, nil, 0, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent())
-	outcome := attemptOutcome{attempted: true, requestBytes: int64(len(body))}
+	requestBytes = int64(len(body))
 	response, err := c.http.Do(request)
 	if err != nil {
-		return attemptOutcome{kind: attemptUncertain, attempted: true, requestBytes: int64(len(body))}, &httpError{
+		return nil, nil, requestBytes, &httpError{
 			detail:    sanitizeErrorText(err),
 			retryable: true,
+			uncertain: true,
 		}
 	}
 	defer response.Body.Close()
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if readErr != nil {
-		outcome.kind = attemptUncertain
-		failure := &httpError{detail: "read response: " + sanitizeErrorText(readErr), retryable: true}
+		failure := &httpError{
+			detail:    "read response: " + sanitizeErrorText(readErr),
+			retryable: true,
+			uncertain: true,
+		}
 		if response.StatusCode == http.StatusTooManyRequests {
 			failure.throttled = true
 		}
-		return outcome, failure
+		return nil, nil, requestBytes, failure
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		detail, _ := sanitizeText(string(responseBody), 256)
@@ -213,45 +197,48 @@ func (c *Client) postOnce(ctx context.Context, body []byte) (attemptOutcome, err
 			failure.throttled = response.StatusCode == http.StatusTooManyRequests
 			noteIntakeLimited(failure, responseBody)
 		}
-		outcome.kind = attemptRejected
-		return outcome, failure
+		return nil, nil, requestBytes, failure
 	}
 	if len(responseBody) > maxResponseBytes {
-		outcome.kind = attemptUncertain
-		return outcome, &httpError{detail: "response exceeds size limit", retryable: true}
+		return nil, nil, requestBytes, &httpError{detail: "response exceeds size limit", retryable: true, uncertain: true}
 	}
 	var decoded wireResponse
 	if err := json.Unmarshal(responseBody, &decoded); err != nil {
-		outcome.kind = attemptUncertain
-		return outcome, &httpError{detail: "invalid response: " + sanitizeErrorText(err), retryable: true}
+		return nil, nil, requestBytes, &httpError{
+			detail:    "invalid response: " + sanitizeErrorText(err),
+			retryable: true,
+			uncertain: true,
+		}
 	}
 	if decoded.Accepted == nil {
-		outcome.kind = attemptUncertain
-		return outcome, &httpError{detail: "response omitted accepted ids", retryable: true}
+		return nil, nil, requestBytes, &httpError{detail: "response omitted accepted ids", retryable: true, uncertain: true}
 	}
-	accepted := make([]string, 0, len(*decoded.Accepted))
+	accepted = make([]string, 0, len(*decoded.Accepted))
 	for _, raw := range *decoded.Accepted {
 		id, err := normalizeUUID(raw)
 		if err != nil {
-			outcome.kind = attemptUncertain
-			return outcome, &httpError{detail: "response contained an invalid accepted id", retryable: true}
+			return nil, nil, requestBytes, &httpError{
+				detail:    "response contained an invalid accepted id",
+				retryable: true,
+				uncertain: true,
+			}
 		}
 		accepted = append(accepted, id)
 	}
-	rejected := make([]wireRejection, 0, len(decoded.Rejected))
+	rejected = make([]wireRejection, 0, len(decoded.Rejected))
 	for _, raw := range decoded.Rejected {
 		id, err := normalizeUUID(raw.ID)
 		if err != nil {
-			outcome.kind = attemptUncertain
-			return outcome, &httpError{detail: "response contained an invalid rejected id", retryable: true}
+			return nil, nil, requestBytes, &httpError{
+				detail:    "response contained an invalid rejected id",
+				retryable: true,
+				uncertain: true,
+			}
 		}
 		reason, _ := sanitizeText(raw.Reason, 128)
 		rejected = append(rejected, wireRejection{ID: id, Reason: strings.Join(strings.Fields(reason), " ")})
 	}
-	outcome.kind = attemptSucceeded
-	outcome.accepted = accepted
-	outcome.rejected = rejected
-	return outcome, nil
+	return accepted, rejected, requestBytes, nil
 }
 
 // noteIntakeLimited recognizes only the known intake_limited rejection reason

@@ -25,9 +25,8 @@ var (
 )
 
 // sanitizeText converts free-form text into bounded, printable UTF-8. It
-// normalizes line endings, removes ANSI escape sequences and control or
-// formatting characters other than newline and tab, replaces invalid UTF-8,
-// and appends a truncation marker when the byte bound is exceeded.
+// normalizes line endings, removes ANSI escapes and control characters other
+// than newline and tab, and marks a truncation.
 func sanitizeText(raw string, maxBytes int) (string, bool) {
 	if raw == "" || maxBytes <= 0 {
 		return "", false
@@ -55,11 +54,8 @@ func sanitizeText(raw string, maxBytes int) (string, bool) {
 		case character == '\n' || character == '\t':
 			builder.WriteRune(character)
 		case character < 0x20 || character == 0x7f:
-			continue
 		case character >= 0x80 && character <= 0x9f:
-			continue
 		case unicode.Is(unicode.Cf, character):
-			continue
 		default:
 			builder.WriteRune(character)
 		}
@@ -120,14 +116,16 @@ func truncateUTF8(value string, maxBytes int) string {
 	return cut
 }
 
-func sanitizeToken(raw string, maxBytes int) string {
+// sanitizeIdentifier keeps letters, digits, and the named punctuation from the
+// start of raw up to maxBytes.
+func sanitizeIdentifier(raw, allowed string, maxBytes int) string {
 	var builder strings.Builder
-	for _, character := range raw {
+	for _, character := range strings.TrimSpace(raw) {
 		switch {
 		case character >= 'a' && character <= 'z':
 		case character >= 'A' && character <= 'Z':
 		case character >= '0' && character <= '9':
-		case strings.ContainsRune("-_.:", character):
+		case strings.ContainsRune(allowed, character):
 		default:
 			continue
 		}
@@ -137,23 +135,6 @@ func sanitizeToken(raw string, maxBytes int) string {
 		}
 	}
 	return builder.String()
-}
-
-func validChannel(channel string) bool {
-	if channel == "" || len(channel) > 32 {
-		return false
-	}
-	for index, character := range channel {
-		valid := character >= 'a' && character <= 'z' ||
-			character >= '0' && character <= '9'
-		if index > 0 {
-			valid = valid || character == '-' || character == '_' || character == '.'
-		}
-		if !valid {
-			return false
-		}
-	}
-	return true
 }
 
 func normalizeCommand(raw string) (string, error) {
@@ -166,7 +147,7 @@ func normalizeCommand(raw string) (string, error) {
 	}
 	var builder strings.Builder
 	for index, field := range fields {
-		if len(field) > 32 || !validCommandToken(field) {
+		if !validToken(field, 32, "-_:") {
 			return "", ErrInvalidEvent
 		}
 		if index > 0 {
@@ -181,35 +162,21 @@ func normalizeCommand(raw string) (string, error) {
 	return command, nil
 }
 
-func validCommandToken(token string) bool {
-	for index := 0; index < len(token); index++ {
-		character := token[index]
-		valid := character >= 'a' && character <= 'z' ||
-			character >= 'A' && character <= 'Z' ||
-			character >= '0' && character <= '9'
-		if index > 0 {
-			valid = valid || character == '-' || character == '_' || character == ':'
-		}
-		if !valid {
-			return false
-		}
-	}
-	return true
-}
-
-func validCode(raw string, maxBytes int) bool {
+// validToken reports whether raw is non-empty, at most maxBytes long, and
+// holds only letters and digits except that later characters may also be one
+// of extra.
+func validToken(raw string, maxBytes int, extra string) bool {
 	if raw == "" || len(raw) > maxBytes {
 		return false
 	}
-	for index := 0; index < len(raw); index++ {
+	for index := range len(raw) {
 		character := raw[index]
-		valid := character >= 'a' && character <= 'z' ||
+		if character >= 'a' && character <= 'z' ||
 			character >= 'A' && character <= 'Z' ||
-			character >= '0' && character <= '9'
-		if index > 0 {
-			valid = valid || character == '-' || character == '_' || character == '.' || character == ':'
+			character >= '0' && character <= '9' {
+			continue
 		}
-		if !valid {
+		if index == 0 || !strings.ContainsRune(extra, rune(character)) {
 			return false
 		}
 	}
@@ -242,8 +209,7 @@ func sanitizeReportText(raw string, maxBytes int) (string, bool) {
 	if text == "" {
 		return "", truncated
 	}
-	text = redactReportText(text)
-	bounded, clipped := boundWithMarker(text, maxBytes)
+	bounded, clipped := boundWithMarker(redactReportText(text), maxBytes)
 	return bounded, truncated || clipped
 }
 
@@ -260,8 +226,7 @@ func redactReportText(text string) string {
 	text = windowsPathPattern.ReplaceAllString(text, "[redacted-path]")
 	text = uncPathPattern.ReplaceAllString(text, "[redacted-path]")
 	text = homePathPattern.ReplaceAllString(text, "[redacted-path]")
-	text = unixPathPattern.ReplaceAllString(text, "${1}[redacted-path]")
-	return text
+	return unixPathPattern.ReplaceAllString(text, "${1}[redacted-path]")
 }
 
 func redactIPv4(text string) string {

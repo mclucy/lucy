@@ -44,7 +44,7 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	}
 	release, err := c.enterOperation(ctx, enqueueLockWait)
 	if err != nil {
-		if ignoreLockBusy(err) {
+		if errors.Is(err, errLockBusy) {
 			return Submission{Reason: SkipBusy}, nil
 		}
 		return Submission{}, err
@@ -56,8 +56,7 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	if err != nil {
 		return Submission{}, err
 	}
-	enabled, _, reason := c.effective(state)
-	if !enabled {
+	if enabled, _, reason := c.effective(state); !enabled {
 		return Submission{Reason: reason}, nil
 	}
 	state.ensureIdentity(now)
@@ -70,25 +69,16 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	if err != nil {
 		return Submission{}, fmt.Errorf("telemetry: encode record: %w", err)
 	}
-	if kind == recordTypeEvent && len(data) > maxEventPayloadBytes {
-		return Submission{}, fmt.Errorf("%w: payload is %d bytes, limit %d", ErrInvalidEvent, len(data), maxEventPayloadBytes)
-	}
-	data, bodyBytes, truncated, err := c.fitRecord(kind, id, built.Payload, data, built.BodyBytes, built.Truncated)
+	built.Truncated, err = c.fitRecord(kind, id, &built, &data)
 	if err != nil {
 		return Submission{}, err
-	}
-	if kind == recordTypeReport && bodyBytes == 0 {
-		return Submission{}, fmt.Errorf("%w: body is empty after record fitting", ErrInvalidReport)
-	}
-	if int64(len(data)) > maxQueuedBytes {
-		return Submission{Reason: SkipQueueFull}, nil
 	}
 	record := queuedRecord{
 		SchemaVersion: SchemaVersion,
 		ID:            id,
 		Type:          kind,
 		CreatedAt:     now.UTC(),
-		BodyBytes:     bodyBytes,
+		BodyBytes:     built.BodyBytes,
 		Payload:       jsontext.Value(data),
 	}
 	if err := c.writeQueueRecord(record); err != nil {
@@ -100,14 +90,10 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 		Sequence:     state.NextSequence,
 		CreatedAt:    now.UTC(),
 		PayloadBytes: int64(len(data)),
-		BodyBytes:    bodyBytes,
+		BodyBytes:    built.BodyBytes,
 	})
 	state.NextSequence++
 	removed := c.pruneQueue(state, now)
-	if !queueContains(state.Queue, id) {
-		_ = os.Remove(c.queueRecordPath(id))
-		return Submission{Reason: SkipQueueFull}, nil
-	}
 	if err := c.saveState(state, now); err != nil {
 		_ = os.Remove(c.queueRecordPath(id))
 		return Submission{}, err
@@ -117,46 +103,50 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	return Submission{
 		Queued:        true,
 		RecordID:      id,
-		Truncated:     truncated,
+		Truncated:     built.Truncated,
 		QueuedRecords: len(state.Queue),
 	}, nil
 }
 
 // fitRecord trims a report body until the complete serialized wire record fits
-// the server's per-record bound. Event payloads are already bounded strictly
-// enough that they must fit without adjustment.
-func (c *Client) fitRecord(kind recordType, id string, payload any, data []byte, bodyBytes int64, truncated bool) ([]byte, int64, bool, error) {
-	encoded, err := marshalRecord(id, kind, data)
+// the per-record bound, and rejects an event that does not fit. Event payloads
+// are already bounded strictly enough that they must fit without adjustment.
+func (c *Client) fitRecord(kind recordType, id string, built *payloadResult, data *[]byte) (bool, error) {
+	encoded, err := marshalRecord(id, kind, *data)
 	if err != nil {
-		return nil, 0, truncated, err
+		return false, err
 	}
 	if len(encoded) <= maxRecordBytes {
-		return data, bodyBytes, truncated, nil
+		return built.Truncated, nil
 	}
-	report, ok := payload.(reportPayload)
-	if !ok {
-		return nil, 0, truncated, fmt.Errorf("%w: serialized record is %d bytes, limit %d", ErrInvalidEvent, len(encoded), maxRecordBytes)
+	if kind == recordTypeEvent {
+		return false, fmt.Errorf(
+			"%w: serialized record is %d bytes, limit %d",
+			ErrInvalidEvent,
+			len(encoded),
+			maxRecordBytes,
+		)
 	}
-	report, data, err = c.trimReportToRecord(id, kind, report)
+	report, trimmed, err := c.trimReportToRecord(id, built.Payload.(reportPayload))
 	if err != nil {
-		return nil, 0, truncated, err
+		return false, err
 	}
-	return data, int64(len(report.Body)), true, nil
+	*data = trimmed
+	built.BodyBytes = int64(len(report.Body))
+	return true, nil
 }
 
 // trimReportToRecord keeps the longest body prefix whose serialized record
-// fits the per-record bound. Escaping makes a body's serialized size differ
-// from its length, so every candidate is measured on the encoded envelope.
-// Serialized size never shrinks as the body grows, which turns the search into
-// a bisection over body length.
-func (c *Client) trimReportToRecord(id string, kind recordType, report reportPayload) (reportPayload, []byte, error) {
-	trimmed := report
-	trimmed.Body = ""
-	trimmedData, err := marshalCanonical(trimmed)
+// fits the per-record bound. Serialized size never shrinks as the body grows,
+// which turns the search into a bisection over body length.
+func (c *Client) trimReportToRecord(id string, report reportPayload) (reportPayload, []byte, error) {
+	empty := report
+	empty.Body = ""
+	trimmedData, err := marshalCanonical(empty)
 	if err != nil {
 		return reportPayload{}, nil, fmt.Errorf("telemetry: encode report: %w", err)
 	}
-	encoded, err := marshalRecord(id, kind, trimmedData)
+	encoded, err := marshalRecord(id, recordTypeReport, trimmedData)
 	if err != nil {
 		return reportPayload{}, nil, err
 	}
@@ -173,7 +163,7 @@ func (c *Client) trimReportToRecord(id string, kind recordType, report reportPay
 		if err != nil {
 			return reportPayload{}, nil, fmt.Errorf("telemetry: encode report: %w", err)
 		}
-		encoded, err := marshalRecord(id, kind, data)
+		encoded, err := marshalRecord(id, recordTypeReport, data)
 		if err != nil {
 			return reportPayload{}, nil, err
 		}
@@ -219,7 +209,8 @@ func (c *Client) readQueueRecord(id string) (queuedRecord, error) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		return queuedRecord{}, fmt.Errorf("decode outbox record %s: %w", id, err)
 	}
-	if record.ID != id || (record.Type != recordTypeEvent && record.Type != recordTypeReport) || len(record.Payload) == 0 {
+	if record.ID != id || len(record.Payload) == 0 ||
+		(record.Type != recordTypeEvent && record.Type != recordTypeReport) {
 		return queuedRecord{}, fmt.Errorf("outbox record %s is inconsistent", id)
 	}
 	return record, nil
@@ -234,8 +225,7 @@ func (c *Client) deleteQueuePayloads(entries []queueEntry) {
 }
 
 // pruneQueue removes stale records first, then oldest records until both queue
-// bounds hold. The record just enqueued has the highest sequence and survives
-// unless a single record exceeds MaxQueuedBytes (checked by the caller).
+// bounds hold. The record just enqueued is the newest and survives.
 func (c *Client) pruneQueue(state *persistedState, now time.Time) []queueEntry {
 	cutoff := now.Add(-maxRecordAge)
 	removed := make([]queueEntry, 0)
@@ -286,21 +276,10 @@ func (c *Client) pruneQueueOrphans(state *persistedState) {
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		id := strings.TrimSuffix(name, ".json")
-		if _, exists := known[id]; exists {
-			continue
-		}
-		_ = os.Remove(path)
-	}
-}
-
-func queueContains(queue []queueEntry, id string) bool {
-	for _, entry := range queue {
-		if entry.ID == id {
-			return true
+		if _, exists := known[strings.TrimSuffix(name, ".json")]; !exists {
+			_ = os.Remove(path)
 		}
 	}
-	return false
 }
 
 func queueStatistics(state *persistedState) QueueStats {
