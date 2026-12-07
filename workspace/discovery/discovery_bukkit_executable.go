@@ -16,6 +16,8 @@ const (
 	paperLibrariesListPath          = "META-INF/libraries.list"
 	paperVersionsListPath           = "META-INF/versions.list"
 	paperMetaMainClassPath          = "META-INF/main-class"
+	paperBuildInfoPath              = "META-INF/build-info"
+	paperBuildInfoLeavesPrefix      = "Leaves\t"
 	paperPatchPropertiesPath        = "patch.properties"
 	paperPatchReaperToken           = "paperMC.patch"
 	bukkitFork                      = "bukkit"
@@ -238,6 +240,15 @@ func paperProbedProducts(
 		if found {
 			products = append(products, probe.product)
 		}
+	}
+	// Leaves also stamps its build identity into META-INF/build-info, which
+	// older jars carry instead of the leavesclip markers.
+	buildInfo, err := readProductText(s, primary, paperBuildInfoPath)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(buildInfo, paperBuildInfoLeavesPrefix) {
+		products = append(products, server.ProductLeaves)
 	}
 	return products, nil
 }
@@ -482,11 +493,10 @@ func matchesAnyPatch(
 	properties map[string]string,
 	patches []string,
 ) bool {
+	value := properties["patch"]
 	for _, token := range patches {
-		for _, value := range properties {
-			if strings.Contains(value, token) {
-				return true
-			}
+		if strings.Contains(value, token) {
+			return true
 		}
 	}
 	return false
