@@ -367,9 +367,25 @@ func statusViewPackageGrid(packages []statusPackage, width int, theme style.Them
 		lines = append(lines, indent+strings.Join(current, "  "))
 	}
 	if shown < len(labels) {
-		lines = append(lines, style.FoldHint(len(labels)-shown, theme))
+		lines = append(lines, statusViewFoldHint(len(labels)-shown, width, theme))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// statusViewFoldHint fits the folding hint inside width and keeps the --long
+// instruction visible at narrow widths.
+func statusViewFoldHint(hidden, width int, theme style.Theme) string {
+	for _, hint := range []string{
+		fmt.Sprintf("… %d more, use --long to expand", hidden),
+		fmt.Sprintf("… %d more (--long)", hidden),
+		fmt.Sprintf("… %d --long", hidden),
+		"… --long",
+	} {
+		if ansi.StringWidth(hint) <= width {
+			return theme.Muted(hint)
+		}
+	}
+	return theme.Muted(statusViewClip("… --long", width))
 }
 
 func statusViewPackageLabels(packages []statusPackage) []string {
