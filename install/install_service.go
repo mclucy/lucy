@@ -282,11 +282,16 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (result *
 	if err := s.registerServer(root, m.Facts); err != nil {
 		return nil, err
 	}
-	result = m.Facts
-	if result == nil {
-		result = newResult()
+	result = newResult()
+	if m.Facts != nil {
+		*result = *m.Facts
+	} else {
 		result.applyChanges(m.Previous, m.Resolved, m.Manifest)
 	}
+	// The preview states what its plan intends to publish. Only the commit
+	// can report what it published.
+	result.PublishedManifest = false
+	result.PublishedLock = false
 	store := s.newDownloadStore(m.Acquisition, root, nil, result)
 	plan := commitPlan{
 		manifest:        m.Manifest,
