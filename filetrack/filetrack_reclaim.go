@@ -113,7 +113,7 @@ func addPendingReferences(
 		switch effect := entry.Effect.(type) {
 		case workspacewrite.Replace:
 			referenced[effect.After.Digest] = struct{}{}
-		case workspacewrite.Remove, workspacewrite.Append:
+		case workspacewrite.Remove, workspacewrite.Append, workspacewrite.Keep:
 		}
 	}
 	return nil

@@ -40,6 +40,7 @@ func NewService(client *http.Client, logger *log.Logger) *Service {
 
 // Run prepares every selected file before making any accepted-state change.
 func (s *Service) Run(ctx context.Context, root string, request Request) (result Result, resultErr error) {
+	request = requestValue(request)
 	operation := request.operation()
 	result.Event.Operation = operation
 	root, err := filepath.Abs(root)
@@ -278,6 +279,43 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	}
 	result.Event = event
 	return result, nil
+}
+
+// requestValue replaces a pointer request with its value so every dispatch
+// sees the same concrete type.
+func requestValue(request Request) Request {
+	switch value := request.(type) {
+	case *TrackRequest:
+		if value != nil {
+			return *value
+		}
+	case *UntrackRequest:
+		if value != nil {
+			return *value
+		}
+	case *UpdateRequest:
+		if value != nil {
+			return *value
+		}
+	case *RecoverRequest:
+		if value != nil {
+			return *value
+		}
+	case *RevertRequest:
+		if value != nil {
+			return *value
+		}
+	case *LockRequest:
+		if value != nil {
+			return *value
+		}
+	case *UnlockRequest:
+		if value != nil {
+			return *value
+		}
+	default:
+	}
+	return request
 }
 
 // expandRequest resolves the request selection against the workspace and
@@ -535,7 +573,7 @@ func prepare(
 		file.AcceptHash(revision.hash)
 		mode := uint32(revision.mode.Perm())
 		if mode == 0 {
-			mode = 0o600
+			mode = workspacewrite.EffectiveInstallMode(0o600)
 		}
 		restored, err := imageFromHash(revision.hash, mode)
 		if err != nil {
@@ -615,7 +653,7 @@ func sourceImage(
 	result = workspacewrite.Absent{}
 	if !update {
 		if hash := file.Hash(); verifyObject(store, hash) == nil {
-			image, err := imageFromHash(hash, 0o600)
+			image, err := imageFromHash(hash, workspacewrite.EffectiveInstallMode(0o600))
 			if err != nil {
 				return result, err
 			}
@@ -681,7 +719,7 @@ func sourceImage(
 			file.Path, err,
 		)
 	}
-	return workspacewrite.Present{Digest: object.Digest, Mode: 0o600}, nil
+	return workspacewrite.Present{Digest: object.Digest, Mode: workspacewrite.EffectiveInstallMode(0o600)}, nil
 }
 
 // ValidateOwnership includes generated outputs retained by the runtime receipt.

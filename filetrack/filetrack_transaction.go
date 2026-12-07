@@ -146,7 +146,17 @@ func appendReplacement(
 ) {
 	switch value := after.(type) {
 	case workspacewrite.Absent:
-		if _, present := before.(workspacewrite.Present); present {
+		switch before.(type) {
+		case workspacewrite.Absent:
+			journal.Entries = append(
+				journal.Entries,
+				workspacewrite.JournalEntry{
+					Path:   path,
+					Before: before,
+					Effect: workspacewrite.Keep{},
+				},
+			)
+		case workspacewrite.Present:
 			journal.Entries = append(
 				journal.Entries,
 				workspacewrite.JournalEntry{
@@ -196,12 +206,24 @@ func commit(
 	}
 	failed := true
 	defer func() {
-		if failed {
-			resultErr = errors.Join(
-				resultErr,
-				workspacewrite.ReplayJournal(root, journal, logger),
-			)
+		if !failed {
+			return
 		}
+		persisted, err := workspacewrite.ReadJournal(root)
+		if err != nil {
+			resultErr = errors.Join(resultErr, err)
+			return
+		}
+		if persisted == nil {
+			return
+		}
+		replayErr := workspacewrite.ReplayJournal(root, persisted, logger)
+		if persisted.Committed && replayErr == nil {
+			// The commit point reached disk; the operation succeeded.
+			resultErr = nil
+			return
+		}
+		resultErr = errors.Join(resultErr, replayErr)
 	}()
 	for _, entry := range journal.Entries {
 		if err := applyEntry(files, store, entry); err != nil {
@@ -231,6 +253,8 @@ func applyEntry(
 		return applyRemove(files, entry)
 	case workspacewrite.Append:
 		return applyAppend(files, store, entry, effect.Data)
+	case workspacewrite.Keep:
+		return nil
 	}
 	return fmt.Errorf("workspace journal entry %s has no effect", entry.Path)
 }
@@ -288,7 +312,7 @@ func applyAppend(
 		return err
 	}
 	var before []byte
-	mode := os.FileMode(0o600)
+	mode := os.FileMode(workspacewrite.EffectiveInstallMode(0o600))
 	switch value := entry.Before.(type) {
 	case workspacewrite.Absent:
 	case workspacewrite.Present:
@@ -359,6 +383,8 @@ func verifyJournal(
 				return err
 			}
 			expected = appendImage
+		case workspacewrite.Keep:
+			expected = entry.Before
 		}
 		if !workspacewrite.ImagesEqual(current, expected) {
 			return fmt.Errorf(

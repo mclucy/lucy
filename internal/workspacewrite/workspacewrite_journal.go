@@ -86,6 +86,9 @@ func journalWire(journal Journal) (journalYAML, error) {
 		case Append:
 			effects++
 			converted.Append = effect.Data
+		case Keep:
+			effects++
+			converted.Keep = true
 		}
 		if effects != 1 {
 			return journalYAML{}, fmt.Errorf(
@@ -152,6 +155,10 @@ func entryFromWire(wire entryYAML) (JournalEntry, error) {
 		effects++
 		entry.Effect = Append{Data: wire.Append}
 	}
+	if wire.Keep {
+		effects++
+		entry.Effect = Keep{}
+	}
 	if effects != 1 {
 		return JournalEntry{}, fmt.Errorf(
 			"workspace journal entry %s requires exactly one effect",
@@ -199,6 +206,7 @@ type entryYAML struct {
 	After    *imageYAML `yaml:"after,omitempty"`
 	Remove   bool       `yaml:"remove,omitempty"`
 	Append   string     `yaml:"append,omitempty"`
+	Keep     bool       `yaml:"keep,omitempty"`
 	Displace bool       `yaml:"displace,omitempty"`
 }
 
@@ -412,16 +420,10 @@ const (
 )
 
 func classifyJournalEntry(current, before, after Image) journalEntryState {
-	// Modes distinguish states only when content is equal. If content differs,
-	// some filesystems cannot represent the requested mode, so requiring a mode
-	// match would misclassify their own committed bytes as an external edit.
-	beforePresent, beforeOK := before.(Present)
-	afterPresent, afterOK := after.(Present)
-	compareMode := beforeOK && afterOK && beforePresent.Digest == afterPresent.Digest
-	if ImagesMatch(current, before, compareMode) {
+	if ImagesMatch(current, before, true) {
 		return journalEntryUnapplied
 	}
-	if ImagesMatch(current, after, compareMode) {
+	if ImagesMatch(current, after, true) {
 		return journalEntryApplied
 	}
 	return journalEntryModified
@@ -440,6 +442,8 @@ func (entry JournalEntry) afterImage(
 		return Absent{}, nil
 	case Append:
 		return appendImage(files, backup, entry.Before, effect.Data)
+	case Keep:
+		return entry.Before, nil
 	}
 	return nil, fmt.Errorf("workspace journal entry %s has no effect", entry.Path)
 }
@@ -463,7 +467,7 @@ func AppendImage(
 	open func(cas.Digest) (io.ReadCloser, error),
 ) (Present, error) {
 	hasher := sha256.New()
-	mode := uint32(0o600)
+	mode := EffectiveInstallMode(0o600)
 	switch value := before.(type) {
 	case Absent:
 	case Present:
@@ -734,6 +738,7 @@ func validateJournal(root string, journal *Journal) error {
 					entry.Path,
 				)
 			}
+		case Keep:
 		}
 		if entry.Displace {
 			if _, ok := journal.Storage.(Directory); !ok {

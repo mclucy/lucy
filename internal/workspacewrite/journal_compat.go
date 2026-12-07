@@ -40,9 +40,13 @@ type Remove struct{}
 // Append adds Data after the before image contents.
 type Append struct{ Data string }
 
+// Keep publishes nothing; it records that the path must still hold Before.
+type Keep struct{}
+
 func (Replace) isEffect() {}
 func (Remove) isEffect()  {}
 func (Append) isEffect()  {}
+func (Keep) isEffect()    {}
 
 func digestFromHex(text string) (cas.Digest, error) {
 	var digest cas.Digest
