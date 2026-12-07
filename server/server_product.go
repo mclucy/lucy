@@ -284,18 +284,22 @@ var productDefinitions = map[Product]productDefinition{
 	},
 	ProductReaper: {
 		Title:      "Reaper",
+		Ecosystem:  catalog.EcosystemPaper,
 		Preference: &preferenceRank{Tier: 2, Order: 0},
 	},
 	ProductLeaf: {
 		Title:      "Leaf",
+		Ecosystem:  catalog.EcosystemPaper,
 		Preference: &preferenceRank{Tier: 2, Order: 1},
 	},
 	ProductDivine: {
 		Title:      "Divine",
+		Ecosystem:  catalog.EcosystemPaper,
 		Preference: &preferenceRank{Tier: 2, Order: 2},
 	},
 	ProductPufferfish: {
 		Title:      "Pufferfish",
+		Ecosystem:  catalog.EcosystemPaper,
 		Preference: &preferenceRank{Tier: 2, Order: 3},
 	},
 	ProductSpongeVanilla: {
