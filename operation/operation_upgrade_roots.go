@@ -200,19 +200,26 @@ func upgradeTarget(old *document.Lock, coreModules []catalog.DescriptorModule) r
 	}
 }
 
-func rootRequirements(d *document.Manifest) map[string]document.Requirement {
-	requirements := map[string]document.Requirement{}
-	for _, ecosystem := range sortedEcosystems(d.Server.Packages) {
-		for ref, requirement := range d.Server.Packages[ecosystem] {
-			requirements[ref] = requirement
+// bindRootRequirements copies the requirement of the declaring section onto
+// the resolved binding. One reference can appear in several sections, and each
+// binding must keep the values its own section declares.
+func bindRootRequirements(d *document.Manifest, packages []document.Package) {
+	for i := range packages {
+		for j := range packages[i].Requirements {
+			binding := &packages[i].Requirements[j]
+			_, requirement, ok := manifestRootRequirement(
+				d,
+				packages[i].Ecosystem,
+				binding.Reference,
+			)
+			if !ok {
+				continue
+			}
+			binding.Selector = requirement.Selector
+			binding.FilePattern = requirement.FilePattern
+			binding.Enabled = requirement.IsEnabled()
 		}
 	}
-	if d.MCDR != nil {
-		for ref, requirement := range d.MCDR.Packages {
-			requirements[ref] = requirement
-		}
-	}
-	return requirements
 }
 
 func setRootSelector(
@@ -271,6 +278,30 @@ func upgradeBuildSelector(previous *document.Package) versionpkg.Version {
 		return versionpkg.Version(previous.ReleaseID)
 	}
 	return previous.Version
+}
+
+// upgradePinSelector keeps the identity kind of the exact selector an upgrade
+// replaces. A version label can belong to more than one release or file, so a
+// repin by label alone would not name the build the plan chose.
+func upgradePinSelector(
+	previous, chosen *document.Package,
+	selector versionpkg.Version,
+) versionpkg.Version {
+	switch {
+	case previous.ReleaseID != "" && string(selector) == previous.ReleaseID:
+		if chosen.ReleaseID != "" {
+			return versionpkg.Version(chosen.ReleaseID)
+		}
+	case previous.FileID != "" && string(selector) == previous.FileID:
+		if chosen.FileID != "" {
+			return versionpkg.Version(chosen.FileID)
+		}
+	case previous.Filename != "" && string(selector) == previous.Filename:
+		if chosen.Filename != "" {
+			return versionpkg.Version(chosen.Filename)
+		}
+	}
+	return chosen.Version
 }
 
 func upgradeResolveTrace(trace *install.Trace) resolve.Trace {

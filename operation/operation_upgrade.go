@@ -194,37 +194,26 @@ func (s *Service) PlanUpgrade(
 			chosen.FileID == manifestRoot.Previous.FileID {
 			continue
 		}
+		pin := upgradePinSelector(manifestRoot.Previous, chosen, selector)
 		if err := setRootSelector(
 			finalManifest,
 			manifestRoot.Environment,
 			manifestRoot.Ecosystem,
 			manifestRoot.Reference,
-			chosen.Version,
+			pin,
 		); err != nil {
 			return nil, err
 		}
 		manifestChanges = append(manifestChanges, install.ManifestChange{
 			Reference:        manifestRoot.Reference,
 			PreviousSelector: selector,
-			Selector:         chosen.Version,
+			Selector:         pin,
 		})
 	}
 	if err := finalManifest.Normalize(); err != nil {
 		return nil, err
 	}
-	requirements := rootRequirements(finalManifest)
-	for i := range packages {
-		for j := range packages[i].Requirements {
-			binding := &packages[i].Requirements[j]
-			requirement, ok := requirements[binding.Reference]
-			if !ok {
-				continue
-			}
-			binding.Selector = requirement.Selector
-			binding.FilePattern = requirement.FilePattern
-			binding.Enabled = requirement.IsEnabled()
-		}
-	}
+	bindRootRequirements(finalManifest, packages)
 	finalFingerprint, err := finalManifest.Fingerprint()
 	if err != nil {
 		return nil, err

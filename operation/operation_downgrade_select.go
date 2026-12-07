@@ -76,7 +76,7 @@ func (s *Service) selectDowngradeTargets(
 			return nil, fmt.Errorf("package %s is named more than once", ref)
 		}
 		seen[ref] = true
-		environment, requirement, declared := downgradeRootRequirement(d, ecosystem, ref)
+		environment, requirement, declared := manifestRootRequirement(d, ecosystem, ref)
 		if !declared {
 			return nil, fmt.Errorf(
 				"package %s is not a direct requirement of ecosystem %s; only direct manifest packages can be downgraded",
@@ -138,7 +138,7 @@ func (s *Service) selectDowngradeTargets(
 	return targets, nil
 }
 
-func downgradeRootRequirement(
+func manifestRootRequirement(
 	d *document.Manifest,
 	ecosystem catalog.Ecosystem,
 	ref string,

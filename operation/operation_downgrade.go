@@ -185,19 +185,7 @@ func (s *Service) Downgrade(
 	if err := nextManifest.Normalize(); err != nil {
 		return nil, err
 	}
-	requirements := rootRequirements(nextManifest)
-	for i := range packages {
-		for j := range packages[i].Requirements {
-			binding := &packages[i].Requirements[j]
-			requirement, ok := requirements[binding.Reference]
-			if !ok {
-				continue
-			}
-			binding.Selector = requirement.Selector
-			binding.FilePattern = requirement.FilePattern
-			binding.Enabled = requirement.IsEnabled()
-		}
-	}
+	bindRootRequirements(nextManifest, packages)
 	nextFingerprint, err := nextManifest.Fingerprint()
 	if err != nil {
 		return nil, err
@@ -250,7 +238,7 @@ func recordResolvedRequirements(d *document.Manifest, packages []document.Packag
 	for i := range packages {
 		p := &packages[i]
 		for _, requirement := range p.Requirements {
-			if _, _, declared := downgradeRootRequirement(d, p.Ecosystem, requirement.Reference); declared {
+			if _, _, declared := manifestRootRequirement(d, p.Ecosystem, requirement.Reference); declared {
 				continue
 			}
 			recorded := document.Requirement{
