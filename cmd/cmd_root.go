@@ -13,6 +13,7 @@ import (
 
 	"charm.land/fang/v2"
 	"github.com/mclucy/lucy/app"
+	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/internal/cipher"
 	"github.com/mclucy/lucy/internal/cli"
@@ -22,6 +23,7 @@ import (
 	"github.com/mclucy/lucy/internal/cli/info"
 	"github.com/mclucy/lucy/internal/cli/search"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
+	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/serverregistry"
@@ -283,6 +285,24 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 		"github_proxy_configured", proxy != "",
 		"curseforge_key_configured", configuredKey,
 	)
+	if pathErr != nil {
+		// Repair surfaces that tolerate an unreadable machine data directory
+		// need no artifact store, registry, or installer. Keep a network
+		// client and a Java host for the surfaces that still use them.
+		network := cache.New(
+			cache.DefaultRoot(),
+			cache.DefaultCacheConfig(),
+			r.httpClient,
+			r.invocation.Logger,
+		)
+		r.dependencies.Network = network
+		r.dependencies.JavaHost = javainstall.NewHost(
+			network,
+			r.invocation.Logger,
+			"",
+		)
+		return nil
+	}
 	machine, err := app.New(app.Options{
 		Paths:         paths,
 		Logger:        r.invocation.Logger,
