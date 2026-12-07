@@ -48,6 +48,7 @@ tasks:
     sources: &build_sources
       - "./**/*.go"
       - "./internal/cli/compile/*.gradle"
+      - "./internal/cli/schema/*.json"
       - "./docs/**/*.mdx"
       - "./scripts/**/*.sh"
       - "./go.mod"
@@ -127,12 +128,14 @@ tasks:
       - build
       - test:race
       - lint
+      - schema:check
 
   ci:verify:
     desc: Run the CI verification set; CI reads test:race for coverage and needs no development binary
     deps:
       - test:race
       - lint
+      - schema:check
 
   sandboxes:list:
     desc: List sandboxes defined in the manifest
@@ -169,6 +172,16 @@ tasks:
       - genlogo:build
     cmds:
       - .build/bin/genlogo -check
+
+  schema:gen:
+    desc: Generate the embedded JSON contracts from command result types
+    cmds:
+      - go -C scripts run -mod=mod -tags schemagen ./genschema
+
+  schema:check:
+    desc: Fail when the committed JSON contracts differ from the Go result types
+    cmds:
+      - go -C scripts run -mod=readonly -tags schemagen ./genschema -check
 
   glamour:vendor:
     desc: Regenerate the vendored glamour copy with the subset syntax highlighter

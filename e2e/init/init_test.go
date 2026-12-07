@@ -557,6 +557,7 @@ func (r commandRunner) execute(t *testing.T, root string, args ...string) (strin
 			"lucy %s: %w", strings.Join(args, " "), ctx.Err(),
 		)
 	}
+	testkit.ValidateJSON(t, args, stdout.Bytes(), stderr.Bytes(), err)
 	if err != nil {
 		return stdout.String(), stderr.String(), fmt.Errorf(
 			"lucy %s: %w", strings.Join(args, " "), err,
