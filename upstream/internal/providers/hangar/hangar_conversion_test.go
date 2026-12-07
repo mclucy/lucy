@@ -9,7 +9,6 @@ import (
 
 func TestProjectSearchResponseToSearchResults(t *testing.T) {
 	resp := &projectSearchResponse{
-		Pagination: hangarPagination{Count: 2, Limit: 2, Offset: 0},
 		Result: []hangarProject{
 			{
 				Namespace: hangarProjectNamespace{
@@ -85,9 +84,6 @@ func TestHangarProjectToProjectInformation(t *testing.T) {
 					},
 				},
 			},
-		},
-		SupportedPlatforms: hangarPlatformVersionMap{
-			"PAPER": {"1.20.6", "1.21", "1.21.1"},
 		},
 		MainPageContent: "# PlaceholderAPI\n\nUse placeholders everywhere.",
 		MemberNames:     []string{"glare", "funnycube", "helpchat"},

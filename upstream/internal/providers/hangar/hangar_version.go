@@ -8,26 +8,23 @@ import (
 
 // Hangar identifies plugin platforms by these names in both the downloads map
 // and the platformDependencies map. Waterfall is the BungeeCord-compatible
-// proxy platform Hangar hosts; Velocity is a separate proxy API. Hangar never
-// hosts Fabric, Forge, NeoForge, or Vanilla artifacts.
+// proxy platform; Velocity is a separate proxy API. Hangar hosts no Fabric,
+// Forge, NeoForge, or vanilla artifacts.
 const (
 	hangarPlatformPaper     = "PAPER"
 	hangarPlatformWaterfall = "WATERFALL"
 	hangarPlatformVelocity  = "VELOCITY"
 )
 
-// hangarPreferredPlatforms orders platforms for a request that does not name
-// one. The order is a documented default, never a fallback from an explicitly
-// requested platform.
+// hangarPreferredPlatforms orders platforms for a request that names none.
 var hangarPreferredPlatforms = []string{
 	hangarPlatformPaper,
 	hangarPlatformWaterfall,
 	hangarPlatformVelocity,
 }
 
-// hangarPlatformsByEcosystem maps a package ecosystem to the Hangar platform
-// that hosts it, in preference order. The unspecified ecosystem states no
-// platform; an absent ecosystem is not served by Hangar.
+// hangarPlatformsByEcosystem maps a package ecosystem to the Hangar platforms
+// that host it, in preference order. An absent ecosystem is not served.
 var hangarPlatformsByEcosystem = map[catalog.Ecosystem][]string{
 	catalog.EcosystemUnspecified: nil,
 	catalog.EcosystemPaper:       {hangarPlatformPaper},
@@ -36,14 +33,12 @@ var hangarPlatformsByEcosystem = map[catalog.Ecosystem][]string{
 	catalog.EcosystemVelocity:    {hangarPlatformVelocity},
 }
 
-// hangarPlatformKeysFor maps a package ecosystem to Hangar platform
-// identifiers in preference order. An empty slice with supported true means
-// the request did not name a platform. supported false means Hangar cannot
-// serve the ecosystem at all.
-func hangarPlatformKeysFor(ecosystem catalog.Ecosystem) (
-	[]string,
-	bool,
-) {
+// hangarPlatformKeysFor maps a package ecosystem to Hangar platform identifiers
+// in preference order. An empty slice with supported true means the request
+// named no platform; supported false means Hangar cannot serve the ecosystem.
+func hangarPlatformKeysFor(
+	ecosystem catalog.Ecosystem,
+) ([]string, bool) {
 	normalized := catalog.Ecosystem(
 		strings.ToLower(strings.TrimSpace(string(ecosystem))),
 	)
@@ -51,21 +46,18 @@ func hangarPlatformKeysFor(ecosystem catalog.Ecosystem) (
 	return platforms, supported
 }
 
-// hangarPlatformTracksMinecraft reports whether the platform's dependency
-// list enumerates Minecraft versions. Velocity lists Velocity API versions
-// instead, so a Minecraft version cannot be verified against it.
+// hangarPlatformTracksMinecraft reports whether the platform's dependency list
+// enumerates Minecraft versions. Velocity lists Velocity API versions instead.
 func hangarPlatformTracksMinecraft(platformKey string) bool {
 	switch strings.ToUpper(platformKey) {
 	case hangarPlatformPaper, hangarPlatformWaterfall:
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 // downloadForPlatformKey returns the platform's download only when it carries
-// a usable URL. A declared platform without a fetchable artifact is not a
-// downloadable build.
+// a usable URL and filename.
 func (v *hangarVersion) downloadForPlatformKey(
 	platformKey string,
 ) (hangarDownload, bool) {

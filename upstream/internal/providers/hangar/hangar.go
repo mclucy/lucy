@@ -16,8 +16,7 @@ type Provider struct {
 	logger  *log.Logger
 }
 
-// New constructs a Hangar provider. network supplies the cached HTTP
-// transport; construction performs no requests.
+// New constructs a Hangar provider. network supplies the cached HTTP transport.
 func New(network *cache.Client, logger *log.Logger) *Provider {
 	return &Provider{network: network, logger: logger}
 }
@@ -26,9 +25,12 @@ func (p *Provider) Provider() catalog.Provider {
 	return catalog.ProviderHangar
 }
 
-// Builds lists every published version. Hangar versions declare supported
+// Builds lists every published version. A Hangar version declares supported
 // platforms independently, so each platform becomes its own build entry.
-func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build, error) {
+func (p *Provider) Builds(
+	ctx context.Context,
+	project string,
+) ([]upstream.Build, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -36,7 +38,6 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 	if err != nil {
 		return nil, err
 	}
-
 	var builds []upstream.Build
 	for i := range versions {
 		builds = append(builds, versions[i].ToBuilds()...)
@@ -44,7 +45,10 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 	return builds, nil
 }
 
-func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.SearchResponse, error) {
+func (p *Provider) Search(
+	ctx context.Context,
+	q upstream.Query,
+) (upstream.SearchResponse, error) {
 	// Hangar publishes server plugins only; the audience needs no filter.
 	res, err := p.searchProjects(ctx, q.Keyword, q.FilterEcosystem)
 	if err != nil {
@@ -53,11 +57,13 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.Searc
 	return res.ToSearchResults(p.Provider()), nil
 }
 
-func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error) {
+func (p *Provider) Info(
+	ctx context.Context,
+	ref catalog.Ref,
+) (catalog.Metadata, error) {
 	project, err := p.getProject(ctx, ref.Name)
 	if err != nil {
 		return catalog.Metadata{}, err
 	}
-	info := project.ToProjectInformation()
-	return info, nil
+	return project.ToProjectInformation(), nil
 }

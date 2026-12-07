@@ -21,11 +21,10 @@ var (
 	ErrAmbiguousProject   = errors.New("hangar: project name is ambiguous")
 )
 
-// getProject resolves one explicit project identity. A numeric Hangar project
-// ID is the stable coordinate; an owner/slug path is accepted and verified
-// against the response because Hangar itself resolves the slug without
-// checking the owner segment. A bare slug is accepted for older references and
-// is resolved to exactly one project or rejected as ambiguous.
+// getProject resolves one explicit project identity. A numeric project ID is
+// the stable coordinate; an owner/slug path is verified against the response
+// because Hangar resolves the slug without checking the owner segment. A bare
+// slug must resolve to exactly one project or is rejected as ambiguous.
 func (p *Provider) getProject(
 	ctx context.Context,
 	name catalog.Name,
@@ -34,7 +33,6 @@ func (p *Provider) getProject(
 	if raw == "" {
 		return nil, ErrNoProject
 	}
-
 	if id, ok := hangarNumericProjectID(raw); ok {
 		project, err := p.getProjectByPath(ctx, strconv.FormatInt(id, 10))
 		if err != nil {
@@ -45,14 +43,9 @@ func (p *Provider) getProject(
 		}
 		return project, nil
 	}
-
 	if owner, slug, ok := splitHangarProjectPath(raw); ok {
-		return p.getProjectByRef(
-			ctx,
-			hangarProjectRef{Owner: owner, Slug: slug},
-		)
+		return p.getProjectByRef(ctx, hangarProjectRef{Owner: owner, Slug: slug})
 	}
-
 	project, err := p.getProjectByPath(ctx, raw)
 	if err != nil && !errors.Is(err, ErrNoProject) {
 		return nil, err
@@ -100,8 +93,8 @@ func (p *Provider) getProjectByPath(
 }
 
 // searchProjectByName resolves a display name only when exactly one project
-// shares its normalized slug. Picking the first search hit would make the
-// identity depend on result ordering.
+// shares its normalized slug. Picking the first hit would make the identity
+// depend on result ordering.
 func (p *Provider) searchProjectByName(
 	ctx context.Context,
 	name catalog.Name,
@@ -114,7 +107,6 @@ func (p *Provider) searchProjectByName(
 	if err != nil {
 		return nil, err
 	}
-
 	canonical := input.ToProjectName(string(name))
 	var matches []hangarProject
 	seen := make(map[int64]struct{})
@@ -130,7 +122,6 @@ func (p *Provider) searchProjectByName(
 		}
 		matches = append(matches, project)
 	}
-
 	switch len(matches) {
 	case 0:
 		return nil, ErrNoProject
@@ -154,7 +145,6 @@ func (p *Provider) searchProjects(
 	if eco := searchEcosystem(ecosystem); eco != "" {
 		params.Set("platform", eco)
 	}
-
 	res := &projectSearchResponse{}
 	if err := p.getJSON(ctx, hangarProjectsURL(params), res); err != nil {
 		return nil, err
@@ -181,8 +171,7 @@ func (p *Provider) listProjectVersions(
 	if lookup == "" {
 		return nil, ErrNoProject
 	}
-
-	// pageSize respects Hangar's maximum of 25 versions per response.
+	// Hangar serves at most 25 versions per response.
 	const pageSize = 25
 	versions, err := providerapi.Pages(
 		ctx,
@@ -193,8 +182,7 @@ func (p *Provider) listProjectVersions(
 			params := url.Values{}
 			params.Set("limit", strconv.Itoa(pageSize))
 			params.Set("offset", strconv.Itoa(offset))
-
-			res := &VersionListResponse{}
+			res := &versionListResponse{}
 			if err := p.getJSON(
 				ctx,
 				hangarVersionsURL(lookup, params),
@@ -217,7 +205,7 @@ func (p *Provider) listProjectVersions(
 	return versions, nil
 }
 
-// hangarProjectLookup prefers the numeric project ID: Hangar project IDs are
+// hangarProjectLookup prefers the numeric project ID: project IDs are
 // immutable while owner and slug can change.
 func hangarProjectLookup(project *hangarProject) string {
 	if project == nil {
@@ -279,16 +267,13 @@ func searchEcosystem(ecosystem catalog.Ecosystem) string {
 }
 
 func hangarNumericProjectID(raw string) (int64, bool) {
-	if raw == "" {
-		return 0, false
-	}
-	for _, character := range raw {
-		if character < '0' || character > '9' {
-			return 0, false
-		}
-	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id <= 0 {
+		return 0, false
+	}
+	if strings.IndexFunc(raw, func(r rune) bool {
+		return r < '0' || r > '9'
+	}) >= 0 {
 		return 0, false
 	}
 	return id, true
