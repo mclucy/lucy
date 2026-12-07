@@ -13,6 +13,11 @@ func (o *installOutput) RenderUpgradePreview(result *install.Result) {
 		return
 	}
 	o.renderUpgradeChanges(result)
+	// The confirmation decides on these warnings, so render them before the
+	// prompt instead of after the upgrade.
+	for _, warning := range result.Warnings {
+		o.Warn(warning)
+	}
 }
 
 // RenderUpgradePlan reports the changes an upgrade would make without
