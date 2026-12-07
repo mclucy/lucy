@@ -248,6 +248,7 @@ if sys.path and sys.path[0] == "":
 
 import json
 import re
+import urllib.parse
 from importlib.metadata import PackageNotFoundError, distribution
 
 try:
@@ -277,6 +278,31 @@ def version_ok(dist, requirement):
         return False
 
 
+def requirement_origin(requirement):
+    parsed = urllib.parse.urlsplit(requirement.url)
+    fragment = urllib.parse.parse_qs(parsed.fragment)
+    path = parsed.path
+    vcs = "+" in parsed.scheme
+    revision = None
+    scheme = parsed.scheme
+    if vcs:
+        scheme = scheme.split("+", 1)[1]
+        if "@" in path:
+            path, revision = path.rsplit("@", 1)
+    url = urllib.parse.urlunsplit((scheme, parsed.netloc, path, parsed.query, ""))
+    return url, vcs, revision, fragment
+
+
+def recorded_hashes(archive):
+    hashes = dict(archive.get("hashes") or {})
+    legacy = archive.get("hash")
+    if isinstance(legacy, str):
+        algorithm, separator, value = legacy.partition("=")
+        if separator:
+            hashes.setdefault(algorithm, value)
+    return hashes
+
+
 def origin_matches(dist, requirement):
     if not requirement.url:
         return True
@@ -284,9 +310,27 @@ def origin_matches(dist, requirement):
         raw = dist.read_text("direct_url.json")
         if raw is None:
             return False
-        return json.loads(raw).get("url") == requirement.url
+        recorded = json.loads(raw)
+        url, vcs, revision, fragment = requirement_origin(requirement)
     except Exception:
         return False
+    if recorded.get("url") != url:
+        return False
+    if recorded.get("subdirectory") != (fragment.get("subdirectory") or [None])[0]:
+        return False
+    if vcs:
+        info = recorded.get("vcs_info") or {}
+        requested = revision or info.get("requested_revision")
+        return requested is None or requested in (
+            info.get("commit_id"),
+            info.get("requested_revision"),
+        )
+    hashes = recorded_hashes(recorded.get("archive_info") or {})
+    for algorithm, values in fragment.items():
+        if algorithm in ("md5", "sha1", "sha224", "sha256", "sha384", "sha512"):
+            if hashes.get(algorithm) != values[0]:
+                return False
+    return True
 
 
 def available(requirement):
