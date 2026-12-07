@@ -36,6 +36,9 @@ func (s *Service) PlanUpgrade(
 	targets []string,
 	opts install.Acquisition,
 ) (plan *UpgradePlan, resultErr error) {
+	if opts.Offline {
+		return nil, fmt.Errorf("upgrade cannot run with --offline; newer versions require network access")
+	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
