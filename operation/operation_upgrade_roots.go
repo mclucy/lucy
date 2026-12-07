@@ -339,20 +339,29 @@ func newerUpgradeCandidates(list []upstream.Candidate, floor *document.Package) 
 	}
 	var choices []upstream.Candidate
 	for _, candidate := range list {
-		if candidate.Version == floor.Version {
-			continue
-		}
 		order, comparable := versionpkg.Compare(orderedUpgradeVersion(candidate.Version, dialect), lockedVersion)
 		if comparable && order > 0 ||
 			!comparable && !lockedDate.IsZero() && candidate.PublishedAt.After(lockedDate) {
 			choices = append(choices, candidate)
 		}
 	}
+	// A provider that lists only its current release omits the locked one. A
+	// non-comparable label leaves the date check without a reference, so the
+	// sole different release is the only candidate.
+	if lockedVersion == nil && lockedDate.IsZero() && len(list) == 1 &&
+		!sameUpgradeRelease(list[0], floor) {
+		choices = append(choices, list[0])
+	}
 	// A catalogue may no longer list the locked release or file variant.
 	if locked, ok := resolve.LockedCandidate(floor); ok {
 		choices = append(choices, locked)
 	}
 	return choices
+}
+
+func sameUpgradeRelease(candidate upstream.Candidate, floor *document.Package) bool {
+	return candidate.ReleaseID == floor.ReleaseID &&
+		candidate.Version == floor.Version
 }
 
 func orderedUpgradeVersion(label versionpkg.Version, dialect versionpkg.Dialect) versionpkg.ResolvableVersion {
