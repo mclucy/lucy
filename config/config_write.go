@@ -37,72 +37,91 @@ func (s *Service) lock(scope Scope) (*fsutil.FileLock, error) {
 			return nil, err
 		}
 		return fsutil.TryLockFile(filepath.Join(directory, "writer.lock"))
-	default:
-		return nil, fmt.Errorf("unknown config scope")
 	}
+	return nil, fmt.Errorf("unknown config scope")
 }
 
-// workspaceRoot opens the workspace directory that confines configuration IO.
-// Global configuration has no such root because only this user can change its
-// private directory.
-func (s *Service) workspaceRoot(scope Scope) (*os.Root, error) {
-	if scope != WorkspaceScope {
-		return nil, nil
-	}
-	return os.OpenRoot(s.root)
+// scopeWriter holds the lock and the confined root of one write. A workspace
+// write runs through the root handle so a replaced parent cannot redirect it;
+// the global configuration lives in a directory only this user can change, so
+// it writes through its path.
+type scopeWriter struct {
+	lock *fsutil.FileLock
+	root *os.Root
+	file document.Service[Values]
 }
 
-// absent reports whether the configuration file is free. A workspace check runs
-// through its root handle, so a replaced parent cannot answer for a foreign
-// file.
-func absent(file document.Service[Values], root *os.Root) (bool, error) {
+func (s *Service) writer(scope Scope) (*scopeWriter, error) {
+	lock, err := s.lock(scope)
+	if err != nil {
+		return nil, err
+	}
+	file, err := s.file(scope)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	w := &scopeWriter{lock: lock, file: file}
+	if scope == WorkspaceScope {
+		w.root, err = os.OpenRoot(s.root)
+		if err != nil {
+			return nil, errors.Join(err, lock.Close())
+		}
+	}
+	return w, nil
+}
+
+func (w *scopeWriter) close(err error) error {
+	if w.root != nil {
+		err = errors.Join(err, w.root.Close())
+	}
+	return errors.Join(err, w.lock.Close())
+}
+
+// exists reports whether the configuration file is present. A workspace check
+// runs through its root handle, so a replaced parent cannot answer for a
+// foreign file.
+func (w *scopeWriter) exists() (bool, error) {
 	var err error
-	if root == nil {
-		_, err = os.Lstat(file.Path())
+	if w.root == nil {
+		_, err = os.Lstat(w.file.Path())
 	} else {
-		_, err = root.Lstat(WorkspaceFilename)
+		_, err = w.root.Lstat(WorkspaceFilename)
 	}
 	switch {
 	case err == nil:
-		return false, nil
-	case errors.Is(err, os.ErrNotExist):
 		return true, nil
-	default:
-		return false, err
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
 	}
+	return false, err
 }
 
-// readValues reads through root when the scope has one, so a replaced parent
-// cannot feed a write with a foreign document.
-func readValues(file document.Service[Values], root *os.Root) (*Values, error) {
-	if root == nil {
-		return file.Read()
+func (w *scopeWriter) read() (*Values, error) {
+	if w.root == nil {
+		return w.file.Read()
 	}
-	return file.ReadRoot(root, WorkspaceFilename)
+	return w.file.ReadRoot(w.root, WorkspaceFilename)
 }
 
-// mergeFile keeps the document the file already holds while writing values.
-func mergeFile(file document.Service[Values], root *os.Root, values *Values) error {
-	if root == nil {
-		return file.Write(values)
+func (w *scopeWriter) merge(values *Values) error {
+	if w.root == nil {
+		return w.file.Write(values)
 	}
-	return file.WriteRoot(root, WorkspaceFilename, values)
+	return w.file.WriteRoot(w.root, WorkspaceFilename, values)
 }
 
-// createFile publishes values only while the file is absent.
-func createFile(file document.Service[Values], root *os.Root, values *Values) error {
-	if root == nil {
-		return file.Create(values)
+func (w *scopeWriter) create(values *Values) error {
+	if w.root == nil {
+		return w.file.Create(values)
 	}
-	return file.CreateRoot(root, WorkspaceFilename, values)
+	return w.file.CreateRoot(w.root, WorkspaceFilename, values)
 }
 
-// replaceFile publishes values without merging the previous document.
-func replaceFile(file document.Service[Values], root *os.Root, values *Values) error {
-	if root == nil {
-		return file.Replace(values)
+func (w *scopeWriter) replace(values *Values) error {
+	if w.root == nil {
+		return w.file.Replace(values)
 	}
-	return file.ReplaceRoot(root, WorkspaceFilename, values)
+	return w.file.ReplaceRoot(w.root, WorkspaceFilename, values)
 }
 
 // CreateWorkspace publishes a fresh workspace configuration when the file is
@@ -115,7 +134,7 @@ func CreateWorkspace(root string) (created bool, resultErr error) {
 	}
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
 	file := configFile(filepath.Join(root, filepath.FromSlash(WorkspaceFilename)))
-	err = createFile(file, files, &Values{})
+	err = file.CreateRoot(files, WorkspaceFilename, &Values{})
 	if errors.Is(err, os.ErrExist) {
 		return false, nil
 	}
@@ -130,43 +149,32 @@ type CreateOptions struct {
 }
 
 func (s *Service) Create(scope Scope, options CreateOptions) (result *WriteResult, resultErr error) {
-	writer, err := s.lock(scope)
+	w, err := s.writer(scope)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	file, err := s.file(scope)
+	defer func() { resultErr = w.close(resultErr) }()
+	present, err := w.exists()
 	if err != nil {
 		return nil, err
 	}
-	root, err := s.workspaceRoot(scope)
-	if err != nil {
-		return nil, err
-	}
-	if root != nil {
-		defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
-	}
-	created, err := absent(file, root)
-	if err != nil {
-		return nil, err
-	}
-	if !created && !options.Force {
+	if present && !options.Force {
 		return nil, fmt.Errorf(
 			"config %s already exists; use --force to replace it with a fresh config",
-			file.Path(),
+			w.file.Path(),
 		)
 	}
 	values := &Values{}
 	if options.Force {
-		err = replaceFile(file, root, values)
+		err = w.replace(values)
 	} else {
-		err = createFile(file, root, values)
+		err = w.create(values)
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.remember(scope, values)
-	return &WriteResult{Path: file.Path(), Created: created}, nil
+	return &WriteResult{Path: w.file.Path(), Created: !present}, nil
 }
 
 func validateProxyURL(text string) error {
@@ -197,38 +205,27 @@ func (s *Service) Set(key, text string, scope Scope) (result *WriteResult, resul
 			return nil, err
 		}
 	}
-	writer, err := s.lock(scope)
+	w, err := s.writer(scope)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	file, err := s.file(scope)
-	if err != nil {
-		return nil, err
-	}
-	root, err := s.workspaceRoot(scope)
-	if err != nil {
-		return nil, err
-	}
-	if root != nil {
-		defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
-	}
-	values, err := readValues(file, root)
+	defer func() { resultErr = w.close(resultErr) }()
+	values, err := w.read()
 	created := errors.Is(err, os.ErrNotExist)
 	if created {
 		values = &Values{}
 	} else if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", file.Path(), err)
+		return nil, fmt.Errorf("read config %s: %w", w.file.Path(), err)
 	}
 	item.set(values, text)
 	if created {
-		err = createFile(file, root, values)
+		err = w.create(values)
 	} else {
-		err = mergeFile(file, root, values)
+		err = w.merge(values)
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.remember(scope, values)
-	return &WriteResult{Path: file.Path(), Created: created}, nil
+	return &WriteResult{Path: w.file.Path(), Created: created}, nil
 }
