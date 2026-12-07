@@ -1,7 +1,10 @@
 package version
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -18,70 +21,51 @@ type SemverVersion struct {
 	original      string
 }
 
-type semverParseOptions struct {
-	dialect       Dialect
-	allowWildcard bool
-	validateBuild bool
-}
-
 func parseSemverVersion(
 	raw string,
-	options semverParseOptions,
+	dialect Dialect,
+	allowWildcard bool,
+	validateBuild bool,
 ) *SemverVersion {
 	core := raw
 	if index := strings.IndexByte(core, '+'); index >= 0 {
-		build := core[index+1:]
-		if options.validateBuild && !validExtraIdentifiers(build, true) {
+		if validateBuild && !validSemverExtra(core[index+1:], true) {
 			return nil
 		}
 		core = core[:index]
 	}
-
-	prerelease := ""
-	hasPrerelease := false
+	version := &SemverVersion{dialect: dialect, original: raw}
 	if index := strings.IndexByte(core, '-'); index >= 0 {
-		prerelease = core[index+1:]
-		hasPrerelease = true
+		version.prerelease, version.hasPrerelease = core[index+1:], true
 		core = core[:index]
-		if !validExtraIdentifiers(prerelease, false) {
+		if !validSemverExtra(version.prerelease, false) {
 			return nil
 		}
 	}
-
 	if core == "" || strings.HasPrefix(core, ".") || strings.HasSuffix(core, ".") {
 		return nil
 	}
-
 	parts := strings.Split(core, ".")
-	numbers := make([]uint64, 0, len(parts))
-	var wildcards []bool
+	version.numbers = make([]uint64, 0, len(parts))
 	for _, part := range parts {
 		if isWildcardComponent(part) {
-			if !options.allowWildcard {
+			if !allowWildcard {
 				return nil
 			}
-			if wildcards == nil {
-				wildcards = make([]bool, len(parts))
+			if version.wildcards == nil {
+				version.wildcards = make([]bool, len(parts))
 			}
-			wildcards[len(numbers)] = true
-			numbers = append(numbers, 0)
+			version.wildcards[len(version.numbers)] = true
+			version.numbers = append(version.numbers, 0)
 			continue
 		}
 		number, err := strconv.ParseUint(part, 10, 64)
 		if err != nil {
 			return nil
 		}
-		numbers = append(numbers, number)
+		version.numbers = append(version.numbers, number)
 	}
-
-	return &SemverVersion{
-		dialect:       options.dialect,
-		numbers:       numbers,
-		wildcards:     wildcards,
-		prerelease:    prerelease,
-		hasPrerelease: hasPrerelease,
-		original:      raw,
-	}
+	return version
 }
 
 func parseFabricVersion(raw Version) ResolvableVersion {
@@ -89,35 +73,21 @@ func parseFabricVersion(raw Version) ResolvableVersion {
 	if text == "" {
 		return nil
 	}
-	if parsed := parseSemverVersion(
-		text,
-		semverParseOptions{dialect: DialectFabric},
-	); parsed != nil {
+	if parsed := parseSemverVersion(text, DialectFabric, false, false); parsed != nil {
 		return parsed
 	}
-	return &StringVersion{
-		dialect:  DialectFabric,
-		original: text,
-	}
+	return &stringVersion{dialect: DialectFabric, original: text}
 }
 
-func parseMCDRVersion(raw string, allowWildcard bool) ResolvableVersion {
-	parsed := parseSemverVersion(
-		raw,
-		semverParseOptions{
-			dialect:       DialectMCDR,
-			allowWildcard: allowWildcard,
-			validateBuild: true,
-		},
-	)
-	if parsed == nil {
-		return nil
-	}
-	return parsed
+func parseMCDRVersion(raw string, allowWildcard bool) *SemverVersion {
+	return parseSemverVersion(raw, DialectMCDR, allowWildcard, true)
 }
 
 func parseConcreteMCDRVersion(raw Version) ResolvableVersion {
-	return parseMCDRVersion(string(raw), false)
+	if parsed := parseMCDRVersion(string(raw), false); parsed != nil {
+		return parsed
+	}
+	return nil
 }
 
 // compareFabricVersions orders Fabric values: semantic versions by their
@@ -146,75 +116,64 @@ func compareSemverValues(
 		}
 		return prerelease(leftSemver, rightSemver), true
 	}
-
+	leftString, leftOK := left.(*stringVersion)
+	rightString, rightOK := right.(*stringVersion)
 	switch {
 	case leftSemantic:
-		rightString, ok := right.(*StringVersion)
-		if !ok || rightString == nil || leftSemver == nil {
+		if !rightOK || leftSemver == nil || rightString == nil {
 			return 0, false
 		}
 		return strings.Compare(leftSemver.String(), rightString.String()), true
 	case rightSemantic:
-		leftString, ok := left.(*StringVersion)
-		if !ok || leftString == nil || rightSemver == nil {
+		if !leftOK || rightSemver == nil || leftString == nil {
 			return 0, false
 		}
 		return strings.Compare(leftString.String(), rightSemver.String()), true
-	}
-
-	leftString, leftOK := left.(*StringVersion)
-	rightString, rightOK := right.(*StringVersion)
-	if !leftOK || !rightOK || leftString == nil || rightString == nil {
+	case !leftOK || !rightOK || leftString == nil || rightString == nil:
 		return 0, false
+	default:
+		return strings.Compare(leftString.String(), rightString.String()), true
 	}
-	return strings.Compare(leftString.String(), rightString.String()), true
 }
 
 func compareSemverNumbers(left, right *SemverVersion) int {
-	count := max(len(left.numbers), len(right.numbers))
-	for index := range count {
+	for index := range max(len(left.numbers), len(right.numbers)) {
 		leftNumber, leftWildcard := left.component(index)
 		rightNumber, rightWildcard := right.component(index)
 		if leftWildcard || rightWildcard {
 			continue
 		}
-		if comparison := compareUint(leftNumber, rightNumber); comparison != 0 {
+		if comparison := cmp.Compare(leftNumber, rightNumber); comparison != 0 {
 			return comparison
 		}
 	}
 	return 0
 }
 
-// validExtraIdentifiers accepts prerelease or build identifiers allowed by the
+// validSemverExtra accepts prerelease or build identifiers allowed by the
 // semantic grammars. An empty value is valid and denotes an empty prerelease.
-func validExtraIdentifiers(value string, allowPlus bool) bool {
+func validSemverExtra(value string, allowPlus bool) bool {
 	if value == "" {
 		return true
 	}
 	for identifier := range strings.SplitSeq(value, ".") {
-		if identifier == "" {
-			return false
-		}
-		for _, ch := range identifier {
-			if ch == '-' || (allowPlus && ch == '+') ||
-				(ch >= '0' && ch <= '9') ||
-				(ch >= 'A' && ch <= 'Z') ||
-				(ch >= 'a' && ch <= 'z') {
-				continue
-			}
+		if identifier == "" || strings.IndexFunc(identifier, func(r rune) bool {
+			return r != '-' && !(allowPlus && r == '+') && !isASCIIAlphanumeric(r)
+		}) >= 0 {
 			return false
 		}
 	}
 	return true
 }
 
+func isASCIIAlphanumeric(r rune) bool {
+	return '0' <= r && r <= '9' || 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z'
+}
+
 // newSemverBoundary creates a version directly below every prerelease and
 // above every lower core version, matching Fabric's trailing '-' predicate
 // boundary.
-func newSemverBoundary(
-	dialect Dialect,
-	numbers ...uint64,
-) *SemverVersion {
+func newSemverBoundary(dialect Dialect, numbers ...uint64) *SemverVersion {
 	return &SemverVersion{
 		dialect:       dialect,
 		numbers:       numbers,
@@ -254,33 +213,9 @@ func (s *SemverVersion) Minor() uint64 {
 	return value
 }
 
-func (s *SemverVersion) Patch() uint64 {
-	value, _ := s.component(2)
-	return value
-}
-
 func (s *SemverVersion) wildcardAt(index int) bool {
 	_, wildcard := s.component(index)
 	return wildcard
-}
-
-func (s *SemverVersion) hasWildcard() bool {
-	if s == nil {
-		return false
-	}
-	for _, wildcard := range s.wildcards {
-		if wildcard {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *SemverVersion) Prerelease() string {
-	if s == nil {
-		return ""
-	}
-	return s.prerelease
 }
 
 func (s *SemverVersion) Dialect() Dialect {
@@ -295,13 +230,12 @@ func (s *SemverVersion) Dialect() Dialect {
 // identifiers compare by length, and a longer identifier list outranks a
 // shorter list sharing its prefix.
 func compareFabricPrerelease(left, right *SemverVersion) int {
-	if !left.hasPrerelease && !right.hasPrerelease {
+	switch {
+	case !left.hasPrerelease && !right.hasPrerelease:
 		return 0
-	}
-	if !left.hasPrerelease {
+	case !left.hasPrerelease:
 		return 1
-	}
-	if !right.hasPrerelease {
+	case !right.hasPrerelease:
 		return -1
 	}
 	leftParts := prereleaseIdentifiers(left.prerelease)
@@ -314,7 +248,7 @@ func compareFabricPrerelease(left, right *SemverVersion) int {
 			return comparison
 		}
 	}
-	return compareInt(len(leftParts), len(rightParts))
+	return cmp.Compare(len(leftParts), len(rightParts))
 }
 
 // compareMCDRPrerelease follows MCDReforged's _ExtraElement ordering. The whole
@@ -325,12 +259,12 @@ func compareMCDRPrerelease(left, right *SemverVersion) int {
 	case left.hasPrerelease && right.hasPrerelease:
 		return compareMCDRExtra(left.prerelease, right.prerelease)
 	case left.hasPrerelease:
-		if right.hasWildcard() {
+		if slices.Contains(right.wildcards, true) {
 			return 0
 		}
 		return -1
 	case right.hasPrerelease:
-		if left.hasWildcard() {
+		if slices.Contains(left.wildcards, true) {
 			return 0
 		}
 		return 1
@@ -378,13 +312,14 @@ func (e mcdrExtra) less(other mcdrExtra) bool {
 func compareMCDRExtra(left, right string) int {
 	leftExtra := parseMCDRExtra(left)
 	rightExtra := parseMCDRExtra(right)
-	if leftExtra.less(rightExtra) {
+	switch {
+	case leftExtra.less(rightExtra):
 		return -1
-	}
-	if rightExtra.less(leftExtra) {
+	case rightExtra.less(leftExtra):
 		return 1
+	default:
+		return 0
 	}
-	return 0
 }
 
 func prereleaseIdentifiers(prerelease string) []string {
@@ -399,7 +334,7 @@ func comparePrereleaseIdentifier(left, right string) int {
 	rightNumeric := isUnsignedInteger(right)
 	switch {
 	case leftNumeric && rightNumeric:
-		if comparison := compareInt(len(left), len(right)); comparison != 0 {
+		if comparison := cmp.Compare(len(left), len(right)); comparison != 0 {
 			return comparison
 		}
 		return strings.Compare(left, right)
@@ -419,33 +354,9 @@ func isUnsignedInteger(value string) bool {
 	if value == "" || value[0] == '0' {
 		return false
 	}
-	for _, ch := range value {
-		if ch < '0' || ch > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func compareUint(left, right uint64) int {
-	switch {
-	case left < right:
-		return -1
-	case left > right:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func compareInt(left, right int) int {
-	if left < right {
-		return -1
-	}
-	if left > right {
-		return 1
-	}
-	return 0
+	return strings.IndexFunc(value, func(r rune) bool {
+		return r < '0' || r > '9'
+	}) < 0
 }
 
 func (s *SemverVersion) Validate() bool {
@@ -463,4 +374,347 @@ func (s *SemverVersion) String() string {
 // components are unexported, which encoding/json/v2 refuses to marshal.
 func (s *SemverVersion) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.String(s.String()))
+}
+
+// rangeStyle selects the differences between the Fabric and Quilt range
+// grammars. Both share predicate parsing; Quilt treats a bare version as a
+// caret range and separates predicates with commas.
+type rangeStyle struct {
+	name      string
+	bareCaret bool
+	separator func(rune) bool
+}
+
+var (
+	fabricStyle = rangeStyle{name: "Fabric"}
+	quiltStyle  = rangeStyle{
+		name:      "Quilt",
+		bareCaret: true,
+		separator: func(r rune) bool {
+			return r == ' ' || r == '\t' || r == ','
+		},
+	}
+	fabricOperators = []string{">=", "<=", "!=", "==", ">", "<", "=", "^", "~"}
+	mcdrOperators   = []string{">=", "<=", "==", ">", "<", "=", "^", "~"}
+	termOperators   = map[string]Operator{
+		"":   OpEq,
+		"=":  OpEq,
+		"==": OpEq,
+		"!=": OpNeq,
+		">":  OpGt,
+		">=": OpGte,
+		"<":  OpLt,
+		"<=": OpLte,
+	}
+)
+
+func fabricRange(raw string) (Expr, error) {
+	return parseFabricRange(raw, fabricStyle)
+}
+
+func quiltRange(raw string) (Expr, error) {
+	return parseFabricRange(raw, quiltStyle)
+}
+
+// parseFabricRange parses dependency predicates. Each entry of a VersionRange
+// array is an alternative, merged by the caller into OR clauses.
+//
+// Reference: https://wiki.fabricmc.net/documentation:fabric_mod_json_spec
+func parseFabricRange(raw string, style rangeStyle) (Expr, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || isWildcardExpression(raw) {
+		return nil, nil
+	}
+	parts := strings.Split(raw, "||")
+	result := make(Expr, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, fmt.Errorf("empty alternative in %s range %q", style.name, raw)
+		}
+		terms, err := parseFabricClause(part, style)
+		if err != nil {
+			return nil, err
+		}
+		if len(terms) == 0 {
+			return nil, nil
+		}
+		result = append(result, terms)
+	}
+	return result, nil
+}
+
+func parseFabricClause(raw string, style rangeStyle) ([]SubExpr, error) {
+	if strings.Contains(raw, " - ") {
+		return parseFabricHyphenRange(raw)
+	}
+	if style.separator != nil {
+		return parseFabricTokens(strings.FieldsFunc(raw, style.separator), style)
+	}
+	return parseFabricTokens(strings.Fields(raw), style)
+}
+
+func parseFabricTokens(tokens []string, style rangeStyle) ([]SubExpr, error) {
+	terms := make([]SubExpr, 0, len(tokens))
+	for _, token := range tokens {
+		parsed, err := parseFabricToken(token, style)
+		if err != nil {
+			return nil, err
+		}
+		terms = append(terms, parsed...)
+	}
+	return terms, nil
+}
+
+func parseFabricHyphenRange(raw string) ([]SubExpr, error) {
+	lowerText, upperText, ok := strings.Cut(raw, " - ")
+	if !ok {
+		return nil, fmt.Errorf("invalid Fabric range %q", raw)
+	}
+	lower := parseFabricVersion(Version(strings.TrimSpace(lowerText)))
+	upper := parseFabricVersion(Version(strings.TrimSpace(upperText)))
+	if lower == nil || upper == nil {
+		return nil, fmt.Errorf("invalid Fabric range %q", raw)
+	}
+	return []SubExpr{
+		{Value: lower, Operator: OpGte},
+		{Value: upper, Operator: OpLte},
+	}, nil
+}
+
+func parseFabricToken(raw string, style rangeStyle) ([]SubExpr, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || isWildcardExpression(raw) {
+		return nil, nil
+	}
+	if strings.Contains(raw, ",") {
+		return parseFabricTokens(strings.Split(raw, ","), style)
+	}
+	operator, token := cutPredicate(raw, fabricOperators)
+	if token == "" {
+		return nil, fmt.Errorf("invalid %s predicate %q", style.name, raw)
+	}
+	if hasWildcardComponent(token) {
+		switch operator {
+		case "", "=", "==":
+			return parseFabricWildcardRange(token)
+		default:
+			return nil, fmt.Errorf(
+				"%s wildcard predicate %q requires equality",
+				style.name,
+				raw,
+			)
+		}
+	}
+	lower := parseFabricVersion(Version(token))
+	if lower == nil {
+		return nil, fmt.Errorf("invalid %s version %q", style.name, token)
+	}
+	semantic, isSemantic := lower.(*SemverVersion)
+	if style.bareCaret && operator == "" {
+		if !isSemantic {
+			return nil, fmt.Errorf("invalid %s version %q", style.name, raw)
+		}
+		return parseCaretRange(semantic, raw, style.name)
+	}
+	if !isSemantic {
+		switch operator {
+		case ">", "<", "!=":
+			return nil, fmt.Errorf(
+				"%s predicate %q needs a semantic version",
+				style.name,
+				raw,
+			)
+		default:
+			// Fabric reduces inclusive predicates on plain strings to equality.
+			return []SubExpr{{Value: lower, Operator: OpEq}}, nil
+		}
+	}
+	if relation, single := termOperators[operator]; single {
+		return []SubExpr{{Value: lower, Operator: relation}}, nil
+	}
+	if operator != "^" && operator != "~" {
+		return nil, fmt.Errorf("invalid %s predicate %q", style.name, raw)
+	}
+	return boundedTerms(lower, semverUpperBound(semantic, operator)), nil
+}
+
+// parseCaretRange expands Quilt's bare version: from the version up to the next
+// major release.
+func parseCaretRange(lower *SemverVersion, raw, name string) ([]SubExpr, error) {
+	upper := parseFabricVersion(Version(fmt.Sprintf("%d.0.0-", lower.Major()+1)))
+	if upper == nil {
+		return nil, fmt.Errorf("invalid %s version %q", name, raw)
+	}
+	return boundedTerms(lower, upper), nil
+}
+
+// parseFabricWildcardRange expands a Fabric X-range. Fabric includes
+// prereleases at the lower boundary and excludes them at the next component.
+func parseFabricWildcardRange(raw string) ([]SubExpr, error) {
+	core := raw
+	if index := strings.IndexByte(core, '+'); index >= 0 {
+		core = core[:index]
+	}
+	if strings.Contains(core, "-") {
+		return nil, fmt.Errorf("Fabric wildcard %q cannot carry a prerelease", raw)
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 {
+		return nil, fmt.Errorf("invalid Fabric wildcard %q", raw)
+	}
+	wildcardIndex := -1
+	for index, part := range parts {
+		if isWildcardComponent(part) {
+			wildcardIndex = index
+			break
+		}
+	}
+	if wildcardIndex <= 0 {
+		return nil, fmt.Errorf("invalid Fabric wildcard %q", raw)
+	}
+	for _, part := range parts[wildcardIndex:] {
+		if !isWildcardComponent(part) {
+			return nil, fmt.Errorf("invalid Fabric wildcard %q", raw)
+		}
+	}
+	parts = parts[:wildcardIndex+1]
+	numbers := make([]uint64, 0, wildcardIndex)
+	for _, part := range parts[:wildcardIndex] {
+		number, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Fabric wildcard %q", raw)
+		}
+		numbers = append(numbers, number)
+	}
+	var lower, upper []uint64
+	switch wildcardIndex {
+	case 1: // a.x behaves as ^a-
+		lower = []uint64{numbers[0]}
+		upper = []uint64{numbers[0] + 1}
+	case 2: // a.b.x behaves as ~a.b-
+		lower = []uint64{numbers[0], numbers[1]}
+		upper = []uint64{numbers[0], numbers[1] + 1}
+	default: // a.b.c.x increments the last numeric component.
+		lower = numbers
+		incremented := append([]uint64(nil), numbers...)
+		incremented[len(incremented)-1]++
+		upper = incremented
+	}
+	return []SubExpr{
+		{Value: newSemverBoundary(DialectFabric, lower...), Operator: OpGte},
+		{Value: newSemverBoundary(DialectFabric, upper...), Operator: OpLt},
+	}, nil
+}
+
+func semverUpperBound(lower *SemverVersion, operator string) ResolvableVersion {
+	if operator == "^" {
+		return newSemverBoundary(lower.Dialect(), lower.Major()+1)
+	}
+	return newSemverBoundary(lower.Dialect(), lower.Major(), lower.Minor()+1)
+}
+
+// parseMCDRConstraint parses metadata dependency requirements. Criterions are
+// space-separated and combined with AND.
+//
+// References:
+//   - https://docs.mcdreforged.com/en/latest/plugin_dev/metadata.html
+//   - https://github.com/MCDReforged/MCDReforged/blob/master/mcdreforged/plugin/meta/version.py
+func parseMCDRConstraint(raw string) (Expr, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || isWildcardExpression(raw) {
+		return nil, nil
+	}
+	tokens := strings.Fields(raw)
+	terms := make([]SubExpr, 0, len(tokens))
+	for _, token := range tokens {
+		parsed, err := parseMCDRCriterion(token)
+		if err != nil {
+			return nil, err
+		}
+		terms = append(terms, parsed...)
+	}
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	return Expr{terms}, nil
+}
+
+func parseMCDRCriterion(raw string) ([]SubExpr, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || isWildcardExpression(raw) {
+		return nil, nil
+	}
+	operator, token := cutPredicate(raw, mcdrOperators)
+	if token == "" {
+		return nil, fmt.Errorf("invalid MCDR criterion %q", raw)
+	}
+	lower := parseMCDRVersion(token, true)
+	if lower == nil {
+		return nil, fmt.Errorf("invalid MCDR version %q", token)
+	}
+	if relation, single := termOperators[operator]; single {
+		return []SubExpr{{Value: lower, Operator: relation}}, nil
+	}
+	switch operator {
+	case "^":
+		if lower.wildcardAt(0) {
+			return []SubExpr{{Operator: OpNever}}, nil
+		}
+		return boundedTerms(lower, newSemverBoundary(DialectMCDR, lower.Major()+1)), nil
+	case "~":
+		if lower.wildcardAt(0) || lower.wildcardAt(1) {
+			return []SubExpr{{Operator: OpNever}}, nil
+		}
+		return boundedTerms(
+			lower,
+			newSemverBoundary(DialectMCDR, lower.Major(), lower.Minor()+1),
+		), nil
+	}
+	return nil, fmt.Errorf("invalid MCDR criterion %q", raw)
+}
+
+// boundedTerms expresses the half-open window [lower, upper).
+func boundedTerms(lower, upper ResolvableVersion) []SubExpr {
+	return []SubExpr{
+		{Value: lower, Operator: OpGte},
+		{Value: upper, Operator: OpLt},
+	}
+}
+
+func cutPredicate(raw string, operators []string) (operator, version string) {
+	for _, candidate := range operators {
+		if after, ok := strings.CutPrefix(raw, candidate); ok {
+			return candidate, strings.TrimSpace(after)
+		}
+	}
+	return "", raw
+}
+
+func hasWildcardComponent(raw string) bool {
+	core := raw
+	if index := strings.IndexByte(core, '+'); index >= 0 {
+		core = core[:index]
+	}
+	if index := strings.IndexByte(core, '-'); index >= 0 {
+		core = core[:index]
+	}
+	for _, part := range strings.Split(core, ".") {
+		if isWildcardComponent(part) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWildcardExpression(token string) bool {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return true
+	}
+	return isWildcardComponent(token)
+}
+
+func isWildcardComponent(token string) bool {
+	return token == "*" || token == "x" || token == "X"
 }

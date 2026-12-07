@@ -82,7 +82,6 @@ func (d Dialect) Valid() bool {
 }
 
 // ResolvableVersion is a parsed version that belongs to exactly one dialect.
-//
 // A nil ResolvableVersion represents an invalid or unparseable version.
 type ResolvableVersion interface {
 	Validate() bool

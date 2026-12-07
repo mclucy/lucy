@@ -259,9 +259,13 @@ func mustParseFabricRanges(
 	raw fn.SingleOrSlice[string],
 ) version.Expr {
 	t.Helper()
-	expr, err := version.ParseConstraints(raw, version.DialectFabric)
-	if err != nil {
-		t.Fatalf("parse Fabric ranges %v: %v", raw, err)
+	var expr version.Expr
+	for _, alternative := range raw {
+		parsed, err := version.ParseConstraint(alternative, version.DialectFabric)
+		if err != nil {
+			t.Fatalf("parse Fabric range %q: %v", alternative, err)
+		}
+		expr = append(expr, parsed...)
 	}
 	return expr
 }

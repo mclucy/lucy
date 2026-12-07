@@ -190,7 +190,13 @@ func FuzzFabricConstraintMatching(f *testing.F) {
 
 		var expr version.Expr
 		if alternatives != nil {
-			expr, err = engine.ParseConstraints(alternatives)
+			for _, alternative := range alternatives {
+				parsed, parseErr := engine.ParseConstraint(alternative)
+				if parseErr != nil {
+					t.Fatalf("parse generated Fabric constraint %s: %v", alternative, parseErr)
+				}
+				expr = append(expr, parsed...)
+			}
 		} else {
 			expr, err = engine.ParseConstraint(raw)
 		}
