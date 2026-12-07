@@ -424,11 +424,14 @@ func runDownload(
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("create java runtime directory: %w", err)
 	}
-	lock, err := fsutil.LockFile(filepath.Join(root, ".lock"))
+	lock, err := lockRuntimeDirectory(ctx, root)
 	if err != nil {
 		return fmt.Errorf("lock java runtime directory: %w", err)
 	}
 	defer lock.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	target := filepath.Join(root, d.destination)
 	if installed, err := downloadTargetExists(target); err != nil {
 		return err
@@ -484,6 +487,26 @@ func runDownload(
 	}
 	downloadProgress(out, "Installed %s", target)
 	return nil
+}
+
+// lockRuntimeDirectory waits for the runtime root lock without outliving ctx.
+// A second install sleeps between attempts so cancellation ends the wait.
+func lockRuntimeDirectory(ctx context.Context, root string) (*fsutil.FileLock, error) {
+	path := filepath.Join(root, ".lock")
+	for {
+		lock, err := fsutil.TryLockFile(path)
+		if err == nil {
+			return lock, nil
+		}
+		if !errors.Is(err, fsutil.ErrLocked) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // downloadTargetExists reports whether path is an installed runtime. A file
