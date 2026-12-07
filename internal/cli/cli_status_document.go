@@ -410,6 +410,9 @@ func statusMCDRObserved(
 	if mcdr.Version != "" && mcdr.Version != versionpkg.Unknown.String() {
 		return mcdr
 	}
+	if observed == nil || observed.Wrappers == nil {
+		return mcdr
+	}
 	lock := observed.ApplicableLock()
 	if lock == nil || lock.MCDR == nil {
 		return mcdr
