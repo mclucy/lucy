@@ -173,6 +173,7 @@ func verifyInstallOutputs(
 		case workspacewrite.Remove:
 			mutated[entry.Path] = nil
 		case workspacewrite.Append:
+		case workspacewrite.Keep:
 		}
 	}
 	expected := make(
@@ -674,6 +675,7 @@ func applyCommit(
 				counts.Removed++
 			}
 		case workspacewrite.Append:
+		case workspacewrite.Keep:
 		}
 	}
 	logger.Info(
