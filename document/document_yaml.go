@@ -12,13 +12,25 @@ import (
 )
 
 func checkYAMLFields(node *yaml.Node, fields ...string) error {
+	return checkYAMLFieldsPath(node, fields, map[*yaml.Node]bool{})
+}
+
+// checkYAMLFieldsPath checks the keys of one mapping. onPath holds the
+// containers the current walk reached, so a merge that reaches one of them
+// again is rejected instead of followed forever.
+func checkYAMLFieldsPath(node *yaml.Node, fields []string, onPath map[*yaml.Node]bool) error {
 	if node.Kind != yaml.MappingNode {
 		return errors.New("expected a YAML mapping")
 	}
+	if onPath[node] {
+		return errors.New("YAML merge refers to a mapping that contains it")
+	}
+	onPath[node] = true
+	defer delete(onPath, node)
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
 		if key.Value == "<<" {
-			if err := checkMergedYAMLFields(value, fields); err != nil {
+			if err := checkMergedYAMLFields(value, fields, onPath); err != nil {
 				return err
 			}
 			continue
@@ -31,16 +43,21 @@ func checkYAMLFields(node *yaml.Node, fields ...string) error {
 }
 
 // checkMergedYAMLFields checks the keys a merge key contributes.
-func checkMergedYAMLFields(node *yaml.Node, fields []string) error {
+func checkMergedYAMLFields(node *yaml.Node, fields []string, onPath map[*yaml.Node]bool) error {
 	if node.Kind == yaml.AliasNode {
 		node = node.Alias
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		return checkYAMLFields(node, fields...)
+		return checkYAMLFieldsPath(node, fields, onPath)
 	case yaml.SequenceNode:
+		if onPath[node] {
+			return errors.New("YAML merge refers to a sequence that contains it")
+		}
+		onPath[node] = true
+		defer delete(onPath, node)
 		for _, item := range node.Content {
-			if err := checkMergedYAMLFields(item, fields); err != nil {
+			if err := checkMergedYAMLFields(item, fields, onPath); err != nil {
 				return err
 			}
 		}
