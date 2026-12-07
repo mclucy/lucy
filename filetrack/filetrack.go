@@ -314,6 +314,8 @@ func requestValue(request Request) Request {
 		if value != nil {
 			return *value
 		}
+	case TrackRequest, UntrackRequest, UpdateRequest, RecoverRequest,
+		RevertRequest, LockRequest, UnlockRequest:
 	default:
 	}
 	return withValues(request)
@@ -335,6 +337,7 @@ func withValues(request Request) Request {
 	case RevertRequest:
 		value.Target = targetValue(value.Target)
 		return value
+	case UntrackRequest, LockRequest, UnlockRequest:
 	}
 	return request
 }
