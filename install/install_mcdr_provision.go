@@ -185,28 +185,56 @@ import json
 import re
 from importlib.metadata import PackageNotFoundError, distribution
 
-missing = []
-for spec in sys.argv[1:]:
-    spec = spec.partition(" #")[0].rstrip()
-    if ";" in spec:
-        try:
-            from packaging.requirements import Requirement
-        except ModuleNotFoundError:
-            from pip._vendor.packaging.requirements import Requirement
+try:
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+except ModuleNotFoundError:
+    try:
+        from pip._vendor.packaging.requirements import Requirement
+        from pip._vendor.packaging.version import Version
+    except ModuleNotFoundError:
+        Requirement = None
+
+
+def installed_version(name):
+    try:
+        return distribution(name).version
+    except PackageNotFoundError:
+        return None
+
+
+def satisfies(spec):
+    requirement = None
+    if Requirement is not None:
         requirement = Requirement(spec)
         if requirement.marker is not None and not requirement.marker.evaluate():
-            continue
+            return True
         name = requirement.name
     else:
         match = re.match(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", spec)
         if match is None:
-            raise ValueError(f"invalid plugin requirement: {spec!r}")
+            return False
         name = match.group()
     if name.lower() == "mcdreforged":
+        return True
+    installed = installed_version(name)
+    if installed is None:
+        return False
+    if requirement is None or not requirement.specifier:
+        return True
+    return requirement.specifier.contains(Version(installed))
+
+
+missing = []
+for spec in sys.argv[1:]:
+    spec = spec.partition(" #")[0].rstrip()
+    if not spec:
         continue
     try:
-        distribution(name)
-    except PackageNotFoundError:
+        if not satisfies(spec):
+            missing.append(spec)
+    except Exception:
+        # An unparsable requirement cannot prove that the package is installed.
         missing.append(spec)
 print(json.dumps(missing))
 `
