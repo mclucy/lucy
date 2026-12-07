@@ -279,6 +279,25 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (result *
 	if err := m.checkBase(baseManifest, baseLock, documents); err != nil {
 		return nil, err
 	}
+	if !m.PublishLock {
+		// The commit always writes the lock beside the receipt, so a plan
+		// that rewrites the lock cannot keep it off disk.
+		resolvedFingerprint, err := m.Resolved.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		baseFingerprint := ""
+		if baseLock != nil {
+			if baseFingerprint, err = baseLock.Fingerprint(); err != nil {
+				return nil, err
+			}
+		}
+		if resolvedFingerprint != baseFingerprint {
+			return nil, fmt.Errorf(
+				"resolved lock differs from the workspace lock, but the plan does not publish it",
+			)
+		}
+	}
 	if err := s.registerServer(root, m.Facts); err != nil {
 		return nil, err
 	}
