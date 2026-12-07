@@ -309,8 +309,26 @@ func negativeDependency(role catalog.DependencyRole) bool {
 
 // resolveDependencyNode maps a declared dependency onto a graph node. A native
 // dependency names a module ID; when it instead carries upstream project
-// coordinates, it resolves to the artifact that ships them.
+// coordinates, it resolves to the artifact that ships them. An any-of group
+// resolves through the first alternative the graph holds, as the resolver
+// accepts any one alternative.
 func resolveDependencyNode(
+	graph *Graph,
+	module *ModuleNode,
+	dep catalog.DescriptorDependency,
+) Node {
+	if node := resolveDependencyIdentity(graph, module, dep); node != nil {
+		return node
+	}
+	for _, alternative := range dep.AnyOf {
+		if node := resolveDependencyNode(graph, module, alternative); node != nil {
+			return node
+		}
+	}
+	return nil
+}
+
+func resolveDependencyIdentity(
 	graph *Graph,
 	module *ModuleNode,
 	dep catalog.DescriptorDependency,
