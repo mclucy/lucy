@@ -148,7 +148,9 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 				schema.Required = append(schema.Required, union.Discriminator)
 				variants.OneOf = append(variants.OneOf, schema)
 			}
-			variants.OneOf = append(variants.OneOf, &jsonschema.Schema{Type: "null"})
+			if table.Nullable() {
+				variants.OneOf = append(variants.OneOf, &jsonschema.Schema{Type: "null"})
+			}
 		}
 		return &jsonschema.Schema{Ref: "#/$defs/" + name}
 	}

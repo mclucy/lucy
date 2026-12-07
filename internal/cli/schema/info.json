@@ -77,9 +77,6 @@
             "dependencies",
             "kind"
           ]
-        },
-        {
-          "type": "null"
         }
       ]
     },
@@ -264,9 +261,6 @@
             "ref",
             "kind"
           ]
-        },
-        {
-          "type": "null"
         }
       ]
     },
@@ -335,9 +329,6 @@
             "warnings",
             "kind"
           ]
-        },
-        {
-          "type": "null"
         }
       ]
     },
@@ -546,9 +537,6 @@
             "url",
             "kind"
           ]
-        },
-        {
-          "type": "null"
         }
       ]
     },
@@ -609,9 +597,6 @@
             "builds",
             "kind"
           ]
-        },
-        {
-          "type": "null"
         }
       ]
     },

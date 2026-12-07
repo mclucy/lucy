@@ -78,7 +78,7 @@ func (document infoArtifactDocument) withWarnings(warnings []string) infoDocumen
 	return document
 }
 
-var infoDocumentVariants = union.New([]union.Variant[infoDocument]{
+var infoDocumentVariants = union.NonNullable([]union.Variant[infoDocument]{
 	{Kind: "project", Zero: infoProjectDocument{}},
 	{Kind: "artifact", Zero: infoArtifactDocument{}},
 }...)
@@ -152,11 +152,11 @@ func (infoProjectEntry) isProjectDocumentEntry() {}
 
 func (infoArchiveEntry) isArchiveDocumentEntry() {}
 
-var infoProjectEntryVariants = union.New([]union.Variant[infoProjectDocumentEntry]{
+var infoProjectEntryVariants = union.NonNullable([]union.Variant[infoProjectDocumentEntry]{
 	{Kind: "project", Zero: infoProjectEntry{}},
 }...)
 
-var infoArchiveEntryVariants = union.New([]union.Variant[infoArchiveDocumentEntry]{
+var infoArchiveEntryVariants = union.NonNullable([]union.Variant[infoArchiveDocumentEntry]{
 	{Kind: "artifact", Zero: infoArchiveEntry{}},
 }...)
 
@@ -320,7 +320,7 @@ func infoDependencyNegativeLabels(delivery, relationship string) []string {
 	return []string{delivery, relationship}
 }
 
-var infoDependencyVariants = union.New([]union.Variant[infoDependency]{
+var infoDependencyVariants = union.NonNullable([]union.Variant[infoDependency]{
 	{Kind: "required", Zero: infoDependencyRequired{}},
 	{Kind: "optional", Zero: infoDependencyOptional{}},
 	{Kind: "bundled", Zero: infoDependencyBundled{}},
@@ -397,7 +397,7 @@ func (infoLinkOther) withBase(base infoLinkBase) infoLink {
 	return infoLinkOther{base}
 }
 
-var infoLinkVariants = union.New([]union.Variant[infoLink]{
+var infoLinkVariants = union.NonNullable([]union.Variant[infoLink]{
 	{Kind: "homepage", Zero: infoLinkHomepage{}},
 	{Kind: "source", Zero: infoLinkSource{}},
 	{Kind: "issues", Zero: infoLinkIssues{}},
