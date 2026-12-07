@@ -63,6 +63,7 @@ func actionUpgrade(
 		return output.RenderUpgradePlan(plan.Result)
 	}
 	if !plan.Result.Changed() {
+		output.RestartProgress()
 		return output.Render(plan.Result)
 	}
 	if !jsonMode {
@@ -80,6 +81,7 @@ func actionUpgrade(
 			}
 		}
 	}
+	output.RestartProgress()
 	result, err := deps.Operations.ApplyUpgrade(
 		ctx,
 		inv.Directory,
