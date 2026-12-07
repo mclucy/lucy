@@ -57,6 +57,11 @@ func (s *Service) Downgrade(
 	if opts.Install.Offline {
 		return nil, fmt.Errorf("downgrade cannot run with --offline; candidate history requires network access")
 	}
+	switch opts.Install.Strictness {
+	case resolve.StrictnessStrict, resolve.StrictnessAcceptPackageConflicts:
+	default:
+		return nil, fmt.Errorf("downgrade cannot accept a graph with runtime problems")
+	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
