@@ -56,12 +56,8 @@ func renderStatus(
 		output.WriteByte('\n')
 		fmt.Fprintf(&output, "\n%s %s\n", group.title, theme.Muted(fmt.Sprintf("(%d)", len(group.packages))))
 		if long {
-			for _, pkg := range group.packages {
-				line := "  " + statusViewPackageName(pkg) + " " + statusViewPackageVersion(pkg) + "  "
-				if budget := bodyWidth - ansi.StringWidth(line); budget > 0 {
-					line += style.TruncateMiddle(style.DisplayPath(document.Root, pkg.Path), budget)
-				}
-				output.WriteString(statusViewClip(line, bodyWidth))
+			for _, line := range statusViewPackageRows(document.Root, group.packages, bodyWidth) {
+				output.WriteString(line)
 				output.WriteByte('\n')
 			}
 			continue
@@ -313,9 +309,42 @@ func statusViewPackageGroups(packages []statusPackage) []statusViewPackageGroup 
 	return groups
 }
 
+// statusViewPackageRows renders one package per row for --long. Name, version
+// and path get separate budgets so a long label cannot crowd out the path.
+func statusViewPackageRows(root string, packages []statusPackage, width int) []string {
+	const (
+		indent = "  "
+		gap    = 2
+	)
+	content := max(1, width-ansi.StringWidth(indent))
+	nameWidth, versionWidth := 1, 1
+	for _, pkg := range packages {
+		nameWidth = max(nameWidth, ansi.StringWidth(statusViewPackageName(pkg)))
+		versionWidth = max(versionWidth, ansi.StringWidth(statusViewPackageVersion(pkg)))
+	}
+	nameWidth = min(nameWidth, max(1, content*2/5))
+	versionWidth = min(versionWidth, max(7, content/6))
+	pathWidth := max(1, content-nameWidth-versionWidth-2*gap)
+	lines := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		name := style.TruncateMiddle(statusViewPackageName(pkg), nameWidth)
+		version := style.TruncateMiddle(statusViewPackageVersion(pkg), versionWidth)
+		path := style.TruncateMiddle(style.DisplayPath(root, pkg.Path), pathWidth)
+		line := indent + name +
+			strings.Repeat(" ", max(0, nameWidth-ansi.StringWidth(name)+gap)) +
+			version +
+			strings.Repeat(" ", max(0, versionWidth-ansi.StringWidth(version)+gap)) +
+			path
+		lines = append(lines, statusViewClip(line, width))
+	}
+	return lines
+}
+
 // statusViewPackageGrid prints package labels in columns, bounded to
 // statusViewGridLines lines with a folding hint for the rest.
 func statusViewPackageGrid(packages []statusPackage, width int, theme style.Theme) string {
+	const indent = "  "
+	width = max(1, width-ansi.StringWidth(indent))
 	labels := statusViewPackageLabels(packages)
 	var lines []string
 	var current []string
@@ -324,7 +353,7 @@ func statusViewPackageGrid(packages []statusPackage, width int, theme style.Them
 		label = style.TruncateMiddle(label, max(1, width))
 		labelWidth := ansi.StringWidth(label)
 		if len(current) > 0 && currentWidth+2+labelWidth > width {
-			lines = append(lines, "  "+strings.Join(current, "  "))
+			lines = append(lines, indent+strings.Join(current, "  "))
 			current, currentWidth = nil, 0
 			if len(lines) == statusViewGridLines {
 				break
@@ -335,7 +364,7 @@ func statusViewPackageGrid(packages []statusPackage, width int, theme style.Them
 		shown++
 	}
 	if len(lines) < statusViewGridLines && len(current) > 0 {
-		lines = append(lines, "  "+strings.Join(current, "  "))
+		lines = append(lines, indent+strings.Join(current, "  "))
 	}
 	if shown < len(labels) {
 		lines = append(lines, style.FoldHint(len(labels)-shown, theme))
