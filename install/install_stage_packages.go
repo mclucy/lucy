@@ -49,7 +49,7 @@ func (s *Service) stagePackages(
 	if len(jobs) == 0 {
 		return overwritePaths, nil, nil
 	}
-	const phase = "package staging"
+	const phase = PhaseStagePackages
 	started := time.Now()
 	store.trace.phaseStarted(phase)
 	completed := 0

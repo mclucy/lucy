@@ -69,7 +69,7 @@ func (s *Service) initialize(ctx context.Context, root string, opts InitOptions,
 	// Runtime discovery, selection, and identity form one reported phase.
 	// Any error or prompt cancellation returns before completion, so the
 	// trace keeps the phase active instead of inventing an elapsed time.
-	opts.Trace.ReportPhaseStarted("identification")
+	opts.Trace.ReportPhaseStarted(install.PhaseIdentify)
 	identificationStarted := time.Now()
 	var observationRequest discovery.Request = discovery.InferredRequest{}
 	if opts.Expectation != nil {
@@ -98,12 +98,12 @@ func (s *Service) initialize(ctx context.Context, root string, opts InitOptions,
 		return initResult(observed), err
 	}
 	opts.Trace.ReportPhase(install.PhaseInfo{
-		Name:    "identification",
+		Name:    install.PhaseIdentify,
 		Elapsed: time.Since(identificationStarted),
 	})
 
 	adoptionStarted := time.Now()
-	opts.Trace.ReportPhaseStarted("adoption")
+	opts.Trace.ReportPhaseStarted(install.PhaseAdopt)
 	if known == nil && len(observed.UnidentifiedPackageFiles) > 0 {
 		known = make(map[string]upstream.Lookup, len(observed.UnidentifiedPackageFiles))
 	}
@@ -144,7 +144,7 @@ func (s *Service) initialize(ctx context.Context, root string, opts InitOptions,
 		return initResult(observed), err
 	}
 	opts.Trace.ReportPhase(install.PhaseInfo{
-		Name:    "adoption",
+		Name:    install.PhaseAdopt,
 		Elapsed: time.Since(adoptionStarted),
 		Count:   len(adoptedPackages),
 		Total:   inspected,
@@ -535,7 +535,7 @@ func (s *Service) publishInitialization(
 		return initResult(observed), err
 	}
 
-	const imagePhase = "runtime image"
+	const imagePhase = install.PhaseRuntimeImage
 	opts.Trace.ReportPhaseStarted(imagePhase)
 	imageStarted := time.Now()
 	image, err := s.install.RuntimeImage(ctx, root, resolved, install.Acquisition{

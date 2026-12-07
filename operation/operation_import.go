@@ -40,11 +40,11 @@ import (
 // both fetch an archive, but only a remote reference is a modpack; a local
 // source starts directly with writing files.
 const (
-	importDownloadPackPhase    = "download pack"
-	importDownloadArchivePhase = "download archive"
-	importFilesPhase           = "files"
-	importClassificationPhase  = "classification"
-	importLoaderPhase          = "loader preparation"
+	importDownloadPackPhase    = install.PhaseDownloadPack
+	importDownloadArchivePhase = install.PhaseDownloadArchive
+	importFilesPhase           = install.PhaseWriteFiles
+	importClassificationPhase  = install.PhaseClassify
+	importLoaderPhase          = install.PhasePrepareLoader
 )
 
 // importWarningCause groups file warnings that share one cause so the import
@@ -168,14 +168,14 @@ func finalizeImportResult(result *ImportResult) {
 
 // importDownloadPhase names the stage that fetches the source, or "" when the
 // source is already local.
-func importDownloadPhase(source string) string {
+func importDownloadPhase(source string) install.PhaseKind {
 	if _, remote, err := ParseRemoteImportSource(source); remote && err == nil {
 		return importDownloadPackPhase
 	}
 	if strings.Contains(source, "://") {
 		return importDownloadArchivePhase
 	}
-	return ""
+	return install.PhaseNone
 }
 
 // importProgress adapts the operation trace to importpack's download events. A
@@ -254,7 +254,7 @@ func (s *Service) importSource(
 
 	downloadPhase := importDownloadPhase(opts.Source)
 	downloadStarted := time.Now()
-	if downloadPhase != "" {
+	if downloadPhase != install.PhaseNone {
 		opts.Trace.ReportPhaseStarted(downloadPhase)
 	}
 	progress := importProgress(opts.Trace)
@@ -270,7 +270,7 @@ func (s *Service) importSource(
 	}
 	defer releaseSource()
 
-	if downloadPhase != "" {
+	if downloadPhase != install.PhaseNone {
 		opts.Trace.ReportPhase(install.PhaseInfo{
 			Name:    downloadPhase,
 			Elapsed: time.Since(downloadStarted),
@@ -643,7 +643,7 @@ func (s *Service) runTreeInstaller(
 		)
 	}
 
-	const phase = "loader installer"
+	const phase = install.PhaseRunLoader
 	root := importServerRoot(stage)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf(

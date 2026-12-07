@@ -43,7 +43,7 @@ func restoreBootstrapSnapshot(
 	if err := requireEmptyDirectory(root); err != nil {
 		return snapshot.Snapshot{}, false, err
 	}
-	trace.phaseStarted("bootstrap snapshot")
+	trace.phaseStarted(PhaseRestoreBootstrap)
 	if err := store.RestoreSnapshot(ctx, snap, root, link); err != nil {
 		return snapshot.Snapshot{}, false, err
 	}

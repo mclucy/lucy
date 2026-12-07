@@ -77,7 +77,7 @@ func (s *Service) resolveInstall(
 			JavaAdvisory:   old.Server.Java.Advisory,
 		}
 	} else {
-		basis.Trace.phaseStarted("server")
+		basis.Trace.phaseStarted(PhaseResolveServer)
 		start := time.Now()
 		var err error
 		core, err = s.source.ResolveServerProduct(ctx, coreReq, acquire)
@@ -87,7 +87,7 @@ func (s *Service) resolveInstall(
 		elapsed := time.Since(start)
 		result.addPhase("server", elapsed)
 		basis.Trace.phaseDone(PhaseInfo{
-			Name:      "server",
+			Name:      PhaseResolveServer,
 			Elapsed:   elapsed,
 			Product:   core.Product,
 			Version:   core.ProductVersion,
@@ -126,7 +126,7 @@ func (s *Service) resolveInstall(
 		}
 		mcdrVersion = string(resolvedVersion)
 	}
-	basis.Trace.phaseStarted("packages")
+	basis.Trace.phaseStarted(PhaseResolvePackages)
 	start := time.Now()
 	coreModules, moduleErr := routing.CoreModules(
 		ctx,
@@ -230,7 +230,7 @@ func (s *Service) resolveInstall(
 	elapsed := time.Since(start)
 	result.addPhase("packages", elapsed)
 	basis.Trace.phaseDone(PhaseInfo{
-		Name:    "packages",
+		Name:    PhaseResolvePackages,
 		Elapsed: elapsed,
 		Count:   len(packages),
 		Total:   countDeclared(d),

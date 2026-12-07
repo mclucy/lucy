@@ -232,7 +232,7 @@ func (s *Service) stageInstall(
 		return s.provisionCommitted(ctx, root, resolved, plan)
 	}
 	s.logger.Debug("staging installation", "root", root, "reason", "installation missing or stale")
-	plan.trace().phaseStarted("install")
+	plan.trace().phaseStarted(PhaseInstall)
 	start := time.Now()
 	installed := false
 	defer func() {
@@ -242,7 +242,7 @@ func (s *Service) stageInstall(
 		elapsed := time.Since(start)
 		result.addPhase("install", elapsed)
 		plan.trace().phaseDone(PhaseInfo{
-			Name:    "install",
+			Name:    PhaseInstall,
 			Elapsed: elapsed,
 			Count:   result.Files.Created + result.Files.Replaced,
 		})
@@ -503,7 +503,7 @@ func (s *Service) restoreServerSnapshot(
 	if err == nil {
 		s.logger.Info("bootstrap snapshot restored", "key", key.Hex(), "files", len(outputs))
 		trace.phaseDone(PhaseInfo{
-			Name:    "bootstrap snapshot",
+			Name:    PhaseRestoreBootstrap,
 			Count:   len(outputs),
 			Elapsed: time.Since(started),
 		})

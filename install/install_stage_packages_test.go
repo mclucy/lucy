@@ -31,7 +31,7 @@ func TestStagePackagesReportsProgressDuringConcurrentFetches(t *testing.T) {
 	trace := &Trace{
 		FetchStarted: func(name string, _ int64) { active[name] = true },
 		FetchDone:    func(name string, _ bool) { delete(active, name) },
-		PhaseProgress: func(_ string, count, total int) {
+		PhaseProgress: func(_ PhaseKind, count, total int) {
 			if pending := len(active); pending > total-count {
 				t.Errorf("%d transfers still active with only %d packages pending", pending, total-count)
 			}
