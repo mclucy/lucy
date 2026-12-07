@@ -63,10 +63,19 @@ type CreateResult struct {
 	Lock             *documentpkg.Lock     `json:"-"`
 }
 
-// CreateResolveError reports a failure before any workspace document was
+// CreateFailure is the sealed union of creation stage failures. The variant
+// names the stage and the state that stage left behind.
+//
+//sumtype:decl
+type CreateFailure interface {
+	error
+	isCreateFailure()
+}
+
+// CreateResolveFailure reports a failure before any workspace document was
 // written. Workspace may already exist because resolution needs its download
 // store.
-type CreateResolveError struct {
+type CreateResolveFailure struct {
 	Workspace string
 	Product   serverpkg.Product
 	Minecraft version.Version
@@ -74,44 +83,52 @@ type CreateResolveError struct {
 	Err       error
 }
 
-func (e *CreateResolveError) Error() string { return e.Err.Error() }
+func (e *CreateResolveFailure) Error() string { return e.Err.Error() }
 
-func (e *CreateResolveError) Unwrap() error { return e.Err }
+func (e *CreateResolveFailure) Unwrap() error { return e.Err }
 
-// CreatePublishError reports a failure while publishing the manifest and
+func (e *CreateResolveFailure) isCreateFailure() {}
+
+// CreatePublishFailure reports a failure while publishing the manifest and
 // lock.
-type CreatePublishError struct {
+type CreatePublishFailure struct {
 	Workspace       string
 	ManifestWritten bool
 	Err             error
 }
 
-func (e *CreatePublishError) Error() string { return e.Err.Error() }
+func (e *CreatePublishFailure) Error() string { return e.Err.Error() }
 
-func (e *CreatePublishError) Unwrap() error { return e.Err }
+func (e *CreatePublishFailure) Unwrap() error { return e.Err }
 
-// CreateRegistrationError reports that the manifest and lock were published
+func (e *CreatePublishFailure) isCreateFailure() {}
+
+// CreateRegistrationFailure reports that the manifest and lock were published
 // but the workspace could not be recorded for the artifact store's retention
 // sweep. The documents stay in place so a later attempt can register them.
-type CreateRegistrationError struct {
+type CreateRegistrationFailure struct {
 	Workspace string
 	Err       error
 }
 
-func (e *CreateRegistrationError) Error() string { return e.Err.Error() }
+func (e *CreateRegistrationFailure) Error() string { return e.Err.Error() }
 
-func (e *CreateRegistrationError) Unwrap() error { return e.Err }
+func (e *CreateRegistrationFailure) Unwrap() error { return e.Err }
 
-// CreateInstallError reports a failure after the workspace was published.
+func (e *CreateRegistrationFailure) isCreateFailure() {}
+
+// CreateInstallFailure reports a failure after the workspace was published.
 // The manifest and lock stay in place so the installation can be retried.
-type CreateInstallError struct {
+type CreateInstallFailure struct {
 	Workspace string
 	Err       error
 }
 
-func (e *CreateInstallError) Error() string { return e.Err.Error() }
+func (e *CreateInstallFailure) Error() string { return e.Err.Error() }
 
-func (e *CreateInstallError) Unwrap() error { return e.Err }
+func (e *CreateInstallFailure) Unwrap() error { return e.Err }
+
+func (e *CreateInstallFailure) isCreateFailure() {}
 
 // InspectCreateTarget observes an absolute path without creating it. Entries
 // carries at most five names so a later warning can name what is already there.
@@ -208,7 +225,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		}
 		document := newCreateDocument(opts, name)
 		if err := document.Normalize(); err != nil {
-			return newCreateResolveError(w.Root, document, err)
+			return newCreateResolveFailure(w.Root, document, err)
 		}
 		resolution, err := s.install.Sync(ctx, w.Root, install.Resolve{
 			Basis: install.Basis{
@@ -218,7 +235,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 			},
 		})
 		if err != nil {
-			return newCreateResolveError(w.Root, document, err)
+			return newCreateResolveFailure(w.Root, document, err)
 		}
 		resolved := resolution.Resolved
 		manifestFile := documentpkg.ManifestFile(w.Root)
@@ -227,12 +244,12 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 			writeManifest = manifestFile.Replace
 		}
 		if err := writeManifest(document); err != nil {
-			return &CreatePublishError{Workspace: w.Root, Err: err}
+			return &CreatePublishFailure{Workspace: w.Root, Err: err}
 		}
 		publishedLock := resolved != previous
 		if publishedLock {
 			if err := documentpkg.LockFile(w.Root).Write(resolved); err != nil {
-				return &CreatePublishError{
+				return &CreatePublishFailure{
 					Workspace:       w.Root,
 					ManifestWritten: true,
 					Err:             err,
@@ -271,7 +288,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		duplicates, err := s.registerWorkspace(w.Root)
 		if err != nil {
 			result.finalizeWarnings()
-			return &CreateRegistrationError{
+			return &CreateRegistrationFailure{
 				Workspace: w.Root,
 				Err:       fmt.Errorf("register server: %w", err),
 			}
@@ -320,7 +337,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 				result.Installed = true
 			}
 			result.finalizeWarnings()
-			return &CreateInstallError{Workspace: w.Root, Err: installErr}
+			return &CreateInstallFailure{Workspace: w.Root, Err: installErr}
 		}
 		result.Installed = true
 		result.finalizeWarnings()
@@ -351,12 +368,12 @@ func (r *CreateResult) finalizeWarnings() {
 	}
 }
 
-func newCreateResolveError(
+func newCreateResolveFailure(
 	root string,
 	document *documentpkg.Manifest,
 	err error,
-) *CreateResolveError {
-	return &CreateResolveError{
+) *CreateResolveFailure {
+	return &CreateResolveFailure{
 		Workspace: root,
 		Product:   document.Server.Core.Product,
 		Minecraft: document.Server.Minecraft,

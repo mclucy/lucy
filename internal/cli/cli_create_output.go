@@ -61,7 +61,7 @@ func (o *createOutput) Failure(err error) error {
 	if err == nil {
 		return nil
 	}
-	if resolveErr, ok := errors.AsType[*operation.CreateResolveError](err); ok {
+	if resolveErr, ok := errors.AsType[*operation.CreateResolveFailure](err); ok {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return &report.Detail{
 				Title: "creation cancelled",
@@ -96,7 +96,7 @@ func (o *createOutput) Failure(err error) error {
 		}
 		return detail
 	}
-	if publishErr, ok := errors.AsType[*operation.CreatePublishError](err); ok {
+	if publishErr, ok := errors.AsType[*operation.CreatePublishFailure](err); ok {
 		detail := &report.Detail{
 			Title: "could not write the server directory",
 			Lines: []string{"Directory: " + displayCreatePath(publishErr.Workspace, o.inv.Directory)},
@@ -112,7 +112,7 @@ func (o *createOutput) Failure(err error) error {
 		detail.Lines = append(detail.Lines, publishErr.Err.Error())
 		return detail
 	}
-	if registrationErr, ok := errors.AsType[*operation.CreateRegistrationError](err); ok {
+	if registrationErr, ok := errors.AsType[*operation.CreateRegistrationFailure](err); ok {
 		return &report.Detail{
 			Title: "the server directory was created but it was not registered",
 			Lines: []string{
@@ -124,7 +124,7 @@ func (o *createOutput) Failure(err error) error {
 			Cause: err,
 		}
 	}
-	if installErr, ok := errors.AsType[*operation.CreateInstallError](err); ok {
+	if installErr, ok := errors.AsType[*operation.CreateInstallFailure](err); ok {
 		detail := &report.Detail{
 			Title: "the server directory was created but installation failed",
 			Lines: []string{
