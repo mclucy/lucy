@@ -501,6 +501,12 @@ func (r *Runner) invocationCommand() *cobra.Command {
 // defers rendering to the CLI boundary so the log file can close first and a
 // close failure joins the same document.
 func (r *Runner) renderError(w io.Writer, styles fang.Styles, err error) {
+	r.renderExecutionError(w, err, func() {
+		fang.DefaultErrorHandler(w, styles, err)
+	})
+}
+
+func (r *Runner) renderExecutionError(w io.Writer, err error, framework func()) {
 	if err == nil {
 		return
 	}
@@ -514,9 +520,7 @@ func (r *Runner) renderError(w io.Writer, styles fang.Styles, err error) {
 		return
 	}
 	output := cli.NewOutput(command, r.invocation, cli.Operation)
-	output.WriteHumanError(w, err, r.invocation.Logger.FilePath(), func() {
-		fang.DefaultErrorHandler(w, styles, err)
-	})
+	output.WriteHumanError(w, err, r.invocation.Logger.FilePath(), framework)
 }
 
 // Close releases the invocation's diagnostics and owned HTTP connections.
@@ -594,6 +598,8 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 			path = r.executing.CommandPath()
 		}
 		r.invocation.Logger.Error(fmt.Errorf("%s panicked: %v\n%s", path, recovered, stack))
+		// A panic unwinds past Fang's error handler.
+		r.renderExecutionError(r.stderr, err, nil)
 	}()
 	displayVersion, displayCommit := buildVersion()
 	r.executing = nil

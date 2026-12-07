@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mclucy/lucy/internal/cli"
+	"github.com/spf13/cobra"
 )
 
 // executeRunner runs one invocation the way main does: execute first, then
@@ -99,6 +101,66 @@ func TestRunnerFailureDocument(t *testing.T) {
 	}
 	if document.Kind != "usage" {
 		t.Fatalf("kind = %q, want usage", document.Kind)
+	}
+}
+
+func TestRunnerRendersRecoveredPanic(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "1")
+	for _, tc := range []struct {
+		name string
+		flag string
+	}{
+		{name: "human", flag: "--json-compact=false"},
+		{name: "machine", flag: "--json-compact"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			logPath := filepath.Join(directory, "lucy.log")
+			var stdout, stderr bytes.Buffer
+			runner := NewRunner([]string{"panic-test", "--no-style", "--log-file", logPath, tc.flag}, RunnerOptions{
+				Directory: directory,
+				Stdin:     strings.NewReader(""),
+				Stdout:    &stdout,
+				Stderr:    &stderr,
+			})
+			runner.root.AddCommand(&cobra.Command{
+				Use: "panic-test",
+				RunE: func(*cobra.Command, []string) error {
+					panic("deliberate panic\nmore information")
+				},
+			})
+
+			err := runner.Execute(t.Context())
+			if closeErr := runner.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			if err == nil {
+				t.Fatal("Execute accepted the panicking command")
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("panic wrote to stdout: %q", stdout.String())
+			}
+			if tc.name == "machine" {
+				if stderr.Len() != 0 {
+					t.Fatalf("panic wrote stderr before cleanup: %q", stderr.String())
+				}
+				runner.WriteError(err)
+				var document struct {
+					Kind string `json:"kind"`
+				}
+				decodeOneDocument(t, stderr.String(), &document)
+				if document.Kind != "panic" {
+					t.Fatalf("kind = %q, want panic", document.Kind)
+				}
+				return
+			}
+			human := ansi.Strip(stderr.String())
+			if strings.Count(human, "error: internal error: deliberate panic") != 1 ||
+				!strings.Contains(human, "more information") ||
+				!strings.Contains(human, "log: "+logPath) {
+				t.Fatalf("stderr does not contain one complete panic report: %q", stderr.String())
+			}
+		})
 	}
 }
 
