@@ -40,7 +40,7 @@ func discoverPackages(
 	}
 
 	for _, searchPath := range searchPaths {
-		jarFiles, err := findJar(searchPath)
+		jarFiles, err := findFileWithExt([]string{searchPath}, ".jar")
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				warnings = append(warnings, fmt.Errorf("cannot read the package directory: %w", err))
@@ -92,24 +92,11 @@ func discoverPackages(
 		}
 	}
 
-	return idx.Packages(), sortUniquePaths(unidentified), warnings
-}
-
-// sortUniquePaths returns paths in ascending order without duplicates. A
-// nil or single-element input is returned as is.
-func sortUniquePaths(paths []string) []string {
-	if len(paths) < 2 {
-		return paths
+	if len(unidentified) > 1 {
+		slices.Sort(unidentified)
+		unidentified = slices.Compact(unidentified)
 	}
-	slices.Sort(paths)
-	return slices.Compact(paths)
-}
-
-// findJar lists regular files with a .jar extension directly inside each
-// given directory. It does not walk subdirectories. Servers keep their
-// runtime jars at shallow locations with known names.
-func findJar(dir ...string) ([]string, error) {
-	return findFileWithExt(dir, ".jar")
+	return idx.Packages(), unidentified, warnings
 }
 
 func findFileWithExt(dirs []string, ext ...string) ([]string, error) {
