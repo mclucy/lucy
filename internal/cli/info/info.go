@@ -210,8 +210,8 @@ func actionProjectInfo(
 		lock,
 	)
 
-	document := newInfoProjectDocument([]infoEntry{entry})
-	return infoFinalizeDocument(document, warnings, output), nil
+	document := newInfoProjectDocument([]infoProjectDocumentEntry{entry})
+	return infoFinalizeDocument(ctx, document, warnings, output)
 }
 
 // infoProviderWarnings reports partial provider failures. A successful

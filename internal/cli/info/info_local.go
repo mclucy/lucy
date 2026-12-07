@@ -69,7 +69,7 @@ func actionArtifactInfo(
 	if err != nil {
 		return nil, err
 	}
-	return infoFinalizeDocument(document, warnings, output), nil
+	return infoFinalizeDocument(ctx, document, warnings, output)
 }
 
 // artifactLookup is the upstream result for one artifact file. Ref is the
@@ -191,7 +191,7 @@ func buildArtifactDocument(
 	warnings := append([]string{}, lookup.Warnings...)
 	single := len(infos) == 1
 	attributed := 0
-	entries := make([]infoEntry, 0, len(infos))
+	entries := make([]infoArchiveDocumentEntry, 0, len(infos))
 	for _, info := range infos {
 		upstreamRef, match := infoArtifactUpstream(info, single, lookup)
 		if upstreamRef != nil {

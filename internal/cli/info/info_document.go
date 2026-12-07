@@ -34,23 +34,36 @@ type infoDocument interface {
 }
 
 type infoProjectDocument struct {
-	Schema   int         `json:"schema"`
-	Entries  []infoEntry `json:"entries"`
-	Warnings []string    `json:"warnings"`
+	Schema   int                        `json:"schema"`
+	Entries  []infoProjectDocumentEntry `json:"entries"`
+	Warnings []string                   `json:"warnings"`
 }
 
 type infoArtifactDocument struct {
-	Schema   int         `json:"schema"`
-	File     string      `json:"file"`
-	Entries  []infoEntry `json:"entries"`
-	Warnings []string    `json:"warnings"`
+	Schema   int                        `json:"schema"`
+	File     string                     `json:"file"`
+	Entries  []infoArchiveDocumentEntry `json:"entries"`
+	Warnings []string                   `json:"warnings"`
 }
 
 func (infoProjectDocument) isInfoDocument()  {}
 func (infoArtifactDocument) isInfoDocument() {}
 
-func (document infoProjectDocument) entries() []infoEntry  { return document.Entries }
-func (document infoArtifactDocument) entries() []infoEntry { return document.Entries }
+func (document infoProjectDocument) entries() []infoEntry {
+	entries := make([]infoEntry, len(document.Entries))
+	for i, entry := range document.Entries {
+		entries[i] = entry
+	}
+	return entries
+}
+
+func (document infoArtifactDocument) entries() []infoEntry {
+	entries := make([]infoEntry, len(document.Entries))
+	for i, entry := range document.Entries {
+		entries[i] = entry
+	}
+	return entries
+}
 
 func (infoProjectDocument) file() string           { return "" }
 func (document infoArtifactDocument) file() string { return document.File }
@@ -119,8 +132,31 @@ func (entry infoArchiveEntry) common() infoEntryCommon { return entry.infoEntryC
 func (infoProjectEntry) identityName() string       { return "" }
 func (entry infoArchiveEntry) identityName() string { return entry.Identity.Name }
 
-var infoEntryVariants = union.New([]union.Variant[infoEntry]{
+// infoProjectDocumentEntry is the entry kind a project document reports.
+//
+//sumtype:decl
+type infoProjectDocumentEntry interface {
+	infoEntry
+	isProjectDocumentEntry()
+}
+
+// infoArchiveDocumentEntry is the entry kind an artifact document reports.
+//
+//sumtype:decl
+type infoArchiveDocumentEntry interface {
+	infoEntry
+	isArchiveDocumentEntry()
+}
+
+func (infoProjectEntry) isProjectDocumentEntry() {}
+
+func (infoArchiveEntry) isArchiveDocumentEntry() {}
+
+var infoProjectEntryVariants = union.New([]union.Variant[infoProjectDocumentEntry]{
 	{Kind: "project", Zero: infoProjectEntry{}},
+}...)
+
+var infoArchiveEntryVariants = union.New([]union.Variant[infoArchiveDocumentEntry]{
 	{Kind: "artifact", Zero: infoArchiveEntry{}},
 }...)
 
@@ -390,7 +426,7 @@ type infoUpstream struct {
 	Version string `json:"version"`
 }
 
-func newInfoProjectDocument(entries []infoEntry) infoDocument {
+func newInfoProjectDocument(entries []infoProjectDocumentEntry) infoDocument {
 	return infoProjectDocument{
 		Schema:   infoDocumentSchema,
 		Entries:  infoSlice(entries),
@@ -400,7 +436,7 @@ func newInfoProjectDocument(entries []infoEntry) infoDocument {
 
 func newInfoArtifactDocument(
 	file string,
-	entries []infoEntry,
+	entries []infoArchiveDocumentEntry,
 ) infoDocument {
 	return infoArtifactDocument{
 		Schema:   infoDocumentSchema,
@@ -439,7 +475,8 @@ func infoSlice[T any](values []T) []T {
 
 var infoMarshalers = json.JoinMarshalers(
 	infoDocumentVariants.Marshalers(),
-	infoEntryVariants.Marshalers(),
+	infoProjectEntryVariants.Marshalers(),
+	infoArchiveEntryVariants.Marshalers(),
 	infoDependencyVariants.Marshalers(),
 	infoLinkVariants.Marshalers(),
 )
@@ -448,7 +485,8 @@ var infoMarshalers = json.JoinMarshalers(
 func ResultUnions() []union.Definition {
 	return []union.Definition{
 		infoDocumentVariants,
-		infoEntryVariants,
+		infoProjectEntryVariants,
+		infoArchiveEntryVariants,
 		infoDependencyVariants,
 		infoLinkVariants,
 	}

@@ -55,16 +55,22 @@ func infoNormalizeWarnings(warnings []string) []string {
 }
 
 // infoFinalizeDocument attaches the warnings this invocation collected. The
-// document keeps them so machine output carries every partial failure.
+// document keeps them so machine output carries every partial failure. A
+// cancellation that arrived after the last observation still fails the
+// command instead of publishing a success.
 func infoFinalizeDocument(
+	ctx context.Context,
 	document infoDocument,
 	warnings []string,
 	output *cli.Output,
-) infoDocument {
+) (infoDocument, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, infoCancellation(err)
+	}
 	for _, warning := range infoNormalizeWarnings(warnings) {
 		output.Warn(errors.New(warning))
 	}
-	return document.withWarnings(output.Warnings())
+	return document.withWarnings(output.Warnings()), nil
 }
 
 func infoWriteFailure(err error) *report.Detail {
