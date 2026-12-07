@@ -147,7 +147,7 @@ func decodeValues(reader io.Reader) (*Values, error) {
 }
 
 func encodeValues(values *Values) ([]byte, error) {
-	return document.NewCommenter(document.YAMLOptions{}).Render(values)
+	return document.NewCommenter(document.YAMLOptions{NoComments: true}).Render(values)
 }
 
 // mergeConfigBytes writes values into the configuration the file already
