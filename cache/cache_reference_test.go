@@ -14,106 +14,6 @@ import (
 	"github.com/mclucy/lucy/cas"
 )
 
-func TestAliasKeysShareBlobUntilTheLastReferenceGoes(t *testing.T) {
-	fixture := newCacheFixture(t)
-	h := installNetworkCache(t, DefaultCacheConfig())
-	first := fixture.duplicateURL("a.jar")
-	second := fixture.duplicateURL("b.jar")
-	payload := []byte(duplicatePayload)
-
-	firstResult, err := h.CachedDownload(
-		context.Background(),
-		first,
-		t.TempDir(),
-		DownloadOptions{Kind: KindArtifact},
-	)
-	if err != nil {
-		t.Fatalf("download the first alias: %v", err)
-	}
-	_ = firstResult.File.Close()
-	secondResult, err := h.CachedDownload(
-		context.Background(),
-		second,
-		t.TempDir(),
-		DownloadOptions{Kind: KindArtifact},
-	)
-	if err != nil {
-		t.Fatalf("download the second alias: %v", err)
-	}
-	_ = secondResult.File.Close()
-
-	entries := h.All()
-	if len(entries) != 2 {
-		t.Fatalf("index holds %d entries, want 2", len(entries))
-	}
-	if entries[0].ContentHash != entries[1].ContentHash {
-		t.Fatalf(
-			"alias keys hold different blobs: %s and %s",
-			entries[0].ContentHash,
-			entries[1].ContentHash,
-		)
-	}
-	if entries[0].Filename != "indexed-a.jar" ||
-		entries[1].Filename != "indexed-b.jar" {
-		t.Fatalf(
-			"index filenames %q and %q, want two distinct indexed names",
-			entries[0].Filename,
-			entries[1].Filename,
-		)
-	}
-	if objects := cacheObjects(t, h); len(objects) != 1 {
-		t.Fatalf("cache store holds %d objects, want 1", len(objects))
-	}
-
-	// Dropping one reference must leave the blob for the surviving alias.
-	if err := h.Remove(first); err != nil {
-		t.Fatalf("remove the first alias: %v", err)
-	}
-	remaining := h.All()
-	if len(remaining) != 1 || remaining[0].Key != second {
-		t.Fatalf("index holds %+v, want only the surviving alias", remaining)
-	}
-	if objects := cacheObjects(t, h); len(objects) != 1 {
-		t.Fatalf(
-			"blob was reclaimed while alias %s still referenced it",
-			second,
-		)
-	}
-
-	surviving := t.TempDir()
-	hit, err := h.CachedDownload(
-		context.Background(),
-		second,
-		surviving,
-		DownloadOptions{Kind: KindArtifact},
-	)
-	if err != nil {
-		t.Fatalf("download after the first reference was removed: %v", err)
-	}
-	_ = hit.File.Close()
-	if !hit.CacheHit {
-		t.Fatal("surviving alias missed the shared blob")
-	}
-	if fixture.downloads() != 2 {
-		t.Fatalf(
-			"surviving alias contacted the server (%d downloads total)",
-			fixture.downloads(),
-		)
-	}
-	requireFileBytes(t, filepath.Join(surviving, "indexed-b.jar"), payload)
-
-	// The last reference releases the blob.
-	if err := h.Remove(second); err != nil {
-		t.Fatalf("remove the surviving alias: %v", err)
-	}
-	if objects := cacheObjects(t, h); len(objects) != 0 {
-		t.Fatalf("cache store holds %d objects, want 0", len(objects))
-	}
-	if found, _, err := h.GetBytes(second); err != nil || found {
-		t.Fatalf("removed alias still reports a hit (hit=%v, err=%v)", found, err)
-	}
-}
-
 func TestCacheEvictionCountsSharedObjectsOnce(t *testing.T) {
 	cfg := DefaultCacheConfig()
 	cfg.DownloadMaxSize = 250
@@ -162,7 +62,7 @@ func TestCacheEvictionCountsSharedObjectsOnce(t *testing.T) {
 		t.Fatalf("cache the unique entry: %v", err)
 	}
 	for _, alias := range aliases {
-		hit, data, err := h.GetBytes(alias)
+		hit, data, _, err := h.cache().getBytesContext(context.Background(), alias)
 		if err != nil || !hit || !bytes.Equal(data, shared) {
 			t.Fatalf("shared object within quota lost alias %s (hit=%v, err=%v, data=%q)", alias, hit, err, data)
 		}
@@ -177,7 +77,7 @@ func TestCacheEvictionCountsSharedObjectsOnce(t *testing.T) {
 		t.Fatalf("cache the entry exceeding physical quota: %v", err)
 	}
 	for _, alias := range aliases {
-		if h.Exist(alias) {
+		if hit, _, _, _, _ := h.cache().get(alias); hit {
 			t.Fatalf("alias %s survived after its object was selected for eviction", alias)
 		}
 	}
@@ -185,7 +85,7 @@ func TestCacheEvictionCountsSharedObjectsOnce(t *testing.T) {
 		key  string
 		data []byte
 	}{{uniqueURL, unique}, {newestURL, newest}} {
-		hit, data, err := h.GetBytes(test.key)
+		hit, data, _, err := h.cache().getBytesContext(context.Background(), test.key)
 		if err != nil || !hit || !bytes.Equal(data, test.data) {
 			t.Fatalf("retained object %s is unreadable (hit=%v, err=%v, data=%q)", test.key, hit, err, data)
 		}

@@ -287,7 +287,7 @@ func TestCacheProcessWritesAreVisibleAcrossProcesses(t *testing.T) {
 		)
 	}
 	for _, key := range expected {
-		hit, data, err := h.GetBytes(key)
+		hit, data, _, err := h.cache().getBytesContext(context.Background(), key)
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}

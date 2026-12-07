@@ -7,8 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
+	"hash"
 	"time"
 
+	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/internal/union"
 )
 
@@ -63,7 +66,16 @@ func (h HashAlgorithm) String() string {
 // Integrity is the upstream digest a cached entry was verified against.
 //
 //sumtype:decl
-type Integrity interface{ isIntegrity() }
+type Integrity interface {
+	isIntegrity()
+	// hash returns the hasher for an algorithm that is not the content
+	// address. SHA-256 and unverified content need none.
+	hash() hash.Hash
+	// verify compares the upstream digest with the staged content. hasher is
+	// the hasher for this variant, already fed the content when non-nil.
+	verify(content cas.Digest, hasher hash.Hash) error
+	valid() bool
+}
 
 // Unverified records content that carried no upstream digest.
 type Unverified struct{}
@@ -88,6 +100,58 @@ func (SHA1) isIntegrity()       {}
 func (SHA256) isIntegrity()     {}
 func (SHA512) isIntegrity()     {}
 
+func (Unverified) hash() hash.Hash { return nil }
+func (SHA1) hash() hash.Hash       { return sha1.New() }
+func (SHA256) hash() hash.Hash     { return nil }
+func (SHA512) hash() hash.Hash     { return sha512.New() }
+
+func (Unverified) verify(cas.Digest, hash.Hash) error { return nil }
+func (e SHA1) verify(_ cas.Digest, hasher hash.Hash) error {
+	return compareDigest("sha1", e.Expected, hasherHex(hasher))
+}
+
+func (e SHA256) verify(content cas.Digest, _ hash.Hash) error {
+	return compareDigest("sha256", e.Expected, content.Hex())
+}
+
+func (e SHA512) verify(_ cas.Digest, hasher hash.Hash) error {
+	return compareDigest("sha512", e.Expected, hasherHex(hasher))
+}
+
+func hasherHex(hasher hash.Hash) string {
+	if hasher == nil {
+		return ""
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+func compareDigest(algorithm, expected, actual string) error {
+	if actual != expected {
+		return fmt.Errorf(
+			"integrity verification failed (%s): expected %s, got %s",
+			algorithm, expected, actual,
+		)
+	}
+	return nil
+}
+
+func (Unverified) valid() bool { return true }
+func (e SHA1) valid() bool     { return validDigestHex(e.Expected, sha1.Size*2) }
+func (e SHA256) valid() bool   { return validDigestHex(e.Expected, sha256.Size*2) }
+func (e SHA512) valid() bool   { return validDigestHex(e.Expected, sha512.Size*2) }
+
+func validIntegrity(integrity Integrity) bool {
+	return integrity != nil && integrity.valid()
+}
+
+func validDigestHex(value string, length int) bool {
+	if len(value) != length {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 var integrityVariants = union.New([]union.Variant[Integrity]{
 	{Kind: "unverified", Zero: Unverified{}},
 	{Kind: "sha1", Zero: SHA1{}},
@@ -104,38 +168,15 @@ func integrityOf(algorithm HashAlgorithm, expected string) Integrity {
 		return Unverified{}
 	}
 	switch algorithm {
-	case HashNone:
-		return Unverified{}
 	case HashSHA1:
 		return SHA1{Expected: expected}
 	case HashSHA256:
 		return SHA256{Expected: expected}
 	case HashSHA512:
 		return SHA512{Expected: expected}
+	case HashNone:
 	}
 	return Unverified{}
-}
-
-func validIntegrity(integrity Integrity) bool {
-	switch integrity := integrity.(type) {
-	case Unverified:
-		return true
-	case SHA1:
-		return validDigestHex(integrity.Expected, sha1.Size*2)
-	case SHA256:
-		return validDigestHex(integrity.Expected, sha256.Size*2)
-	case SHA512:
-		return validDigestHex(integrity.Expected, sha512.Size*2)
-	}
-	return false
-}
-
-func validDigestHex(value string, length int) bool {
-	if len(value) != length {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
 }
 
 // Entry is the metadata record for one cached blob. ContentHash (always

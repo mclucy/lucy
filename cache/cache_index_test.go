@@ -195,7 +195,7 @@ func TestIndexLoadResetsInvalidManifests(t *testing.T) {
 func TestIndexFlushRejectsUnwritablePath(t *testing.T) {
 	t.Parallel()
 	index := newIndex(t.TempDir())
-	if err := index.flush(); err == nil {
+	if err := index.writeSnapshot(); err == nil {
 		t.Fatal("flush accepted a directory as the index path")
 	}
 }

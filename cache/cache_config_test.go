@@ -80,22 +80,24 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
-func TestConfigToPolicy(t *testing.T) {
+func TestConfigKindLimits(t *testing.T) {
 	t.Parallel()
 	config := Config{
-		Enabled:           true,
 		DownloadMaxSize:   11,
 		DownloadKeepFor:   time.Minute,
 		IndexMaxSize:      22,
 		IndexRefreshAfter: time.Hour,
 	}
-	policy := config.toPolicy()
-	if policy.Metadata.MaxSize != config.IndexMaxSize ||
-		policy.Metadata.TTL != config.IndexRefreshAfter {
-		t.Fatalf("metadata policy = %+v, want index limits", policy.Metadata)
+	if got := config.maxSize(KindMetadata); got != config.IndexMaxSize {
+		t.Fatalf("metadata max size = %d, want %d", got, config.IndexMaxSize)
 	}
-	if policy.Artifact.MaxSize != config.DownloadMaxSize ||
-		policy.Artifact.TTL != config.DownloadKeepFor {
-		t.Fatalf("artifact policy = %+v, want download limits", policy.Artifact)
+	if got := config.ttl(KindMetadata); got != config.IndexRefreshAfter {
+		t.Fatalf("metadata ttl = %s, want %s", got, config.IndexRefreshAfter)
+	}
+	if got := config.maxSize(KindArtifact); got != config.DownloadMaxSize {
+		t.Fatalf("artifact max size = %d, want %d", got, config.DownloadMaxSize)
+	}
+	if got := config.ttl(KindArtifact); got != config.DownloadKeepFor {
+		t.Fatalf("artifact ttl = %s, want %s", got, config.DownloadKeepFor)
 	}
 }

@@ -10,33 +10,37 @@ const manifestFilename = "cache.json"
 
 type key string
 
-// ResetReport counts unique objects actually removed, collapsing shared URL references.
-// Removed lists the paths of those objects.
+// ResetReport counts unique objects actually removed, collapsing shared URL
+// references. Removed lists the paths of those objects.
 type ResetReport struct {
 	TotalFreedSize int64
 	FileCount      int
 	Removed        []string
 }
 
+// maintainLocked drops expired entries, then evicts until each kind fits its
+// quota. It reports the digests and keys it dropped.
 func (h *handler) maintainLocked(removed []cas.Digest) ([]cas.Digest, []key, error) {
 	var dropped []key
-	for _, k := range expiredEntries(h.index.entries, time.Now()) {
+	drop := func(k key) error {
 		digest, err := cas.ParseDigest(h.index.entries[k].ContentHash)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		removed = append(removed, digest)
 		dropped = append(dropped, k)
 		h.index.delete(k)
+		return nil
 	}
-	for _, target := range evictionCandidates(h.index.entries, h.policy) {
-		digest, err := cas.ParseDigest(h.index.entries[target.key].ContentHash)
-		if err != nil {
+	for _, k := range expiredEntries(h.index.entries, time.Now()) {
+		if err := drop(k); err != nil {
 			return nil, nil, err
 		}
-		removed = append(removed, digest)
-		dropped = append(dropped, target.key)
-		h.index.delete(target.key)
+	}
+	for _, target := range evictionCandidates(h.index.entries, h.config) {
+		if err := drop(target.key); err != nil {
+			return nil, nil, err
+		}
 	}
 	return removed, dropped, nil
 }

@@ -123,30 +123,3 @@ func (c *Client) Get(k string) (
 	hit, reader, filename, _, err = c.cache().get(k)
 	return hit, reader, filename, err
 }
-
-func (c *Client) GetBytes(k string) (hit bool, data []byte, err error) {
-	c.lifetime.RLock()
-	defer c.lifetime.RUnlock()
-	return c.cache().getBytes(k)
-}
-
-// Exist reports whether k names a live entry.
-func (c *Client) Exist(k string) bool {
-	c.lifetime.RLock()
-	defer c.lifetime.RUnlock()
-	return c.cache().exist(k)
-}
-
-// Remove drops the entry for k and reclaims unreferenced objects.
-func (c *Client) Remove(k string) error {
-	c.lifetime.RLock()
-	defer c.lifetime.RUnlock()
-	return c.cache().remove(k)
-}
-
-// Flush publishes the in-memory index under the cache lock.
-func (c *Client) Flush() error {
-	c.lifetime.RLock()
-	defer c.lifetime.RUnlock()
-	return c.cache().flush()
-}

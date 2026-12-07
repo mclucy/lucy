@@ -64,14 +64,12 @@ func TestExpiredEntriesHonorsExpirationBoundary(t *testing.T) {
 func TestEvictionCandidatesEvictsOldestWithinBudget(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	policy := Policy{
-		Artifact: PolicyConfig{MaxSize: 10, TTL: time.Hour},
-	}
+	config := Config{DownloadMaxSize: 10, IndexMaxSize: 10}
 	entries := map[key]*Entry{
 		"oldest": {Kind: KindArtifact, Size: 6, ContentHash: "hash-oldest", Expiration: now.Add(-2 * time.Hour)},
 		"newest": {Kind: KindArtifact, Size: 6, ContentHash: "hash-newest", Expiration: now.Add(-time.Hour)},
 	}
-	targets := evictionCandidates(entries, policy)
+	targets := evictionCandidates(entries, config)
 	if len(targets) != 1 || targets[0].key != "oldest" {
 		t.Fatalf("eviction targets = %+v, want only the oldest entry", targets)
 	}
@@ -80,15 +78,13 @@ func TestEvictionCandidatesEvictsOldestWithinBudget(t *testing.T) {
 func TestEvictionCandidatesCountsSharedContentOnce(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	policy := Policy{
-		Artifact: PolicyConfig{MaxSize: 6, TTL: time.Hour},
-	}
+	config := Config{DownloadMaxSize: 6, IndexMaxSize: 6}
 	entries := map[key]*Entry{
 		"shared-a": {Kind: KindArtifact, Size: 6, ContentHash: "shared", Expiration: now.Add(-3 * time.Hour)},
 		"shared-b": {Kind: KindArtifact, Size: 6, ContentHash: "shared", Expiration: now.Add(-2 * time.Hour)},
 		"unique":   {Kind: KindArtifact, Size: 6, ContentHash: "unique", Expiration: now.Add(-time.Hour)},
 	}
-	targets := evictionCandidates(entries, policy)
+	targets := evictionCandidates(entries, config)
 	if len(targets) != 2 || targets[0].key != "shared-a" || targets[1].key != "shared-b" {
 		t.Fatalf("eviction targets = %+v, want both aliases of the shared blob", targets)
 	}
@@ -97,14 +93,12 @@ func TestEvictionCandidatesCountsSharedContentOnce(t *testing.T) {
 func TestEvictionCandidatesOrdersTiesByKey(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	policy := Policy{
-		Artifact: PolicyConfig{MaxSize: 5, TTL: time.Hour},
-	}
+	config := Config{DownloadMaxSize: 5, IndexMaxSize: 5}
 	entries := map[key]*Entry{
 		"b": {Kind: KindArtifact, Size: 4, ContentHash: "b", Expiration: now},
 		"a": {Kind: KindArtifact, Size: 4, ContentHash: "a", Expiration: now},
 	}
-	targets := evictionCandidates(entries, policy)
+	targets := evictionCandidates(entries, config)
 	if len(targets) != 1 || targets[0].key != "a" {
 		t.Fatalf("eviction targets = %+v, want the lexicographically first key", targets)
 	}
