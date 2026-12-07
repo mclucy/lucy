@@ -47,9 +47,8 @@ func javaCandidates(environment envVars, hints []string) []javaCandidate {
 	return candidates
 }
 
-// javaRoots lists the directories that hold Java homes of the system and of
-// version managers. Each child of a root holds one home, or a current link to
-// one.
+// javaRoots lists the directories that hold Java homes; each child holds one
+// home, or a current link to one.
 func javaRoots(environment envVars) []string {
 	roots := systemJavaRoots()
 	sdkman := os.Getenv("SDKMAN_DIR")
@@ -118,8 +117,8 @@ func JavaHomesUnder(root string) []string {
 	return homes
 }
 
-// probeJava probes one candidate. compilers adds the compiler probe that only
-// a build needs. cache may be nil, which probes without caching.
+// probeJava probes one candidate; compilers adds the build-only compiler
+// probe, and a nil cache probes without caching.
 func probeJava(ctx context.Context, candidate javaCandidate, compilers bool, cache *probeCache) (JavaInstallation, error) {
 	if !isExecutable(candidate.java) {
 		return JavaInstallation{}, fmt.Errorf("java candidate %q from %s is not executable", candidate.java, candidate.source)
@@ -134,9 +133,8 @@ func probeJava(ctx context.Context, candidate javaCandidate, compilers bool, cac
 	return installation, nil
 }
 
-// probeInstallation returns the installation that one Java executable
-// reports, from the cache while the executable and the release file of its
-// home keep their recorded identities.
+// probeInstallation reuses a cache entry while the executable and the release
+// file of its home keep their recorded identities.
 func probeInstallation(ctx context.Context, executable string, cache *probeCache) (JavaInstallation, error) {
 	if installation, ok := cache.lookup(executable); ok {
 		return installation, nil
@@ -177,8 +175,7 @@ func probeInstallation(ctx context.Context, executable string, cache *probeCache
 	return installation, nil
 }
 
-// probeCompiler returns the javac of a Java home that runs, or "" when the
-// home has no usable compiler.
+// probeCompiler returns the javac of a home that runs, or "".
 func probeCompiler(ctx context.Context, home string) string {
 	javac := filepath.Join(home, "bin", javacExecutableName)
 	if !isExecutable(javac) {
@@ -190,9 +187,7 @@ func probeCompiler(ctx context.Context, home string) string {
 	return javac
 }
 
-// ProbeJava inspects the Java installation at path. path is a Java home or a
-// java executable, and symlinks are allowed. An invalid path yields an error
-// that names the defect.
+// ProbeJava inspects a Java home or java executable and names any defect.
 func ProbeJava(ctx context.Context, path string) (JavaInstallation, error) {
 	if strings.TrimSpace(path) == "" {
 		return JavaInstallation{}, errors.New("probe Java: path is empty")

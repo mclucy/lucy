@@ -44,10 +44,9 @@ type Inventory struct {
 	Problems       []error
 }
 
-// DiscoverJava probes installed Java runtimes without provisioning tools and
-// without running their compilers. Missing tools and unusable candidates are
-// inventory results; additional homes are local JDK hints. Probe results are
-// cached on disk, so repeated discovery in one process stays cheap.
+// DiscoverJava probes installed Java runtimes without running their
+// compilers. Missing tools are inventory results; additional homes are local
+// JDK hints. Probe results are cached on disk.
 func DiscoverJava(ctx context.Context, homes ...string) (Inventory, error) {
 	if err := ctx.Err(); err != nil {
 		return Inventory{}, err
@@ -59,8 +58,7 @@ func DiscoverJava(ctx context.Context, homes ...string) (Inventory, error) {
 	return discover(ctx, environment, homes, false)
 }
 
-// DiscoverBuildTools probes installed Java runtimes, their compilers, and
-// Gradle. Build commands use it; runtime selection uses DiscoverJava.
+// DiscoverBuildTools also probes compilers and Gradle for build commands.
 func DiscoverBuildTools(ctx context.Context, homes ...string) (Inventory, error) {
 	if err := ctx.Err(); err != nil {
 		return Inventory{}, err

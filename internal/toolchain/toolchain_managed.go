@@ -6,8 +6,7 @@ import (
 	"github.com/mclucy/lucy/internal/appdata"
 )
 
-// ManagedJavaRoot returns the per-user directory that holds the Java runtimes
-// Lucy downloads. Each runtime is one child directory of the root.
+// ManagedJavaRoot returns the per-user directory of downloaded Java runtimes.
 func ManagedJavaRoot() (string, error) {
 	root, err := appdata.Root()
 	if err != nil {
