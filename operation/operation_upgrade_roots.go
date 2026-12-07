@@ -323,11 +323,15 @@ func upgradeCandidateSource(
 		if floor == nil {
 			return list, nil
 		}
-		return newerUpgradeCandidates(list, floor), nil
+		return newerUpgradeCandidates(list, floor, provider), nil
 	}
 }
 
-func newerUpgradeCandidates(list []upstream.Candidate, floor *document.Package) []upstream.Candidate {
+func newerUpgradeCandidates(
+	list []upstream.Candidate,
+	floor *document.Package,
+	provider catalog.Provider,
+) []upstream.Candidate {
 	dialect := upgradeArtifactDialect(floor.Ecosystem)
 	lockedVersion := orderedUpgradeVersion(floor.Version, dialect)
 	var lockedDate time.Time
@@ -345,11 +349,13 @@ func newerUpgradeCandidates(list []upstream.Candidate, floor *document.Package) 
 			choices = append(choices, candidate)
 		}
 	}
-	// A provider that lists only its current release omits the locked one. A
-	// non-comparable label leaves the date check without a reference, so the
-	// sole different release is the only candidate.
-	if lockedVersion == nil && lockedDate.IsZero() && len(list) == 1 &&
-		!sameUpgradeRelease(list[0], floor) {
+	// Spiget lists only its current release, so it omits the locked one. A
+	// non-comparable label leaves the date check without a reference, and the
+	// sole different release is then the only candidate. A provider that
+	// lists a history can leave an older release as the only one, so this
+	// rule stays with the current-only source.
+	if provider == catalog.ProviderSpiget && lockedVersion == nil && lockedDate.IsZero() &&
+		len(list) == 1 && !sameUpgradeRelease(list[0], floor) {
 		choices = append(choices, list[0])
 	}
 	// A catalogue may no longer list the locked release or file variant.
