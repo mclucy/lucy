@@ -297,10 +297,11 @@ func verifyStatus(
 	if err := json.Unmarshal([]byte(stdout), &document); err != nil {
 		t.Fatalf("decode live status JSON: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
 	}
-	if document.Server == nil {
+	server := document.Source.Server
+	if server == nil {
 		t.Fatal("live status reported no server")
 	}
-	primary := document.Server.Product
+	primary := server.Product
 	if (want.ecosystem != "" && primary.Ecosystem != want.ecosystem) ||
 		(want.name != "" && primary.Name != want.name) ||
 		(want.version != "" && primary.Version != want.version) {
@@ -316,7 +317,7 @@ func verifyStatus(
 		if !found {
 			continue
 		}
-		if got := componentVersion(document.Server.Components, ecosystem, name); got != version {
+		if got := componentVersion(server.Components, ecosystem, name); got != version {
 			t.Errorf(
 				"live status component %s = %q, want %q",
 				reference, got, version,
@@ -498,10 +499,12 @@ func verifyUnchanged(t *testing.T, root string, paths []string, before map[strin
 }
 
 type statusDocument struct {
-	Server *struct {
-		Product    statusRef   `json:"product"`
-		Components []statusRef `json:"components"`
-	} `json:"server"`
+	Source struct {
+		Server *struct {
+			Product    statusRef   `json:"product"`
+			Components []statusRef `json:"components"`
+		} `json:"server"`
+	} `json:"source"`
 	Warnings []string `json:"warnings"`
 }
 

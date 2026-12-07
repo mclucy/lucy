@@ -30,7 +30,11 @@ func selectedWorkspace(
 }
 
 func documentComponent(document statusDocument, ecosystem, name string) string {
-	for _, component := range document.Server.Components {
+	server := document.server()
+	if server == nil {
+		return ""
+	}
+	for _, component := range server.Components {
 		if component.Ecosystem == ecosystem && component.Name == name {
 			return component.Version
 		}
@@ -70,14 +74,16 @@ func TestNewLiveStatusDocumentProjectsObservation(t *testing.T) {
 	document := newLiveStatusDocument(observed, root)
 	if document.Schema != statusDocumentSchema ||
 		document.Kind != statusDocumentKind ||
-		document.Source != statusSourceLive ||
 		document.Root != root {
 		t.Fatalf("document envelope = %+v, want live status for %s", document, root)
 	}
-	if document.Server == nil {
+	if _, live := document.Source.(statusLive); !live {
+		t.Fatalf("document source = %T, want live", document.Source)
+	}
+	server := document.server()
+	if server == nil {
 		t.Fatalf("live status reported no server for a selected runtime")
 	}
-	server := document.Server
 	if server.Product.Name != "fabric" ||
 		server.Product.Version != "0.19.5" ||
 		server.Product.Ecosystem != catalog.EcosystemFabric.String() {
@@ -106,13 +112,14 @@ func TestNewLiveStatusDocumentProjectsObservation(t *testing.T) {
 	if len(server.PackageDirectories) != 1 || server.PackageDirectories[0] != "mods" {
 		t.Fatalf("package directories = %v, want [mods]", server.PackageDirectories)
 	}
-	if len(document.Packages) != 1 {
+	packages := document.packages()
+	if len(packages) != 1 {
 		t.Fatalf(
 			"packages = %+v, want only the content package",
-			document.Packages,
+			packages,
 		)
 	}
-	pkg := document.Packages[0]
+	pkg := packages[0]
 	if pkg.Name != "sodium" ||
 		pkg.Version != "0.6.0" ||
 		pkg.Ecosystem != catalog.EcosystemFabric.String() ||
@@ -144,11 +151,11 @@ func TestNewLiveStatusDocumentWithoutSelectedRuntime(t *testing.T) {
 	}
 
 	document := newLiveStatusDocument(observed, root)
-	if document.Server != nil {
-		t.Fatalf("unresolved layout reported a server: %+v", document.Server)
+	if server := document.server(); server != nil {
+		t.Fatalf("unresolved layout reported a server: %+v", server)
 	}
-	if len(document.Packages) != 0 {
-		t.Fatalf("unresolved layout reported packages: %+v", document.Packages)
+	if packages := document.packages(); len(packages) != 0 {
+		t.Fatalf("unresolved layout reported packages: %+v", packages)
 	}
 	if failure := statusSelectionFailure(observed); failure != nil {
 		t.Fatalf("ambiguous layout failed the command: %v", failure)

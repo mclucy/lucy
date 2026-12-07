@@ -42,7 +42,7 @@ func (c *JSONContracts) ResultTypes() map[string][]reflect.Type {
 
 func SchemaUnions() []union.Definition {
 	tables := append(install.ResultUnions(), configValues, failureVariants, cache.IntegrityUnion())
-	tables = append(tables, upgradeOutcomes)
+	tables = append(tables, upgradeOutcomes, statusSources)
 	tables = append(tables, document.JSONUnions()...)
 	tables = append(tables, javaruntime.JSONUnions()...)
 	return append(tables, operation.ResultUnions()...)

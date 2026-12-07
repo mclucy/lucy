@@ -10,7 +10,6 @@ import (
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/mclucy/lucy/terminal/style"
-	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
 	"github.com/mclucy/lucy/workspace/identify"
@@ -56,8 +55,9 @@ func NewStatusCommand(
 	)
 	MarkTelemetryExempt(statusCmd)
 	return (Command[statusDocument]{
-		Cobra: statusCmd,
-		Sink:  Query,
+		Cobra:      statusCmd,
+		Sink:       Query,
+		Marshalers: statusSources.Marshalers(),
 		Run: func(cmd *cobra.Command, output *Output, args []string) (statusDocument, error) {
 			return actionStatus(cmd, output, inv, apps, args)
 		},
@@ -72,7 +72,7 @@ func actionStatus(
 	apps AppProvider,
 	_ []string,
 ) (statusDocument, error) {
-	fromLock, _ := cmd.Flags().GetBool(flagStatusFromLockName)
+	fromLock := flagBool(cmd, flagStatusFromLockName)
 	if fromLock {
 		return actionStatusFromLock(cmd.Context(), inv)
 	}
@@ -114,27 +114,6 @@ func actionStatusLive(
 	}
 
 	document := newLiveStatusDocument(observed, root)
-	if document.Server != nil &&
-		(document.Server.Product.Version == "" ||
-			document.Server.Product.Version == versionpkg.Unknown.String()) {
-		// Paperclip carries no build number in its metadata, and an installed
-		// core may be renamed. The lock records the adopted build.
-		if lock, err := documentpkg.LockFile(root).Read(); err == nil && lock.Server.CoreVersion != "" {
-			document.Server.Product.Version = lock.Server.CoreVersion.String()
-		}
-	}
-	if document.MCDR == nil ||
-		document.MCDR.Version == "" ||
-		document.MCDR.Version == versionpkg.Unknown.String() {
-		// MCDReforged is provisioned locally, so a missing global executable
-		// leaves the observation unknown. The lock carries the managed version.
-		if lock, err := documentpkg.LockFile(root).Read(); err == nil && lock.MCDR != nil {
-			document.MCDR = &statusMCDR{
-				Directory: statusRelativePath(root, lock.MCDR.Directory),
-				Version:   lock.MCDR.Version.String(),
-			}
-		}
-	}
 	document.Name = statusNameFromManifest(root)
 	document.Warnings = append(document.Warnings, output.Warnings()...)
 	return document, ctx.Err()
