@@ -55,36 +55,54 @@ func references(root string, files *os.Root) (map[cas.Digest]struct{}, error) {
 	}
 	referenced := make(map[cas.Digest]struct{})
 	for _, event := range events {
-		if err := addChangeReferences(referenced, event.Changes); err != nil {
-			return nil, err
+		for _, change := range event.Changes {
+			for _, state := range []*documentpkg.TrackedFile{change.Before, change.After} {
+				if state != nil {
+					if err := addHash(referenced, state.Hash()); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if err := addHash(referenced, change.BackupHash); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if err := addDocumentReferences(
-		files,
-		documentpkg.ManifestFilename,
-		func(reader io.Reader) ([]documentpkg.TrackedFile, error) {
-			document, err := documentpkg.DecodeManifest(reader)
-			if err != nil {
-				return nil, err
+	addDocument := func(name string, decode func(io.Reader) ([]documentpkg.TrackedFile, error)) error {
+		reader, err := files.Open(name)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		declarations, decodeErr := decode(reader)
+		if err := errors.Join(decodeErr, reader.Close()); err != nil {
+			return err
+		}
+		for _, declaration := range declarations {
+			if err := addHash(referenced, declaration.Hash()); err != nil {
+				return err
 			}
-			return document.Files, nil
-		},
-		referenced,
-	); err != nil {
+		}
+		return nil
+	}
+	if err := addDocument(documentpkg.ManifestFilename, func(reader io.Reader) ([]documentpkg.TrackedFile, error) {
+		manifest, err := documentpkg.DecodeManifest(reader)
+		if err != nil {
+			return nil, err
+		}
+		return manifest.Files, nil
+	}); err != nil {
 		return nil, err
 	}
-	if err := addDocumentReferences(
-		files,
-		documentpkg.LockFilename,
-		func(reader io.Reader) ([]documentpkg.TrackedFile, error) {
-			document, err := documentpkg.DecodeLock(reader)
-			if err != nil {
-				return nil, err
-			}
-			return document.Files, nil
-		},
-		referenced,
-	); err != nil {
+	if err := addDocument(documentpkg.LockFilename, func(reader io.Reader) ([]documentpkg.TrackedFile, error) {
+		lock, err := documentpkg.DecodeLock(reader)
+		if err != nil {
+			return nil, err
+		}
+		return lock.Files, nil
+	}); err != nil {
 		return nil, err
 	}
 	if err := addPendingReferences(root, referenced); err != nil {
@@ -95,21 +113,13 @@ func references(root string, files *os.Root) (map[cas.Digest]struct{}, error) {
 
 // addPendingReferences keeps a transaction that recovery may still finish or
 // roll back from losing the objects it names.
-func addPendingReferences(
-	root string,
-	referenced map[cas.Digest]struct{},
-) error {
+func addPendingReferences(root string, referenced map[cas.Digest]struct{}) error {
 	journal, err := workspacewrite.ReadJournal(root)
-	if err != nil {
+	if err != nil || journal == nil {
 		return err
 	}
-	if journal == nil {
-		return nil
-	}
 	for _, entry := range journal.Entries {
-		switch before := entry.Before.(type) {
-		case workspacewrite.Absent:
-		case workspacewrite.Present:
+		if before, ok := entry.Before.(workspacewrite.Present); ok {
 			referenced[before.Digest] = struct{}{}
 		}
 		switch effect := entry.Effect.(type) {

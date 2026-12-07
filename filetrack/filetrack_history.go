@@ -25,8 +25,7 @@ func History(root, path string) ([]Event, error) {
 	}
 	if path != "" {
 		var err error
-		path, err = input.TrackedPath(path)
-		if err != nil {
+		if path, err = input.TrackedPath(path); err != nil {
 			return nil, err
 		}
 	}
@@ -39,12 +38,7 @@ func History(root, path string) ([]Event, error) {
 	}
 	selected := make([]Event, 0)
 	for _, event := range events {
-		changes := make([]Change, 0)
-		for _, change := range event.Changes {
-			if change.Path == path {
-				changes = append(changes, change)
-			}
-		}
+		changes := changesFor(event, path)
 		if len(changes) != 0 {
 			event.Changes = changes
 			selected = append(selected, event)
@@ -53,16 +47,28 @@ func History(root, path string) ([]Event, error) {
 	return selected, nil
 }
 
+func changesFor(event Event, path string) []Change {
+	changes := make([]Change, 0, len(event.Changes))
+	for _, change := range event.Changes {
+		if change.Path == path {
+			changes = append(changes, change)
+		}
+	}
+	return changes
+}
+
 func noPending(root string) error {
 	if err := workspacewrite.SafePath(root, workspacewrite.JournalName); err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(root, workspacewrite.JournalName)); err == nil {
+	_, err := os.Stat(filepath.Join(root, workspacewrite.JournalName))
+	switch {
+	case err == nil:
 		return fmt.Errorf("unfinished workspace transaction; run a mutating Lucy command to recover it")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	case errors.Is(err, os.ErrNotExist):
+		return nil
 	}
-	return nil
+	return err
 }
 
 func readHistory(root string, repair bool) (events []Event, resultErr error) {
@@ -178,8 +184,8 @@ func decodeHistoryImage(
 }
 
 func validateEvent(previous []Event, event Event) error {
-	_, zone := event.Time.Zone()
-	if event.Sequence != uint64(len(previous)+1) || event.ID == "" || event.Time.IsZero() || zone != 0 || len(event.Changes) == 0 {
+	if _, zone := event.Time.Zone(); event.Sequence != uint64(len(previous)+1) ||
+		event.ID == "" || event.Time.IsZero() || zone != 0 || len(event.Changes) == 0 {
 		return fmt.Errorf("invalid event identity")
 	}
 	switch event.Operation {
@@ -189,42 +195,65 @@ func validateEvent(previous []Event, event Event) error {
 	}
 	paths := make(map[string]bool, len(event.Changes))
 	for _, change := range event.Changes {
-		path, err := input.TrackedPath(change.Path)
-		if err != nil || path != change.Path || paths[path] || change.Parent >= event.Sequence || change.Revision > event.Sequence || (change.Mode|change.BackupMode)&^uint32(0o777) != 0 {
-			return fmt.Errorf("invalid change for %s", change.Path)
-		}
-		paths[path] = true
-		for _, declaration := range []*document.TrackedFile{change.Before, change.After} {
-			if declaration == nil {
-				continue
-			}
-			declarationCopy := []document.TrackedFile{*declaration}
-			if err := document.NormalizeTrackedFiles(declarationCopy); err != nil || declarationCopy[0] != *declaration || declaration.Path != path {
-				return fmt.Errorf("invalid declaration for %s", path)
-			}
-		}
-		if change.BackupHash != "" {
-			if _, err := cas.ParseDigest(change.BackupHash); err != nil {
-				return fmt.Errorf("invalid working backup for %s", path)
-			}
-		}
-		if change.Accepted {
-			if (event.Operation != Track && event.Operation != Update && event.Operation != Lock) || change.After == nil || change.After.Hash() == "" || change.Revision != event.Sequence {
-				return fmt.Errorf("invalid accepted revision for %s", path)
-			}
-			if change.Parent != 0 {
-				if _, ok := revisionAt(previous, path, change.Parent); !ok {
-					return fmt.Errorf("missing parent revision for %s", path)
-				}
-			}
-		} else if change.Revision != 0 {
-			revision, ok := revisionAt(previous, path, change.Revision)
-			if !ok || (change.After != nil && change.After.Hash() != revision.hash) {
-				return fmt.Errorf("missing active revision for %s", path)
-			}
+		if err := validateChange(previous, event, change, paths); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func validateChange(previous []Event, event Event, change Change, paths map[string]bool) error {
+	path, err := input.TrackedPath(change.Path)
+	if err != nil || path != change.Path || paths[path] ||
+		change.Parent >= event.Sequence || change.Revision > event.Sequence ||
+		(change.Mode|change.BackupMode)&^uint32(0o777) != 0 {
+		return fmt.Errorf("invalid change for %s", change.Path)
+	}
+	paths[path] = true
+	for _, declaration := range []*document.TrackedFile{change.Before, change.After} {
+		if declaration == nil {
+			continue
+		}
+		normalized := []document.TrackedFile{*declaration}
+		if err := document.NormalizeTrackedFiles(normalized); err != nil ||
+			normalized[0] != *declaration || declaration.Path != path {
+			return fmt.Errorf("invalid declaration for %s", path)
+		}
+	}
+	if change.BackupHash != "" {
+		if _, err := cas.ParseDigest(change.BackupHash); err != nil {
+			return fmt.Errorf("invalid working backup for %s", path)
+		}
+	}
+	if change.Accepted {
+		if !acceptedOperation(event.Operation) || change.After == nil ||
+			change.After.Hash() == "" || change.Revision != event.Sequence {
+			return fmt.Errorf("invalid accepted revision for %s", path)
+		}
+		if change.Parent != 0 {
+			if _, ok := revisionAt(previous, path, change.Parent); !ok {
+				return fmt.Errorf("missing parent revision for %s", path)
+			}
+		}
+		return nil
+	}
+	if change.Revision != 0 {
+		revision, ok := revisionAt(previous, path, change.Revision)
+		if !ok || (change.After != nil && change.After.Hash() != revision.hash) {
+			return fmt.Errorf("missing active revision for %s", path)
+		}
+	}
+	return nil
+}
+
+func acceptedOperation(operation Operation) bool {
+	switch operation {
+	case Track, Update, Lock:
+		return true
+	case Untrack, Recover, Revert, Unlock:
+		return false
+	}
+	return false
 }
 
 type acceptedRevision struct {
@@ -240,7 +269,12 @@ func revisionAt(events []Event, path string, sequence uint64) (acceptedRevision,
 	}
 	for _, change := range events[sequence-1].Changes {
 		if change.Path == path && change.Accepted && change.After != nil {
-			return acceptedRevision{sequence: sequence, parent: change.Parent, hash: change.After.Hash(), mode: os.FileMode(change.Mode)}, true
+			return acceptedRevision{
+				sequence: sequence,
+				parent:   change.Parent,
+				hash:     change.After.Hash(),
+				mode:     os.FileMode(change.Mode),
+			}, true
 		}
 	}
 	return acceptedRevision{}, false
@@ -249,45 +283,35 @@ func revisionAt(events []Event, path string, sequence uint64) (acceptedRevision,
 func currentRevision(events []Event, path, hash string) acceptedRevision {
 	for i := len(events) - 1; i >= 0; i-- {
 		for _, change := range events[i].Changes {
-			if change.Path == path && change.Revision != 0 {
-				revision, ok := revisionAt(events, path, change.Revision)
-				if ok && revision.hash == hash {
-					return revision
-				}
-				return acceptedRevision{}
+			if change.Path != path || change.Revision == 0 {
+				continue
 			}
+			revision, ok := revisionAt(events, path, change.Revision)
+			if ok && revision.hash == hash {
+				return revision
+			}
+			return acceptedRevision{}
 		}
 	}
 	return acceptedRevision{}
 }
 
-func revertRevision(
-	events []Event,
-	path, acceptedHash string,
-	target RevertTarget,
-) (acceptedRevision, error) {
+func revertRevision(events []Event, path, acceptedHash string, target RevertTarget) (acceptedRevision, error) {
 	switch value := target.(type) {
-	case Previous:
 	case Revision:
 		if revision, ok := revisionAt(events, path, value.Sequence); ok {
 			return revision, nil
 		}
-		return acceptedRevision{}, fmt.Errorf(
-			"accepted revision %d is not available for %s",
-			value.Sequence, path,
-		)
+		return acceptedRevision{}, fmt.Errorf("accepted revision %d is not available for %s", value.Sequence, path)
 	case RevertHash:
 		hash := value.Digest.String()
 		for i := len(events) - 1; i >= 0; i-- {
-			if revision, ok := revisionAt(events, path, uint64(i+1)); ok &&
-				revision.hash == hash {
+			if revision, ok := revisionAt(events, path, uint64(i+1)); ok && revision.hash == hash {
 				return revision, nil
 			}
 		}
-		return acceptedRevision{}, fmt.Errorf(
-			"accepted revision %s is not available for %s",
-			hash, path,
-		)
+		return acceptedRevision{}, fmt.Errorf("accepted revision %s is not available for %s", hash, path)
+	case Previous:
 	default:
 		return acceptedRevision{}, fmt.Errorf("unsupported revert target %T", target)
 	}
