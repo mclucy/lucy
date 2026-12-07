@@ -262,6 +262,12 @@ func repeatsTriedPin(candidate, pin upstream.Candidate) bool {
 	case candidate.Version != pin.Version || candidate.Filename != pin.Filename:
 		return false
 	}
+	// A catalogue entry can repeat the same file identity at another URL, or
+	// with other bytes, so materialization inputs must match too.
+	if candidate.URL != pin.URL || candidate.Filename != pin.Filename ||
+		!maps.Equal(candidate.Hashes, pin.Hashes) {
+		return false
+	}
 	return candidate.Channel == pin.Channel &&
 		candidate.PrimaryFile == pin.PrimaryFile &&
 		candidate.DependenciesUnknown == pin.DependenciesUnknown &&
@@ -698,7 +704,10 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					listed = true
 				}
 				candidate, list = list[0], list[1:]
-				if pinTried && repeatsTriedPin(candidate, triedPin) {
+				// The pin branch replayed the lock's edges, so a catalogue
+				// repeat only expands the same way when the lock records none.
+				if pinTried && len(pinnedEdges[r.key]) == 0 &&
+					repeatsTriedPin(candidate, triedPin) {
 					continue
 				}
 			}
