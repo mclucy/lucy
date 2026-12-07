@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -48,8 +47,6 @@ func telemetryClientConfig() telemetry.Config {
 		Channel:     telemetryChannel(version),
 		LucyVersion: version,
 		LucyCommit:  commit,
-		OS:          runtime.GOOS,
-		Arch:        runtime.GOARCH,
 	}
 }
 
@@ -196,39 +193,7 @@ func invocationTelemetryPolicy(command *cobra.Command, commandErr error) telemet
 // as user activity, but it still flushes records queued by identified builds.
 func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, started, ended time.Time, commandErr error) {
 	client := r.telemetryState.Client
-	usageError := r.telemetryUsageError(commandErr)
-	outcome := telemetry.Outcome("success")
-	code := ""
-	reportKind := telemetry.ReportKind("")
-	if commandErr != nil {
-		outcome = telemetry.Outcome("failure")
-		code = cli.CodeCommandFailed
-		_, panicked := errors.AsType[*panicError](commandErr)
-		exit, hasExit := errors.AsType[*cli.ExitError](commandErr)
-		canceled := errors.Is(commandErr, context.Canceled) ||
-			errors.Is(commandErr, context.DeadlineExceeded)
-		switch {
-		case canceled:
-			outcome, code = telemetry.Outcome("canceled"), cli.CodeOperationCancelled
-		case usageError:
-			code = cli.CodeInvalidInvocation
-		case panicked:
-			reportKind = telemetry.ReportKind("panic")
-		case hasExit && exit != nil:
-			if !exit.Silent {
-				reportKind = telemetry.ReportKind("failure")
-			}
-		default:
-			reportKind = telemetry.ReportKind("failure")
-		}
-		if detail, ok := errors.AsType[*report.Detail](commandErr); ok && detail != nil && detail.Code != "" {
-			code = detail.Code
-		} else if code == cli.CodeCommandFailed {
-			if mapped := telemetryFailureCode(commandErr); mapped != "" {
-				code = mapped
-			}
-		}
-	}
+	outcome := r.invocationOutcome(commandErr, ended.Sub(started))
 
 	localLog := r.telemetryLocalLog()
 	id := telemetry.NewUUID()
@@ -236,29 +201,92 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 		r.invocation.Logger.Debug("telemetry invocation", "invocation_id", id)
 	}
 	event := telemetry.Event{
-		InvocationID:     id,
-		Operation:        strings.TrimPrefix(command.CommandPath(), "lucy "),
-		Duration:         ended.Sub(started),
-		DurationMeasured: true,
-		Outcome:          outcome,
-		ErrorCode:        code,
-		OccurredAt:       started,
+		InvocationID: id,
+		Operation:    strings.TrimPrefix(command.CommandPath(), "lucy "),
+		Outcome:      outcome,
+		OccurredAt:   started,
 	}
 	submission, enqueueErr := client.RecordEvent(ctx, event)
 	r.logTelemetrySubmission("event", submission, enqueueErr)
-	if reportKind != "" {
-		failure := cli.NewFailure(command, commandErr, "", code)
-		body := cli.EncodeFailure(failure, cli.ReportProjection{
-			Command: command.CommandPath(),
-			Message: commandErr.Error(),
-		})
-		reportSubmission, reportErr := client.SubmitReport(ctx, telemetry.Report{
-			Kind:         reportKind,
-			InvocationID: id,
-			Body:         body,
-		})
-		r.logTelemetrySubmission("report", reportSubmission, reportErr)
+
+	var report telemetry.Report
+	switch value := outcome.(type) {
+	case telemetry.Success, telemetry.Canceled:
+	case telemetry.Failure:
+		switch value.Kind {
+		case telemetry.FailureReported:
+			report = telemetry.FailureReport{
+				InvocationID: id,
+				Body:         failureReportBody(command, commandErr, value.Code),
+			}
+		case telemetry.FailurePanic:
+			if panicFailure, ok := errors.AsType[*panicError](commandErr); ok {
+				report = telemetry.PanicReport{
+					InvocationID: id,
+					Body:         failureReportBody(command, commandErr, value.Code),
+					Stack:        telemetryPanicFunctions(panicFailure.stack),
+				}
+			}
+		case telemetry.FailureUnreported:
+		}
 	}
+	if report == nil {
+		return
+	}
+	reportSubmission, reportErr := client.SubmitReport(ctx, report)
+	r.logTelemetrySubmission("report", reportSubmission, reportErr)
+}
+
+// invocationOutcome classifies one command result for the event and its report.
+func (r *Runner) invocationOutcome(commandErr error, duration time.Duration) telemetry.Outcome {
+	if commandErr == nil {
+		return telemetry.Success{Duration: duration}
+	}
+	if errors.Is(commandErr, context.Canceled) || errors.Is(commandErr, context.DeadlineExceeded) {
+		return telemetry.Canceled{Reason: r.telemetryCancelReason(commandErr)}
+	}
+	kind := telemetry.FailureReported
+	code := cli.CodeCommandFailed
+	_, panicked := errors.AsType[*panicError](commandErr)
+	exit, hasExit := errors.AsType[*cli.ExitError](commandErr)
+	switch {
+	case r.telemetryUsageError(commandErr):
+		code, kind = cli.CodeInvalidInvocation, telemetry.FailureUnreported
+	case panicked:
+		kind = telemetry.FailurePanic
+	case hasExit && exit != nil && exit.Silent:
+		kind = telemetry.FailureUnreported
+	}
+	if detail, ok := errors.AsType[*report.Detail](commandErr); ok && detail != nil && detail.Code != "" {
+		code = detail.Code
+	} else if code == cli.CodeCommandFailed {
+		if mapped := telemetryFailureCode(commandErr); mapped != "" {
+			code = mapped
+		}
+	}
+	return telemetry.Failure{Code: code, Kind: kind}
+}
+
+func (r *Runner) telemetryCancelReason(err error) telemetry.CancelReason {
+	switch {
+	case errors.Is(err, cli.ErrPromptAborted):
+		return telemetry.CancelPromptAborted
+	case errors.Is(err, context.DeadlineExceeded),
+		r.runContext != nil && errors.Is(r.runContext.Err(), context.DeadlineExceeded):
+		return telemetry.CancelDeadline
+	default:
+		return telemetry.CancelRequested
+	}
+}
+
+// failureReportBody renders the machine-readable evidence the CLI allows into
+// telemetry transport.
+func failureReportBody(command *cobra.Command, commandErr error, code string) string {
+	failure := cli.NewFailure(command, commandErr, "", code)
+	return cli.EncodeFailure(failure, cli.ReportProjection{
+		Command: command.CommandPath(),
+		Message: commandErr.Error(),
+	})
 }
 
 func telemetryPanicFunctions(stack []byte) []string {
@@ -285,17 +313,7 @@ func telemetryPanicFunctions(stack []byte) []string {
 // telemetryUsageError recognizes framework rejections and structured usage
 // documents, including schema's invalid command path and unsupported output.
 func (r *Runner) telemetryUsageError(err error) bool {
-	if r.flagParsingFailed || cli.IsUsageError(err) {
-		return true
-	}
-	detail, ok := errors.AsType[*report.Detail](err)
-	return ok && detail != nil && telemetryUsageCode(detail.Code)
-}
-
-func telemetryUsageCode(code string) bool {
-	return code == cli.CodeInvalidInvocation ||
-		code == "usage.unsupported_output" ||
-		strings.HasPrefix(code, "usage.")
+	return r.flagParsingFailed || cli.IsUsageError(err)
 }
 
 // telemetryFailureCode maps typed failure causes to the fixed event codes used
@@ -381,7 +399,7 @@ func (r *Runner) logTelemetrySubmission(kind string, submission telemetry.Submis
 	}
 }
 
-func logTelemetryFlush(logger telemetry.Logger, result telemetry.FlushResult, err error) {
+func logTelemetryFlush(logger *log.Logger, result telemetry.FlushResult, err error) {
 	if logger == nil {
 		return
 	}

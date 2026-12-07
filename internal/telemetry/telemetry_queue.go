@@ -42,7 +42,7 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	if c.disabled {
 		return Submission{Reason: SkipDisabled}, nil
 	}
-	release, err := c.enterOperation(ctx, min(c.limits.LockWait, enqueueLockWait))
+	release, err := c.enterOperation(ctx, enqueueLockWait)
 	if err != nil {
 		if ignoreLockBusy(err) {
 			return Submission{Reason: SkipBusy}, nil
@@ -70,8 +70,8 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	if err != nil {
 		return Submission{}, fmt.Errorf("telemetry: encode record: %w", err)
 	}
-	if kind == recordTypeEvent && len(data) > c.limits.MaxEventPayloadBytes {
-		return Submission{}, fmt.Errorf("%w: payload is %d bytes, limit %d", ErrInvalidEvent, len(data), c.limits.MaxEventPayloadBytes)
+	if kind == recordTypeEvent && len(data) > maxEventPayloadBytes {
+		return Submission{}, fmt.Errorf("%w: payload is %d bytes, limit %d", ErrInvalidEvent, len(data), maxEventPayloadBytes)
 	}
 	data, bodyBytes, truncated, err := c.fitRecord(kind, id, built.Payload, data, built.BodyBytes, built.Truncated)
 	if err != nil {
@@ -80,7 +80,7 @@ func (c *Client) enqueue(ctx context.Context, kind recordType, build payloadBuil
 	if kind == recordTypeReport && bodyBytes == 0 {
 		return Submission{}, fmt.Errorf("%w: body is empty after record fitting", ErrInvalidReport)
 	}
-	if int64(len(data)) > c.limits.MaxQueuedBytes {
+	if int64(len(data)) > maxQueuedBytes {
 		return Submission{Reason: SkipQueueFull}, nil
 	}
 	record := queuedRecord{
@@ -130,12 +130,12 @@ func (c *Client) fitRecord(kind recordType, id string, payload any, data []byte,
 	if err != nil {
 		return nil, 0, truncated, err
 	}
-	if len(encoded) <= c.limits.MaxRecordBytes {
+	if len(encoded) <= maxRecordBytes {
 		return data, bodyBytes, truncated, nil
 	}
 	report, ok := payload.(reportPayload)
 	if !ok {
-		return nil, 0, truncated, fmt.Errorf("%w: serialized record is %d bytes, limit %d", ErrInvalidEvent, len(encoded), c.limits.MaxRecordBytes)
+		return nil, 0, truncated, fmt.Errorf("%w: serialized record is %d bytes, limit %d", ErrInvalidEvent, len(encoded), maxRecordBytes)
 	}
 	report, data, err = c.trimReportToRecord(id, kind, report)
 	if err != nil {
@@ -160,8 +160,8 @@ func (c *Client) trimReportToRecord(id string, kind recordType, report reportPay
 	if err != nil {
 		return reportPayload{}, nil, err
 	}
-	if len(encoded) > c.limits.MaxRecordBytes {
-		return reportPayload{}, nil, fmt.Errorf("%w: record metadata exceeds %d bytes", ErrInvalidReport, c.limits.MaxRecordBytes)
+	if len(encoded) > maxRecordBytes {
+		return reportPayload{}, nil, fmt.Errorf("%w: record metadata exceeds %d bytes", ErrInvalidReport, maxRecordBytes)
 	}
 	var best reportPayload
 	var bestData []byte
@@ -177,7 +177,7 @@ func (c *Client) trimReportToRecord(id string, kind recordType, report reportPay
 		if err != nil {
 			return reportPayload{}, nil, err
 		}
-		if len(encoded) <= c.limits.MaxRecordBytes {
+		if len(encoded) <= maxRecordBytes {
 			best, bestData = candidate, data
 			low = middle + 1
 		} else {
@@ -237,7 +237,7 @@ func (c *Client) deleteQueuePayloads(entries []queueEntry) {
 // bounds hold. The record just enqueued has the highest sequence and survives
 // unless a single record exceeds MaxQueuedBytes (checked by the caller).
 func (c *Client) pruneQueue(state *persistedState, now time.Time) []queueEntry {
-	cutoff := now.Add(-c.limits.MaxRecordAge)
+	cutoff := now.Add(-maxRecordAge)
 	removed := make([]queueEntry, 0)
 	kept := state.Queue[:0]
 	var totalBytes int64
@@ -250,7 +250,7 @@ func (c *Client) pruneQueue(state *persistedState, now time.Time) []queueEntry {
 		totalBytes += entry.PayloadBytes
 	}
 	state.Queue = kept
-	for len(state.Queue) > 0 && (len(state.Queue) > c.limits.MaxQueuedRecords || totalBytes > c.limits.MaxQueuedBytes) {
+	for len(state.Queue) > 0 && (len(state.Queue) > maxQueuedRecords || totalBytes > maxQueuedBytes) {
 		entry := state.Queue[0]
 		state.Queue = state.Queue[1:]
 		totalBytes -= entry.PayloadBytes

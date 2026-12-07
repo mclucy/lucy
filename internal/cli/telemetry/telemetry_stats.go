@@ -17,9 +17,9 @@ func actionStats(cmd *cobra.Command, inv *cli.Invocation, state *State) error {
 	if err != nil {
 		return err
 	}
-	output := cli.NewQueryOutput(cmd, inv)
+	output := cli.NewOutput(cmd, inv, cli.Query)
 	if output.JSON() {
-		return statsJSON.Write(output, &stats)
+		return output.WriteJSON(&stats)
 	}
 	telemetryState := "on"
 	if !stats.Enabled {

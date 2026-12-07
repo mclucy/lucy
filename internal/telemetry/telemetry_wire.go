@@ -73,7 +73,7 @@ type uploadResult struct {
 }
 
 func (c *Client) checkHealth(ctx context.Context) error {
-	requestContext, cancel := context.WithTimeout(ctx, c.limits.HealthTimeout)
+	requestContext, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, c.endpoint+"/health", nil)
 	if err != nil {
@@ -93,19 +93,9 @@ func (c *Client) checkHealth(ctx context.Context) error {
 	return nil
 }
 
-// transportDelta carries one upload run's transport counters so the caller can
-// merge them into freshly loaded state after the network work finishes.
-type transportDelta struct {
-	Requests             int64
-	Succeeded            int64
-	RejectedRequests     int64
-	Uncertain            int64
-	Throttles            int64
-	RequestBodyBytes     int64
-	LastRequestBodyBytes int64
-}
-
-func (delta *transportDelta) recordAttempt(outcome attemptOutcome) {
+// TransportStats accumulation for one upload run. The caller merges it into
+// freshly loaded state after the network work finishes.
+func (delta *TransportStats) recordAttempt(outcome attemptOutcome) {
 	delta.Requests++
 	delta.RequestBodyBytes += outcome.requestBytes
 	delta.LastRequestBodyBytes = outcome.requestBytes
@@ -121,11 +111,11 @@ func (delta *transportDelta) recordAttempt(outcome attemptOutcome) {
 
 // recordThrottledAttempt counts one retryable delivery attempt the server
 // identified as intake-limited, by HTTP 429 or an intake_limited rejection.
-func (delta *transportDelta) recordThrottledAttempt() {
+func (delta *TransportStats) recordThrottledAttempt() {
 	delta.Throttles++
 }
 
-func (delta transportDelta) applyTo(state *persistedState) {
+func (delta TransportStats) applyTo(state *persistedState) {
 	state.Transport.Requests += delta.Requests
 	state.Transport.RequestBodyBytes += delta.RequestBodyBytes
 	if delta.Requests > 0 {
@@ -139,10 +129,10 @@ func (delta transportDelta) applyTo(state *persistedState) {
 	}
 }
 
-func (c *Client) uploadRecords(ctx context.Context, body []byte) (uploadResult, transportDelta, error) {
-	var delta transportDelta
+func (c *Client) uploadRecords(ctx context.Context, body []byte) (uploadResult, TransportStats, error) {
+	var delta TransportStats
 	var lastErr error
-	for attempt := 1; attempt <= c.limits.MaxAttempts; attempt++ {
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		outcome, err := c.postOnce(ctx, body)
 		if outcome.attempted {
 			delta.recordAttempt(outcome)
@@ -159,13 +149,13 @@ func (c *Client) uploadRecords(ctx context.Context, body []byte) (uploadResult, 
 		lastErr = err
 		failure, isHTTP := errors.AsType[*httpError](err)
 		retryable := isHTTP && failure.retryable
-		if !retryable || attempt == c.limits.MaxAttempts || ctx.Err() != nil {
+		if !retryable || attempt == maxAttempts || ctx.Err() != nil {
 			if isHTTP {
 				return uploadResult{batchInvalid: failure.batchInvalid}, delta, err
 			}
 			return uploadResult{}, delta, err
 		}
-		delay := c.limits.RetryBackoff
+		delay := retryBackoff
 		for step := 1; step < attempt; step++ {
 			delay = min(delay*2, 2*time.Second)
 		}
@@ -177,10 +167,10 @@ func (c *Client) uploadRecords(ctx context.Context, body []byte) (uploadResult, 
 }
 
 func (c *Client) postOnce(ctx context.Context, body []byte) (attemptOutcome, error) {
-	if len(body) > c.limits.MaxRequestBytes {
-		return attemptOutcome{}, fmt.Errorf("telemetry: request body is %d bytes, limit %d", len(body), c.limits.MaxRequestBytes)
+	if len(body) > maxRequestBytes {
+		return attemptOutcome{}, fmt.Errorf("telemetry: request body is %d bytes, limit %d", len(body), maxRequestBytes)
 	}
-	requestContext, cancel := context.WithTimeout(ctx, c.limits.RequestTimeout)
+	requestContext, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, c.endpoint+"/v1/records", bytes.NewReader(body))
 	if err != nil {

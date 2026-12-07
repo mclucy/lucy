@@ -48,13 +48,55 @@ const (
 )
 
 // Outcome is the result of one Lucy invocation.
-type Outcome string
+//
+//sumtype:decl
+type Outcome interface{ isOutcome() }
+
+// Success is an invocation that completed. Duration is the measured elapsed
+// time and is always recorded.
+type Success struct {
+	Duration time.Duration
+}
+
+// FailureKind selects the report a failure requests.
+type FailureKind uint8
 
 const (
-	OutcomeSuccess  Outcome = "success"
-	OutcomeFailure  Outcome = "failure"
-	OutcomeCanceled Outcome = "canceled"
+	// FailureReported requests an ordinary failure report.
+	FailureReported FailureKind = iota + 1
+	// FailurePanic requests a report with the panic stack.
+	FailurePanic
+	// FailureUnreported requests no report: command misuse or a handled exit.
+	FailureUnreported
 )
+
+// Failure is an invocation that failed. Code is the stable event code.
+type Failure struct {
+	Code string
+	Kind FailureKind
+}
+
+// CancelReason is the event code for an invocation stopped through its
+// context.
+type CancelReason string
+
+const (
+	// CancelRequested records a canceled context.
+	CancelRequested CancelReason = "operation.cancelled"
+	// CancelDeadline records an expired context deadline.
+	CancelDeadline CancelReason = "operation.deadline_exceeded"
+	// CancelPromptAborted records an aborted interactive prompt.
+	CancelPromptAborted CancelReason = "operation.prompt_aborted"
+)
+
+// Canceled is an invocation stopped by cancellation or its deadline.
+type Canceled struct {
+	Reason CancelReason
+}
+
+func (Success) isOutcome()  {}
+func (Failure) isOutcome()  {}
+func (Canceled) isOutcome() {}
 
 // Event describes one non-sensitive invocation observation. Operation is the
 // trusted normalized command path only (for example "java list"); Event
@@ -62,37 +104,46 @@ const (
 type Event struct {
 	InvocationID string
 	Operation    string
-	Duration     time.Duration
-	// DurationMeasured emits duration_ms even when Duration is zero. A
-	// positive Duration is emitted regardless; an unmeasured zero is omitted.
-	DurationMeasured bool
-	Outcome          Outcome
-	ErrorCode        string
-	OccurredAt       time.Time
+	Outcome      Outcome
+	OccurredAt   time.Time
 }
-
-// ReportKind classifies an explicitly submitted report.
-type ReportKind string
-
-const (
-	ReportFailure       ReportKind = "failure"
-	ReportPanic         ReportKind = "panic"
-	ReportAgentFeedback ReportKind = "agent_feedback"
-)
 
 // Report is a free-form, explicitly submitted diagnostic. Body is sanitized,
 // bounded UTF-8 text with common secrets, IP addresses, and absolute paths
 // redacted as defense in depth, not anonymization. Callers must not place raw
-// transcripts or file attachments in Body. Agent and Model are optional
-// bounded identifiers.
-type Report struct {
-	Kind         ReportKind
+// transcripts or file attachments in Body.
+//
+//sumtype:decl
+type Report interface{ isReport() }
+
+// FailureReport reports a failed invocation.
+type FailureReport struct {
+	InvocationID string
+	Body         string
+	CreatedAt    time.Time
+}
+
+// PanicReport reports a panic. Stack holds bounded Lucy frame names.
+type PanicReport struct {
+	InvocationID string
+	Body         string
+	Stack        []string
+	CreatedAt    time.Time
+}
+
+// AgentFeedback reports friction an AI agent observed. Agent and Model are
+// optional bounded identifiers.
+type AgentFeedback struct {
 	InvocationID string
 	Agent        string
 	Model        string
 	Body         string
 	CreatedAt    time.Time
 }
+
+func (FailureReport) isReport() {}
+func (PanicReport) isReport()   {}
+func (AgentFeedback) isReport() {}
 
 // Submission reports whether a record was durably placed in the local queue.
 // Queued means the record will be retried later; it does not mean the server

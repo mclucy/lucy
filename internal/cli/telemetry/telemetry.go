@@ -11,11 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	statsJSON  cli.JSONResult[*telem.Stats]
-	actionJSON cli.JSONResult[*action]
-)
-
 // State is the telemetry handle the root wiring publishes to this command
 // tree. The wiring fills it before commands execute, so handlers read the
 // client at action time rather than at construction.
@@ -56,13 +51,17 @@ func NewCommand(
 		Use: "stats", Short: "Show local telemetry upload statistics", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return actionStats(cmd, inv, state) },
 	}
-	statsJSON.Bind(contracts, status)
-	statsJSON.Bind(contracts, stats)
+	cli.RegisterResult[*telem.Stats](contracts, status)
+	cli.RegisterResult[*telem.Stats](contracts, stats)
 	status.AddCommand(stats)
 	for _, setting := range []struct {
-		name    string
-		enabled bool
-	}{{"on", true}, {"off", false}} {
+		name   string
+		action action
+		state  resultState
+	}{
+		{"on", actionOn, stateOn},
+		{"off", actionOff, stateOff},
+	} {
 		command := &cobra.Command{
 			Use: setting.name, Short: "Turn telemetry " + setting.name, Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
@@ -70,31 +69,32 @@ func NewCommand(
 				if err != nil {
 					return err
 				}
-				if err := client.SetEnabled(cmd.Context(), setting.enabled); err != nil {
+				enabled := setting.action == actionOn
+				if err := client.SetEnabled(cmd.Context(), enabled); err != nil {
 					return err
 				}
 				message := "Telemetry is enabled."
-				actionState := setting.name
-				if !setting.enabled {
+				actionState := setting.state
+				if !enabled {
 					message = "Telemetry is off; pending local records were deleted. Existing remote data was not changed."
-				} else if enabled, err := client.Enabled(cmd.Context()); err != nil {
+				} else if effective, err := client.Enabled(cmd.Context()); err != nil {
 					return err
-				} else if !enabled {
-					actionState = "off"
+				} else if !effective {
+					actionState = stateOff
 					if state.Local {
 						message = "The saved preference is on, but telemetry is disabled in local development builds."
 					} else {
 						message = "The saved preference is on, but telemetry remains off due to the environment."
 					}
 				}
-				return writeAction(cmd, inv, &action{
-					Action:  setting.name,
+				return writeAction(cmd, inv, &result{
+					Action:  setting.action,
 					State:   actionState,
 					Message: message,
 				})
 			},
 		}
-		actionJSON.Bind(contracts, command)
+		cli.RegisterResult[*result](contracts, command)
 		status.AddCommand(command)
 	}
 	reset := &cobra.Command{
@@ -107,14 +107,14 @@ func NewCommand(
 			if _, err := client.ResetIdentity(cmd.Context()); err != nil {
 				return err
 			}
-			return writeAction(cmd, inv, &action{
-				Action:  "reset-id",
-				State:   "reset",
+			return writeAction(cmd, inv, &result{
+				Action:  actionResetID,
+				State:   stateReset,
 				Message: "The client ID and local statistics were reset. Existing remote data was not changed.",
 			})
 		},
 	}
-	actionJSON.Bind(contracts, reset)
+	cli.RegisterResult[*result](contracts, reset)
 	status.AddCommand(reset)
 	cli.MarkTelemetryExempt(status)
 	return status
@@ -130,18 +130,39 @@ func IsCommand(command *cobra.Command) bool {
 	return false
 }
 
-// action is the JSON result of a telemetry control command.
-type action struct {
-	Action   string `json:"action"`
-	State    string `json:"state"`
-	RecordID string `json:"record_id,omitempty"`
-	Message  string `json:"message,omitempty"`
+// action names one telemetry control operation.
+type action string
+
+const (
+	actionOn          action = "on"
+	actionOff         action = "off"
+	actionResetID     action = "reset-id"
+	actionAgentReport action = "agent-report"
+)
+
+// resultState names the state a control operation reached.
+type resultState string
+
+const (
+	stateOn       resultState = "on"
+	stateOff      resultState = "off"
+	stateReset    resultState = "reset"
+	stateQueued   resultState = "queued"
+	stateRejected resultState = "rejected"
+)
+
+// result is the JSON document of a telemetry control command.
+type result struct {
+	Action   action      `json:"action"`
+	State    resultState `json:"state"`
+	RecordID string      `json:"record_id,omitempty"`
+	Message  string      `json:"message,omitempty"`
 }
 
-func writeAction(cmd *cobra.Command, inv *cli.Invocation, value *action) error {
-	output := cli.NewQueryOutput(cmd, inv)
+func writeAction(cmd *cobra.Command, inv *cli.Invocation, value *result) error {
+	output := cli.NewOutput(cmd, inv, cli.Query)
 	if output.JSON() {
-		return actionJSON.Write(output, value)
+		return output.WriteJSON(value)
 	}
 	_, err := fmt.Fprintln(output.Human(), value.Message)
 	return err

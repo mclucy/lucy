@@ -24,7 +24,7 @@ Local development builds skip telemetry collection and uploads, including queued
 
 ## What lucy collects
 
-A command event contains the command path, `lucy` version and build, operating system and architecture, duration when measured, outcome, and an error category. It does not contain raw command lines, arbitrary argument text, typed input, paths, URLs, environment values, search text, or file contents. A randomly generated client ID links events from this installation; it is not derived from hardware or a workspace path, and lucy does not create a cross-process session identifier. The invocation ID joins one event, a local diagnostic log, and any automatic failure or panic report from the same run.
+A command event contains the command path, `lucy` version and build, operating system and architecture, duration for successful invocations, outcome, and an error category. It does not contain raw command lines, arbitrary argument text, typed input, paths, URLs, environment values, search text, or file contents. A randomly generated client ID links events from this installation; it is not derived from hardware or a workspace path, and lucy does not create a cross-process session identifier. The invocation ID joins one event, a local diagnostic log, and any automatic failure or panic report from the same run.
 
 Operational failures can trigger a private diagnostic report with invocation-scoped, filtered lucy diagnostic information; a report can carry a stack and structured error facts. Only product failures and panics trigger automatic reports. Lucy does not trigger discovery, network probes, or workspace scans to fill an event. It does not upload Minecraft server logs, configuration files, full package inventories, or complete command lines.
 

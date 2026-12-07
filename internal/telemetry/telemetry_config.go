@@ -25,11 +25,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/mclucy/lucy/internal/appdata"
+	"github.com/mclucy/lucy/log"
 )
 
 // EnvironmentVariable forces telemetry off for one process when set to 1.
@@ -47,55 +47,26 @@ const (
 	stateDirectoryName = "telemetry"
 	defaultChannel     = "alpha"
 
-	defaultMaxQueuedRecords     = 512
-	defaultMaxQueuedBytes       = 4 << 20
-	defaultMaxEventPayloadBytes = 16 << 10
-	defaultMaxReportBodyBytes   = 64 << 10
-	defaultMaxRecordsPerRequest = 50
-	defaultMaxRequestBytes      = 256 << 10
-	defaultMaxRecordBytes       = 64 << 10
-	defaultMaxAcceptedIDHistory = 2048
-	defaultMaxRecordAge         = 7 * 24 * time.Hour
-	defaultHealthTimeout        = 2 * time.Second
-	defaultRequestTimeout       = 5 * time.Second
-	defaultMaxAttempts          = 3
-	defaultRetryBackoff         = 250 * time.Millisecond
-	defaultCooldown             = 10 * time.Minute
-	defaultLockWait             = 2 * time.Second
-	defaultMaxBatches           = 4
-	defaultFlushTimeout         = 15 * time.Second
-	enqueueLockWait             = 250 * time.Millisecond
-	truncationMarker            = "\n[truncated]"
+	maxQueuedRecords     = 512
+	maxQueuedBytes       = 4 << 20
+	maxEventPayloadBytes = 16 << 10
+	maxReportBodyBytes   = 64 << 10
+	maxRecordsPerRequest = 50
+	maxRequestBytes      = 256 << 10
+	maxRecordBytes       = 64 << 10
+	maxAcceptedIDHistory = 2048
+	maxRecordAge         = 7 * 24 * time.Hour
+	healthTimeout        = 2 * time.Second
+	requestTimeout       = 5 * time.Second
+	maxAttempts          = 3
+	retryBackoff         = 250 * time.Millisecond
+	cooldown             = 10 * time.Minute
+	lockWait             = 2 * time.Second
+	maxBatches           = 4
+	flushTimeout         = 15 * time.Second
+	enqueueLockWait      = 250 * time.Millisecond
+	truncationMarker     = "\n[truncated]"
 )
-
-// Logger is the subset of the Lucy logger used by the client. A *log.Logger
-// satisfies it.
-type Logger interface {
-	Debug(content any, fields ...any)
-	Warn(err error)
-}
-
-// Limits bounds local collection and network requests. Zero values select the
-// default. MaxRecordBytes applies to one serialized wire record, including its
-// JSON envelope. MaxRequestBytes applies to one serialized upload request.
-type Limits struct {
-	MaxQueuedRecords     int
-	MaxQueuedBytes       int64
-	MaxEventPayloadBytes int
-	MaxReportBodyBytes   int
-	MaxRecordsPerRequest int
-	MaxRequestBytes      int
-	MaxRecordBytes       int
-	MaxRecordAge         time.Duration
-	HealthTimeout        time.Duration
-	RequestTimeout       time.Duration
-	MaxAttempts          int
-	RetryBackoff         time.Duration
-	Cooldown             time.Duration
-	LockWait             time.Duration
-	MaxBatches           int
-	FlushTimeout         time.Duration
-}
 
 // Config configures a Client. Directory, Endpoint, and Channel default to the
 // platform user data directory, DefaultEndpoint, and alpha. Endpoint must use
@@ -107,12 +78,9 @@ type Config struct {
 	Channel     string
 	LucyVersion string
 	LucyCommit  string
-	OS          string
-	Arch        string
-	Logger      Logger
+	Logger      *log.Logger
 	HTTPClient  *http.Client
 	Now         func() time.Time
-	Limits      Limits
 }
 
 func (config Config) withDefaults() (Config, error) {
@@ -136,14 +104,6 @@ func (config Config) withDefaults() (Config, error) {
 	}
 	config.LucyVersion = sanitizeVersion(config.LucyVersion)
 	config.LucyCommit = sanitizeCommit(config.LucyCommit)
-	if config.OS == "" {
-		config.OS = runtime.GOOS
-	}
-	if config.Arch == "" {
-		config.Arch = runtime.GOARCH
-	}
-	config.OS = sanitizeToken(config.OS, 32)
-	config.Arch = sanitizeToken(config.Arch, 32)
 	endpoint := strings.TrimSpace(config.Endpoint)
 	if endpoint == "" {
 		endpoint = strings.TrimSpace(DefaultEndpoint)
@@ -153,72 +113,7 @@ func (config Config) withDefaults() (Config, error) {
 		return Config{}, err
 	}
 	config.Endpoint = normalizedEndpoint
-	config.Limits = config.Limits.withDefaults()
 	return config, nil
-}
-
-func (limits Limits) withDefaults() Limits {
-	if limits.MaxQueuedRecords <= 0 {
-		limits.MaxQueuedRecords = defaultMaxQueuedRecords
-	}
-	if limits.MaxQueuedBytes <= 0 {
-		limits.MaxQueuedBytes = defaultMaxQueuedBytes
-	}
-	if limits.MaxEventPayloadBytes <= 0 {
-		limits.MaxEventPayloadBytes = defaultMaxEventPayloadBytes
-	}
-	if limits.MaxReportBodyBytes <= 0 {
-		limits.MaxReportBodyBytes = defaultMaxReportBodyBytes
-	}
-	if limits.MaxRecordsPerRequest <= 0 {
-		limits.MaxRecordsPerRequest = defaultMaxRecordsPerRequest
-	}
-	if limits.MaxRequestBytes <= 0 {
-		limits.MaxRequestBytes = defaultMaxRequestBytes
-	}
-	if limits.MaxRecordBytes <= 0 {
-		limits.MaxRecordBytes = defaultMaxRecordBytes
-	}
-	if limits.MaxRecordAge <= 0 {
-		limits.MaxRecordAge = defaultMaxRecordAge
-	}
-	if limits.HealthTimeout <= 0 {
-		limits.HealthTimeout = defaultHealthTimeout
-	}
-	if limits.RequestTimeout <= 0 {
-		limits.RequestTimeout = defaultRequestTimeout
-	}
-	if limits.MaxAttempts <= 0 {
-		limits.MaxAttempts = defaultMaxAttempts
-	}
-	if limits.RetryBackoff <= 0 {
-		limits.RetryBackoff = defaultRetryBackoff
-	}
-	if limits.Cooldown <= 0 {
-		limits.Cooldown = defaultCooldown
-	}
-	if limits.LockWait < 0 {
-		limits.LockWait = 0
-	} else if limits.LockWait == 0 {
-		limits.LockWait = defaultLockWait
-	}
-	if limits.MaxBatches <= 0 {
-		limits.MaxBatches = defaultMaxBatches
-	}
-	if limits.FlushTimeout <= 0 {
-		limits.FlushTimeout = defaultFlushTimeout
-	}
-	// One record must always fit in a request and in the local queue.
-	if limits.MaxRequestBytes < limits.MaxRecordBytes+1024 {
-		limits.MaxRequestBytes = limits.MaxRecordBytes + 1024
-	}
-	if limits.MaxQueuedBytes < int64(limits.MaxRecordBytes) {
-		limits.MaxQueuedBytes = int64(limits.MaxRecordBytes)
-	}
-	if limits.MaxReportBodyBytes > limits.MaxRecordBytes {
-		limits.MaxReportBodyBytes = limits.MaxRecordBytes
-	}
-	return limits
 }
 
 func defaultDirectory() (string, error) {

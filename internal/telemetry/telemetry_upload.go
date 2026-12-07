@@ -51,7 +51,7 @@ func (c *Client) Flush(ctx context.Context) (FlushResult, error) {
 	}
 	defer releaseUpload()
 
-	flushContext, cancel := context.WithTimeout(ctx, c.limits.FlushTimeout)
+	flushContext, cancel := context.WithTimeout(ctx, flushTimeout)
 	defer cancel()
 	now := c.now()
 	skipped := make(map[string]struct{})
@@ -88,7 +88,7 @@ func (c *Client) Flush(ctx context.Context) (FlushResult, error) {
 		return result, nil
 	}
 
-	for range c.limits.MaxBatches {
+	for range maxBatches {
 		if flushContext.Err() != nil {
 			break
 		}
@@ -141,7 +141,7 @@ type uploadSkip struct {
 // cooldown, and prepares the next batch body. The upload lock is already held,
 // so no other uploader can drain the queue while the batch is in flight.
 func (c *Client) prepareUpload(ctx context.Context, skipped map[string]struct{}, now time.Time) (preparedBatch, int, *uploadSkip, error) {
-	release, err := c.enterOperation(ctx, c.limits.LockWait)
+	release, err := c.enterOperation(ctx, lockWait)
 	if err != nil {
 		return preparedBatch{}, 0, nil, err
 	}
@@ -201,14 +201,14 @@ func (c *Client) applyUploadOutcome(
 	ctx context.Context,
 	batch preparedBatch,
 	upload uploadResult,
-	delta transportDelta,
+	delta TransportStats,
 	uploadErr error,
 	skipped map[string]struct{},
 	now time.Time,
 ) (accepted []queueEntry, rejected []queueEntry, remaining int, stop bool, detail string, err error) {
-	outcomeCtx, cancel := context.WithTimeout(context.Background(), c.limits.LockWait)
+	outcomeCtx, cancel := context.WithTimeout(context.Background(), lockWait)
 	defer cancel()
-	release, err := c.enterOperation(outcomeCtx, c.limits.LockWait)
+	release, err := c.enterOperation(outcomeCtx, lockWait)
 	if err != nil {
 		return nil, nil, 0, false, "", err
 	}
@@ -233,7 +233,7 @@ func (c *Client) applyUploadOutcome(
 		if errors.Is(ctx.Err(), context.Canceled) {
 			state.LastError = message
 		} else {
-			state.deferRetry(now, c.limits.Cooldown, message)
+			state.deferRetry(now, cooldown, message)
 		}
 		if err := c.saveState(state, now); err != nil {
 			return nil, nil, 0, false, "", err
@@ -259,9 +259,9 @@ func (c *Client) applyUploadOutcome(
 }
 
 func (c *Client) deferUploadRetry(message string, now time.Time) (string, int, error) {
-	retryCtx, cancel := context.WithTimeout(context.Background(), c.limits.LockWait)
+	retryCtx, cancel := context.WithTimeout(context.Background(), lockWait)
 	defer cancel()
-	release, err := c.enterOperation(retryCtx, c.limits.LockWait)
+	release, err := c.enterOperation(retryCtx, lockWait)
 	if err != nil {
 		return "", 0, err
 	}
@@ -270,7 +270,7 @@ func (c *Client) deferUploadRetry(message string, now time.Time) (string, int, e
 	if err != nil {
 		return "", 0, err
 	}
-	state.deferRetry(now, c.limits.Cooldown, message)
+	state.deferRetry(now, cooldown, message)
 	if err := c.saveState(state, now); err != nil {
 		return "", 0, err
 	}
@@ -282,7 +282,7 @@ func (c *Client) deferUploadRetry(message string, now time.Time) (string, int, e
 // they cannot block healthy records.
 func (c *Client) prepareBatch(state *persistedState, skipped map[string]struct{}) (preparedBatch, []queueEntry) {
 	batch := preparedBatch{
-		records: make([]preparedRecord, 0, min(len(state.Queue), c.limits.MaxRecordsPerRequest)),
+		records: make([]preparedRecord, 0, min(len(state.Queue), maxRecordsPerRequest)),
 	}
 	missing := make([]queueEntry, 0)
 	estimated := len(`{"records":[]}`)
@@ -290,7 +290,7 @@ func (c *Client) prepareBatch(state *persistedState, skipped map[string]struct{}
 		if _, skip := skipped[entry.ID]; skip {
 			continue
 		}
-		if len(batch.records) >= c.limits.MaxRecordsPerRequest {
+		if len(batch.records) >= maxRecordsPerRequest {
 			break
 		}
 		record, err := c.readQueueRecord(entry.ID)
@@ -300,7 +300,7 @@ func (c *Client) prepareBatch(state *persistedState, skipped map[string]struct{}
 			continue
 		}
 		encoded, err := marshalCanonical(wireRecord{ID: entry.ID, Type: entry.Type, Payload: record.Payload})
-		if err != nil || len(encoded) > c.limits.MaxRecordBytes {
+		if err != nil || len(encoded) > maxRecordBytes {
 			missing = append(missing, entry)
 			continue
 		}
@@ -308,7 +308,7 @@ func (c *Client) prepareBatch(state *persistedState, skipped map[string]struct{}
 		if len(batch.records) > 0 {
 			additional++
 		}
-		if len(batch.records) > 0 && estimated+additional > c.limits.MaxRequestBytes {
+		if len(batch.records) > 0 && estimated+additional > maxRequestBytes {
 			break
 		}
 		estimated += additional
@@ -374,6 +374,7 @@ func (c *Client) applyUploadResult(state *persistedState, prepared []preparedRec
 				state.Accepted.Reports++
 				state.Accepted.ReportBodyBytes += item.entry.BodyBytes
 			}
+			state.Accepted.Records++
 			continue
 		}
 		if _, ok := rejectedIDs[item.entry.ID]; ok {
