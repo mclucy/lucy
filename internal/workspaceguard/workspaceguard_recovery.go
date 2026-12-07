@@ -6,9 +6,8 @@ import (
 )
 
 // RecoverInstall must run with workspace ownership before reading state for a
-// new mutation. Journal detection stays read-only, so a workspace without a
-// pending journal needs no runtime check; replay itself performs the mandatory
-// inactivity check before any mutation.
+// new mutation. A workspace without a pending journal needs no runtime check;
+// replay itself performs the mandatory inactivity check before any mutation.
 func RecoverInstall(root string, logger *log.Logger) error {
 	journal, err := workspacewrite.ReadJournal(root)
 	if err != nil {

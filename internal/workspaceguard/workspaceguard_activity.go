@@ -38,13 +38,14 @@ func CheckInactive(root string, during string) error {
 		if err := yaml.Load(data, &state); err != nil {
 			return err
 		}
-		if state.Server.Directory != "" {
-			directory := filepath.FromSlash(state.Server.Directory)
-			if err := workspacewrite.SafePath(root, directory); err != nil {
-				return err
-			}
-			directories[filepath.Join(root, directory)] = true
+		if state.Server.Directory == "" {
+			continue
 		}
+		directory := filepath.FromSlash(state.Server.Directory)
+		if err := workspacewrite.SafePath(root, directory); err != nil {
+			return err
+		}
+		directories[filepath.Join(root, directory)] = true
 	}
 	for directory := range directories {
 		if workspace.RunningAt(directory) {
