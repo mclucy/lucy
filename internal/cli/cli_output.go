@@ -218,9 +218,8 @@ func (o *installOutput) Render(result *install.Result) error {
 	if result == nil {
 		return nil
 	}
-	result.Warnings = append(result.Warnings, javaWarnings(result.Java)...)
-	warnings := warningMessages(result.Warnings)
-	result.WarningMessages = append(warnings, o.Warnings()...)
+	result.Warnings = append(result.Warnings, warningMessages(javaWarnings(result.Java))...)
+	result.Warnings = append(result.Warnings, o.Warnings()...)
 	if o.JSON() {
 		return installJSON.Write(o.Output, result)
 	}
@@ -235,7 +234,7 @@ func (o *installOutput) Render(result *install.Result) error {
 		}
 	} else {
 		var changes []string
-		if result.Server.Change == install.ChangeUpgraded {
+		if _, upgraded := result.Server.Change.(install.Upgraded); upgraded {
 			changes = append(changes, serverChangeLine(result.Server, o.inv.Theme))
 		}
 		changes = append(changes, packageChangeLines(result.Packages, o.inv.Theme)...)
@@ -252,7 +251,7 @@ func (o *installOutput) Render(result *install.Result) error {
 	// Flush the summary before warnings so the two surfaces cannot interleave.
 	o.renderer.Close()
 	for _, warning := range result.Warnings {
-		o.warn(warning)
+		o.warn(errors.New(warning))
 	}
 	for _, diagnostic := range result.Diagnostics {
 		o.warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))
@@ -564,8 +563,8 @@ func phaseText(phase install.PhaseInfo) string {
 
 func serverChangeLine(change install.ServerChange, theme style.Theme) string {
 	version := string(change.Version)
-	if change.Change == install.ChangeUpgraded {
-		version = fmt.Sprintf("%s → %s", change.Previous, change.Version)
+	if upgraded, ok := change.Change.(install.Upgraded); ok {
+		version = fmt.Sprintf("%s → %s", upgraded.Previous, change.Version)
 	}
 	return fmt.Sprintf(
 		"  %s %s %s",
@@ -583,12 +582,17 @@ func packageChangeLines(changes []install.PackageChange, theme style.Theme) []st
 	lines := make([]string, 0, len(changes))
 	for _, change := range changes {
 		version := string(change.Version)
-		switch change.Change {
-		case install.ChangeUpgraded, install.ChangeDowngraded, install.ChangeChanged:
-			version = fmt.Sprintf("%s → %s", change.Previous, change.Version)
-		case install.ChangeRebuilt:
-			if change.PreviousReleaseID != "" && change.ReleaseID != "" && change.PreviousReleaseID != change.ReleaseID {
-				version = fmt.Sprintf("%s (build %s → %s)", change.Version, change.PreviousReleaseID, change.ReleaseID)
+		switch value := change.Change.(type) {
+		case install.Added, install.Removed, install.Unchanged:
+		case install.Upgraded:
+			version = fmt.Sprintf("%s → %s", value.Previous, change.Version)
+		case install.Downgraded:
+			version = fmt.Sprintf("%s → %s", value.Previous, change.Version)
+		case install.Changed:
+			version = fmt.Sprintf("%s → %s", value.Previous, change.Version)
+		case install.Rebuilt:
+			if value.PreviousReleaseID != "" && change.ReleaseID != "" && value.PreviousReleaseID != change.ReleaseID {
+				version = fmt.Sprintf("%s (build %s → %s)", change.Version, value.PreviousReleaseID, change.ReleaseID)
 			} else {
 				version = fmt.Sprintf("%s (build changed)", change.Version)
 			}
@@ -600,7 +604,7 @@ func packageChangeLines(changes []install.PackageChange, theme style.Theme) []st
 			change.Name,
 			version,
 		)
-		if change.Change == install.ChangeAdded && !change.Direct && len(change.RequiredBy) > 0 {
+		if _, added := change.Change.(install.Added); added && !change.Direct && len(change.RequiredBy) > 0 {
 			line += "   " + theme.Muted("dependency of "+joinLimited(change.RequiredBy, 2))
 		}
 		lines = append(lines, line)
@@ -609,22 +613,23 @@ func packageChangeLines(changes []install.PackageChange, theme style.Theme) []st
 }
 
 func changeGlyph(change install.Change, theme style.Theme) string {
-	switch change {
-	case install.ChangeAdded:
+	switch change.(type) {
+	case install.Added:
 		return theme.Success("+")
-	case install.ChangeRemoved:
+	case install.Removed:
 		return theme.Failure("-")
-	case install.ChangeUpgraded:
+	case install.Upgraded:
 		return theme.Warning("~")
-	case install.ChangeDowngraded:
+	case install.Downgraded:
 		return theme.Failure("v")
-	case install.ChangeRebuilt:
+	case install.Rebuilt:
 		return theme.Warning("r")
-	case install.ChangeChanged:
+	case install.Changed:
 		return theme.Warning("!")
-	default:
+	case install.Unchanged:
 		return " "
 	}
+	return " "
 }
 
 func joinLimited(values []string, limit int) string {

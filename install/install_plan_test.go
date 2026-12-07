@@ -70,18 +70,14 @@ func testInstallService() *Service {
 func TestResolveReplaysUnchangedLock(t *testing.T) {
 	root, d, lock := testWorkspace(t)
 	holdWorkspaceLock(t, root)
-	_, result, err := testInstallService().Resolve(
-		context.Background(),
-		root,
-		d,
-		lock,
-		Options{},
-	)
+	result, err := testInstallService().Sync(context.Background(), root, Resolve{
+		Basis: Basis{Manifest: d, Previous: lock},
+	})
 	if err != nil {
-		t.Fatalf("Resolve() error = %v", err)
+		t.Fatalf("Sync() error = %v", err)
 	}
-	if result.Mode != ModeReplay {
-		t.Fatalf("Resolve() mode = %q, want %q", result.Mode, ModeReplay)
+	if _, replayed := result.Outcome.(Replayed); !replayed {
+		t.Fatalf("Sync() outcome = %T, want %T", result.Outcome, Replayed{})
 	}
 	if result.PublishedLock {
 		t.Fatal("Resolve() reported a lock publication for a replay")
@@ -95,7 +91,9 @@ func TestPreflightRejectsExpectedManifestMismatch(t *testing.T) {
 		root,
 		d,
 		lock,
-		Options{ExpectedManifest: "sha256:not-the-manifest"},
+		false,
+		"sha256:not-the-manifest",
+		"",
 		nil,
 	)
 	if err == nil || !strings.Contains(err.Error(), "manifest changed") {
@@ -110,7 +108,9 @@ func TestPreflightRejectsExpectedLockMismatch(t *testing.T) {
 		root,
 		d,
 		lock,
-		Options{ExpectedLock: "sha256:not-the-lock"},
+		false,
+		"",
+		"sha256:not-the-lock",
 		nil,
 	)
 	if err == nil || !strings.Contains(err.Error(), "lock changed") {
@@ -133,10 +133,9 @@ func TestPreflightAcceptsExpectedFingerprints(t *testing.T) {
 		root,
 		d,
 		lock,
-		Options{
-			ExpectedManifest: manifestFingerprint,
-			ExpectedLock:     lockFingerprint,
-		},
+		false,
+		manifestFingerprint,
+		lockFingerprint,
 		nil,
 	); err != nil {
 		t.Fatalf("preflightLocked() error = %v", err)
@@ -160,21 +159,31 @@ func TestPlanFromResolutionUsesCapturedBase(t *testing.T) {
 	}
 	resolved := *lock
 	resolved.ManifestFingerprint = finalFingerprint
-	plan, err := PlanFromResolution(base, d, lock, &resolved, true)
-	if err != nil {
-		t.Fatalf("PlanFromResolution() error = %v", err)
+	plan := Preview{
+		Base:            base,
+		Manifest:        d,
+		Previous:        lock,
+		Resolved:        &resolved,
+		PublishManifest: true,
 	}
 	if err := checkBaseAt(t, root, plan); err != nil {
 		t.Fatalf("checkBase() error = %v, want a plan the workspace satisfies", err)
 	}
-	if _, err := PlanFromResolution(WorkspaceDocuments{}, d, lock, &resolved, true); err == nil {
-		t.Fatal("PlanFromResolution() accepted a plan without a workspace capture")
+	if _, err := testInstallService().Sync(context.Background(), root, Preview{
+		Manifest: d,
+		Previous: lock,
+		Resolved: &resolved,
+	}); err == nil {
+		t.Fatal("Sync() accepted a preview without a workspace capture")
 	}
 	stale := *lock
 	stale.ManifestFingerprint = "sha256:stale"
-	plan, err = PlanFromResolution(base, d, &stale, &resolved, true)
-	if err != nil {
-		t.Fatalf("PlanFromResolution() error = %v", err)
+	plan = Preview{
+		Base:            base,
+		Manifest:        d,
+		Previous:        &stale,
+		Resolved:        &resolved,
+		PublishManifest: true,
 	}
 	documents, err := CaptureWorkspaceDocuments(root)
 	if err != nil {
@@ -186,22 +195,6 @@ func TestPlanFromResolutionUsesCapturedBase(t *testing.T) {
 	}
 	if err := plan.checkBase(manifest, currentLock, documents); err == nil {
 		t.Fatal("checkBase() accepted a previous lock that is not the captured base")
-	}
-}
-
-func TestResolveLockRejectsForceWithLocked(t *testing.T) {
-	root, d, lock := testWorkspace(t)
-	_, err := testInstallService().resolveLock(
-		context.Background(),
-		root,
-		d,
-		lock,
-		&Options{ForceResolve: true, Locked: true},
-		nil,
-		newResult(),
-	)
-	if err == nil || !strings.Contains(err.Error(), "cannot force resolution") {
-		t.Fatalf("resolveLock() error = %v, want a force/locked conflict", err)
 	}
 }
 
@@ -223,22 +216,23 @@ func testPlanFixture(
 	root string,
 	d *document.Manifest,
 	lock *document.Lock,
-) *Plan {
+) Preview {
 	t.Helper()
 	base, err := CaptureWorkspaceDocuments(root)
 	if err != nil {
 		t.Fatalf("CaptureWorkspaceDocuments() error = %v", err)
 	}
-	plan, err := PlanFromResolution(base, d, lock, lock, false)
-	if err != nil {
-		t.Fatalf("PlanFromResolution() error = %v", err)
+	return Preview{
+		Base:     base,
+		Manifest: d,
+		Previous: lock,
+		Resolved: lock,
 	}
-	return plan
 }
 
 // checkBaseAt captures the workspace the way ApplyPlan does, so the
 // test exercises the same observation the plan check consumes.
-func checkBaseAt(t *testing.T, root string, plan *Plan) error {
+func checkBaseAt(t *testing.T, root string, plan Preview) error {
 	t.Helper()
 	documents, err := CaptureWorkspaceDocuments(root)
 	if err != nil {

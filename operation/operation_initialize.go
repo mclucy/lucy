@@ -441,49 +441,71 @@ func (s *Service) resolveAdoptedLock(
 	if runtimeObserved != nil {
 		localRuntime = runtimeObserved.files
 	}
-	resolved, resolution, err := s.install.Resolve(
-		ctx,
-		root,
-		manifest,
-		old,
-		install.Options{
-			Strictness:   resolve.StrictnessAcceptBroken,
-			Trace:        opts.Trace,
-			Materialize:  opts.Materialize,
-			Adopted:      releases,
-			LocalRuntime: localRuntime,
+	resolution, err := s.install.Sync(ctx, root, install.Resolve{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Previous:    old,
+			Strictness:  resolve.StrictnessAcceptBroken,
+			Acquisition: install.Acquisition{Trace: opts.Trace, Materialize: opts.Materialize},
 		},
-	)
+		Adopted:      releases,
+		LocalRuntime: localRuntime,
+	})
+	if err != nil {
+		return nil, err
+	}
 	if observed != nil && resolution != nil {
 		warnings := resolution.Warnings
 		if len(reportedMissing) > 0 {
 			warnings = dropReportedMissingModules(warnings, reportedMissing)
 		}
-		observed.Warnings = append(observed.Warnings, warnings...)
+		for _, warning := range warnings {
+			observed.Warnings = append(observed.Warnings, errors.New(warning))
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return resolved, nil
+	return resolution.Resolved, nil
 }
 
 // dropReportedMissingModules drops resolution warnings for absent modules the
 // adoption report already named. Every other warning stays.
 func dropReportedMissingModules(
-	warnings []error,
+	warnings []string,
 	reported map[string]struct{},
-) []error {
+) []string {
 	kept := warnings[:0]
 	for _, warning := range warnings {
-		var missing *resolve.MissingModuleError
-		if errors.As(warning, &missing) {
-			if _, ok := reported[missing.Required]; ok {
-				continue
-			}
+		if reportedModuleRequirement(warning, reported) {
+			continue
 		}
 		kept = append(kept, warning)
 	}
 	return kept
+}
+
+// reportedModuleRequirement reports whether a missing-module warning names a
+// requirement the adoption report already covers.
+func reportedModuleRequirement(
+	warning string,
+	reported map[string]struct{},
+) bool {
+	_, tail, ok := strings.Cut(warning, " requires ")
+	if !ok {
+		return false
+	}
+	requirement, _, ok := strings.Cut(tail, ", but no package provides it")
+	if !ok {
+		return false
+	}
+	for _, alternative := range strings.Split(requirement, "|") {
+		fields := strings.Fields(strings.TrimSpace(alternative))
+		if len(fields) == 0 {
+			continue
+		}
+		if _, ok := reported[fields[0]]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // publishInitialization commits the manifest, lock, and receipt together,
@@ -516,7 +538,7 @@ func (s *Service) publishInitialization(
 	const imagePhase = "runtime image"
 	opts.Trace.ReportPhaseStarted(imagePhase)
 	imageStarted := time.Now()
-	image, err := s.install.RuntimeImage(ctx, root, resolved, install.Options{
+	image, err := s.install.RuntimeImage(ctx, root, resolved, install.Acquisition{
 		Trace:       opts.Trace,
 		Materialize: opts.Materialize,
 	})
@@ -565,11 +587,10 @@ func (s *Service) publishInitialization(
 	// completes: the artifact store's sweep cannot reclaim the bytes
 	// resolution materialized while the workspace still had no visible lock.
 	var committedErr *install.CommittedError
-	adoptWarnings, adoptErr := install.AdoptExistingWorkspace(root, install.AdoptOptions{
+	adoptResult, adoptErr := s.install.Sync(ctx, root, install.Adopt{
 		Manifest:         manifest,
 		Lock:             resolved,
-		Image:            image,
-		RuntimeFiles:     runtimeFiles,
+		Runtime:          install.ClaimedImage{Outputs: image, Files: runtimeFiles},
 		Packages:         adoptedPackages,
 		Logger:           s.logger,
 		PublishLock:      publishLock,
@@ -590,7 +611,11 @@ func (s *Service) publishInitialization(
 		result.Warnings = observed.Warnings
 		result.Discovery = observed.Discovery
 	}
-	result.Warnings = append(result.Warnings, adoptWarnings...)
+	if adoptResult != nil {
+		for _, warning := range adoptResult.Warnings {
+			result.Warnings = append(result.Warnings, errors.New(warning))
+		}
+	}
 	// Registration is required even when the transaction committed but its
 	// cleanup or post-commit verification failed: the published lock must stay
 	// traceable by the artifact store's sweep. The original committed error is

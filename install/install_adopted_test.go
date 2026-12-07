@@ -63,13 +63,13 @@ func TestLocalRuntimeSourceKeepsRequestedDigestsPerMaterialization(t *testing.T)
 	path := filepath.Join(root, "server.jar")
 	adoptedTestWrite(t, path, data)
 	digests := adoptedTestDigests(data)
-	source := newLocalRuntimeSource(root, []AdoptedRuntimeFile{{
+	store := &downloadStore{local: newLocalRuntimeFiles(root, []AdoptedRuntimeFile{{
 		Path:           path,
 		ExpectedSHA256: digests["sha256"],
-	}})
+	}})}
 	ctx := context.Background()
 
-	first, matched, err := source.materialize(ctx, &catalog.Artifact{
+	first, matched, err := store.localMaterialize(ctx, &catalog.Artifact{
 		Filename: "server.jar",
 		Hashes:   map[string]string{"sha256": digests["sha256"]},
 	})
@@ -83,7 +83,7 @@ func TestLocalRuntimeSourceKeepsRequestedDigestsPerMaterialization(t *testing.T)
 		t.Fatalf("materialized bytes = %q, %v", got, err)
 	}
 
-	second, matched, err := source.materialize(ctx, &catalog.Artifact{
+	second, matched, err := store.localMaterialize(ctx, &catalog.Artifact{
 		Filename: "server.jar",
 		Hashes:   map[string]string{"sha1": digests["sha1"]},
 	})
@@ -99,7 +99,7 @@ func TestLocalRuntimeSourceKeepsRequestedDigestsPerMaterialization(t *testing.T)
 		t.Fatalf("a later request added sha1 to an earlier map: %v", first.Hashes)
 	}
 
-	third, matched, err := source.materialize(ctx, &catalog.Artifact{
+	third, matched, err := store.localMaterialize(ctx, &catalog.Artifact{
 		Filename: "server.jar",
 		Hashes:   map[string]string{"md5": digests["md5"]},
 	})
@@ -213,21 +213,19 @@ func TestResolveReuseAddsProvenSHA256AndReplaysOffline(t *testing.T) {
 	originalSHA1 := strings.ToUpper(digests["sha1"])
 	lock.Server.Artifact.Hashes = map[string]string{"sha1": originalSHA1}
 
-	resolved, result, err := testInstallService().Resolve(
-		context.Background(),
-		root,
-		manifest,
-		lock,
-		Options{LocalRuntime: []AdoptedRuntimeFile{{
+	result, err := testInstallService().Sync(context.Background(), root, Resolve{
+		Basis: Basis{Manifest: manifest, Previous: lock},
+		LocalRuntime: []AdoptedRuntimeFile{{
 			Path:           corePath,
 			ExpectedSHA256: digests["sha256"],
-		}}},
-	)
+		}},
+	})
 	if err != nil {
-		t.Fatalf("Resolve() error = %v", err)
+		t.Fatalf("Sync() error = %v", err)
 	}
-	if result.Mode != ModeReplay {
-		t.Fatalf("Resolve() mode = %q, want %q", result.Mode, ModeReplay)
+	resolved := result.Resolved
+	if _, replayed := result.Outcome.(Replayed); !replayed {
+		t.Fatalf("Sync() outcome = %T, want %T", result.Outcome, Replayed{})
 	}
 	if resolved == lock {
 		t.Fatal("adding a proven sha256 did not produce an enriched lock copy")
@@ -258,20 +256,17 @@ func TestResolveReuseAddsProvenSHA256AndReplaysOffline(t *testing.T) {
 
 	// A lock that already pins the proven SHA-256 must keep its exact bytes
 	// and pointer identity.
-	again, _, err := testInstallService().Resolve(
-		context.Background(),
-		root,
-		manifest,
-		resolved,
-		Options{LocalRuntime: []AdoptedRuntimeFile{{
+	againResult, err := testInstallService().Sync(context.Background(), root, Resolve{
+		Basis: Basis{Manifest: manifest, Previous: resolved},
+		LocalRuntime: []AdoptedRuntimeFile{{
 			Path:           corePath,
 			ExpectedSHA256: digests["sha256"],
-		}}},
-	)
+		}},
+	})
 	if err != nil {
-		t.Fatalf("Resolve() with unchanged pins error = %v", err)
+		t.Fatalf("Sync() with unchanged pins error = %v", err)
 	}
-	if again != resolved {
+	if againResult.Resolved != resolved {
 		t.Fatal("an already-pinned lock no longer kept pointer identity")
 	}
 }

@@ -19,7 +19,7 @@ import (
 func adoptPackages(
 	files *os.Root,
 	root string,
-	opts AdoptOptions,
+	opts Adopt,
 	tracked map[string]bool,
 	ledger *adoptionLedger,
 ) error {
@@ -114,7 +114,7 @@ func lockedPackageID(lock *document.Lock, path string) string {
 // generate exactly those bytes.
 func adoptMCDRWrapper(
 	root string,
-	opts AdoptOptions,
+	opts Adopt,
 	tracked map[string]bool,
 	ledger *adoptionLedger,
 ) error {

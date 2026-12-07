@@ -65,7 +65,7 @@ func (t *Trace) ReportPhaseProgress(name string, count, total int) {
 	t.progressPhase(name, count, total)
 }
 
-// bootstrapProgress adapts the bootstrap package's callback shape to this
+// bootstrapProgress adapts the bootstrap package's progress function to this
 // operation's trace without either package importing the other.
 func (t *Trace) bootstrapProgress() bootstrap.Progress {
 	if t == nil {

@@ -17,13 +17,13 @@ import (
 // PythonHost locates MCDReforged and runs its environment probes.
 type PythonHost struct {
 	LookPath func(name string) (string, error)
-	Output   func(ctx context.Context, root, name string, args []string, output io.Writer) ([]byte, error)
+	Run      func(ctx context.Context, root, name string, args []string, output io.Writer) ([]byte, error)
 }
 
 func NewPythonHost() *PythonHost {
 	return &PythonHost{
 		LookPath: exec.LookPath,
-		Output: func(
+		Run: func(
 			ctx context.Context,
 			root, name string,
 			args []string,
@@ -49,7 +49,7 @@ func (h *PythonHost) probe(ctx context.Context, root, name string, args []string
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := h.Output(ctx, root, name, args, output)
+	raw, err := h.Run(ctx, root, name, args, output)
 	if canceled := ctx.Err(); canceled != nil {
 		return nil, canceled
 	}

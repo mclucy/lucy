@@ -12,7 +12,12 @@ import (
 // selectJava selects the Java runtime of the locked server. When the
 // selection misses the requirement and the caller can provision a runtime,
 // the caller runs first and the runtime is selected again.
-func (s *Service) selectJava(ctx context.Context, root string, resolved *document.Lock, opts Options) (javaruntime.Check, error) {
+func (s *Service) selectJava(
+	ctx context.Context,
+	root string,
+	resolved *document.Lock,
+	provisionJava func(context.Context, javaruntime.Requirement, javaruntime.Check) (string, error),
+) (javaruntime.Check, error) {
 	requirement := javaruntime.RequirementOf(resolved, s.logger)
 	configured, err := configuredJava(root, s.logger)
 	if err != nil {
@@ -22,10 +27,10 @@ func (s *Service) selectJava(ctx context.Context, root string, resolved *documen
 	if err != nil {
 		return nil, err
 	}
-	if opts.ProvisionJava == nil || check.Satisfied() {
+	if provisionJava == nil || check.Satisfied() {
 		return check, nil
 	}
-	home, err := opts.ProvisionJava(ctx, requirement, check)
+	home, err := provisionJava(ctx, requirement, check)
 	if err != nil {
 		return nil, err
 	}

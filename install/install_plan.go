@@ -14,34 +14,19 @@ import (
 	"github.com/mclucy/lucy/workspace"
 )
 
-// Plan is the resolved outcome of one installation decision. It carries the
-// documents the commit will publish and the exact workspace capture it was
-// planned from, so applying it cannot silently consume a concurrent edit.
-type Plan struct {
-	Manifest        *document.Manifest
-	Previous        *document.Lock
-	Resolved        *document.Lock
-	PublishManifest bool
-	PublishLock     bool
-	// base pins the manifest, lock, and receipt bytes this plan answers.
-	// ApplyPlan refuses a workspace whose captured documents differ.
-	base   WorkspaceDocuments
-	Result *Result
-}
-
-// checkBase verifies the workspace still holds the documents the plan was
-// built from, and that the documents the plan answers agree with that capture.
-// The decoded manifest and lock are the preflight observation of that same
-// capture, so no extra fingerprint data is stored on the plan.
-func (p *Plan) checkBase(
+// checkBase verifies the workspace still holds the documents the decision was
+// built from, and that the decision's documents agree with that capture. The
+// decoded manifest and lock are the preflight observation of that same
+// capture, so no extra fingerprint data is stored on the decision.
+func (p Preview) checkBase(
 	manifest *document.Manifest,
 	lock *document.Lock,
 	documents WorkspaceDocuments,
 ) error {
-	if len(p.base.documents) == 0 {
+	if len(p.Base.documents) == 0 {
 		return fmt.Errorf("plan has no captured workspace state; replan from current documents")
 	}
-	if err := p.base.matches(documents); err != nil {
+	if err := p.Base.matches(documents); err != nil {
 		return err
 	}
 	if !p.PublishManifest {
@@ -124,7 +109,9 @@ func preflightLocked(
 	root string,
 	d *document.Manifest,
 	old *document.Lock,
-	opts Options,
+	publishManifest bool,
+	expectedManifest string,
+	expectedLock string,
 	logger *log.Logger,
 ) (*document.Manifest, *document.Lock, WorkspaceDocuments, error) {
 	if d == nil && old == nil {
@@ -159,7 +146,7 @@ func preflightLocked(
 	if baseLock != nil {
 		add(baseLock.Server.Directory)
 	}
-	if opts.PublishManifest && d != nil {
+	if publishManifest && d != nil {
 		add(d.Server.Directory)
 	}
 	if baseManifest == nil && baseLock == nil {
@@ -178,7 +165,7 @@ func preflightLocked(
 	}
 	// Callers that read the documents before the writer lock pin what they
 	// read, so recovery or a concurrent edit fails instead of being overwritten.
-	if opts.ExpectedManifest != "" {
+	if expectedManifest != "" {
 		fingerprint := ""
 		if baseManifest != nil {
 			fingerprint, err = baseManifest.Fingerprint()
@@ -186,11 +173,11 @@ func preflightLocked(
 				return nil, nil, WorkspaceDocuments{}, err
 			}
 		}
-		if fingerprint != opts.ExpectedManifest {
+		if fingerprint != expectedManifest {
 			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("manifest changed during package selection; retry from current intent")
 		}
 	}
-	if opts.ExpectedLock != "" {
+	if expectedLock != "" {
 		fingerprint := ""
 		if baseLock != nil {
 			fingerprint, err = baseLock.Fingerprint()
@@ -198,7 +185,7 @@ func preflightLocked(
 				return nil, nil, WorkspaceDocuments{}, err
 			}
 		}
-		if fingerprint != opts.ExpectedLock {
+		if fingerprint != expectedLock {
 			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("lock changed during package selection; retry from current state")
 		}
 	}
@@ -206,66 +193,55 @@ func preflightLocked(
 }
 
 // resolveLock performs the installation mode decision and resolution. The
-// caller must hold the workspace writer lock.
+// caller must hold the workspace writer lock. It reports whether the commit
+// must publish the lock.
 func (s *Service) resolveLock(
 	ctx context.Context,
 	root string,
 	d *document.Manifest,
 	old *document.Lock,
-	opts *Options,
+	m Converge,
 	store *downloadStore,
 	result *Result,
-) (*document.Lock, error) {
+) (*document.Lock, bool, error) {
 	resolved := old
 	fingerprint := ""
 	if d != nil {
 		var err error
 		fingerprint, err = d.Fingerprint()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	resolveNeeded := false
 	switch {
-	case opts.ForceResolve:
-		result.Mode = ModeResolve
-		result.Reason = "forced resolution"
-		resolveNeeded = true
 	case old == nil:
-		result.Mode = ModeResolve
-		result.Reason = "no lock file to replay"
+		result.Outcome = Resolved{Reason: "no lock file to replay"}
 		resolveNeeded = true
-	case opts.WithOptional:
-		result.Mode = ModeResolve
-		result.Reason = "optional packages requested"
+	case m.Dependencies == OptionalDependencies:
+		result.Outcome = Resolved{Reason: "optional packages requested"}
 		resolveNeeded = true
 	case d != nil && old.ManifestFingerprint != fingerprint:
-		result.Mode = ModeResolve
-		result.Reason = "manifest changed since lock"
+		result.Outcome = Resolved{Reason: "manifest changed since lock"}
 		resolveNeeded = true
 	default:
-		result.Mode = ModeReplay
-		result.Reason = "manifest unchanged; lock replays exactly"
+		result.Outcome = Replayed{Reason: "manifest unchanged; lock replays exactly"}
 	}
 	s.logger.Debug(
 		"installation decision",
-		"mode", string(result.Mode),
-		"reason", result.Reason,
+		"outcome", fmt.Sprintf("%T", result.Outcome),
 	)
 	if resolveNeeded {
-		if opts.Locked {
-			if opts.ForceResolve {
-				return nil, fmt.Errorf("locked installation cannot force resolution")
+		if m.Locking == LockedRefused {
+			if !m.RequirementChange || old == nil || d == nil {
+				return nil, false, fmt.Errorf("locked installation requires a current lucy-lock.yaml")
 			}
-			if !opts.RequirementChange || old == nil || d == nil {
-				return nil, fmt.Errorf("locked installation requires a current lucy-lock.yaml")
-			}
-			reusable, err := s.coreReusable(ctx, d, old, opts.Offline)
+			reusable, err := s.coreReusable(ctx, d, old, m.Offline)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if !reusable {
-				return nil, fmt.Errorf("manifest core no longer matches lucy-lock.yaml; install without --locked")
+				return nil, false, fmt.Errorf("manifest core no longer matches lucy-lock.yaml; install without --locked")
 			}
 			s.logger.Debug(
 				"locked installation reuses core",
@@ -273,84 +249,54 @@ func (s *Service) resolveLock(
 			)
 			resolved, err = mutateLock(d, old, fingerprint)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if err := resolved.Validate(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			result.Mode = ModeLocked
-			result.Reason = "manifest core matches; requirements rebind in place"
-			opts.publishLock = true
+			result.Outcome = Rebound{Reason: "manifest core matches; requirements rebind in place"}
 			result.applyChanges(old, resolved, d)
-			return resolved, nil
+			return resolved, true, nil
 		}
 		var err error
-		resolved, err = s.resolveInstall(ctx, root, d, old, fingerprint, opts, store, result)
+		resolved, err = s.resolveInstall(
+			ctx,
+			root,
+			d,
+			old,
+			fingerprint,
+			m.Basis,
+			m.Dependencies.ResolveMode(),
+			m.Adopted,
+			store,
+			result,
+		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if err := resolved.Validate(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	opts.publishLock = resolved != old
 	result.applyChanges(old, resolved, d)
-	return resolved, nil
+	return resolved, resolved != old, nil
 }
 
-func (s *Service) newDownloadStore(opts Options, result *Result) *downloadStore {
+// newDownloadStore opens the artifact access of one operation.
+func (s *Service) newDownloadStore(
+	acquisition Acquisition,
+	root string,
+	local []AdoptedRuntimeFile,
+	result *Result,
+) *downloadStore {
 	return &downloadStore{
-		offline:     opts.Offline,
-		trace:       opts.Trace,
+		offline:     acquisition.Offline,
+		trace:       acquisition.Trace,
 		fetch:       &result.Fetch,
 		network:     s.network,
 		logger:      s.logger,
 		githubProxy: s.githubProxy,
-		injected:    opts.Materialize,
+		injected:    acquisition.Materialize,
+		local:       newLocalRuntimeFiles(root, local),
 	}
-}
-
-// PlanFromResolution builds a plan from a lock another resolver produced. base
-// must be the workspace capture the plan answers; ApplyPlan compares it with
-// the exact documents it later observes. The caller must set the final manifest
-// and the lock's manifest fingerprint, so a plan can never publish a lock that
-// answers a different intent.
-func PlanFromResolution(
-	base WorkspaceDocuments,
-	d *document.Manifest,
-	previous, resolved *document.Lock,
-	publishManifest bool,
-) (*Plan, error) {
-	if len(base.documents) == 0 {
-		return nil, fmt.Errorf("plan requires the workspace capture it answers")
-	}
-	if d == nil || resolved == nil {
-		return nil, fmt.Errorf("manifest and resolved lock are required")
-	}
-	fingerprint, err := d.Fingerprint()
-	if err != nil {
-		return nil, err
-	}
-	if resolved.ManifestFingerprint != fingerprint {
-		return nil, fmt.Errorf("resolved lock answers a different manifest")
-	}
-	if err := resolved.Validate(); err != nil {
-		return nil, err
-	}
-	result := newResult()
-	result.Kind = ResultKindUpgrade
-	result.Mode = ModeResolve
-	result.Reason = "package upgrade"
-	result.applyChanges(previous, resolved, d)
-	result.PublishedManifest = publishManifest
-	result.PublishedLock = previous == nil || resolved != previous
-	return &Plan{
-		Manifest:        d,
-		Previous:        previous,
-		Resolved:        resolved,
-		PublishManifest: publishManifest,
-		PublishLock:     result.PublishedLock,
-		base:            base,
-		Result:          result,
-	}, nil
 }

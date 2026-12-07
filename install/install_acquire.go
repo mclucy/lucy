@@ -2,10 +2,7 @@ package install
 
 import (
 	"context"
-	"crypto/md5"
-	"crypto/sha1"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,6 +22,7 @@ import (
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/log"
 )
 
@@ -47,6 +45,12 @@ type downloadStore struct {
 	// injectedMu keeps a caller-supplied materializer one call at a time: it
 	// is external code that may keep state between calls.
 	injectedMu sync.Mutex
+	// local lists files the workspace already holds. A local match imports the
+	// verified bytes into the store instead of transferring them.
+	local []localRuntimeFile
+	// localMu guards the digests and store paths cached per local file:
+	// acquisitions of one operation run in parallel and share this table.
+	localMu sync.Mutex
 }
 
 // A pinned object can be requested by several staging workers. Only one
@@ -155,17 +159,14 @@ func digestHashers(algorithms map[string]string, includeSHA256 bool) (map[string
 		hashers["sha256"] = sha256.New()
 	}
 	for algorithm := range algorithms {
-		switch algorithm {
-		case "sha1":
-			hashers[algorithm] = sha1.New()
-		case "sha512":
-			hashers[algorithm] = sha512.New()
-		case "md5":
-			hashers[algorithm] = md5.New()
-		case "sha256":
-		default:
-			return nil, nil, fmt.Errorf("unsupported artifact digest %s", algorithm)
+		if _, present := hashers[algorithm]; present {
+			continue
 		}
+		hasher, err := fileidentity.NewHash(algorithm)
+		if err != nil {
+			return nil, nil, err
+		}
+		hashers[algorithm] = hasher
 	}
 	writers := make([]io.Writer, 0, len(hashers))
 	for _, hasher := range hashers {
@@ -210,6 +211,9 @@ func (s *downloadStore) materializeFor(
 	}
 	if a.Filename == "" || filepath.Base(a.Filename) != a.Filename || strings.ContainsAny(a.Filename, "/\\") {
 		return artifact.MaterializedFile{}, fmt.Errorf("invalid artifact filename %q", a.Filename)
+	}
+	if file, matched, err := s.localMaterialize(ctx, a); err != nil || matched {
+		return file, err
 	}
 	if s.injected != nil {
 		file, err := s.injectedMaterialize(ctx, a)

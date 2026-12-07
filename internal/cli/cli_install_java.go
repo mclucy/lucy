@@ -28,17 +28,17 @@ func (o *installOutput) provisionJava(
 			)
 			return "", nil
 		}
-		target := check.Target()
 		if offline {
 			return "", &report.Detail{
 				Title: "cannot install Java while offline",
 				Lines: []string{fmt.Sprintf(
 					"no installed runtime meets the requirement for Java %d, and every installation method needs network access",
-					target.Major,
+					check.Target().Major,
 				)},
 				Hint: "Run lucy install --java without --offline, or select a runtime with lucy config set java.home <home>.",
 			}
 		}
+		target := check.Target()
 		req := javainstall.Request{
 			Major:           target.Major,
 			Distribution:    target.Distribution,

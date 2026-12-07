@@ -16,15 +16,19 @@ import (
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
-	"go.yaml.in/yaml/v4"
 )
 
-// commitWrite records one path a transaction creates or replaces. Exactly one
-// of data and source supplies the bytes; source names a file outside the
-// workspace, such as a staged output. base is the image the planner observed,
-// and after is the image the write produces. Satisfying base is the write's
-// precondition, not a description of what the path currently holds.
-type commitWrite struct {
+// fileAction is one path a commit writes or removes.
+//
+//sumtype:decl
+type fileAction interface{ isFileAction() }
+
+// fileWrite creates or replaces a path. Exactly one of data and source
+// supplies the bytes; source names a file outside the workspace, such as a
+// staged output. base is the image the planner observed, and after is the
+// image the write produces. Satisfying base is the write's precondition, not a
+// description of what the path currently holds.
+type fileWrite struct {
 	path     string
 	data     []byte
 	source   string
@@ -33,69 +37,38 @@ type commitWrite struct {
 	displace bool
 }
 
-// commitPrune records one path a transaction removes. A nil expected means the
-// path was already absent at planning, so that absence stays a precondition
-// instead of disappearing from the journal.
-type commitPrune struct {
+// filePrune removes a path. A nil expected means the path was already absent
+// at planning, so that absence stays a precondition instead of disappearing
+// from the journal.
+type filePrune struct {
 	path     string
 	expected *workspacewrite.InstallImage
 }
 
-// commitRequest describes one recoverable transaction. documents pins the
-// workspace metadata a publication must not overwrite after observation;
-// verify runs after every write and prune, before the commit point, and may
-// refuse state the transaction would otherwise publish. Callers own their
+func (fileWrite) isFileAction() {}
+func (filePrune) isFileAction() {}
+
+// commitVerify runs after every write and prune, before the commit point, and
+// may refuse state the transaction would otherwise publish. Callers own their
 // policy; the executor owns the journal, the rollback data, the pinned
 // documents, and the recovery contract.
-type commitRequest struct {
-	label     string
-	writes    []commitWrite
-	prunes    []commitPrune
-	documents WorkspaceDocuments
-	verify    func(files *os.Root, entries []workspacewrite.InstallJournalEntry) error
-}
+type commitVerify func(files *os.Root, entries []workspacewrite.JournalEntry) error
 
-// executeCommit applies a request and returns the entries it mutated, sorted by
+// executeCommit applies actions and returns the entries it mutated, sorted by
 // path. The caller must hold the workspace writer lock and must replay any
 // interrupted journal first.
 func executeCommit(
-	root string,
-	request commitRequest,
+	root, label string,
+	actions []fileAction,
+	documents WorkspaceDocuments,
+	verify commitVerify,
 	memo *fileidentity.Memo,
 	logger *log.Logger,
-) (applied []workspacewrite.InstallJournalEntry, resultErr error) {
-	type change struct {
-		path     string
-		data     []byte
-		source   string
-		before   *workspacewrite.InstallImage
-		after    *workspacewrite.InstallImage
-		prune    bool
-		displace bool
-	}
-	changes := make([]change, 0, len(request.writes)+len(request.prunes))
-	for _, write := range request.writes {
-		changes = append(changes, change{
-			path:     write.path,
-			data:     write.data,
-			source:   write.source,
-			before:   write.base,
-			after:    write.after,
-			displace: write.displace,
-		})
-	}
-	for _, prune := range request.prunes {
-		changes = append(changes, change{
-			path:   prune.path,
-			before: prune.expected,
-			prune:  true,
-		})
-	}
-	slices.SortFunc(changes, func(left, right change) int {
-		return strings.Compare(left.path, right.path)
+) (applied []workspacewrite.JournalEntry, resultErr error) {
+	slices.SortFunc(actions, func(left, right fileAction) int {
+		return strings.Compare(actionPath(left), actionPath(right))
 	})
-	if len(changes) == 0 && request.verify == nil &&
-		request.documents.documents == nil {
+	if len(actions) == 0 && verify == nil && documents.documents == nil {
 		return nil, nil
 	}
 	files, err := os.OpenRoot(root)
@@ -103,28 +76,24 @@ func executeCommit(
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
-	if len(changes) == 0 {
-		return nil, runCommitVerify(files, request, nil, memo)
+	if len(actions) == 0 {
+		return nil, runCommitVerify(files, documents, verify, actions, nil, memo)
 	}
-	if err := request.documents.verify(files, nil, memo); err != nil {
+	if err := documents.verify(files, nil, memo); err != nil {
 		return nil, err
 	}
-	names := make([]string, len(changes))
-	for i := range changes {
-		names[i] = changes[i].path
+	names := make([]string, len(actions))
+	for i := range actions {
+		names[i] = actionPath(actions[i])
 	}
-	if err := rejectCommitPathAliases(root, request.label, names); err != nil {
+	if err := rejectCommitPathAliases(root, label, names); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
 		if installPathMatchesReserved(
-			root, name, workspacewrite.InstallJournalName,
+			root, name, workspacewrite.JournalName,
 		) {
-			return nil, fmt.Errorf(
-				"%s path %s is reserved",
-				request.label,
-				name,
-			)
+			return nil, fmt.Errorf("%s path %s is reserved", label, name)
 		}
 	}
 	backupRelative := ".lucy/rollback-" + rand.Text()
@@ -140,52 +109,174 @@ func executeCommit(
 		if err := os.RemoveAll(backup); err != nil {
 			logger.Debug(
 				"could not remove the unused installation backup",
-				"label", request.label,
+				"label", label,
 				"error", err,
 			)
 		}
 	}()
-	journal := workspacewrite.InstallJournal{
-		Backup:  backupRelative,
-		Entries: make([]workspacewrite.InstallJournalEntry, 0, len(changes)),
+	journal := workspacewrite.Journal{
+		Storage: workspacewrite.Directory{Path: backupRelative},
+		Entries: make([]workspacewrite.JournalEntry, 0, len(actions)),
 	}
-	for _, change := range changes {
-		if err := workspacewrite.SafePath(root, change.path); err != nil {
-			return nil, err
-		}
-		before, err := workspacewrite.ObserveInstallImage(files, change.path)
+	for _, action := range actions {
+		entry, keep, err := journalEntry(files, root, label, backup, backupRelative, action)
 		if err != nil {
 			return nil, err
 		}
-		if change.prune {
-			if change.before == nil {
-				if before != nil {
-					return nil, fmt.Errorf(
-						"absent owned output %s reappeared before pruning",
-						change.path,
-					)
-				}
-				continue
+		if keep {
+			journal.Entries = append(journal.Entries, entry)
+		}
+	}
+	if len(journal.Entries) == 0 {
+		return nil, runCommitVerify(files, documents, verify, actions, nil, memo)
+	}
+	if err := workspacewrite.PublishJournal(root, &journal); err != nil {
+		// AtomicWrite can return a sync error after the journal replacement was
+		// published. Keep the backup while any journal remains, so recovery can
+		// still verify and remove it.
+		if _, statErr := os.Lstat(filepath.Join(root, workspacewrite.JournalName)); statErr == nil {
+			journalPublished = true
+		}
+		return nil, err
+	}
+	journalPublished = true
+	logger.Debug(
+		label+" transaction journaled",
+		"storage", backupRelative,
+		"paths", len(journal.Entries),
+	)
+	mutations := make(map[string]workspacewrite.JournalEntry, len(journal.Entries))
+	for _, entry := range journal.Entries {
+		mutations[entry.Path] = entry
+	}
+	failed := true
+	defer func() {
+		if !failed {
+			return
+		}
+		committed, _ := workspacewrite.JournalCommitted(root)
+		resultErr = errors.Join(
+			resultErr,
+			workspaceguard.RecoverInstall(root, logger),
+		)
+		if committed && resultErr != nil {
+			resultErr = &CommittedError{Err: fmt.Errorf(
+				"%s committed; %w",
+				label,
+				resultErr,
+			)}
+		}
+	}()
+	for _, action := range actions {
+		entry, mutated := mutations[actionPath(action)]
+		if !mutated {
+			continue
+		}
+		if _, prune := action.(filePrune); prune {
+			if err := removeJournaled(files, label, entry, memo); err != nil {
+				return nil, err
 			}
-			if before == nil ||
-				!workspacewrite.InstallImagesEqual(before, change.before) {
-				return nil, fmt.Errorf(
-					"modified or unowned output cannot be pruned: %s",
+			applied = append(applied, entry)
+			continue
+		}
+		if err := writeJournaled(files, label, action.(fileWrite), entry, memo); err != nil {
+			return nil, err
+		}
+		applied = append(applied, entry)
+	}
+	if err := runCommitVerify(files, documents, verify, actions, journal.Entries, memo); err != nil {
+		return nil, err
+	}
+	journal.Committed = true
+	if err := workspacewrite.PublishJournal(root, &journal); err != nil {
+		return nil, err
+	}
+	failed = false
+	if err := workspacewrite.CleanupCommittedJournal(files, &journal); err != nil {
+		return nil, &CommittedError{Err: err}
+	}
+	return applied, nil
+}
+
+func actionPath(action fileAction) string {
+	switch value := action.(type) {
+	case fileWrite:
+		return value.path
+	case filePrune:
+		return value.path
+	}
+	return ""
+}
+
+// journalEntry records one action's precondition and effect. keep reports
+// whether the action changes anything; an unchanged write and an already
+// absent prune are verified but not journaled.
+func journalEntry(
+	files *os.Root,
+	root, label, backup, backupRelative string,
+	action fileAction,
+) (workspacewrite.JournalEntry, bool, error) {
+	switch change := action.(type) {
+	case filePrune:
+		if err := workspacewrite.SafePath(root, change.path); err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+		before, err := workspacewrite.ObserveInstallImage(files, change.path)
+		if err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+		if change.expected == nil {
+			if before != nil {
+				return workspacewrite.JournalEntry{}, false, fmt.Errorf(
+					"absent owned output %s reappeared before pruning",
 					change.path,
 				)
 			}
-		} else {
-			if !workspacewrite.InstallImagesEqual(before, change.before) {
-				return nil, fmt.Errorf(
-					"%s path %s changed while planning",
-					request.label,
-					change.path,
-				)
-			}
-			if !change.displace && before != nil &&
-				workspacewrite.InstallImagesEqual(before, change.after) {
-				continue
-			}
+			return workspacewrite.JournalEntry{}, false, nil
+		}
+		if before == nil ||
+			!workspacewrite.InstallImagesEqual(before, change.expected) {
+			return workspacewrite.JournalEntry{}, false, fmt.Errorf(
+				"modified or unowned output cannot be pruned: %s",
+				change.path,
+			)
+		}
+		if err := preserveInstallPreImage(
+			files,
+			backup,
+			backupRelative,
+			*before,
+			filepath.Join(root, change.path),
+		); err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+		beforeImage, err := workspacewrite.ImageOf(before)
+		if err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+		return workspacewrite.JournalEntry{
+			Path:   change.path,
+			Before: beforeImage,
+			Effect: workspacewrite.Remove{},
+		}, true, nil
+	case fileWrite:
+		if err := workspacewrite.SafePath(root, change.path); err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+		before, err := workspacewrite.ObserveInstallImage(files, change.path)
+		if err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+		if !workspacewrite.InstallImagesEqual(before, change.base) {
+			return workspacewrite.JournalEntry{}, false, fmt.Errorf(
+				"%s path %s changed while planning",
+				label,
+				change.path,
+			)
+		}
+		if !change.displace && before != nil &&
+			workspacewrite.InstallImagesEqual(before, change.after) {
+			return workspacewrite.JournalEntry{}, false, nil
 		}
 		if before != nil {
 			if err := preserveInstallPreImage(
@@ -195,150 +286,103 @@ func executeCommit(
 				*before,
 				filepath.Join(root, change.path),
 			); err != nil {
-				return nil, err
+				return workspacewrite.JournalEntry{}, false, err
 			}
 		}
-		journal.Entries = append(
-			journal.Entries,
-			workspacewrite.InstallJournalEntry{
-				Path:     change.path,
-				Before:   before,
-				After:    change.after,
-				Displace: change.displace,
-			},
-		)
-	}
-	if len(journal.Entries) == 0 {
-		return nil, runCommitVerify(files, request, nil, memo)
-	}
-	journalBytes, err := yaml.Dump(journal)
-	if err != nil {
-		return nil, err
-	}
-	journalPath := filepath.Join(root, workspacewrite.InstallJournalName)
-	if err := fsutil.AtomicWrite(journalPath, journalBytes, 0o600); err != nil {
-		// AtomicWrite can return a sync error after the journal replacement was
-		// published. Keep the backup while any journal remains, so recovery can
-		// still verify and remove it.
-		if _, statErr := os.Lstat(journalPath); statErr == nil {
-			journalPublished = true
+		beforeImage, err := workspacewrite.ImageOf(before)
+		if err != nil {
+			return workspacewrite.JournalEntry{}, false, err
 		}
-		return nil, err
-	}
-	journalPublished = true
-	logger.Debug(
-		request.label+" transaction journaled",
-		"journal", journalPath,
-		"backup", journal.Backup,
-		"paths", len(journal.Entries),
-	)
-	mutations := make(
-		map[string]workspacewrite.InstallJournalEntry,
-		len(journal.Entries),
-	)
-	for _, entry := range journal.Entries {
-		mutations[entry.Path] = entry
-	}
-	failed := true
-	defer func() {
-		if !failed {
-			return
+		afterImage, err := workspacewrite.ImageOf(change.after)
+		if err != nil {
+			return workspacewrite.JournalEntry{}, false, err
 		}
-		committed, _ := workspacewrite.InstallJournalCommitted(root)
-		resultErr = errors.Join(
-			resultErr,
-			workspaceguard.RecoverInstall(root, logger),
-		)
-		if committed && resultErr != nil {
-			resultErr = &CommittedError{Err: fmt.Errorf(
-				"%s committed; %w",
-				request.label,
-				resultErr,
-			)}
-		}
-	}()
-	for _, change := range changes {
-		entry, mutated := mutations[change.path]
-		if !mutated {
-			continue
-		}
-		if change.prune {
-			current, err := workspacewrite.ObserveInstallImageCached(
-				files, change.path, memo,
-			)
-			if err != nil {
-				return nil, err
-			}
-			if !workspacewrite.InstallImagesEqual(current, entry.Before) {
-				return nil, fmt.Errorf(
-					"%s output %s changed before pruning",
-					request.label,
-					change.path,
-				)
-			}
-			if err := files.Remove(change.path); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				return nil, err
-			}
-			applied = append(applied, entry)
-			continue
-		}
-		parent := filepath.Dir(change.path)
-		if parent != "." {
-			if err := files.MkdirAll(parent, 0o755); err != nil {
-				return nil, err
-			}
-		}
-		if change.source != "" {
-			// Stage files belong to this transaction alone, so a hardlink moves
-			// one into the workspace without a copy. A stage file that is
-			// itself a store link or clone keeps sharing the store content.
-			// A mode change falls back to a clone or copy.
-			if err := fsutil.WriteFileRoot(
-				files,
+		after, ok := afterImage.(workspacewrite.Present)
+		if !ok {
+			return workspacewrite.JournalEntry{}, false, fmt.Errorf(
+				"installation write %s has no after image",
 				change.path,
-				change.source,
-				linkmode.Hardlink,
-				fsutil.WriteOptions{
-					Mode:    os.FileMode(entry.After.Mode),
-					Replace: true,
-					Check:   installBeforeCheck(files, entry, memo),
-				},
-			); err != nil {
-				return nil, err
-			}
-		} else if err := fsutil.WriteRoot(
+			)
+		}
+		return workspacewrite.JournalEntry{
+			Path:     change.path,
+			Before:   beforeImage,
+			Effect:   workspacewrite.Replace{After: after},
+			Displace: change.displace,
+		}, true, nil
+	}
+	return workspacewrite.JournalEntry{}, false, fmt.Errorf("unknown file action")
+}
+
+func removeJournaled(
+	files *os.Root,
+	label string,
+	entry workspacewrite.JournalEntry,
+	memo *fileidentity.Memo,
+) error {
+	current, err := workspacewrite.ObserveInstallImageCached(
+		files, entry.Path, memo,
+	)
+	if err != nil {
+		return err
+	}
+	if !workspacewrite.InstallImagesEqual(
+		current,
+		workspacewrite.InstallImageOf(entry.Before),
+	) {
+		return fmt.Errorf(
+			"%s output %s changed before pruning",
+			label,
+			entry.Path,
+		)
+	}
+	if err := files.Remove(entry.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func writeJournaled(
+	files *os.Root,
+	label string,
+	change fileWrite,
+	entry workspacewrite.JournalEntry,
+	memo *fileidentity.Memo,
+) error {
+	after := change.after
+	if after == nil {
+		return fmt.Errorf("%s output %s has no after image", label, change.path)
+	}
+	parent := filepath.Dir(change.path)
+	if parent != "." {
+		if err := files.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	options := fsutil.WriteOptions{
+		Mode:    os.FileMode(after.Mode),
+		Replace: true,
+		Check:   installBeforeCheck(files, entry, memo),
+	}
+	if change.source != "" {
+		// Stage files belong to this transaction alone, so a hardlink moves
+		// one into the workspace without a copy. A stage file that is
+		// itself a store link or clone keeps sharing the store content.
+		// A mode change falls back to a clone or copy.
+		return fsutil.WriteFileRoot(
 			files,
 			change.path,
-			bytes.NewReader(change.data),
-			fsutil.WriteOptions{
-				Mode:    os.FileMode(entry.After.Mode),
-				Replace: true,
-				Check:   installBeforeCheck(files, entry, memo),
-			},
-		); err != nil {
-			return nil, err
-		}
-		applied = append(applied, entry)
+			change.source,
+			linkmode.Hardlink,
+			options,
+		)
 	}
-	if err := runCommitVerify(files, request, journal.Entries, memo); err != nil {
-		return nil, err
-	}
-	journal.Committed = true
-	committedBytes, err := yaml.Dump(journal)
-	if err != nil {
-		return nil, err
-	}
-	if err := fsutil.AtomicWrite(journalPath, committedBytes, 0o600); err != nil {
-		return nil, err
-	}
-	failed = false
-	if err := workspacewrite.CleanupCommittedInstall(files, &journal); err != nil {
-		return nil, &CommittedError{Err: err}
-	}
-	return applied, nil
+	return fsutil.WriteRoot(
+		files,
+		change.path,
+		bytes.NewReader(change.data),
+		options,
+	)
 }
 
 // runCommitVerify runs the caller's policy and then rechecks pinned documents
@@ -349,21 +393,23 @@ func executeCommit(
 // callers observed.
 func runCommitVerify(
 	files *os.Root,
-	request commitRequest,
-	entries []workspacewrite.InstallJournalEntry,
+	documents WorkspaceDocuments,
+	verify commitVerify,
+	actions []fileAction,
+	entries []workspacewrite.JournalEntry,
 	memo *fileidentity.Memo,
 ) error {
-	if request.verify != nil {
-		if err := request.verify(files, entries); err != nil {
+	if verify != nil {
+		if err := verify(files, entries); err != nil {
 			return err
 		}
 	}
-	return request.documents.verify(files, request.writes, memo)
+	return documents.verify(files, actions, memo)
 }
 
 func installBeforeCheck(
 	files *os.Root,
-	entry workspacewrite.InstallJournalEntry,
+	entry workspacewrite.JournalEntry,
 	memo *fileidentity.Memo,
 ) func() error {
 	return func() error {
@@ -371,7 +417,10 @@ func installBeforeCheck(
 		if err != nil {
 			return err
 		}
-		if !workspacewrite.InstallImagesEqual(current, entry.Before) {
+		if !workspacewrite.InstallImagesEqual(
+			current,
+			workspacewrite.InstallImageOf(entry.Before),
+		) {
 			return fmt.Errorf(
 				"installation output %s changed before publication",
 				entry.Path,

@@ -81,9 +81,7 @@ func TestPruneTargetsKeepsAbsentEntryAsPrecondition(t *testing.T) {
 		if !planned {
 			t.Fatalf("obsolete output %s has no guarded prune plan", path)
 		}
-		check := installBeforeCheck(files, workspacewrite.InstallJournalEntry{
-			Path: path, Before: expected,
-		}, nil)
+		check := installBeforeCheck(files, transactionTestJournal(t, path, expected, nil), nil)
 		if err := check(); err != nil {
 			t.Fatalf("unchanged prune target %s: %v", path, err)
 		}
@@ -150,9 +148,13 @@ func TestApplyCommitRetainedBootstrapDriftAborts(t *testing.T) {
 	// Nothing was restaged, so the commit retains the bootstrap outputs; an
 	// undrifted tree must still commit through the retained path.
 	stage := t.TempDir()
-	if _, err := applyCommit(
-		root, stage, nil, lock, false, nil, nil, nil, nil, false, installCommitOverlay, transactionTestDocuments(t, root), nil, nil,
-	); err != nil {
+	if _, err := applyCommit(commitInput{
+		root:      root,
+		stage:     stage,
+		lock:      lock,
+		mode:      commitOverlay,
+		documents: transactionTestDocuments(t, root),
+	}, nil, nil); err != nil {
 		t.Fatalf("overlay commit over current bootstrap: %v", err)
 	}
 	committed, err := os.ReadFile(receiptPath)
@@ -165,9 +167,13 @@ func TestApplyCommitRetainedBootstrapDriftAborts(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "server", "server.jar")); err != nil {
 		t.Fatalf("remove retained output: %v", err)
 	}
-	_, err = applyCommit(
-		root, stage, nil, lock, false, nil, nil, nil, nil, false, installCommitOverlay, transactionTestDocuments(t, root), nil, nil,
-	)
+	_, err = applyCommit(commitInput{
+		root:      root,
+		stage:     stage,
+		lock:      lock,
+		mode:      commitOverlay,
+		documents: transactionTestDocuments(t, root),
+	}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "bootstrap") {
 		t.Fatalf("commit over drifted retained bootstrap outputs: %v", err)
 	}
@@ -223,10 +229,15 @@ func TestApplyCommitRecordsStagedSeedPaths(t *testing.T) {
 			Mode: 0o644, Zone: bootstrap.ZoneSeed,
 		},
 	}
-	if _, err := applyCommit(
-		root, stage, nil, lock, false, nil, nil, stagedOutputs, nil, true,
-		installCommitReconcile, transactionTestDocuments(t, root), nil, nil,
-	); err != nil {
+	if _, err := applyCommit(commitInput{
+		root:            root,
+		stage:           stage,
+		lock:            lock,
+		stagedOutputs:   stagedOutputs,
+		stagedBootstrap: true,
+		mode:            commitReconcile,
+		documents:       transactionTestDocuments(t, root),
+	}, nil, nil); err != nil {
 		t.Fatalf("commit staged bootstrap: %v", err)
 	}
 	committed, err := receipt.Read(root)
@@ -299,13 +310,45 @@ func TestApplyCommitRefusesNonRegularSeed(t *testing.T) {
 			Mode: 0o644, Zone: bootstrap.ZoneSeed,
 		},
 	}
-	_, err := applyCommit(
-		root, stage, nil, lock, false, nil, nil, stagedOutputs, nil, true,
-		installCommitReconcile, transactionTestDocuments(t, root), nil, nil,
-	)
+	_, err := applyCommit(commitInput{
+		root:            root,
+		stage:           stage,
+		lock:            lock,
+		stagedOutputs:   stagedOutputs,
+		stagedBootstrap: true,
+		mode:            commitReconcile,
+		documents:       transactionTestDocuments(t, root),
+	}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "non-regular seed output") {
 		t.Fatalf("applyCommit() error = %v, want non-regular seed refusal", err)
 	}
+}
+
+func transactionTestJournal(
+	t *testing.T,
+	path string,
+	before, after *workspacewrite.InstallImage,
+) workspacewrite.JournalEntry {
+	t.Helper()
+	beforeImage, err := workspacewrite.ImageOf(before)
+	if err != nil {
+		t.Fatalf("before image for %s: %v", path, err)
+	}
+	entry := workspacewrite.JournalEntry{Path: path, Before: beforeImage}
+	if after == nil {
+		entry.Effect = workspacewrite.Remove{}
+		return entry
+	}
+	afterImage, err := workspacewrite.ImageOf(after)
+	if err != nil {
+		t.Fatalf("after image for %s: %v", path, err)
+	}
+	present, ok := afterImage.(workspacewrite.Present)
+	if !ok {
+		t.Fatalf("after image for %s is absent", path)
+	}
+	entry.Effect = workspacewrite.Replace{After: present}
+	return entry
 }
 
 func transactionTestImage(
@@ -374,8 +417,8 @@ func TestExecuteCommitRechecksDocumentsAfterVerifier(t *testing.T) {
 	edited := []byte("server:\n  directory: .\n# edited while outputs were verified\n")
 	editManifest := func(
 		root string,
-	) func(*os.Root, []workspacewrite.InstallJournalEntry) error {
-		return func(*os.Root, []workspacewrite.InstallJournalEntry) error {
+	) func(*os.Root, []workspacewrite.JournalEntry) error {
+		return func(*os.Root, []workspacewrite.JournalEntry) error {
 			return os.WriteFile(
 				filepath.Join(root, document.ManifestFilename),
 				edited,
@@ -394,16 +437,11 @@ func TestExecuteCommitRechecksDocumentsAfterVerifier(t *testing.T) {
 		}
 		documents := transactionTestDocuments(t, root)
 		published := []byte("runtime output\n")
-		_, err := executeCommit(root, commitRequest{
-			label: "test",
-			writes: []commitWrite{{
-				path:  "mods/example.jar",
-				data:  published,
-				after: transactionTestImage(published, 0o644),
-			}},
-			documents: documents,
-			verify:    editManifest(root),
-		}, nil, nil)
+		_, err := executeCommit(root, "test", []fileAction{fileWrite{
+			path:  "mods/example.jar",
+			data:  published,
+			after: transactionTestImage(published, 0o644),
+		}}, documents, editManifest(root), nil, nil)
 		if err == nil || !strings.Contains(err.Error(), document.ManifestFilename) {
 			t.Fatalf(
 				"executeCommit() error = %v, want a pinned document recheck",
@@ -432,11 +470,7 @@ func TestExecuteCommitRechecksDocumentsAfterVerifier(t *testing.T) {
 			t, root, document.ManifestFilename, manifest,
 		)
 		documents := transactionTestDocuments(t, root)
-		_, err := executeCommit(root, commitRequest{
-			label:     "test",
-			documents: documents,
-			verify:    editManifest(root),
-		}, nil, nil)
+		_, err := executeCommit(root, "test", nil, documents, editManifest(root), nil, nil)
 		if err == nil || !strings.Contains(err.Error(), document.ManifestFilename) {
 			t.Fatalf(
 				"executeCommit() error = %v, want a pinned document recheck for a no-op commit",
@@ -468,17 +502,15 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 	t.Run("journaled write holds its after image", func(t *testing.T) {
 		root := t.TempDir()
 		transactionTestWrite(t, root, "mods/edited.jar", published)
-		staged := map[string]commitWrite{
+		staged := map[string]fileWrite{
 			"mods/edited.jar": {
 				path:  "mods/edited.jar",
 				after: publishedImage,
 			},
 		}
-		entries := []workspacewrite.InstallJournalEntry{{
-			Path:   "mods/edited.jar",
-			Before: previousImage,
-			After:  publishedImage,
-		}}
+		entries := []workspacewrite.JournalEntry{
+			transactionTestJournal(t, "mods/edited.jar", previousImage, publishedImage),
+		}
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), entries, staged, nil, nil, nil,
 		); err != nil {
@@ -497,10 +529,9 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 		prunes := map[string]*workspacewrite.InstallImage{
 			"mods/pruned.jar": previousImage,
 		}
-		entries := []workspacewrite.InstallJournalEntry{{
-			Path:   "mods/pruned.jar",
-			Before: previousImage,
-		}}
+		entries := []workspacewrite.JournalEntry{
+			transactionTestJournal(t, "mods/pruned.jar", previousImage, nil),
+		}
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), entries, nil, prunes, nil, nil,
 		); err != nil {
@@ -517,7 +548,7 @@ func TestVerifyInstallOutputsChecksJournaledPaths(t *testing.T) {
 	t.Run("planned output without a journal entry holds its image", func(t *testing.T) {
 		root := t.TempDir()
 		transactionTestWrite(t, root, "mods/unchanged.jar", published)
-		staged := map[string]commitWrite{
+		staged := map[string]fileWrite{
 			"mods/unchanged.jar": {
 				path:  "mods/unchanged.jar",
 				base:  publishedImage,
@@ -599,7 +630,7 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 		root := t.TempDir()
 		updated := []byte("updated wrapper\n")
 		transactionTestWrite(t, root, "plugins/wrapper.py", updated)
-		staged := map[string]commitWrite{
+		staged := map[string]fileWrite{
 			"plugins/wrapper.py": {
 				path:  "plugins/wrapper.py",
 				after: transactionTestImage(updated, 0o644),
@@ -631,10 +662,13 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 		prunes := map[string]*workspacewrite.InstallImage{
 			removed.Path: transactionTestImage(previous, 0o644),
 		}
-		entries := []workspacewrite.InstallJournalEntry{{
-			Path:   removed.Path,
-			Before: transactionTestImage(previous, 0o644),
-		}}
+		entries := []workspacewrite.JournalEntry{
+			transactionTestJournal(
+				t, removed.Path,
+				transactionTestImage(previous, 0o644),
+				nil,
+			),
+		}
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), entries, nil, prunes,
 			[]receipt.Entry{removed}, nil,

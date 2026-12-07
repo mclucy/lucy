@@ -20,6 +20,13 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
+// UpgradePlan is a previewed upgrade and the installation operation that
+// applies it.
+type UpgradePlan struct {
+	Result *install.Result
+	Apply  install.Apply
+}
+
 // PlanUpgrade resolves the chosen manifest roots to their newest compatible
 // versions without staging or committing. An empty targets list advances every
 // enabled root; roots that are not chosen stay at their locked builds.
@@ -27,14 +34,8 @@ func (s *Service) PlanUpgrade(
 	ctx context.Context,
 	root string,
 	targets []string,
-	opts install.Options,
-) (plan *install.Plan, resultErr error) {
-	if opts.Locked {
-		return nil, fmt.Errorf("upgrade cannot run with --locked; it must resolve newer versions")
-	}
-	if opts.Offline {
-		return nil, fmt.Errorf("upgrade cannot run with --offline; newer versions require network access")
-	}
+	opts install.Acquisition,
+) (plan *UpgradePlan, resultErr error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -150,9 +151,9 @@ func (s *Service) PlanUpgrade(
 	// The filtered Previous list keeps target pins from winning, but every
 	// locked package still supplies verified descriptor analysis.
 	analysis.SeedPrevious(old.Packages, lockTarget, lockTarget)
-	dependencies := resolve.DependenciesRequired
-	if opts.WithOptional {
-		dependencies = resolve.DependenciesOptional
+	var trace resolve.Trace
+	if opts.Trace != nil {
+		trace = opts.Trace.Resolve
 	}
 	catalogue := &upgradeCatalogue{fallback: len(targets) == 0}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
@@ -164,11 +165,11 @@ func (s *Service) PlanUpgrade(
 		Target:         lockTarget,
 		Candidates:     upgradeCandidateSource(s.source.Candidates, roots, selected, catalogue),
 		Materialize:    materialize,
-		Strictness:     opts.Strictness,
-		Dependencies:   dependencies,
+		Strictness:     resolve.StrictnessStrict,
+		Dependencies:   resolve.DependenciesRequired,
 		Cache:          analysis,
 		Logger:         s.logger,
-		Trace:          upgradeResolveTrace(opts.Trace),
+		Trace:          trace,
 	})
 	if err != nil {
 		return nil, err
@@ -227,26 +228,35 @@ func (s *Service) PlanUpgrade(
 		Files:               slices.Clone(finalManifest.Files),
 	}
 	publishManifest := finalFingerprint != baseManifest
-	plan, err = install.PlanFromResolution(
-		baseDocuments,
-		finalManifest,
-		old,
-		resolved,
-		publishManifest,
-	)
+	preview := install.Preview{
+		Base:            baseDocuments,
+		Manifest:        finalManifest,
+		Previous:        old,
+		Resolved:        resolved,
+		PublishManifest: publishManifest,
+		PublishLock:     true,
+	}
+	result, err := s.install.Sync(ctx, root, preview)
 	if err != nil {
 		return nil, err
 	}
 	// An upgrade with the same builds does not publish metadata-only changes.
-	if !publishManifest && len(plan.Result.Packages) == 0 {
-		plan.Resolved = old
-		plan.PublishLock = false
-		plan.Result.PublishedLock = false
+	if !publishManifest && len(result.Packages) == 0 {
+		preview.Resolved = old
+		preview.PublishLock = false
+		result.PublishedLock = false
 	}
-	plan.Result.ManifestChanges = manifestChanges
-	plan.Result.Warnings = warnings
-	plan.Result.Fetch = *fetch
-	return plan, nil
+	result.ManifestChanges = manifestChanges
+	result.Warnings = warningStrings(warnings)
+	result.Fetch = *fetch
+	preview.Facts = result
+	return &UpgradePlan{
+		Result: result,
+		Apply: install.Apply{
+			Preview:     preview,
+			Acquisition: opts,
+		},
+	}, nil
 }
 
 // ApplyUpgrade applies a planned upgrade through the install transaction. The
@@ -255,13 +265,13 @@ func (s *Service) PlanUpgrade(
 func (s *Service) ApplyUpgrade(
 	ctx context.Context,
 	root string,
-	plan *install.Plan,
-	opts install.Options,
+	plan *UpgradePlan,
+	opts install.Acquisition,
 ) (*install.Result, error) {
-	if plan == nil || plan.Resolved == nil {
+	if plan == nil || plan.Apply.Resolved == nil {
 		return nil, fmt.Errorf("installation plan is required")
 	}
-	check, err := s.install.CheckJava(ctx, root, plan.Resolved)
+	check, err := s.install.CheckJava(ctx, root, plan.Apply.Resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +287,9 @@ func (s *Service) ApplyUpgrade(
 			check.Target().Major,
 		)
 	}
-	return s.install.ApplyPlan(ctx, root, plan, opts)
+	apply := plan.Apply
+	apply.Acquisition = opts
+	return s.install.Sync(ctx, root, apply)
 }
 
 func selectedRootPackage(packages []document.Package, root upgradeRoot) *document.Package {

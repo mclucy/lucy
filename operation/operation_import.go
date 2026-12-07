@@ -799,10 +799,13 @@ func (s *Service) installDeclaredLoader(
 	if err := manifest.Normalize(); err != nil {
 		return err
 	}
-	_, err := s.install.Sync(ctx, stage, manifest, nil, install.Options{
-		PublishManifest:  true,
-		SkipRegistration: true,
-		Trace:            trace,
+	_, err := s.install.Sync(ctx, stage, install.Converge{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Acquisition: install.Acquisition{Trace: trace},
+		},
+		Registration:    install.Unregistered,
+		PublishManifest: true,
 	})
 	return err
 }

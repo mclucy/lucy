@@ -105,23 +105,30 @@ func actionInstall(
 		return fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
 	}
 
-	opts := install.Options{
-		Locked:           locked,
-		Offline:          offline,
-		Overwrite:        overwrite || force,
-		WithOptional:     withOptional,
-		PublishManifest:  false,
+	mode := install.Converge{
+		Basis: install.Basis{
+			Acquisition: install.Acquisition{Offline: offline},
+			Overwrite:   overwrite || force,
+			Strictness:  resolve.StrictnessStrict,
+		},
+		Dependencies:     install.RequiredDependencies,
 		RefreshBootstrap: refreshBootstrap,
 	}
+	switch {
+	case locked:
+		mode.Locking = install.LockedRefused
+	case withOptional:
+		mode.Dependencies = install.OptionalDependencies
+	}
 	if acceptBroken || force {
-		opts.Strictness = resolve.StrictnessAcceptBroken
+		mode.Strictness = resolve.StrictnessAcceptBroken
 	}
 
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
-	opts.Trace = output.Trace()
+	mode.Acquisition.Trace = output.Trace()
 	if installJava {
-		opts.ProvisionJava = output.provisionJava(
+		mode.ProvisionJava = output.provisionJava(
 			deps.JavaHost,
 			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
@@ -132,7 +139,7 @@ func actionInstall(
 	}
 	ctx, stop := CommandContext(cmd)
 	defer stop()
-	result, err := deps.Operations.Sync(ctx, inv.Directory, opts)
+	result, err := deps.Operations.Sync(ctx, inv.Directory, mode)
 	if err != nil {
 		return output.Failure(err)
 	}

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fileidentity"
@@ -184,46 +183,18 @@ func packagesCurrent(
 	return checkFilesInOrder(ctx, len(l.Packages), verify)
 }
 
-// checkFilesInOrder verifies one file at a time on a bounded pool. Stop
-// assigning work on a stale file but finish earlier checks: the first result
-// in receipt order decides.
+// checkFilesInOrder verifies files on a bounded pool. Stop assigning work on
+// a stale file but finish earlier checks: the first result in receipt order
+// decides.
 func checkFilesInOrder(
 	ctx context.Context,
 	count int,
 	check func(int) (bool, error),
 ) (bool, error) {
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	next, firstFailure := 0, count
-	var firstErr error
-	for range min(count, 4) {
-		wg.Go(func() {
-			for ctx.Err() == nil {
-				mu.Lock()
-				i := next
-				if i == count {
-					mu.Unlock()
-					return
-				}
-				next++
-				mu.Unlock()
-				if ok, err := check(i); !ok || err != nil {
-					mu.Lock()
-					next = count
-					if i < firstFailure {
-						firstFailure, firstErr = i, err
-					}
-					mu.Unlock()
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return firstFailure == count, firstErr
+	return runPool(ctx, count, installFileWorkers, func(index int) (bool, error) {
+		ok, err := check(index)
+		return !ok, err
+	})
 }
 
 // receiptEntryCurrent reports whether the file a receipt entry protects still

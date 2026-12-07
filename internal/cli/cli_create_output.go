@@ -38,7 +38,7 @@ func (o *createOutput) Render(result *operation.CreateResult) error {
 	if result == nil {
 		return nil
 	}
-	result.WarningMessages = append(result.WarningMessages, o.Warnings()...)
+	result.Warnings = append(result.Warnings, o.Warnings()...)
 	if o.JSON() {
 		return createJSON.Write(o.Output, result)
 	}
@@ -46,7 +46,7 @@ func (o *createOutput) Render(result *operation.CreateResult) error {
 	o.renderer.Println(append([]string{""}, lines...)...)
 	o.Close()
 	for _, warning := range result.Warnings {
-		o.Warn(warning)
+		o.Warn(errors.New(warning))
 	}
 	for _, diagnostic := range result.Diagnostics {
 		o.Warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))

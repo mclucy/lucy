@@ -53,7 +53,7 @@ func actionUpgrade(
 		ctx,
 		inv.Directory,
 		args,
-		install.Options{Trace: output.Trace()},
+		install.Acquisition{Trace: output.Trace()},
 	)
 	if err != nil {
 		return output.Failure(err)
@@ -89,7 +89,7 @@ func actionUpgrade(
 		ctx,
 		inv.Directory,
 		plan,
-		install.Options{Trace: output.Trace()},
+		install.Acquisition{Trace: output.Trace()},
 	)
 	if err != nil {
 		return output.Failure(err)

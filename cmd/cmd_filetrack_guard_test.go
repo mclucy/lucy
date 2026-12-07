@@ -4,11 +4,11 @@ import (
 	"os"
 	"testing"
 
+	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/catalog"
 	documentpkg "github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/server"
-	"go.yaml.in/yaml/v4"
 )
 
 // TestActivityGuardBlocksSharedReplays runs one workspace whose
@@ -58,24 +58,31 @@ func TestActivityGuardBlocksSharedReplays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat fixture working file: %v", err)
 	}
-	journal, err := yaml.Dump(workspacewrite.InstallJournal{
-		Backup: ".lucy/" + backup,
-		Entries: []workspacewrite.InstallJournalEntry{{
+	beforeDigest, err := cas.ParseDigest("sha256:" + digestHex(beforeImage))
+	if err != nil {
+		t.Fatalf("parse fixture pre-image: %v", err)
+	}
+	afterDigest, err := cas.ParseDigest("sha256:" + digestHex(working))
+	if err != nil {
+		t.Fatalf("parse fixture working image: %v", err)
+	}
+	journal := workspacewrite.Journal{
+		Storage: workspacewrite.Directory{Path: ".lucy/" + backup},
+		Entries: []workspacewrite.JournalEntry{{
 			Path: "config.txt",
-			Before: &workspacewrite.InstallImage{
-				SHA256: digestHex(beforeImage),
+			Before: workspacewrite.Present{
+				Digest: beforeDigest,
 				Mode:   uint32(beforeInfo.Mode().Perm()),
 			},
-			After: &workspacewrite.InstallImage{
-				SHA256: digestHex(working),
+			Effect: workspacewrite.Replace{After: workspacewrite.Present{
+				Digest: afterDigest,
 				Mode:   uint32(workingInfo.Mode().Perm()),
-			},
+			}},
 		}},
-	})
-	if err != nil {
-		t.Fatalf("marshal fixture journal: %v", err)
 	}
-	w.write(t, ".lucy/commit.yaml", journal, 0o600)
+	if err := workspacewrite.PublishJournal(w.path(), &journal); err != nil {
+		t.Fatalf("write fixture journal: %v", err)
+	}
 
 	hold := w.holdWorldSession(t, "server")
 	manifestBytes := w.read(t, documentpkg.ManifestFilename)

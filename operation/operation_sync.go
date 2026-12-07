@@ -13,15 +13,17 @@ import (
 
 // Sync converges the workspace to its manifest and lock. A missing manifest or
 // lock is allowed only when the other document can drive the operation.
-func (s *Service) Sync(ctx context.Context, root string, opts install.Options) (*install.Result, error) {
+func (s *Service) Sync(ctx context.Context, root string, mode install.Converge) (*install.Result, error) {
 	d, old, err := s.syncDocuments(root)
 	if err != nil {
 		return nil, err
 	}
-	if err := pinWorkspaceDocuments(&opts, d, old); err != nil {
+	mode.Basis.Manifest = d
+	mode.Basis.Previous = old
+	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
 		return nil, err
 	}
-	return s.install.Sync(ctx, root, d, old, opts)
+	return s.install.Sync(ctx, root, mode)
 }
 
 // syncDocuments reads the documents a converge operation starts from. It takes

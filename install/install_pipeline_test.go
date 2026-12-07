@@ -102,16 +102,11 @@ func installTestMaterializer(t *testing.T, files map[string][]byte) artifact.Mat
 
 func installTestService(t *testing.T) *install.Service {
 	t.Helper()
-	return install.NewService(
-		nil,
-		nil,
-		filetrack.NewService(&http.Client{}, nil),
-		nil,
-		installTestRegistry(t),
-		nil,
-		"",
-		linkmode.Clone,
-	)
+	return install.NewService(install.Dependencies{
+		Tracker:  filetrack.NewService(&http.Client{}, nil),
+		Registry: installTestRegistry(t),
+		Link:     linkmode.Clone,
+	})
 }
 
 func installTestReceipt(t *testing.T, root string) map[string]string {
@@ -210,14 +205,24 @@ func TestResolveInstallUsesInjectedSourceAndArtifacts(t *testing.T) {
 		Hashes:    map[string]string{"sha256": installTestDigest(core)},
 	}}
 	tracker := filetrack.NewService(&http.Client{}, nil)
-	service := install.NewService(source, nil, tracker, nil, installTestRegistry(t), nil, "", linkmode.Clone)
+	service := install.NewService(install.Dependencies{
+		Source:   source,
+		Tracker:  tracker,
+		Registry: installTestRegistry(t),
+		Link:     linkmode.Clone,
+	})
 	materialize := installTestMaterializer(t, map[string][]byte{"server.jar": core})
-	result, err := service.Sync(t.Context(), root, manifest, nil, install.Options{Materialize: materialize})
+	result, err := service.Sync(t.Context(), root, install.Converge{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Acquisition: install.Acquisition{Materialize: materialize},
+		},
+	})
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if result.Mode != install.ModeResolve {
-		t.Fatalf("Sync() mode = %q, want %q", result.Mode, install.ModeResolve)
+	if _, resolved := result.Outcome.(install.Resolved); !resolved {
+		t.Fatalf("Sync() outcome = %T, want %T", result.Outcome, install.Resolved{})
 	}
 	if actual := installTestRead(t, root, "server/server.jar"); !bytes.Equal(actual, core) {
 		t.Fatalf("server core = %q, want %q", actual, core)
@@ -302,13 +307,20 @@ func TestLockedReplayInstallsEmptyWorkspaceWithoutRewritingIntent(t *testing.T) 
 		"server.jar": core,
 		"alpha.jar":  pkg,
 	})
-	options := install.Options{Locked: true, Offline: true, Materialize: materialize}
-	result, err := service.Sync(t.Context(), root, manifest, lock, options)
+	options := install.Converge{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Previous:    lock,
+			Acquisition: install.Acquisition{Offline: true, Materialize: materialize},
+		},
+		Locking: install.LockedRefused,
+	}
+	result, err := service.Sync(t.Context(), root, options)
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if result.Mode != install.ModeReplay {
-		t.Fatalf("Sync() mode = %q, want %q", result.Mode, install.ModeReplay)
+	if _, replayed := result.Outcome.(install.Replayed); !replayed {
+		t.Fatalf("Sync() outcome = %T, want %T", result.Outcome, install.Replayed{})
 	}
 	if result.PublishedLock || result.PublishedManifest {
 		t.Fatalf("replay published documents: %+v", result)
@@ -337,11 +349,12 @@ func TestLockedReplayInstallsEmptyWorkspaceWithoutRewritingIntent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("stat installed core: %v", err)
 	}
-	again, err := service.Sync(t.Context(), root, manifest, lock, options)
+	again, err := service.Sync(t.Context(), root, options)
 	if err != nil {
 		t.Fatalf("second Sync() error = %v", err)
 	}
-	if again.Mode != install.ModeReplay || again.Files.Created != 0 || again.Files.Replaced != 0 {
+	_, replayed := again.Outcome.(install.Replayed)
+	if !replayed || again.Files.Created != 0 || again.Files.Replaced != 0 {
 		t.Fatalf("a current installation reported changes: %+v", again)
 	}
 	info, err := os.Stat(filepath.Join(root, "server", "server.jar"))
@@ -456,7 +469,7 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 	if err != nil {
 		t.Fatalf("lock workspace: %v", err)
 	}
-	image, imageErr := service.RuntimeImage(t.Context(), root, adopted, install.Options{
+	image, imageErr := service.RuntimeImage(t.Context(), root, adopted, install.Acquisition{
 		Materialize: installTestMaterializer(t, map[string][]byte{
 			"fabric-loader-0.16.9.jar": core,
 			"server.jar":               adoptedServerJar,
@@ -465,10 +478,10 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 	if imageErr != nil {
 		t.Fatalf("build runtime image: %v", errors.Join(imageErr, writer.Close()))
 	}
-	_, adoptErr := install.AdoptExistingWorkspace(root, install.AdoptOptions{
+	_, adoptErr := service.Sync(t.Context(), root, install.Adopt{
 		Manifest:    manifest,
 		Lock:        adopted,
-		Image:       image,
+		Runtime:     install.ClaimedImage{Outputs: image},
 		PublishLock: true,
 		Packages: []install.AdoptedPackage{{
 			Path:           ambientPath,
@@ -480,11 +493,19 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 	if err := errors.Join(adoptErr, writer.Close()); err != nil {
 		t.Fatalf("explicit adoption: %v", err)
 	}
-	unchanged, err := service.Sync(t.Context(), root, manifest, adopted, install.Options{Locked: true, Offline: true})
+	unchanged, err := service.Sync(t.Context(), root, install.Converge{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Previous:    adopted,
+			Acquisition: install.Acquisition{Offline: true},
+		},
+		Locking: install.LockedRefused,
+	})
 	if err != nil {
 		t.Fatalf("install after adoption: %v", err)
 	}
-	if unchanged.Mode != install.ModeReplay ||
+	_, replayed := unchanged.Outcome.(install.Replayed)
+	if !replayed ||
 		unchanged.Files.Created != 0 || unchanged.Files.Replaced != 0 {
 		t.Fatalf("explicit adoption did not establish a current installation: %+v", unchanged)
 	}
@@ -516,13 +537,20 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 		"server.jar":               serverInput,
 		"ambient.jar":              ambient,
 	})
-	options := install.Options{Locked: true, Offline: true, Materialize: materialize}
-	result, err := service.Sync(t.Context(), root, manifest, &updated, options)
+	options := install.Converge{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Previous:    &updated,
+			Acquisition: install.Acquisition{Offline: true, Materialize: materialize},
+		},
+		Locking: install.LockedRefused,
+	}
+	result, err := service.Sync(t.Context(), root, options)
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if result.Mode != install.ModeReplay {
-		t.Fatalf("Sync() mode = %q, want %q", result.Mode, install.ModeReplay)
+	if _, replayed := result.Outcome.(install.Replayed); !replayed {
+		t.Fatalf("Sync() outcome = %T, want %T", result.Outcome, install.Replayed{})
 	}
 
 	launcher := installTestRead(t, root, "server/fabric-server-launch.jar")
@@ -569,7 +597,7 @@ func TestExplicitAdoptionThenInstallReplacesOwnedRuntimeAndPreservesAmbientFiles
 	if err != nil {
 		t.Fatalf("stat generated launcher: %v", err)
 	}
-	again, err := service.Sync(t.Context(), root, manifest, &updated, options)
+	again, err := service.Sync(t.Context(), root, options)
 	if err != nil {
 		t.Fatalf("second Sync() error = %v", err)
 	}
@@ -680,18 +708,21 @@ func TestLockedRequirementChangesConvergeWorkspace(t *testing.T) {
 		"modrinth:beta":  {Selector: "1.0.0"},
 	}
 	service := installTestService(t)
-	options := install.Options{
-		Locked:            true,
+	options := install.Converge{
+		Basis: install.Basis{
+			Manifest: added,
+			Previous: lock,
+			Acquisition: install.Acquisition{Offline: true, Materialize: installTestMaterializer(t, map[string][]byte{
+				"server.jar": core,
+				"alpha.jar":  alpha,
+				"beta.jar":   beta,
+			})},
+		},
+		Locking:           install.LockedRefused,
 		RequirementChange: true,
 		PublishManifest:   true,
-		Offline:           true,
-		Materialize: installTestMaterializer(t, map[string][]byte{
-			"server.jar": core,
-			"alpha.jar":  alpha,
-			"beta.jar":   beta,
-		}),
 	}
-	if _, err := service.Sync(t.Context(), root, added, lock, options); err != nil {
+	if _, err := service.Sync(t.Context(), root, options); err != nil {
 		t.Fatalf("add locked requirement: %v", err)
 	}
 	if actual := installTestRead(t, root, "server/mods/alpha.jar"); !bytes.Equal(actual, alpha) {
@@ -729,7 +760,9 @@ func TestLockedRequirementChangesConvergeWorkspace(t *testing.T) {
 	removed.Server.Packages[catalog.EcosystemFabric] = map[string]document.Requirement{
 		"modrinth:beta": {Selector: "1.0.0"},
 	}
-	if _, err := service.Sync(t.Context(), root, removed, locked, options); err != nil {
+	options.Basis.Manifest = removed
+	options.Basis.Previous = locked
+	if _, err := service.Sync(t.Context(), root, options); err != nil {
 		t.Fatalf("remove locked requirement: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "server", "mods", "alpha.jar")); !errors.Is(err, os.ErrNotExist) {

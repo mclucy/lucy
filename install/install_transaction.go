@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/document"
@@ -20,24 +18,36 @@ import (
 	"github.com/mclucy/lucy/receipt"
 )
 
-type installCommitMode int
+// commitMode names how a commit reconciles the receipt with the transaction.
+//
+//sumtype:decl
+type commitMode interface{ isCommitMode() }
 
-const (
-	// installCommitReconcile applies a staged tree, updates both
-	// fingerprints, and prunes outputs the resolution no longer needs.
-	installCommitReconcile installCommitMode = iota
-	// installCommitMetadataOnly publishes documents and carries the accepted
-	// ownership ledger forward without walking a stage or pruning.
-	installCommitMetadataOnly
-	// installCommitOverlay applies staged paths over the existing ledger,
-	// preserving entries the stage does not mention. Wrapper reconciliation
-	// uses it so an unchanged bootstrap and package set is never pruned.
-	installCommitOverlay
+type (
+	// reconcileCommit applies a staged tree, updates both fingerprints, and
+	// prunes outputs the resolution no longer needs.
+	reconcileCommit struct{}
+	// metadataCommit publishes documents and carries the accepted ownership
+	// ledger forward without walking a stage or pruning.
+	metadataCommit struct{}
+	// overlayCommit applies staged paths over the existing ledger, preserving
+	// entries the stage does not mention.
+	overlayCommit struct{}
+)
+
+func (reconcileCommit) isCommitMode() {}
+func (metadataCommit) isCommitMode()  {}
+func (overlayCommit) isCommitMode()   {}
+
+var (
+	commitReconcile = reconcileCommit{}
+	commitMetadata  = metadataCommit{}
+	commitOverlay   = overlayCommit{}
 )
 
 // stagedOutputPreserved reports whether a staged classification leaves any
-// existing workspace file user-owned. Seeds, discard material, and
-// bootstrap-only tools never grant pruning authority.
+// existing workspace file user-owned. Seeds and bootstrap-only tools never
+// grant pruning authority.
 func stagedOutputPreserved(out bootstrap.Output) bool {
 	return out.Zone != bootstrap.ZoneManaged
 }
@@ -48,7 +58,7 @@ func stagedOutputPreserved(out bootstrap.Output) bool {
 func prunable(
 	entry receipt.Entry,
 	tracked map[string]bool,
-	staged map[string]commitWrite,
+	staged map[string]fileWrite,
 	stagedOutputs map[string]bootstrap.Output,
 	stagedBootstrap bool,
 ) (bool, error) {
@@ -86,7 +96,7 @@ func pruneTargets(
 	root string,
 	previous []receipt.Entry,
 	tracked map[string]bool,
-	staged map[string]commitWrite,
+	staged map[string]fileWrite,
 	stagedOutputs map[string]bootstrap.Output,
 	stagedBootstrap bool,
 	memo *fileidentity.Memo,
@@ -147,8 +157,8 @@ type installOutputExpectation struct {
 // restaged or pruned path is never compared with the baseline it replaced.
 func verifyInstallOutputs(
 	files *os.Root,
-	entries []workspacewrite.InstallJournalEntry,
-	staged map[string]commitWrite,
+	entries []workspacewrite.JournalEntry,
+	staged map[string]fileWrite,
 	pruneExpected map[string]*workspacewrite.InstallImage,
 	retained []receipt.Entry,
 	memo *fileidentity.Memo,
@@ -157,7 +167,13 @@ func verifyInstallOutputs(
 	for _, entry := range entries {
 		// A nil after image records a journaled prune, so the same table
 		// expresses "must hold these bytes" and "must stay absent".
-		mutated[entry.Path] = entry.After
+		switch effect := entry.Effect.(type) {
+		case workspacewrite.Replace:
+			mutated[entry.Path] = workspacewrite.InstallImageOf(effect.After)
+		case workspacewrite.Remove:
+			mutated[entry.Path] = nil
+		case workspacewrite.Append:
+		}
 	}
 	expected := make(
 		map[string]installOutputExpectation,
@@ -189,52 +205,49 @@ func verifyInstallOutputs(
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	results := make([]error, len(names))
-	workers := min(len(names), installFileWorkers)
-	var next atomic.Int64
-	var group sync.WaitGroup
-	for range workers {
-		group.Go(func() {
-			for {
-				index := int(next.Add(1)) - 1
-				if index >= len(names) {
-					return
-				}
-				name := names[index]
-				want := expected[name]
-				if after, journaled := mutated[name]; journaled {
-					want = installOutputExpectation{image: after, compareMode: true}
-				}
-				current, err := workspacewrite.ObserveInstallImageCached(files, name, memo)
-				if err != nil {
-					results[index] = fmt.Errorf(
-						"inspect installation output %s before commit: %w",
-						name,
-						err,
-					)
-					return
-				}
-				if !workspacewrite.InstallImagesMatch(
-					current,
-					want.image,
-					want.compareMode,
-				) {
-					results[index] = fmt.Errorf(
-						"installation output %s changed before commit",
-						name,
-					)
-					return
-				}
-			}
-		})
-	}
-	group.Wait()
-	for _, err := range results {
-		if err != nil {
-			return err
+	_, err := runPool(context.Background(), len(names), installFileWorkers, func(index int) (bool, error) {
+		name := names[index]
+		want := expected[name]
+		if after, journaled := mutated[name]; journaled {
+			want = installOutputExpectation{image: after, compareMode: true}
 		}
-	}
-	return nil
+		current, err := workspacewrite.ObserveInstallImageCached(files, name, memo)
+		if err != nil {
+			return false, fmt.Errorf(
+				"inspect installation output %s before commit: %w",
+				name,
+				err,
+			)
+		}
+		if !workspacewrite.InstallImagesMatch(
+			current,
+			want.image,
+			want.compareMode,
+		) {
+			return false, fmt.Errorf(
+				"installation output %s changed before commit",
+				name,
+			)
+		}
+		return false, nil
+	})
+	return err
+}
+
+// commitInput is the state one installation commit reconciles.
+type commitInput struct {
+	root                string
+	stage               string
+	manifest            *document.Manifest
+	lock                *document.Lock
+	publishManifest     bool
+	overwritePaths      map[string]bool
+	stagedPackageHashes map[string]string
+	stagedOutputs       map[string]bootstrap.Output
+	mcdrOutputs         map[string]bootstrap.Output
+	stagedBootstrap     bool
+	mode                commitMode
+	documents           WorkspaceDocuments
 }
 
 // applyCommit publishes the staged installation against documents the caller
@@ -250,11 +263,22 @@ func verifyInstallOutputs(
 // commit aborts before anything is written. The commit never inspects the stage
 // tree against the bootstrap contract, because that tree also contains package
 // and wrapper files that are not bootstrap outputs.
-func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, publish bool, overwritePaths map[string]bool, stagedPackageHashes map[string]string, stagedOutputs, mcdrOutputs map[string]bootstrap.Output, stagedBootstrap bool, mode installCommitMode, documents WorkspaceDocuments, memo *fileidentity.Memo, logger *log.Logger) (FileChanges, error) {
-	reconcile := mode == installCommitReconcile
-	metadataOnly := mode == installCommitMetadataOnly
+func applyCommit(
+	input commitInput,
+	memo *fileidentity.Memo,
+	logger *log.Logger,
+) (FileChanges, error) {
+	var reconcile, metadataOnly bool
+	switch input.mode.(type) {
+	case reconcileCommit:
+		reconcile = true
+	case metadataCommit:
+		metadataOnly = true
+	case overlayCommit:
+	}
+	root, stage, l := input.root, input.stage, input.lock
 	previous := receipt.New()
-	receiptPin, ok := documents.documents[receipt.Filename]
+	receiptPin, ok := input.documents.documents[receipt.Filename]
 	if !ok {
 		return FileChanges{}, fmt.Errorf("installation documents do not capture %s", receipt.Filename)
 	}
@@ -265,7 +289,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		}
 		previous = *parsed
 	}
-	if !stagedBootstrap {
+	if !input.stagedBootstrap {
 		// The currency check that skipped bootstrap staging predates
 		// package staging and downloads, so the outputs this commit
 		// retains are revalidated here: a fingerprint carried forward
@@ -297,19 +321,19 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		if err != nil {
 			return FileChanges{}, err
 		}
-		if stagedBootstrap {
+		if input.stagedBootstrap {
 			next.BootstrapFingerprint = bf
 		} else {
 			next.BootstrapFingerprint = previous.BootstrapFingerprint
 			next.SeedPaths = slices.Clone(previous.SeedPaths)
 		}
 		next.PackageFingerprint = pf
-		if !stagedBootstrap {
+		if !input.stagedBootstrap {
 			for _, entry := range previous.Entries {
 				if _, bootstrap := entry.Origin.(receipt.Bootstrap); !bootstrap {
 					continue
 				}
-				if out, classified := stagedOutputs[entry.Path]; classified &&
+				if out, classified := input.stagedOutputs[entry.Path]; classified &&
 					stagedOutputPreserved(out) {
 					continue
 				}
@@ -348,7 +372,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		}
 	}
 	tracked := trackedPaths(l)
-	staged := make(map[string]commitWrite)
+	staged := make(map[string]fileWrite)
 	var seedPaths []string
 	err := func() error {
 		if metadataOnly {
@@ -369,7 +393,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			if err := document.SafeRelativePath(relative); err != nil {
 				return err
 			}
-			out, classified := stagedOutputs[relative]
+			out, classified := input.stagedOutputs[relative]
 			if classified && out.Zone == bootstrap.ZoneBootstrapOnly {
 				return nil
 			}
@@ -402,7 +426,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 					return err
 				}
 			}
-			if isSeed && stagedBootstrap {
+			if isSeed && input.stagedBootstrap {
 				seedPaths = append(seedPaths, relative)
 			}
 			if seedPresent {
@@ -410,7 +434,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			}
 			sha256 := out.SHA256
 			if sha256 == "" {
-				sha256 = stagedPackageHashes[relative]
+				sha256 = input.stagedPackageHashes[relative]
 			}
 			if sha256 == "" {
 				hashes, err := DigestFile(p, nil)
@@ -448,7 +472,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 				prior, isOwned := owned[relative]
 				if !isOwned {
 					switch {
-					case !runtimeOutput && overwritePaths[relative]:
+					case !runtimeOutput && input.overwritePaths[relative]:
 						logger.Debug(
 							"overwriting unowned output",
 							"path", relative,
@@ -477,7 +501,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 					switch {
 					case runtimeOutput:
 						displace = true
-					case overwritePaths[relative]:
+					case input.overwritePaths[relative]:
 						logger.Debug(
 							"overwriting modified output",
 							"path", relative,
@@ -493,7 +517,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			}
 			if !isSeed {
 				var origin receipt.Origin = receipt.Bootstrap{}
-				if _, isMCDR := mcdrOutputs[relative]; isMCDR {
+				if _, isMCDR := input.mcdrOutputs[relative]; isMCDR {
 					origin = receipt.MCDR{}
 				}
 				if isPackage {
@@ -535,7 +559,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 				SHA256: sha256,
 				Mode:   workspacewrite.EffectiveInstallMode(fileMode),
 			}
-			staged[relative] = commitWrite{
+			staged[relative] = fileWrite{
 				path:     relative,
 				source:   p,
 				base:     base,
@@ -548,7 +572,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 	if err != nil {
 		return FileChanges{}, err
 	}
-	if reconcile && stagedBootstrap {
+	if reconcile && input.stagedBootstrap {
 		slices.Sort(seedPaths)
 		next.SeedPaths = seedPaths
 	}
@@ -559,15 +583,15 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			previous.Entries,
 			tracked,
 			staged,
-			stagedOutputs,
-			stagedBootstrap,
+			input.stagedOutputs,
+			input.stagedBootstrap,
 			memo,
 		)
 		if err != nil {
 			return FileChanges{}, err
 		}
 	}
-	documentWrites, err := documents.documentWrites(
+	documentWrites, err := input.documents.documentWrites(
 		documentCandidate{
 			name: document.LockFilename, mode: 0o644, publish: true,
 			snapshot: func() ([]byte, error) { return document.LockFile(root).Snapshot(l) },
@@ -578,35 +602,34 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			snapshot: next.Snapshot,
 		},
 		documentCandidate{
-			name: document.ManifestFilename, mode: 0o644, publish: publish,
-			snapshot: func() ([]byte, error) { return document.ManifestFile(root).Snapshot(d) },
-			merge:    d.MergeBytes,
+			name: document.ManifestFilename, mode: 0o644, publish: input.publishManifest,
+			snapshot: func() ([]byte, error) { return document.ManifestFile(root).Snapshot(input.manifest) },
+			merge:    input.manifest.MergeBytes,
 		},
 	)
 	if err != nil {
 		return FileChanges{}, err
 	}
-	writes := make([]commitWrite, 0, len(staged)+len(documentWrites))
+	actions := make([]fileAction, 0, len(staged)+len(documentWrites)+len(pruneExpected))
 	for name, write := range staged {
 		if installPathReserved(root, name) {
 			return FileChanges{}, fmt.Errorf("staged output %s is reserved", name)
 		}
-		writes = append(writes, write)
+		actions = append(actions, write)
 	}
-	writes = append(writes, documentWrites...)
-	prunes := make([]commitPrune, 0, len(pruneExpected))
+	actions = append(actions, documentWrites...)
 	for name, expected := range pruneExpected {
 		if installPathMatchesReserved(root, name, document.ManifestFilename) {
 			return FileChanges{}, fmt.Errorf("installation receipt path %s is reserved", name)
 		}
-		prunes = append(prunes, commitPrune{path: name, expected: expected})
+		actions = append(actions, filePrune{path: name, expected: expected})
 	}
 	// Verify every path the receipt will describe at the commit point: the
 	// executor's journaled after images, planned paths it did not journal,
 	// and accepted entries carried forward without restaging.
 	verify := func(
 		files *os.Root,
-		entries []workspacewrite.InstallJournalEntry,
+		entries []workspacewrite.JournalEntry,
 	) error {
 		return verifyInstallOutputs(
 			files,
@@ -617,34 +640,40 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 			memo,
 		)
 	}
-	applied, err := executeCommit(root, commitRequest{
-		label:     "installation",
-		writes:    writes,
-		prunes:    prunes,
-		documents: documents,
-		verify:    verify,
-	}, memo, logger)
+	applied, err := executeCommit(
+		root,
+		"installation",
+		actions,
+		input.documents,
+		verify,
+		memo,
+		logger,
+	)
 	if err != nil {
 		return FileChanges{}, err
 	}
 	counts := FileChanges{Displaced: []string{}}
 	for _, entry := range applied {
-		if entry.After == nil {
+		switch effect := entry.Effect.(type) {
+		case workspacewrite.Replace:
+			if _, restaged := staged[entry.Path]; !restaged {
+				continue
+			}
+			before := workspacewrite.InstallImageOf(entry.Before)
+			after := workspacewrite.InstallImageOf(effect.After)
+			if before == nil {
+				counts.Created++
+			} else if entry.Displace || before.SHA256 != after.SHA256 {
+				counts.Replaced++
+			}
+			if entry.Displace {
+				counts.Displaced = append(counts.Displaced, entry.Path)
+			}
+		case workspacewrite.Remove:
 			if _, pruned := pruneExpected[entry.Path]; pruned {
 				counts.Removed++
 			}
-			continue
-		}
-		if _, restaged := staged[entry.Path]; !restaged {
-			continue
-		}
-		if entry.Before == nil {
-			counts.Created++
-		} else if entry.Displace || entry.Before.SHA256 != entry.After.SHA256 {
-			counts.Replaced++
-		}
-		if entry.Displace {
-			counts.Displaced = append(counts.Displaced, entry.Path)
+		case workspacewrite.Append:
 		}
 	}
 	logger.Info(
@@ -652,7 +681,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		"root", root,
 		"files", len(staged),
 		"pruned", counts.Removed,
-		"manifest-published", publish,
+		"manifest-published", input.publishManifest,
 	)
 	return counts, nil
 }

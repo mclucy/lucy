@@ -16,6 +16,7 @@ import (
 	"github.com/mclucy/lucy/javaruntime"
 	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream"
 )
@@ -35,9 +36,21 @@ type Source interface {
 	) (upstream.ServerProductResolution, error)
 }
 
+// Dependencies are the collaborators one installation service uses.
+type Dependencies struct {
+	Source      Source
+	Network     *cache.Client
+	Tracker     *filetrack.Service
+	Python      *PythonHost
+	Registry    *serverregistry.Registry
+	Logger      *log.Logger
+	GitHubProxy string
+	Link        linkmode.Mode
+}
+
 // Service owns one installation pipeline: configured routing, the artifact
 // cache, tracked-file provisioning, the Python host, and the diagnostic
-// logger. Every entry point receives its root and request options explicitly.
+// logger. Every entry point receives its root and request explicitly.
 type Service struct {
 	source      Source
 	network     *cache.Client
@@ -50,31 +63,37 @@ type Service struct {
 }
 
 // NewService constructs the installation service from its explicit
-// dependencies. network performs artifact transfers; tracker provisions
-// tracked files; python locates and probes the MCDReforged runtime;
-// registry records successful installations for the artifact store's
-// retention sweep; githubProxy mirrors release asset downloads when
-// non-empty; link selects how stored content reaches the workspace.
-func NewService(
-	source Source,
-	network *cache.Client,
-	tracker *filetrack.Service,
-	python *PythonHost,
-	registry *serverregistry.Registry,
-	logger *log.Logger,
-	githubProxy string,
-	link linkmode.Mode,
-) *Service {
+// dependencies.
+func NewService(deps Dependencies) *Service {
 	return &Service{
-		source:      source,
-		network:     network,
-		tracker:     tracker,
-		python:      python,
-		registry:    registry,
-		logger:      logger,
-		githubProxy: githubProxy,
-		link:        link,
+		source:      deps.Source,
+		network:     deps.Network,
+		tracker:     deps.Tracker,
+		python:      deps.Python,
+		registry:    deps.Registry,
+		logger:      deps.Logger,
+		githubProxy: deps.GitHubProxy,
+		link:        deps.Link,
 	}
+}
+
+// Sync runs one installation operation. Converge and Apply acquire the
+// workspace writer lock; Resolve and Adopt require the caller to hold it;
+// Preview writes nothing.
+func (s *Service) Sync(ctx context.Context, root string, mode Mode) (*Result, error) {
+	switch operation := mode.(type) {
+	case Resolve:
+		return s.resolveMode(ctx, root, operation)
+	case Converge:
+		return s.convergeMode(ctx, root, operation)
+	case Preview:
+		return s.previewMode(operation)
+	case Apply:
+		return s.applyMode(ctx, root, operation)
+	case Adopt:
+		return s.adoptMode(root, operation)
+	}
+	return nil, fmt.Errorf("unsupported installation mode %T", mode)
 }
 
 // registerServer records the workspace before any artifact enters the store.
@@ -91,7 +110,7 @@ func (s *Service) registerServer(root string, result *Result) error {
 	}
 	if result != nil {
 		for _, duplicate := range duplicates {
-			result.Warnings = append(result.Warnings, fmt.Errorf(
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
 				"server name %q is already used by %s; --server cannot choose between them",
 				duplicate.Name,
 				duplicate.Path,
@@ -101,84 +120,123 @@ func (s *Service) registerServer(root string, result *Result) error {
 	return nil
 }
 
-// Resolve builds the lock document that answers d without staging or
-// committing the server tree. It records the declared packages alone, because
-// the workspace the manifest describes already holds a working set that
-// catalogue dependencies must not extend. Artifact bytes still enter the
-// artifact store because the lock pins their hashes. It returns the
-// resolution facts alongside the lock. The caller must hold the workspace
-// writer lock.
-func (s *Service) Resolve(
-	ctx context.Context,
-	root string,
-	d *document.Manifest,
-	old *document.Lock,
-	opts Options,
-) (*document.Lock, *Result, error) {
-	opts.Trace.reportPackageCount(old)
+// resolveMode builds the lock document that answers the manifest without
+// staging or committing the server tree. It records the declared packages
+// alone, because the workspace the manifest describes already holds a working
+// set that catalogue dependencies must not extend. Artifact bytes still enter
+// the artifact store because the lock pins their hashes.
+func (s *Service) resolveMode(ctx context.Context, root string, m Resolve) (*Result, error) {
+	m.Trace.reportPackageCount(m.Previous)
 	result := newResult()
-	result.Mode = ModeResolve
-	result.Reason = "lock resolved"
+	result.Outcome = Resolved{Reason: "lock resolved"}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
-		return nil, result, err
+		return nil, err
 	}
-	if d == nil {
-		return nil, result, fmt.Errorf("manifest required to resolve a lock")
+	if m.Manifest == nil {
+		return nil, fmt.Errorf("manifest required to resolve a lock")
 	}
-	opts.declaredOnly = true
 	if err := workspacewrite.SafePath(absolute, ".lucy"); err != nil {
-		return nil, result, err
+		return nil, err
 	}
-	fingerprint, err := d.Fingerprint()
+	fingerprint, err := m.Manifest.Fingerprint()
 	if err != nil {
-		return nil, result, err
+		return nil, err
 	}
-	if old != nil && !opts.WithOptional && old.ManifestFingerprint == fingerprint && adoptionMatchesLock(opts.Adopted, old) {
+	if m.Previous != nil &&
+		m.Previous.ManifestFingerprint == fingerprint &&
+		adoptionMatchesLock(m.Adopted, m.Previous) {
 		// Reuse must still leave the accepted local bytes replayable. Only
 		// adopted packages and runtime files whose trusted digest proves the
 		// requested artifact are imported; a missing artifact is not fetched
 		// merely because the lock was reused.
-		if err := replayAdoptedArtifacts(ctx, absolute, opts.Adopted); err != nil {
-			return nil, result, err
+		if err := replayAdoptedArtifacts(ctx, absolute, m.Adopted); err != nil {
+			return nil, err
 		}
-		localRuntime := newLocalRuntimeSource(absolute, opts.LocalRuntime)
-		proven, changed, err := localRuntime.importServer(ctx, old.Server)
+		store := s.newDownloadStore(m.Acquisition, absolute, m.LocalRuntime, result)
+		proven, changed, err := store.importServer(ctx, m.Previous.Server)
 		if err != nil {
-			return nil, result, err
+			return nil, err
 		}
 		s.logger.Debug("lock resolution reused current lock", "reason", "manifest unchanged")
-		result.Mode = ModeReplay
-		result.Reason = "manifest unchanged; lock reused"
+		result.Outcome = Replayed{Reason: "manifest unchanged; lock reused"}
 		// The observed runtime may prove a SHA-256 the reused lock does not
 		// pin. Returning an enriched copy publishes that digest without
 		// dropping an existing pin; an unchanged lock keeps its exact bytes.
-		return withProvenServer(old, proven, changed), result, nil
+		result.Resolved = withProvenServer(m.Previous, proven, changed)
+		return result, nil
 	}
-	store := s.newDownloadStore(opts, result)
-	resolved, err := s.resolveInstall(ctx, absolute, d, old, fingerprint, &opts, store, result)
+	store := s.newDownloadStore(m.Acquisition, absolute, m.LocalRuntime, result)
+	resolved, err := s.resolveInstall(
+		ctx,
+		absolute,
+		m.Manifest,
+		m.Previous,
+		fingerprint,
+		m.Basis,
+		resolve.DependenciesDeclaredOnly,
+		m.Adopted,
+		store,
+		result,
+	)
 	if err != nil {
-		return nil, result, err
+		return nil, err
 	}
 	if err := resolved.Validate(); err != nil {
-		return nil, result, err
+		return nil, err
 	}
-	return resolved, result, nil
+	result.Resolved = resolved
+	return result, nil
 }
 
-// ApplyPlan stages and commits a previously resolved plan. It rechecks the
-// workspace state before staging, so a plan cannot overwrite a concurrent
-// manifest or lock edit.
-func (s *Service) ApplyPlan(
-	ctx context.Context,
-	root string,
-	plan *Plan,
-	opts Options,
-) (result *Result, resultErr error) {
-	if plan == nil || plan.Resolved == nil {
+// convergeMode converges the workspace to its manifest and lock. A missing
+// manifest or lock is allowed only when the other document can drive the
+// operation.
+func (s *Service) convergeMode(ctx context.Context, root string, m Converge) (*Result, error) {
+	result := newResult()
+	diagnostics, err := s.syncInstall(ctx, root, m, result)
+	result.Diagnostics = diagnostics
+	return result, err
+}
+
+// previewMode reports the facts a decision would commit without writing.
+func (s *Service) previewMode(m Preview) (*Result, error) {
+	if m.Manifest == nil || m.Resolved == nil {
+		return nil, fmt.Errorf("manifest and resolved lock are required")
+	}
+	if len(m.Base.documents) == 0 {
+		return nil, fmt.Errorf("plan requires the workspace capture it answers")
+	}
+	fingerprint, err := m.Manifest.Fingerprint()
+	if err != nil {
+		return nil, err
+	}
+	if m.Resolved.ManifestFingerprint != fingerprint {
+		return nil, fmt.Errorf("resolved lock answers a different manifest")
+	}
+	if err := m.Resolved.Validate(); err != nil {
+		return nil, err
+	}
+	result := m.Facts
+	if result == nil {
+		result = newResult()
+		result.applyChanges(m.Previous, m.Resolved, m.Manifest)
+	}
+	if result.Outcome == nil {
+		result.Outcome = Resolved{}
+	}
+	result.PublishedManifest = m.PublishManifest
+	result.PublishedLock = m.PublishLock
+	return result, nil
+}
+
+// applyMode stages and commits a previewed decision. It rechecks the workspace
+// state before staging, so a decision cannot overwrite a concurrent manifest
+// or lock edit.
+func (s *Service) applyMode(ctx context.Context, root string, m Apply) (*Result, error) {
+	if m.Resolved == nil {
 		return nil, fmt.Errorf("installation plan is required")
 	}
-	opts.Trace.reportPackageCount(plan.Previous)
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -188,7 +246,7 @@ func (s *Service) ApplyPlan(
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
+	defer func() { err = errors.Join(err, lease.Close()) }()
 	if err := workspacewrite.SafePath(root, ".lucy"); err != nil {
 		return nil, err
 	}
@@ -196,59 +254,72 @@ func (s *Service) ApplyPlan(
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	opts.PublishManifest = plan.PublishManifest
+	defer func() { err = errors.Join(err, writer.Close()) }()
 	baseManifest, baseLock, documents, err := preflightLocked(
-		root, plan.Manifest, plan.Previous, opts, s.logger,
+		root,
+		m.Manifest,
+		m.Previous,
+		m.PublishManifest,
+		"",
+		"",
+		s.logger,
 	)
 	if err != nil {
 		return nil, err
 	}
-	if err := plan.checkBase(baseManifest, baseLock, documents); err != nil {
+	if err := m.checkBase(baseManifest, baseLock, documents); err != nil {
 		return nil, err
 	}
-	if err := s.registerServer(root, plan.Result); err != nil {
+	if err := s.registerServer(root, m.Facts); err != nil {
 		return nil, err
 	}
-	result = plan.Result
+	result := m.Facts
 	if result == nil {
 		result = newResult()
-		result.applyChanges(plan.Previous, plan.Resolved, plan.Manifest)
+		result.applyChanges(m.Previous, m.Resolved, m.Manifest)
 	}
-	store := s.newDownloadStore(opts, result)
-	opts.publishLock = plan.PublishLock
-	diagnostics, err := s.stageInstall(ctx, root, plan.Manifest, plan.Resolved, documents, store, opts, result)
+	store := s.newDownloadStore(m.Acquisition, root, nil, result)
+	plan := commitPlan{
+		manifest:        m.Manifest,
+		resolved:        m.Resolved,
+		documents:       documents,
+		store:           store,
+		acquisition:     m.Acquisition,
+		overwrite:       m.Overwrite,
+		publishManifest: m.PublishManifest,
+		publishLock:     m.PublishLock,
+	}
+	diagnostics, err := s.stageInstall(ctx, root, plan, result)
 	result.Diagnostics = diagnostics
 	return result, err
 }
 
-// Sync converges the workspace to its manifest and lock. A missing manifest or
-// lock is allowed only when the other document can drive the operation.
-func (s *Service) Sync(
-	ctx context.Context,
-	root string,
-	d *document.Manifest,
-	old *document.Lock,
-	opts Options,
-) (*Result, error) {
+// adoptMode claims ownership of files the workspace already holds. The caller
+// must hold the workspace writer lock.
+func (s *Service) adoptMode(root string, m Adopt) (*Result, error) {
 	result := newResult()
-	diagnostics, resultErr := s.syncInstall(ctx, root, d, old, opts, result)
-	result.Diagnostics = diagnostics
-	return result, resultErr
+	result.Outcome = Adopted{}
+	warnings, err := adoptExistingWorkspace(root, m)
+	for _, warning := range warnings {
+		if warning != nil {
+			result.Warnings = append(result.Warnings, warning.Error())
+		}
+	}
+	return result, err
 }
 
 // Materializer returns a verified artifact materializer and the fetch summary
 // it updates. Callers must hold the workspace writer lock while resolving.
-func (s *Service) Materializer(opts Options) (artifact.Materializer, *FetchSummary) {
+func (s *Service) Materializer(acquisition Acquisition) (artifact.Materializer, *FetchSummary) {
 	summary := &FetchSummary{}
 	store := &downloadStore{
-		offline:     opts.Offline,
-		trace:       opts.Trace,
+		offline:     acquisition.Offline,
+		trace:       acquisition.Trace,
 		fetch:       summary,
 		network:     s.network,
 		logger:      s.logger,
 		githubProxy: s.githubProxy,
-		injected:    opts.Materialize,
+		injected:    acquisition.Materialize,
 	}
 	return store.materialize, summary
 }

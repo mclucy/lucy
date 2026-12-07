@@ -102,10 +102,24 @@ func compositeWriteReceipt(t *testing.T, root string) {
 	operationTestWrite(t, root, receipt.Filename, data, 0o600)
 }
 
+func filetrackConverge(locked, offline bool) install.Converge {
+	mode := install.Converge{
+		Basis: install.Basis{Acquisition: install.Acquisition{Offline: offline}},
+	}
+	if locked {
+		mode.Locking = install.LockedRefused
+	}
+	return mode
+}
+
 func compositeServices(t *testing.T) (*filetrack.Service, *install.Service, *Service) {
 	t.Helper()
 	tracker := filetrack.NewService(&http.Client{}, nil)
-	installer := install.NewService(nil, nil, tracker, nil, operationTestRegistry(t), nil, "", linkmode.Clone)
+	installer := install.NewService(install.Dependencies{
+		Tracker:  tracker,
+		Registry: operationTestRegistry(t),
+		Link:     linkmode.Clone,
+	})
 	return tracker, installer, NewService(installer, nil, nil, nil)
 }
 
@@ -129,7 +143,7 @@ func TestFileCommandsPreserveRuntimePinsAndReceipt(t *testing.T) {
 
 	rules := []byte("server rules v1\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
 	current, err := document.LockFile(root).Read()
@@ -164,7 +178,7 @@ func TestFileCommandsPreserveRuntimePinsAndReceipt(t *testing.T) {
 		}
 	}
 	operationTestWrite(t, root, "config/extra.txt", []byte("extra note\n"), 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/extra.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/extra.txt"}}); err != nil {
 		t.Fatalf("track second file: %v", err)
 	}
 	for _, name := range []string{document.ManifestFilename, document.LockFilename} {
@@ -193,7 +207,7 @@ func TestFileCommandsPreserveRuntimePinsAndReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat installed core: %v", err)
 	}
-	result, err := service.Sync(t.Context(), root, install.Options{Locked: true, Offline: true})
+	result, err := service.Sync(t.Context(), root, filetrackConverge(true, true))
 	if err != nil {
 		t.Fatalf("no-op install: %v", err)
 	}
@@ -223,7 +237,7 @@ func TestInstallProvisionsMissingTrackedFileFromCAS(t *testing.T) {
 	tracker, _, service := compositeServices(t)
 	rules := []byte("server rules v2\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
 	coreInfo, err := os.Stat(filepath.Join(root, "server", "server.jar"))
@@ -236,7 +250,7 @@ func TestInstallProvisionsMissingTrackedFileFromCAS(t *testing.T) {
 			if err := os.Remove(filepath.Join(root, "config/rules.txt")); err != nil {
 				t.Fatalf("remove the tracked file: %v", err)
 			}
-			if _, err := service.Sync(t.Context(), root, install.Options{Locked: true, Offline: offline}); err != nil {
+			if _, err := service.Sync(t.Context(), root, filetrackConverge(true, offline)); err != nil {
 				t.Fatalf("install provisioning: %v", err)
 			}
 			if !operationTestBytesEqual(t, root, "config/rules.txt", rules) {
@@ -269,7 +283,7 @@ func TestInstallReportsImmutableDriftWithoutRestoring(t *testing.T) {
 	tracker, _, service := compositeServices(t)
 	rules := []byte("server rules v3\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
 	if _, err := tracker.Run(t.Context(), root, filetrack.LockRequest{Paths: []string{"config/rules.txt"}}); err != nil {
@@ -282,7 +296,7 @@ func TestInstallReportsImmutableDriftWithoutRestoring(t *testing.T) {
 	drifted := []byte("drifted rules v3\n")
 	operationTestWrite(t, root, "config/rules.txt", drifted, 0o644)
 
-	result, err := service.Sync(t.Context(), root, install.Options{Locked: true, Offline: true})
+	result, err := service.Sync(t.Context(), root, filetrackConverge(true, true))
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -330,7 +344,7 @@ func TestFileOnlyChangeKeepsStaleLockStale(t *testing.T) {
 
 	rules := []byte("server rules v4\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
 	if _, err := tracker.Run(t.Context(), root, filetrack.LockRequest{Paths: []string{"config/rules.txt"}}); err != nil {
@@ -354,7 +368,10 @@ func TestFileOnlyChangeKeepsStaleLockStale(t *testing.T) {
 		t.Fatal("the file-only change rewrote the installation receipt")
 	}
 
-	for _, options := range []install.Options{{Offline: true}, {Locked: true}} {
+	for _, options := range []install.Converge{
+		{Basis: install.Basis{Acquisition: install.Acquisition{Offline: true}}},
+		{Locking: install.LockedRefused},
+	} {
 		if _, err := service.Sync(t.Context(), root, options); err == nil {
 			t.Fatalf("install with %+v accepted a stale lock", options)
 		}

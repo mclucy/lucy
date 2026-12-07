@@ -219,21 +219,33 @@ type digestResult struct {
 // the read can never pair an old digest with the identity of new content. A
 // file that keeps changing returns the digest of the last read without an
 // identity.
+// NewHash returns a hasher for a supported artifact digest algorithm.
+func NewHash(algorithm string) (hash.Hash, error) {
+	switch algorithm {
+	case "sha256":
+		return sha256.New(), nil
+	case "sha1":
+		return sha1.New(), nil
+	case "sha512":
+		return sha512.New(), nil
+	case "md5":
+		return md5.New(), nil
+	default:
+		return nil, fmt.Errorf("unsupported artifact digest %s", algorithm)
+	}
+}
+
 func digestFile(file *os.File, algorithms []string) (digestResult, error) {
 	factories := map[string]func() hash.Hash{"sha256": sha256.New}
 	for _, algorithm := range algorithms {
-		switch algorithm {
-		case "sha256":
-		case "sha1":
-			factories[algorithm] = sha1.New
-		case "sha512":
-			factories[algorithm] = sha512.New
-		case "md5":
-			factories[algorithm] = md5.New
-		default:
-			return digestResult{}, fmt.Errorf(
-				"unsupported artifact digest %s", algorithm,
-			)
+		if _, err := NewHash(algorithm); err != nil {
+			return digestResult{}, err
+		}
+		if algorithm != "sha256" {
+			factories[algorithm] = func() hash.Hash {
+				hasher, _ := NewHash(algorithm)
+				return hasher
+			}
 		}
 	}
 	var result digestResult

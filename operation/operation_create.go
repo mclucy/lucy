@@ -35,7 +35,7 @@ type CreateOptions struct {
 	MCDRVersion    string
 	Force          bool
 	Install        bool
-	InstallOptions install.Options
+	InstallOptions install.Converge
 	Trace          *install.Trace
 	// Materialize supplies artifact bytes for planning and the optional
 	// installation. Nil uses the configured cache and network.
@@ -238,19 +238,17 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 	if err := document.Normalize(); err != nil {
 		return nil, newCreateResolveError(root, document, err)
 	}
-	resolved, resolution, err := s.install.Resolve(
-		ctx,
-		root,
-		document,
-		old,
-		install.Options{
-			Trace:       opts.Trace,
-			Materialize: opts.Materialize,
+	resolution, err := s.install.Sync(ctx, root, install.Resolve{
+		Basis: install.Basis{
+			Manifest:    document,
+			Previous:    old,
+			Acquisition: install.Acquisition{Trace: opts.Trace, Materialize: opts.Materialize},
 		},
-	)
+	})
 	if err != nil {
 		return nil, newCreateResolveError(root, document, err)
 	}
+	resolved := resolution.Resolved
 	manifestFile := documentpkg.ManifestFile(root)
 	writeManifest := manifestFile.Write
 	if opts.Force {
@@ -280,15 +278,9 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		result.Result = *resolution
 	}
 	result.Schema = install.ResultSchema
-	result.Kind = CreateKind
-	if result.Mode == "" {
-		result.Mode = install.ModeResolve
-	}
-	if result.Mode == install.ModeResolve {
-		result.Reason = "new workspace"
-	}
+	result.Outcome = install.Resolved{Reason: "new workspace"}
 	result.Server = install.ServerChange{
-		Change:    install.ChangeAdded,
+		Change:    install.Added{},
 		Product:   resolved.Server.Product,
 		Minecraft: resolved.Server.Minecraft,
 		Version:   resolved.Server.CoreVersion,
@@ -298,7 +290,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 	result.PublishedLock = publishedLock
 	if replaced != nil {
 		if count := declaredPackageCount(replaced); count > 0 {
-			result.Warnings = append(result.Warnings, fmt.Errorf(
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
 				"replaced an existing manifest that declared %s",
 				packageCountLabel(count),
 			))
@@ -313,7 +305,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		}
 	}
 	for _, duplicate := range duplicates {
-		result.Warnings = append(result.Warnings, fmt.Errorf(
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
 			"server name %q is already used by %s; --server cannot choose between them",
 			duplicate.Name,
 			duplicate.Path,
@@ -324,21 +316,17 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		if err := releaseWriter(); err != nil {
 			return result, err
 		}
-		installOptions := opts.InstallOptions
-		installOptions.Trace = opts.Trace
+		installMode := opts.InstallOptions
+		installMode.Basis.Manifest = document
+		installMode.Basis.Previous = resolved
+		installMode.Acquisition.Trace = opts.Trace
 		if opts.Materialize != nil {
-			installOptions.Materialize = opts.Materialize
+			installMode.Acquisition.Materialize = opts.Materialize
 		}
-		if err := pinWorkspaceDocuments(&installOptions, document, resolved); err != nil {
+		if err := pinWorkspaceDocuments(&installMode.Basis, document, resolved); err != nil {
 			return result, err
 		}
-		installed, installErr := s.install.Sync(
-			ctx,
-			root,
-			document,
-			resolved,
-			installOptions,
-		)
+		installed, installErr := s.install.Sync(ctx, root, installMode)
 		if installed != nil {
 			result.Files = installed.Files
 			result.Fetch.Cached += installed.Fetch.Cached
@@ -369,17 +357,16 @@ func (r *CreateResult) finalizeWarnings() {
 	seen := make(map[string]struct{}, len(r.Warnings))
 	unique := r.Warnings[:0]
 	for _, warning := range r.Warnings {
-		if _, duplicate := seen[warning.Error()]; duplicate {
+		if _, duplicate := seen[warning]; duplicate {
 			continue
 		}
-		seen[warning.Error()] = struct{}{}
+		seen[warning] = struct{}{}
 		unique = append(unique, warning)
 	}
 	r.Warnings = unique
-	r.WarningMessages = warningStrings(r.Warnings)
 	if r.NonEmpty {
-		r.WarningMessages = append(
-			r.WarningMessages,
+		r.Warnings = append(
+			r.Warnings,
 			"the target directory was not empty; existing files are left in place",
 		)
 	}
