@@ -403,7 +403,7 @@ func (r *Runner) applyAgentDefaults() {
 	if !r.contracts.Supports(r.invocationCommand()) {
 		return
 	}
-	if cli.JSONFlagsPresent(r.args) {
+	if _, explicit := cli.JSONRequestFromArgs(r.invocationCommand(), r.args); explicit {
 		return
 	}
 	r.setPersistentBoolDefault(cli.FlagJSONCompact, true)
@@ -463,10 +463,10 @@ func (r *Runner) effectiveRendering(cmd *cobra.Command) cli.JSONRendering {
 	if r.contracts.Ignores(cmd) {
 		return cli.JSONNone
 	}
-	mode := cli.JSONModeFromArgs(cmd, r.args)
+	mode, explicit := cli.JSONRequestFromArgs(cmd, r.args)
 	if cmd.Flags().Parsed() && !r.flagParsingFailed {
 		mode = cli.JSONMode(cmd)
-	} else if mode == cli.JSONNone && !cli.JSONFlagsPresent(r.args) {
+	} else if !explicit {
 		if compact, _ := cmd.Root().PersistentFlags().GetBool(cli.FlagJSONCompact); compact {
 			mode = cli.JSONCompact
 		}
@@ -508,7 +508,7 @@ func (r *Runner) renderError(w io.Writer, styles fang.Styles, err error) {
 		r.selectedJSON = mode
 		return
 	}
-	output := cli.NewOperationOutput(command, r.invocation)
+	output := cli.NewOutput(command, r.invocation, cli.Operation)
 	output.WriteHumanError(w, err, r.invocation.Logger.FilePath(), func() {
 		fang.DefaultErrorHandler(w, styles, err)
 	})

@@ -1,11 +1,10 @@
 package cli
 
 import (
+	"encoding/json/jsontext"
 	"fmt"
-	"reflect"
 	"strings"
 
-	"github.com/invopop/jsonschema"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/spf13/cobra"
 )
@@ -20,7 +19,7 @@ func NewSchemaCommand(
 		Hidden: true,
 		Args:   cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			output := NewQueryOutput(cmd, inv)
+			output := NewOutput(cmd, inv, Query)
 			if !output.JSON() {
 				output.SetJSONRendering(JSONPretty)
 			}
@@ -33,9 +32,11 @@ func NewSchemaCommand(
 						Hint:  "Run lucy schema --error without a command path.",
 					}
 				}
-				schema := reflectJSONSchema([]reflect.Type{reflect.TypeFor[ErrorDocument]()})
-				schema.Title = "Lucy JSON failure"
-				return (JSONResult[*jsonschema.Schema]{}).Write(output, schema)
+				schema, err := readSchema(SchemaFilename("_error"))
+				if err != nil {
+					return err
+				}
+				return output.WriteJSON(schema)
 			}
 			target := cmd.Root()
 			if len(args) != 0 {
@@ -49,10 +50,10 @@ func NewSchemaCommand(
 				}
 				target = found
 			}
-			if len(contracts.results[target]) == 0 {
+			if _, registered := contracts.results[target]; !registered {
 				paths := contracts.Paths(target)
 				if target == cmd.Root() || len(paths) != 0 {
-					return (JSONResult[[]string]{}).Write(output, paths)
+					return output.WriteJSON(paths)
 				}
 				return &report.Detail{
 					Title: fmt.Sprintf("%s does not provide a JSON result schema", target.CommandPath()),
@@ -64,12 +65,12 @@ func NewSchemaCommand(
 			if err != nil {
 				return err
 			}
-			return (JSONResult[*jsonschema.Schema]{}).Write(output, schema)
+			return output.WriteJSON(schema)
 		},
 	}
 	cmd.Flags().Bool("error", false, "Describe the shared JSON failure document on stderr")
-	JSONResult[*jsonschema.Schema]{}.Bind(contracts, cmd)
-	JSONResult[[]string]{}.Bind(contracts, cmd)
+	RegisterResult[jsontext.Value](contracts, cmd)
+	RegisterResult[[]string](contracts, cmd)
 	contracts.Native(cmd)
 	return cmd
 }

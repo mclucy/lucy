@@ -1,95 +1,67 @@
 package cli
 
-import (
-	"strconv"
-	"strings"
+// Temporary bridge for commands that the typed output pipeline has not
+// converted yet. Remove once every command returns through Command[R].
 
+import (
+	"github.com/mclucy/lucy/install"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
-// Temporary machine-readable failure type for the schema command, which the
-// typed failure union has not adopted yet.
-type ErrorDocument struct {
-	Schema  int            `json:"schema"`
-	Kind    string         `json:"kind"`
-	Code    string         `json:"code"`
-	Title   string         `json:"title"`
-	Details []string       `json:"details"`
-	Hint    string         `json:"hint,omitempty"`
-	Facts   map[string]any `json:"facts,omitempty"`
-	Log     string         `json:"log"`
+type JSONResult[T any] struct{}
+
+func (JSONResult[T]) Bind(contracts *JSONContracts, cmd *cobra.Command) {
+	RegisterResult[T](contracts, cmd)
 }
 
-// JSONModeFromArgs reports the output flags without mistaking another flag's
-// value for an option. The command pipeline reads the same flags.
-func JSONModeFromArgs(cmd *cobra.Command, args []string) JSONRendering {
-	pretty, compact := false, false
-	flagSets := [3]*pflag.FlagSet{cmd.Flags(), cmd.InheritedFlags(), cmd.PersistentFlags()}
-	findFlag := func(name string, shorthand bool) *pflag.Flag {
-		for _, flags := range flagSets {
-			if shorthand {
-				if flag := flags.ShorthandLookup(name); flag != nil {
-					return flag
-				}
-			} else if flag := flags.Lookup(name); flag != nil {
-				return flag
-			}
-		}
-		return nil
-	}
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
+func (JSONResult[T]) Write(output *Output, value T) error {
+	return output.writeJSON(output.cmd.OutOrStdout(), value)
+}
+
+func NewQueryOutput(cmd *cobra.Command, inv *Invocation) *Output {
+	return NewOutput(cmd, inv, Query)
+}
+
+func NewOperationOutput(cmd *cobra.Command, inv *Invocation) *Output {
+	return NewOutput(cmd, inv, Operation)
+}
+
+type installResultJSON struct{}
+
+func (installResultJSON) Bind(contracts *JSONContracts, cmd *cobra.Command) {
+	RegisterResult[*install.Result](contracts, cmd)
+}
+
+func (installResultJSON) Write(output *Output, value *install.Result) error {
+	return output.writeJSON(output.cmd.OutOrStdout(), value)
+}
+
+var installJSON installResultJSON
+
+func JSONFlagsPresent(args []string) bool {
+	for _, arg := range args {
 		if arg == "--" {
 			break
 		}
-		if name, long := strings.CutPrefix(arg, "--"); long {
-			name, value, assigned := strings.Cut(name, "=")
-			flag := findFlag(name, false)
-			if flag != nil && flag.NoOptDefVal == "" && !assigned {
-				index++
-				continue
-			}
-			if !assigned {
-				value = "true"
-			}
-			switch name {
-			case FlagJSON:
-				pretty = boolValue(value)
-			case FlagJSONCompact:
-				compact = boolValue(value)
-			}
-			continue
-		}
-		if shorthand, short := strings.CutPrefix(arg, "-"); short {
-			for len(shorthand) > 0 {
-				flag := findFlag(shorthand[:1], true)
-				if flag == nil {
-					break
-				}
-				shorthand = shorthand[1:]
-				if flag.NoOptDefVal == "" {
-					if shorthand == "" {
-						index++
-					}
-					break
-				}
-				if strings.HasPrefix(shorthand, "=") {
-					break
-				}
-			}
+		if arg == "--json" ||
+			hasPrefix(arg, "--json=") ||
+			arg == "--json-compact" ||
+			hasPrefix(arg, "--json-compact=") {
+			return true
 		}
 	}
-	if compact {
-		return JSONCompact
-	}
-	if pretty {
-		return JSONPretty
-	}
-	return JSONNone
+	return false
 }
 
-func boolValue(value string) bool {
-	parsed, err := strconv.ParseBool(value)
-	return err == nil && parsed
+func JSONModeFromArgs(cmd *cobra.Command, args []string) JSONRendering {
+	mode, _ := JSONRequestFromArgs(cmd, args)
+	return mode
+}
+
+func IsFrameworkUsageError(err error) bool {
+	return ClassifyUsage(err) == FrameworkUsage
+}
+
+func hasPrefix(value, prefix string) bool {
+	return len(value) >= len(prefix) && value[:len(prefix)] == prefix
 }

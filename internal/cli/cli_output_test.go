@@ -41,7 +41,7 @@ func selectJSON(t *testing.T, cmd *cobra.Command, flag string) {
 func TestOutputRouting(t *testing.T) {
 	t.Run("query writes to stdout", func(t *testing.T) {
 		cmd, stdout, stderr := newStreamCommand()
-		output := NewQueryOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Query)
 		if _, err := fmt.Fprint(output.Human(), "result\n"); err != nil {
 			t.Fatalf("write human output: %v", err)
 		}
@@ -55,7 +55,7 @@ func TestOutputRouting(t *testing.T) {
 
 	t.Run("operation writes to stderr", func(t *testing.T) {
 		cmd, stdout, stderr := newStreamCommand()
-		output := NewOperationOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Operation)
 		if _, err := fmt.Fprint(output.Human(), "installing\n"); err != nil {
 			t.Fatalf("write human output: %v", err)
 		}
@@ -70,7 +70,7 @@ func TestOutputRouting(t *testing.T) {
 	t.Run("machine mode discards human output", func(t *testing.T) {
 		cmd, stdout, stderr := newStreamCommand()
 		selectJSON(t, cmd, FlagJSON)
-		output := NewQueryOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Query)
 		if !output.JSON() {
 			t.Fatal("output does not report machine mode")
 		}
@@ -88,7 +88,7 @@ func TestOutputRouting(t *testing.T) {
 	t.Run("machine mode keeps warnings out of stderr", func(t *testing.T) {
 		cmd, stdout, stderr := newStreamCommand()
 		selectJSON(t, cmd, FlagJSONCompact)
-		output := NewOperationOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Operation)
 		output.Warn(errors.New("first warning"))
 		output.Warn(errors.New("second warning"))
 		output.Warn(nil)
@@ -119,7 +119,7 @@ func TestWriteErrorUsesStderr(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			cmd, stdout, stderr := newStreamCommand()
 			selectJSON(t, cmd, test.flag)
-			output := NewOperationOutput(cmd, newTestInvocation())
+			output := NewOutput(cmd, newTestInvocation(), Operation)
 			output.WriteError(errors.New("boom"), "lucy.log")
 
 			if got := stdout.String(); got != "" {
@@ -128,12 +128,16 @@ func TestWriteErrorUsesStderr(t *testing.T) {
 
 			// Unmarshal rejects trailing data, so this also proves stderr
 			// carries exactly one document.
-			var document FailureFields
-			if err := json.Unmarshal(stderr.Bytes(), &document); err != nil {
+			var failure Failure
+			if err := json.Unmarshal(stderr.Bytes(), &failure, json.WithUnmarshalers(failureVariants.Unmarshalers())); err != nil {
 				t.Fatalf("stderr is not one error document: %v (raw %q)", err, stderr.String())
 			}
+			document := failure.fields()
 			if document.Schema != ErrorSchema {
 				t.Fatalf("schema = %d, want %d", document.Schema, ErrorSchema)
+			}
+			if _, ok := failure.(OperationFailure); !ok {
+				t.Fatalf("failure variant = %T, want OperationFailure", failure)
 			}
 			if document.Code != CodeCommandFailed {
 				t.Fatalf("code = %q, want %q", document.Code, CodeCommandFailed)
@@ -177,9 +181,9 @@ func TestInstallRenderReportsWarnings(t *testing.T) {
 			output.Warn(errors.New("earlier warning"))
 
 			trace := output.Trace()
-			trace.PhaseStarted("install")
-			trace.PhaseDone(install.PhaseInfo{Name: "install", Count: 7})
-			trace.ReportPhase(install.PhaseInfo{Name: "files", Count: 3})
+			trace.PhaseStarted(install.PhaseInstall)
+			trace.PhaseDone(install.PhaseInfo{Name: install.PhaseInstall, Count: 7})
+			trace.ReportPhase(install.PhaseInfo{Name: install.PhaseWriteFiles, Count: 3})
 
 			result := &install.Result{
 				Warnings: []string{"result warning"},

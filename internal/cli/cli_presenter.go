@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/terminal/progress"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/mclucy/lucy/terminal/style"
@@ -23,14 +24,37 @@ type Output struct {
 	warnings []string
 }
 
-// NewQueryOutput sends human results to stdout.
-func NewQueryOutput(cmd *cobra.Command, inv *Invocation) *Output {
-	return &Output{cmd: cmd, inv: inv, json: JSONMode(cmd), human: cmd.OutOrStdout()}
+// Sink selects the human result stream. JSON results always use stdout.
+type Sink uint8
+
+const (
+	Query Sink = iota
+	Operation
+)
+
+func NewOutput(cmd *cobra.Command, inv *Invocation, sink Sink) *Output {
+	human := cmd.OutOrStdout()
+	if sink == Operation {
+		human = cmd.ErrOrStderr()
+	}
+	return &Output{cmd: cmd, inv: inv, json: JSONMode(cmd), human: human}
 }
 
-// NewOperationOutput sends human results to stderr.
-func NewOperationOutput(cmd *cobra.Command, inv *Invocation) *Output {
-	return &Output{cmd: cmd, inv: inv, json: JSONMode(cmd), human: cmd.ErrOrStderr()}
+// Render emits one result in the selected format.
+func (o *Output) Render(value any, marshalers *json.Marshalers, text func() error) error {
+	if o.JSON() {
+		if marshalers == nil {
+			return o.WriteJSON(value)
+		}
+		return o.writeJSON(o.cmd.OutOrStdout(), value,
+			json.WithMarshalers(json.JoinMarshalers(marshalers, install.ResultMarshalers())))
+	}
+	return text()
+}
+
+// WriteJSON emits a machine result from a command with a manual renderer.
+func (o *Output) WriteJSON(value any) error {
+	return o.writeJSON(o.cmd.OutOrStdout(), value, json.WithMarshalers(install.ResultMarshalers()))
 }
 
 func (o *Output) JSON() bool { return o.json != JSONNone }
