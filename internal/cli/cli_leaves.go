@@ -2,10 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	"github.com/mclucy/lucy/internal/cli/help"
+	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -41,19 +43,20 @@ func renderLeavesResult(
 	_ []string,
 	result leavesOutput,
 ) error {
-	out := output.Human()
-	if len(result.Leaves) == 0 {
-		_, err := fmt.Fprintln(out, "No leaf packages found")
-		return err
-	}
-	for _, leaf := range result.Leaves {
-		label := leaf.ID + "@" + leaf.Version
-		if leaf.Provider != catalog.ProviderUnspecified.String() {
-			label += " (" + leaf.Provider + ")"
+	return output.Document(func(out io.Writer, _ style.Terminal) error {
+		if len(result.Leaves) == 0 {
+			_, err := fmt.Fprintln(out, "No leaf packages found")
+			return err
 		}
-		fmt.Fprintln(out, label)
-	}
-	return nil
+		for _, leaf := range result.Leaves {
+			label := leaf.ID + "@" + leaf.Version
+			if leaf.Provider != catalog.ProviderUnspecified.String() {
+				label += " (" + leaf.Provider + ")"
+			}
+			fmt.Fprintln(out, label)
+		}
+		return nil
+	})
 }
 
 type leafNode struct {

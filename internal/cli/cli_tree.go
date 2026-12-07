@@ -7,6 +7,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	"github.com/mclucy/lucy/internal/cli/help"
+	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -55,23 +56,24 @@ func renderTreeResult(
 	result treeOutput,
 ) error {
 	maxDepth, _ := cmd.Flags().GetInt(flagTreeDepthName)
-	out := output.Human()
 	if result.graph == nil {
 		return nil
 	}
-	roots := result.graph.Roots
-	for i, root := range roots {
-		writeGraphNode(
-			out,
-			root,
-			i == len(roots)-1,
-			"",
-			make(map[string]bool),
-			maxDepth,
-			0,
-		)
-	}
-	return nil
+	return output.Document(func(out io.Writer, _ style.Terminal) error {
+		roots := result.graph.Roots
+		for i, root := range roots {
+			writeGraphNode(
+				out,
+				root,
+				i == len(roots)-1,
+				"",
+				make(map[string]bool),
+				maxDepth,
+				0,
+			)
+		}
+		return nil
+	})
 }
 
 // writeGraphNode renders one graph node as the human tree. Traversal keeps one
