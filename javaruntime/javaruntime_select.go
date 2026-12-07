@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -27,8 +26,7 @@ type Runtime struct {
 	Implementor  string            `json:"implementor,omitempty"`
 }
 
-// Build names the build of r for people, for example "Eclipse Temurin" or
-// "Homebrew".
+// Build names the build of r for people, for example "Eclipse Temurin".
 func (r Runtime) Build() string {
 	if r.Distribution != java.DistributionAny {
 		return r.Distribution.Title()
@@ -51,21 +49,15 @@ type Target struct {
 //sumtype:decl
 type Check interface {
 	isCheck()
-	// Satisfied reports whether a usable runtime meets the requirement.
 	Satisfied() bool
 	// Executable returns the java executable of the selected runtime, or "".
 	Executable() string
-	// Selected returns the selected runtime, or false when none is usable.
 	Selected() (Runtime, bool)
-	// Problems lists each way the selection misses the requirement.
 	Problems() []string
-	// Target returns the major version and distribution that meet the
-	// requirement.
 	Target() Target
 }
 
-// Configured is the selection that machine configuration makes. Runtime is
-// the zero Runtime when the configured home is not usable.
+// Configured is the selection that machine configuration makes.
 type Configured struct {
 	Home       string   `json:"home"`
 	ConfigPath string   `json:"config_path"`
@@ -91,9 +83,7 @@ func (Configured) isCheck()  {}
 func (Installed) isCheck()   {}
 func (Unavailable) isCheck() {}
 
-func (c Configured) Satisfied() bool {
-	return c.Runtime.Executable != "" && len(c.Misses) == 0
-}
+func (c Configured) Satisfied() bool    { return c.Runtime.Executable != "" && len(c.Misses) == 0 }
 func (c Configured) Executable() string { return c.Runtime.Executable }
 func (c Configured) Selected() (Runtime, bool) {
 	return c.Runtime, c.Runtime.Executable != ""
@@ -163,9 +153,8 @@ type Config struct {
 	ConfigPath string
 }
 
-// Select honors a configured Java home without fallback. Otherwise it picks the
-// installed runtime that misses the fewest constraints, preferring the oldest
-// major version that meets the Mojang advisory.
+// Select honors a configured Java home without fallback, else picks the
+// installed runtime that misses the fewest constraints.
 func Select(
 	ctx context.Context,
 	configured Config,
@@ -185,20 +174,14 @@ func Select(
 				ConfigPath: configured.ConfigPath,
 				Misses: []string{fmt.Sprintf(
 					"%s selects %s, which is not a usable Java runtime: %v",
-					configured.ConfigPath,
-					configured.Home,
-					err,
+					configured.ConfigPath, configured.Home, err,
 				)},
 				Goal: goal,
 			}, nil
 		}
 		runtime := runtimeOf(installation)
-		logger.Debug(
-			"java selected",
-			"home", runtime.Home,
-			"major", runtime.Major,
-			"reason", "configuration selects it",
-		)
+		logger.Debug("java selected", "home", runtime.Home, "major", runtime.Major,
+			"reason", "configuration selects it")
 		return Configured{
 			Home:       configured.Home,
 			ConfigPath: configured.ConfigPath,
@@ -212,19 +195,11 @@ func Select(
 		return nil, err
 	}
 	if len(runtimes) == 0 {
-		return Unavailable{
-			Misses: []string{"no Java runtime is installed"},
-			Goal:   goal,
-		}, nil
+		return Unavailable{Misses: []string{"no Java runtime is installed"}, Goal: goal}, nil
 	}
 	runtime := Choose(req, runtimes)
-	logger.Debug(
-		"java selected",
-		"home", runtime.Home,
-		"major", runtime.Major,
-		"problems", len(req.Misses(runtime)),
-		"reason", "closest installed runtime to the requirement",
-	)
+	logger.Debug("java selected", "home", runtime.Home, "major", runtime.Major,
+		"problems", len(req.Misses(runtime)), "reason", "closest installed runtime to the requirement")
 	return Installed{
 		Runtime: runtime,
 		Misses:  append(conflicts(req), req.Misses(runtime)...),
@@ -255,25 +230,20 @@ func Discover(ctx context.Context, logger *log.Logger, additionalHomes ...string
 	return runtimes, nil
 }
 
-// Choose returns the runtime that misses the fewest parts of req. Among
-// equal runtimes it prefers one that meets the Mojang advisory, then the
-// oldest major version, then the newest update. runtimes must not be empty.
+// Choose prefers the fewest misses, then the Mojang advisory, then the oldest
+// major, then the newest update. runtimes must not be empty.
 func Choose(req Requirement, runtimes []Runtime) Runtime {
-	ranked := slices.Clone(runtimes)
-	sort.SliceStable(ranked, func(i, j int) bool {
-		a, b := &ranked[i], &ranked[j]
+	return slices.MinFunc(runtimes, func(a, b Runtime) int {
 		return cmp.Or(
-			cmp.Compare(len(req.Misses(*a)), len(req.Misses(*b))),
+			cmp.Compare(len(req.Misses(a)), len(req.Misses(b))),
 			compareBool(a.Major < req.Advisory, b.Major < req.Advisory),
 			cmp.Compare(a.Major, b.Major),
 			compareVersions(b.Version, a.Version),
 			cmp.Compare(a.Home, b.Home),
-		) < 0
+		)
 	})
-	return ranked[0]
 }
 
-// conflicts reports a requirement that no Java version meets.
 func conflicts(req Requirement) []string {
 	if _, ok := req.Lowest(); ok {
 		return nil
@@ -285,20 +255,16 @@ func conflicts(req Requirement) []string {
 	return []string{"no Java version meets every requirement: " + strings.Join(sources, ", ")}
 }
 
-// Misses describes each way runtime misses r. An empty result means runtime
-// meets r.
+// Misses describes each way runtime misses r.
 func (r Requirement) Misses(runtime Runtime) []string {
 	var found []string
-	for _, c := range r.Unmet(runtime.Major) {
+	for _, c := range r.misses(runtime.Major) {
 		found = append(found, c.Miss(runtime.Major))
 	}
 	if !r.Distribution.Accepts(runtime.Distribution) {
 		found = append(found, fmt.Sprintf(
 			"the Java runtime at %s is a %s build, not %s, which %s pins",
-			runtime.Home,
-			runtime.Build(),
-			r.Distribution.Title(),
-			document.ManifestFilename,
+			runtime.Home, runtime.Build(), r.Distribution.Title(), document.ManifestFilename,
 		))
 	}
 	return found
@@ -326,8 +292,6 @@ func compareBool(a, b bool) int {
 	}
 }
 
-// compareVersions orders Java version strings such as "21.0.5" and "21.0.13"
-// by their numeric parts.
 func compareVersions(a, b string) int {
 	split := func(s string) []string {
 		return strings.FieldsFunc(s, func(r rune) bool { return r < '0' || r > '9' })

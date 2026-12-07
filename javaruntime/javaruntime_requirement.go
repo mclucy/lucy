@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"slices"
 	"strconv"
 
 	"github.com/mclucy/lucy/catalog"
@@ -17,12 +16,9 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// dependencyID is the dependency name that package descriptors use for the
-// Java runtime.
+// dependencyID names the Java runtime in package descriptors.
 const dependencyID = "java"
 
-// newestJava bounds the search for a major version that meets every
-// constraint.
 const newestJava = 99
 
 // Constraint is one condition on the Java major version.
@@ -30,13 +26,10 @@ const newestJava = 99
 //sumtype:decl
 type Constraint interface {
 	isConstraint()
-	// Accepts reports whether major meets the constraint.
 	Accepts(major int) bool
 	// Miss describes how major fails the constraint.
 	Miss(major int) string
-	// Source names who sets the condition.
 	Source() string
-	// Expression is the condition as its source writes it.
 	Expression() string
 }
 
@@ -71,31 +64,12 @@ func (Pin) isConstraint()          {}
 func (Incompatible) isConstraint() {}
 func (Package) isConstraint()      {}
 
-func (a Advisory) Source() string     { return a.From }
-func (a Advisory) Expression() string { return ">=" + strconv.Itoa(a.Minimum) }
-func (a Advisory) Accepts(major int) bool {
-	return major >= a.Minimum
-}
-
+func (a Advisory) Source() string         { return a.From }
+func (a Advisory) Expression() string     { return ">=" + strconv.Itoa(a.Minimum) }
+func (a Advisory) Accepts(major int) bool { return major >= a.Minimum }
 func (a Advisory) Miss(major int) string {
-	return fmt.Sprintf(
-		"Java %d is older than the Java version that Mojang recommends for %s (%s)",
-		major,
-		a.From,
-		a.Expression(),
-	)
-}
-
-func (a Advisory) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return json.MarshalEncode(enc, struct {
-		Kind    string `json:"kind"`
-		Source  string `json:"source"`
-		Minimum int    `json:"minimum"`
-	}{
-		Kind:    "advisory",
-		Source:  a.From,
-		Minimum: a.Minimum,
-	})
+	return fmt.Sprintf("Java %d is older than the Java version that Mojang recommends for %s (%s)",
+		major, a.From, a.Expression())
 }
 
 func (p Pin) Source() string     { return p.From }
@@ -106,18 +80,6 @@ func (p Pin) Accepts(major int) bool {
 
 func (p Pin) Miss(major int) string {
 	return fmt.Sprintf("Java %d is not Java %s, which %s pins", major, p.Expression(), p.From)
-}
-
-func (p Pin) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return json.MarshalEncode(enc, struct {
-		Kind   string `json:"kind"`
-		Source string `json:"source"`
-		Major  int    `json:"major"`
-	}{
-		Kind:   "pin",
-		Source: p.From,
-		Major:  p.Major,
-	})
 }
 
 func (i Incompatible) Source() string     { return i.From }
@@ -131,18 +93,6 @@ func (i Incompatible) Miss(major int) string {
 	return fmt.Sprintf("%s is incompatible with Java %s", i.From, i.Range)
 }
 
-func (i Incompatible) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return json.MarshalEncode(enc, struct {
-		Kind   string `json:"kind"`
-		Source string `json:"source"`
-		Range  string `json:"range"`
-	}{
-		Kind:   "incompatible",
-		Source: i.From,
-		Range:  i.Range,
-	})
-}
-
 func (p Package) Source() string     { return p.From }
 func (p Package) Expression() string { return p.Range }
 func (p Package) Accepts(major int) bool {
@@ -154,16 +104,36 @@ func (p Package) Miss(major int) string {
 	return fmt.Sprintf("%s requires Java %s", p.From, p.Range)
 }
 
+func (a Advisory) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind    string `json:"kind"`
+		Source  string `json:"source"`
+		Minimum int    `json:"minimum"`
+	}{Kind: "advisory", Source: a.From, Minimum: a.Minimum})
+}
+
+func (p Pin) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind   string `json:"kind"`
+		Source string `json:"source"`
+		Major  int    `json:"major"`
+	}{Kind: "pin", Source: p.From, Major: p.Major})
+}
+
+func (i Incompatible) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind   string `json:"kind"`
+		Source string `json:"source"`
+		Range  string `json:"range"`
+	}{Kind: "incompatible", Source: i.From, Range: i.Range})
+}
+
 func (p Package) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return json.MarshalEncode(enc, struct {
 		Kind   string `json:"kind"`
 		Source string `json:"source"`
 		Range  string `json:"range"`
-	}{
-		Kind:   "package",
-		Source: p.From,
-		Range:  p.Range,
-	})
+	}{Kind: "package", Source: p.From, Range: p.Range})
 }
 
 func matchConstraint(expression string, dialect version.Dialect, major int) (bool, error) {
@@ -172,20 +142,16 @@ func matchConstraint(expression string, dialect version.Dialect, major int) (boo
 
 // Requirement is the Java runtime that a locked server asks for.
 type Requirement struct {
-	// Advisory is the major version that Mojang recommends.
 	Advisory int `json:"advisory"`
-	// Version is the major version that the manifest pins; zero follows the
-	// constraints.
+	// Version is the pinned major version; zero follows the constraints.
 	Version int `json:"version,omitempty"`
-	// Distribution is the distribution that the manifest pins; empty accepts
-	// every build.
+	// Distribution is the pinned distribution; empty accepts every build.
 	Distribution java.Distribution `json:"distribution,omitempty"`
 	Constraints  []Constraint      `json:"constraints"`
 }
 
-// RequirementOf combines the Java inputs that lock records: the Mojang
-// advisory, the manifest pin, and the Java requirements of the enabled
-// packages.
+// RequirementOf combines the lock's Java inputs: the Mojang advisory, the
+// manifest pin, and the Java requirements of the enabled packages.
 func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 	settings := lock.Server.Java
 	r := Requirement{
@@ -193,25 +159,16 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 		Version:      settings.Selection.Major(),
 		Distribution: settings.Selection.Distribution(),
 	}
-	advisory := settings.Advisory
+	seen := make(map[string]bool)
 	add := func(c Constraint) {
-		key := constraintKey(c)
-		if slices.ContainsFunc(r.Constraints, func(known Constraint) bool {
-			return constraintKey(known) == key
-		}) {
-			return
+		if key := constraintKey(c); !seen[key] {
+			seen[key] = true
+			r.Constraints = append(r.Constraints, c)
 		}
-		r.Constraints = append(r.Constraints, c)
 	}
-	add(Advisory{
-		From:    "Minecraft " + lock.Server.Minecraft.String(),
-		Minimum: advisory,
-	})
-	if pinned := r.Version; pinned != 0 {
-		add(Pin{
-			From:  document.ManifestFilename,
-			Major: pinned,
-		})
+	add(Advisory{From: "Minecraft " + lock.Server.Minecraft.String(), Minimum: r.Advisory})
+	if r.Version != 0 {
+		add(Pin{From: document.ManifestFilename, Major: r.Version})
 	}
 	for i := range lock.Packages {
 		p := &lock.Packages[i]
@@ -220,7 +177,7 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 		}
 		for _, m := range p.Modules {
 			for _, dep := range m.Dependencies {
-				if c, ok := packageConstraint(m, dep, advisory, logger); ok {
+				if c, ok := packageConstraint(m, dep, r.Advisory, logger); ok {
 					add(c)
 				}
 			}
@@ -258,19 +215,13 @@ func packageConstraint(
 		return nil, false
 	}
 	if _, err := matchConstraint(dep.Constraint, m.VersionDialect, advisory); err != nil {
-		logger.Debug(
-			"java requirement ignored",
-			"module", m.ID,
-			"constraint", dep.Constraint,
-			"reason", err,
-		)
+		logger.Debug("java requirement ignored", "module", m.ID, "constraint", dep.Constraint, "reason", err)
 		return nil, false
 	}
 	return c, true
 }
 
-// Unmet returns the constraints that Java major fails.
-func (r Requirement) Unmet(major int) []Constraint {
+func (r Requirement) misses(major int) []Constraint {
 	var unmet []Constraint
 	for _, c := range r.Constraints {
 		if !c.Accepts(major) {
@@ -280,19 +231,17 @@ func (r Requirement) Unmet(major int) []Constraint {
 	return unmet
 }
 
-// Lowest returns the oldest major version that meets every constraint, and
-// false when no version does.
+// Lowest returns the oldest major that meets every constraint.
 func (r Requirement) Lowest() (int, bool) {
 	for major := document.MinimumJava; major <= newestJava; major++ {
-		if len(r.Unmet(major)) == 0 {
+		if len(r.misses(major)) == 0 {
 			return major, true
 		}
 	}
 	return 0, false
 }
 
-// Target returns the major version to install: the pin, else the oldest
-// version that meets every constraint, else the advisory.
+// Target returns the pin, else the oldest usable major, else the advisory.
 func (r Requirement) Target() int {
 	if r.Version != 0 {
 		return r.Version
