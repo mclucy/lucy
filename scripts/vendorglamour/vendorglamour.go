@@ -8,7 +8,8 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -194,10 +195,10 @@ func downloadModules(requirements map[string]string) (map[string]string, error) 
 		Error string
 	}
 	directories := make(map[string]string, len(requirements))
-	decoder := json.NewDecoder(&stdout)
+	decoder := jsontext.NewDecoder(&stdout)
 	for {
 		var entry module
-		if err := decoder.Decode(&entry); err != nil {
+		if err := json.UnmarshalDecode(decoder, &entry); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
