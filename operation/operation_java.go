@@ -28,6 +28,7 @@ func (s *Service) SetJava(root string, selectPolicy func(document.JavaSelection)
 		if err := document.ManifestFile(w.Root).Write(manifest); err != nil {
 			return err
 		}
+		result.Java = manifest.Server.Java
 		result.PublishedManifest = true
 		s.logger.Info(
 			"java override changed",
