@@ -233,7 +233,7 @@ func (s *Service) previewMode(m Preview) (*Result, error) {
 // applyMode stages and commits a previewed decision. It rechecks the workspace
 // state before staging, so a decision cannot overwrite a concurrent manifest
 // or lock edit.
-func (s *Service) applyMode(ctx context.Context, root string, m Apply) (*Result, error) {
+func (s *Service) applyMode(ctx context.Context, root string, m Apply) (result *Result, resultErr error) {
 	if m.Resolved == nil {
 		return nil, fmt.Errorf("installation plan is required")
 	}
@@ -255,7 +255,7 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (*Result,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, lease.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
 	if err := workspacewrite.SafePath(root, ".lucy"); err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (*Result,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, writer.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
 	baseManifest, baseLock, documents, err := preflightLocked(
 		root,
 		m.Manifest,
@@ -282,7 +282,7 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (*Result,
 	if err := s.registerServer(root, m.Facts); err != nil {
 		return nil, err
 	}
-	result := m.Facts
+	result = m.Facts
 	if result == nil {
 		result = newResult()
 		result.applyChanges(m.Previous, m.Resolved, m.Manifest)
