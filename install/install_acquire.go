@@ -29,6 +29,10 @@ import (
 var (
 	errOfflineArtifactUnavailable = errors.New("offline artifact unavailable")
 	errArtifactDigestMismatch     = errors.New("checksum mismatch")
+	// errSourceUnreadable marks a source file that could not be opened.
+	// Callers that reuse observed workspace bytes treat it as a miss, while
+	// store failures stay fatal.
+	errSourceUnreadable = errors.New("artifact source unreadable")
 )
 
 type downloadStore struct {
@@ -362,7 +366,7 @@ func importFile(
 ) (object cas.Object, hashes map[string]string, resultErr error) {
 	file, err := os.Open(filename)
 	if err != nil {
-		return cas.Object{}, nil, err
+		return cas.Object{}, nil, fmt.Errorf("%w: %w", errSourceUnreadable, err)
 	}
 	defer file.Close()
 	hashers, writers, err := digestHashers(expected, false)

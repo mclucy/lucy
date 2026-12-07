@@ -102,9 +102,11 @@ func (s *downloadStore) localMaterialize(
 		case err == nil:
 			return file.materialization(expected), true, nil
 		case errors.Is(err, errArtifactDigestMismatch),
-			errors.Is(err, os.ErrNotExist):
-			// The workspace copy changed or vanished after observation. Try
-			// the next observed copy, then fall back to normal acquisition.
+			errors.Is(err, os.ErrNotExist),
+			errors.Is(err, errSourceUnreadable):
+			// The workspace copy changed, vanished, or became unreadable
+			// after observation. Try the next observed copy, then fall back
+			// to normal acquisition.
 			continue
 		default:
 			return artifact.MaterializedFile{}, false, err
