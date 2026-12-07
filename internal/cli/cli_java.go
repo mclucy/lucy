@@ -27,14 +27,10 @@ const flagJavaDistributionName = "distribution"
 // offers next to the installed major versions.
 var javaChoices = []int{8, 11, 17, 21, 25}
 
-var javaListJSON JSONResult[javaListView]
-
-var javaUseJSON JSONResult[*operation.JavaChangeResult]
-
 func NewJavaCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	javaCmd := &cobra.Command{
 		Use:   "java <subcommand>",
@@ -51,7 +47,7 @@ func NewJavaCommand(
 		Short:   help.JavaListShort,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionJavaList(cmd, inv, args)
+			return actionJavaList(cmd, inv, apps, args)
 		},
 	}
 	javaUseCmd := &cobra.Command{
@@ -60,11 +56,11 @@ func NewJavaCommand(
 		Long:  help.JavaUseLong,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionJavaUse(cmd, inv, deps, args)
+			return actionJavaUse(cmd, inv, apps, args)
 		},
 	}
-	javaListJSON.Bind(contracts, javaListCmd)
-	javaUseJSON.Bind(contracts, javaUseCmd)
+	RegisterResult[javaListView](contracts, javaListCmd)
+	RegisterResult[*operation.JavaChangeResult](contracts, javaUseCmd)
 	javaUseCmd.Flags().String(
 		flagJavaDistributionName,
 		"",
@@ -90,11 +86,11 @@ type javaRuntimeView struct {
 func actionJavaList(
 	cmd *cobra.Command,
 	inv *Invocation,
+	apps AppProvider,
 	_ []string,
 ) error {
 	root := inv.Directory
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
 	requirement, err := lockedJavaRequirement(root, inv)
 	if err != nil {
 		return err
@@ -105,7 +101,11 @@ func actionJavaList(
 	}
 	view := javaListView{Requirement: requirement, Runtimes: []javaRuntimeView{}}
 	if requirement != nil {
-		settings, err := newConfigService(inv)
+		machine, err := apps()
+		if err != nil {
+			return err
+		}
+		settings, err := machine.Settings(root)
 		if err != nil {
 			return err
 		}
@@ -134,9 +134,9 @@ func actionJavaList(
 		}
 		view.Runtimes = append(view.Runtimes, entry)
 	}
-	output := NewQueryOutput(cmd, inv)
+	output := NewOutput(cmd, inv, Query)
 	if output.JSON() {
-		return javaListJSON.Write(output, view)
+		return output.WriteJSON(view)
 	}
 	if err := output.Document(func(out io.Writer, _ style.Terminal) error {
 		if requirement == nil {
@@ -229,12 +229,15 @@ func writeJavaRuntime(
 func actionJavaUse(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	args []string,
 ) error {
 	root := inv.Directory
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	change, err := javaChangeFromFlags(cmd, args)
 	if err != nil {
 		return err
@@ -253,13 +256,13 @@ func actionJavaUse(
 		}
 		change = func(document.JavaSelection) document.JavaSelection { return policy }
 	}
-	result, err := deps.Operations.SetJava(root, change)
+	result, err := machine.Operations.SetJava(root, change)
 	if err != nil {
 		return err
 	}
-	output := NewOperationOutput(cmd, inv)
+	output := NewOutput(cmd, inv, Operation)
 	if output.JSON() {
-		return javaUseJSON.Write(output, result)
+		return output.WriteJSON(result)
 	}
 	out := output.Human()
 	fmt.Fprintf(out, "%s: %s\n", document.ManifestFilename, javaOverrideLabel(result.Java))

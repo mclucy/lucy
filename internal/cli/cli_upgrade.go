@@ -15,7 +15,7 @@ const flagUpgradeDryRunName = "dry-run"
 func NewUpgradeCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	upgradeCmd := &cobra.Command{
 		Use:     "upgrade [packages...]",
@@ -23,10 +23,10 @@ func NewUpgradeCommand(
 		Aliases: []string{"up", "update"},
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionUpgrade(cmd, inv, deps, args)
+			return actionUpgrade(cmd, inv, apps, args)
 		},
 	}
-	installJSON.Bind(contracts, upgradeCmd)
+	RegisterResult[*install.Result](contracts, upgradeCmd)
 	upgradeCmd.Flags().Bool(
 		flagUpgradeDryRunName,
 		false,
@@ -38,18 +38,21 @@ func NewUpgradeCommand(
 func actionUpgrade(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	args []string,
 ) error {
 	dryRun, _ := cmd.Flags().GetBool(flagUpgradeDryRunName)
 	noInteractive, _ := cmd.Flags().GetBool(FlagNoInteractive)
 	jsonMode := JSONMode(cmd) != JSONNone
 
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
+	ctx := cmd.Context()
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
-	plan, err := deps.Operations.PlanUpgrade(
+	plan, err := machine.Operations.PlanUpgrade(
 		ctx,
 		inv.Directory,
 		args,
@@ -84,7 +87,7 @@ func actionUpgrade(
 		}
 	}
 	output.RestartProgress()
-	result, err := deps.Operations.ApplyUpgrade(
+	result, err := machine.Operations.ApplyUpgrade(
 		ctx,
 		inv.Directory,
 		plan,

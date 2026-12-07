@@ -28,7 +28,7 @@ const (
 func NewCommand(
 	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
 	searchCmd := &cobra.Command{
 		Use:   "search",
@@ -55,10 +55,10 @@ func NewCommand(
 			return err
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionSearch(cmd, inv, deps, args)
+			return actionSearch(cmd, inv, apps, args)
 		},
 	}
-	searchJSON.Bind(contracts, searchCmd)
+	cli.RegisterResult[[]searchResultDocument](contracts, searchCmd)
 	searchCmd.Flags().String(
 		flagSortName,
 		"relevance",
@@ -124,11 +124,14 @@ func NewCommand(
 func actionSearch(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 	args []string,
 ) error {
-	ctx, stop := cli.CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	sortOrder, _ := cmd.Flags().GetString(flagSortName)
 	client, _ := cmd.Flags().GetBool(flagIncludeClientName)
 	long, _ := cmd.Flags().GetBool(cli.FlagLong)
@@ -153,7 +156,7 @@ func actionSearch(
 		FilterEcosystem: resolvedEcosystem,
 	}
 
-	providers, err := deps.Router.ResolveSearchProviders(
+	providers, err := machine.Router.ResolveSearchProviders(
 		query.FilterEcosystem,
 		specifiedRegistry,
 	)
@@ -165,7 +168,7 @@ func actionSearch(
 		return fmt.Errorf("%w: %s", err, errArg)
 	}
 
-	results, errs := deps.Router.SearchMany(ctx, providers, query)
+	results, errs := machine.Router.SearchMany(ctx, providers, query)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -175,7 +178,7 @@ func actionSearch(
 		return err
 	}
 
-	output := cli.NewQueryOutput(cmd, inv)
+	output := cli.NewOutput(cmd, inv, cli.Query)
 
 	var noResultSources []string
 	for _, err := range errs {
@@ -196,7 +199,7 @@ func actionSearch(
 		return err
 	}
 	if output.JSON() {
-		return searchJSON.Write(output, newSearchResultDocuments(results))
+		return output.WriteJSON(newSearchResultDocuments(results))
 	}
 
 	if err := ctx.Err(); err != nil {

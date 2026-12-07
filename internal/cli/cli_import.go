@@ -34,7 +34,7 @@ var importArchiveSuffixes = []string{".mrpack", ".tar.gz", ".zip"}
 func NewImportCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import <source>",
@@ -53,10 +53,10 @@ func NewImportCommand(
 			"  lucy import curseforge:all-the-mods@4567890\n" +
 			"  lucy import https://www.curseforge.com/minecraft/modpacks/all-the-mods/files/4567890\n",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionImport(cmd, inv, deps, args[0])
+			return actionImport(cmd, inv, apps, args[0])
 		},
 	}
-	(JSONResult[operation.ImportResult]{}).Bind(contracts, cmd)
+	RegisterResult[operation.ImportResult](contracts, cmd)
 	cmd.Flags().StringP(
 		flagImportDirectoryName,
 		"d",
@@ -99,7 +99,7 @@ func NewImportCommand(
 func actionImport(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	source string,
 ) error {
 	ctx := cmd.Context()
@@ -107,7 +107,7 @@ func actionImport(
 	if err != nil {
 		return err
 	}
-	return importWorkspace(ctx, cmd, inv, deps, opts)
+	return importWorkspace(ctx, cmd, inv, apps, opts)
 }
 
 // importOptions turns the command line into operation options. Local sources
@@ -261,9 +261,13 @@ func importWorkspace(
 	ctx context.Context,
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	opts operation.ImportOptions,
 ) error {
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
 	opts.Trace = output.Trace()
@@ -274,7 +278,7 @@ func importWorkspace(
 		defer output.RestartProgress()
 		return promptRuntime(ctx, cmd, inv, observed)
 	}
-	result, err := deps.Operations.Import(ctx, opts, deps.Network)
+	result, err := machine.Operations.Import(ctx, opts, machine.Network)
 	if err != nil {
 		return output.Failure(err)
 	}
@@ -287,7 +291,7 @@ func importWorkspace(
 	reportSetupWarnings(output.Output, warnings)
 	reportDiscoveryFindings(&facts.Discovery, output.Output)
 	if output.JSON() {
-		return (JSONResult[operation.ImportResult]{}).Write(output.Output, result)
+		return output.Output.WriteJSON(result)
 	}
 	writeImportReport(output.Human(), inv, result)
 	return nil

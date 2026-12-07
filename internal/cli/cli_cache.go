@@ -11,23 +11,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// cacheLsJSON is the machine-readable `cache ls` result: every cached entry.
-var cacheLsJSON JSONResult[[]*cache.Entry]
-
-// cacheClearJSON is the machine-readable `cache clear` result.
-var cacheClearJSON JSONResult[cache.ResetReport]
-
 func NewCacheCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cacheLsCmd := &cobra.Command{
 		Use:     "ls",
 		Aliases: []string{"list"},
 		Short:   help.CacheLsShort,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionCacheLs(cmd, inv, deps, args)
+			return actionCacheLs(cmd, inv, apps, args)
 		},
 	}
 	cacheClearCmd := &cobra.Command{
@@ -35,7 +29,7 @@ func NewCacheCommand(
 		Aliases: []string{"rm"},
 		Short:   help.CacheClearShort,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionCacheClear(cmd, inv, deps, args)
+			return actionCacheClear(cmd, inv, apps, args)
 		},
 	}
 	cacheCmd := &cobra.Command{
@@ -46,8 +40,8 @@ func NewCacheCommand(
 		},
 	}
 	MarkHelpOnly(cacheCmd)
-	cacheLsJSON.Bind(contracts, cacheLsCmd)
-	cacheClearJSON.Bind(contracts, cacheClearCmd)
+	RegisterResult[[]*cache.Entry](contracts, cacheLsCmd)
+	RegisterResult[cache.ResetReport](contracts, cacheClearCmd)
 	cacheCmd.AddCommand(cacheLsCmd, cacheClearCmd)
 	return cacheCmd
 }
@@ -55,13 +49,17 @@ func NewCacheCommand(
 func actionCacheLs(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	output := NewQueryOutput(cmd, inv)
-	entries := deps.Network.All()
+	output := NewOutput(cmd, inv, Query)
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
+	entries := machine.Network.All()
 	if output.JSON() {
-		return cacheLsJSON.Write(output, entries)
+		return output.WriteJSON(entries)
 	}
 
 	if len(entries) == 0 {
@@ -73,27 +71,24 @@ func actionCacheLs(
 		return b.CreatedAt.Compare(a.CreatedAt)
 	})
 
-	facts := make([]style.Fact, 0, len(entries)+1)
-	facts = append(facts, style.Fact{
-		Key:   "Cache",
-		Value: fmt.Sprintf("%d entries", len(entries)),
-	})
+	var facts style.FactTable
+	facts.Add("Cache", fmt.Sprintf("%d entries", len(entries)))
 	for _, entry := range entries {
-		facts = append(facts, style.Fact{
-			Key: entry.Key,
-			Value: fmt.Sprintf(
+		facts.Add(
+			entry.Key,
+			fmt.Sprintf(
 				"%s  %s  %s",
 				entry.Kind,
 				style.FormatBytesBinary(entry.Size),
 				inv.Theme.Muted(style.FormatTTL(entry.Expiration)),
 			),
-		})
+		)
 	}
 
 	return output.Document(func(out io.Writer, screen style.Terminal) error {
 		_, err := fmt.Fprintln(
 			out,
-			style.RenderFacts(facts, screen.Width, inv.Theme),
+			facts.Render(screen.Width, inv.Theme),
 		)
 		return err
 	})
@@ -102,17 +97,21 @@ func actionCacheLs(
 func actionCacheClear(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	output := NewOperationOutput(cmd, inv)
-	cleared, err := deps.Network.ClearAll()
+	output := NewOutput(cmd, inv, Operation)
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
+	cleared, err := machine.Network.ClearAll()
 	if err != nil {
 		return fmt.Errorf("failed to clear cache: %w", err)
 	}
 
 	if output.JSON() {
-		return cacheClearJSON.Write(output, cleared)
+		return output.WriteJSON(cleared)
 	}
 
 	// The cache backend only collects the successful removals; the command

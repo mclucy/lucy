@@ -12,12 +12,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var treeJSON JSONResult[treeOutput]
-
 func NewTreeCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	_ *Dependencies,
+	_ AppProvider,
 ) *cobra.Command {
 	treeCmd := &cobra.Command{
 		Use:   "tree",
@@ -27,7 +25,7 @@ func NewTreeCommand(
 			return actionTree(cmd, inv, args)
 		},
 	}
-	treeJSON.Bind(contracts, treeCmd)
+	RegisterResult[treeOutput](contracts, treeCmd)
 	treeCmd.Flags().Int(
 		"depth",
 		0,
@@ -41,9 +39,8 @@ func actionTree(
 	inv *Invocation,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-	output := NewQueryOutput(cmd, inv)
+	ctx := cmd.Context()
+	output := NewOutput(cmd, inv, Query)
 	graph, err := depgraph.Load(inv.Directory)
 	if err != nil {
 		return err
@@ -53,7 +50,7 @@ func actionTree(
 	}
 
 	if output.JSON() {
-		return treeJSON.Write(output, treeDocument(graph, output.Warnings()))
+		return output.WriteJSON(treeDocument(graph, output.Warnings()))
 	}
 
 	maxDepth, _ := cmd.Flags().GetInt("depth")

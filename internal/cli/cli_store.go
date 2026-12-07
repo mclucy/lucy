@@ -19,17 +19,10 @@ type storeObject struct {
 	Size   int64  `json:"size"`
 }
 
-// storeListJSON is the machine-readable `store list` result: every stored
-// object in digest order.
-var storeListJSON JSONResult[[]storeObject]
-
-// storeGCJSON is the machine-readable result of one collection.
-var storeGCJSON JSONResult[artifactstore.Report]
-
 func NewStoreCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	storeListCmd := &cobra.Command{
 		Use:     "list",
@@ -37,7 +30,7 @@ func NewStoreCommand(
 		Short:   help.StoreListShort,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionStoreList(cmd, inv, args)
+			return actionStoreList(cmd, inv, apps, args)
 		},
 	}
 	storeGCCmd := &cobra.Command{
@@ -45,7 +38,7 @@ func NewStoreCommand(
 		Short: help.StoreGCShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionStoreGC(cmd, inv, deps, args)
+			return actionStoreGC(cmd, inv, apps, args)
 		},
 	}
 	storeCmd := &cobra.Command{
@@ -56,8 +49,8 @@ func NewStoreCommand(
 		},
 	}
 	MarkHelpOnly(storeCmd)
-	storeListJSON.Bind(contracts, storeListCmd)
-	storeGCJSON.Bind(contracts, storeGCCmd)
+	RegisterResult[[]storeObject](contracts, storeListCmd)
+	RegisterResult[artifactstore.Report](contracts, storeGCCmd)
 	storeCmd.AddCommand(storeListCmd, storeGCCmd)
 	return storeCmd
 }
@@ -65,14 +58,18 @@ func NewStoreCommand(
 func actionStoreList(
 	cmd *cobra.Command,
 	inv *Invocation,
+	apps AppProvider,
 	_ []string,
 ) error {
-	output := NewQueryOutput(cmd, inv)
-	store, err := artifactstore.Open()
+	output := NewOutput(cmd, inv, Query)
+	machine, err := apps()
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	store, err := machine.ArtifactStore()
+	if err != nil {
+		return err
+	}
 	objects := make([]cas.Object, 0)
 	if err := store.Walk(func(object cas.Object) error {
 		objects = append(objects, object)
@@ -91,7 +88,7 @@ func actionStoreList(
 				Size:   object.Size,
 			})
 		}
-		return storeListJSON.Write(output, presented)
+		return output.WriteJSON(presented)
 	}
 	if len(objects) == 0 {
 		_, err := fmt.Fprintln(output.Human(), "Artifact store is empty")
@@ -101,21 +98,18 @@ func actionStoreList(
 	for _, object := range objects {
 		total += object.Size
 	}
-	facts := make([]style.Fact, 0, len(objects)+1)
-	facts = append(facts, style.Fact{
-		Key:   "Store",
-		Value: fmt.Sprintf("%d objects, %s", len(objects), style.FormatBytesBinary(total)),
-	})
+	var facts style.FactTable
+	facts.Add(
+		"Store",
+		fmt.Sprintf("%d objects, %s", len(objects), style.FormatBytesBinary(total)),
+	)
 	for _, object := range objects {
-		facts = append(facts, style.Fact{
-			Key:   object.Digest.String(),
-			Value: style.FormatBytesBinary(object.Size),
-		})
+		facts.Add(object.Digest.String(), style.FormatBytesBinary(object.Size))
 	}
 	return output.Document(func(out io.Writer, screen style.Terminal) error {
 		_, err := fmt.Fprintln(
 			out,
-			style.RenderFacts(facts, screen.Width, inv.Theme),
+			facts.Render(screen.Width, inv.Theme),
 		)
 		return err
 	})
@@ -124,25 +118,24 @@ func actionStoreList(
 func actionStoreGC(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	output := NewOperationOutput(cmd, inv)
-	registry, err := deps.ServerRegistry()
+	output := NewOutput(cmd, inv, Operation)
+	machine, err := apps()
 	if err != nil {
 		return err
 	}
-	store, err := artifactstore.Open()
+	store, err := machine.ArtifactStore()
 	if err != nil {
 		return err
 	}
-	defer store.Close()
-	report, err := store.GC(registry)
+	report, err := store.GC(machine.Registry)
 	if err != nil {
 		return err
 	}
 	if output.JSON() {
-		return storeGCJSON.Write(output, report)
+		return output.WriteJSON(report)
 	}
 	if report.Removed == 0 {
 		_, err := fmt.Fprintln(output.Human(), "Artifact store has no unreferenced objects")

@@ -11,10 +11,10 @@ func TestJSONContractsResolve(t *testing.T) {
 	contracts := NewJSONContracts()
 	root := &cobra.Command{Use: "lucy"}
 	inv := newTestInvocation()
-	deps := &Dependencies{}
+	deps := AppProvider(nil)
 	add := NewAddCommand(contracts, inv, deps)
 	status := NewStatusCommand(contracts, inv, deps)
-	config := NewConfigCommand(contracts, inv, deps)
+	config := NewConfigCommand(contracts, inv)
 	root.AddCommand(add, status, config)
 
 	if !contracts.Supports(add) || !contracts.Supports(status) {

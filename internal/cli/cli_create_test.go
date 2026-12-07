@@ -21,7 +21,7 @@ func runCreateCommand(t *testing.T, args ...string) error {
 	root.AddCommand(NewCreateCommand(
 		NewJSONContracts(),
 		NewInvocation(".", nil),
-		&Dependencies{},
+		AppProvider(nil),
 	))
 	root.SetIn(nonTerminalInput(t))
 	root.SetOut(io.Discard)

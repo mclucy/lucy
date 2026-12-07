@@ -31,17 +31,17 @@ const (
 func NewInitCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: help.InitShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionInit(cmd, inv, deps, args)
+			return actionInit(cmd, inv, apps, args)
 		},
 	}
-	initJSON.Bind(contracts, cmd)
+	RegisterResult[*initResult](contracts, cmd)
 	cmd.Flags().BoolP(
 		flagInitForceName,
 		"f",
@@ -76,9 +76,6 @@ func NewInitCommand(
 	return cmd
 }
 
-// initJSON is the machine-readable result of `lucy init`.
-var initJSON JSONResult[*initResult]
-
 // initResult adds workspace configuration publication to the install result
 // that other operations share.
 type initResult struct {
@@ -89,11 +86,10 @@ type initResult struct {
 func actionInit(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
 	name := flagStringInit(cmd, flagInitNameName)
 	if cmd.Flags().Changed(flagInitNameName) {
 		if _, err := document.NormalizeName(name); err != nil {
@@ -110,7 +106,7 @@ func actionInit(
 		Expectation: expectation,
 		Force:       flagBoolInit(cmd, flagInitForceName),
 	}
-	return initializeWorkspace(ctx, cmd, inv, deps, opts)
+	return initializeWorkspace(ctx, cmd, inv, apps, opts)
 }
 
 // initializeWorkspace initializes one workspace and owns its presentation.
@@ -121,9 +117,13 @@ func initializeWorkspace(
 	ctx context.Context,
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	opts operation.InitOptions,
 ) error {
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
 	opts.Trace = output.Trace()
@@ -134,7 +134,7 @@ func initializeWorkspace(
 		defer output.RestartProgress()
 		return promptRuntime(ctx, cmd, inv, observed)
 	}
-	result, err := deps.Operations.Initialize(ctx, inv.Directory, opts)
+	result, err := machine.Operations.Initialize(ctx, inv.Directory, opts)
 	if err != nil {
 		return output.Failure(initializationFailure(err, result))
 	}
@@ -142,7 +142,7 @@ func initializeWorkspace(
 	reportSetupWarnings(output.Output, result.Warnings)
 	reportDiscoveryFindings(&result.Discovery, output.Output)
 	if output.JSON() {
-		return initJSON.Write(output.Output, &initResult{
+		return output.Output.WriteJSON(&initResult{
 			Result: &install.Result{
 				Schema:  install.ResultSchema,
 				Outcome: install.Adopted{},

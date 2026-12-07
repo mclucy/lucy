@@ -2,7 +2,6 @@ package search
 
 import (
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/upstream"
 )
 
@@ -11,8 +10,6 @@ type searchResultDocument struct {
 	Provider catalog.Provider        `json:"provider"`
 	Items    []upstream.SearchResult `json:"items"`
 }
-
-var searchJSON cli.JSONResult[[]searchResultDocument]
 
 func newSearchResultDocuments(
 	results []upstream.SearchResponse,

@@ -10,12 +10,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var leavesJSON JSONResult[leavesOutput]
-
 func NewLeavesCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	_ *Dependencies,
+	_ AppProvider,
 ) *cobra.Command {
 	leavesCmd := &cobra.Command{
 		Use:   "leaves",
@@ -25,7 +23,7 @@ func NewLeavesCommand(
 			return actionLeaves(cmd, inv, args)
 		},
 	}
-	leavesJSON.Bind(contracts, leavesCmd)
+	RegisterResult[leavesOutput](contracts, leavesCmd)
 	return leavesCmd
 }
 
@@ -34,9 +32,8 @@ func actionLeaves(
 	inv *Invocation,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-	output := NewQueryOutput(cmd, inv)
+	ctx := cmd.Context()
+	output := NewOutput(cmd, inv, Query)
 	graph, err := depgraph.Load(inv.Directory)
 	if err != nil {
 		return err
@@ -46,7 +43,7 @@ func actionLeaves(
 	}
 
 	if output.JSON() {
-		return leavesJSON.Write(output, leavesDocument(graph, output.Warnings()))
+		return output.WriteJSON(leavesDocument(graph, output.Warnings()))
 	}
 
 	return output.Document(func(out io.Writer, _ style.Terminal) error {

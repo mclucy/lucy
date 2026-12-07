@@ -18,8 +18,6 @@ type fileResultView struct {
 	Reclaimed filetrack.Reclaimed `json:"reclaimed,omitzero"`
 }
 
-var fileResultJSON cli.JSONResult[fileResultView]
-
 func newFileResultView(result filetrack.Result) fileResultView {
 	return fileResultView{
 		Operation: result.Event.Operation,
@@ -44,9 +42,9 @@ func reportFileResult(
 	inv *cli.Invocation,
 	result filetrack.Result,
 ) error {
-	output := cli.NewOperationOutput(cmd, inv)
+	output := cli.NewOutput(cmd, inv, cli.Operation)
 	if output.JSON() {
-		return fileResultJSON.Write(output, newFileResultView(result))
+		return output.WriteJSON(newFileResultView(result))
 	}
 
 	out := output.Human()

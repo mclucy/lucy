@@ -10,21 +10,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// bisectJSON is the shared machine-readable result of every bisect leaf: they
-// all report progress through bisectOutput.
-var bisectJSON JSONResult[bisectOutput]
-
 func NewBisectCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	bisectStartCmd := &cobra.Command{
 		Use:   "start",
 		Short: help.BisectStartShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectStart(cmd, inv, deps, args)
+			return actionBisectStart(cmd, inv, apps, args)
 		},
 	}
 	bisectGoodCmd := &cobra.Command{
@@ -32,7 +28,7 @@ func NewBisectCommand(
 		Short: help.BisectGoodShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectGood(cmd, inv, deps, args)
+			return actionBisectGood(cmd, inv, apps, args)
 		},
 	}
 	bisectBadCmd := &cobra.Command{
@@ -40,7 +36,7 @@ func NewBisectCommand(
 		Short: help.BisectBadShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectBad(cmd, inv, deps, args)
+			return actionBisectBad(cmd, inv, apps, args)
 		},
 	}
 	bisectStatusCmd := &cobra.Command{
@@ -48,7 +44,7 @@ func NewBisectCommand(
 		Short: help.BisectStatusShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectStatus(cmd, inv, deps, args)
+			return actionBisectStatus(cmd, inv, apps, args)
 		},
 	}
 	bisectResetCmd := &cobra.Command{
@@ -56,7 +52,7 @@ func NewBisectCommand(
 		Short: help.BisectResetShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectReset(cmd, inv, deps, args)
+			return actionBisectReset(cmd, inv, apps, args)
 		},
 	}
 	bisectCmd := &cobra.Command{
@@ -68,11 +64,11 @@ func NewBisectCommand(
 		},
 	}
 	MarkHelpOnly(bisectCmd)
-	bisectJSON.Bind(contracts, bisectStartCmd)
-	bisectJSON.Bind(contracts, bisectGoodCmd)
-	bisectJSON.Bind(contracts, bisectBadCmd)
-	bisectJSON.Bind(contracts, bisectStatusCmd)
-	bisectJSON.Bind(contracts, bisectResetCmd)
+	RegisterResult[bisectOutput](contracts, bisectStartCmd)
+	RegisterResult[bisectOutput](contracts, bisectGoodCmd)
+	RegisterResult[bisectOutput](contracts, bisectBadCmd)
+	RegisterResult[bisectOutput](contracts, bisectStatusCmd)
+	RegisterResult[bisectOutput](contracts, bisectResetCmd)
 	bisectCmd.AddCommand(
 		bisectStartCmd,
 		bisectGoodCmd,
@@ -161,12 +157,12 @@ func outputBisect(
 	inv *Invocation,
 	view bisectOutput,
 ) error {
-	output := NewOperationOutput(cmd, inv)
+	output := NewOutput(cmd, inv, Operation)
 	if cmd.Name() == "status" && cmd.Parent() != nil && cmd.Parent().Name() == "bisect" {
-		output = NewQueryOutput(cmd, inv)
+		output = NewOutput(cmd, inv, Query)
 	}
 	if output.JSON() {
-		return bisectJSON.Write(output, view)
+		return output.WriteJSON(view)
 	}
 	if _, err := fmt.Fprintln(output.Human(), formatBisectOutput(view)); err != nil {
 		return err
@@ -263,17 +259,19 @@ func bisectStatusMessage(outcome bisect.Outcome) string {
 func actionBisectStart(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	outcome, err := bisect.Start(
 		ctx,
 		inv.Directory,
 		inv.Logger,
-		deps.Operations,
+		machine.Operations,
 	)
 	if err != nil {
 		return err
@@ -290,17 +288,19 @@ func actionBisectStart(
 func actionBisectGood(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	outcome, err := bisect.Good(
 		ctx,
 		inv.Directory,
 		inv.Logger,
-		deps.Operations,
+		machine.Operations,
 	)
 	if err != nil {
 		return err
@@ -313,17 +313,19 @@ func actionBisectGood(
 func actionBisectBad(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	outcome, err := bisect.Bad(
 		ctx,
 		inv.Directory,
 		inv.Logger,
-		deps.Operations,
+		machine.Operations,
 	)
 	if err != nil {
 		return err
@@ -356,11 +358,10 @@ func bisectVerdictMessage(outcome bisect.Outcome, verdict string) string {
 func actionBisectStatus(
 	cmd *cobra.Command,
 	inv *Invocation,
-	_ *Dependencies,
+	_ AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
 
 	outcome, err := bisect.Status(ctx, inv.Directory)
 	if err != nil {
@@ -374,17 +375,19 @@ func actionBisectStatus(
 func actionBisectReset(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	outcome, err := bisect.Reset(
 		ctx,
 		inv.Directory,
 		inv.Logger,
-		deps.Operations,
+		machine.Operations,
 	)
 	if err != nil {
 		return err
