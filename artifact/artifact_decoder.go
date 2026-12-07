@@ -111,11 +111,12 @@ func packageDependenciesFromModule(
 		}
 		role := dependency.Role
 		mandatory := role == catalog.DependencyRequired
+		delivery := decoded.PackageRoles[dependency.ID]
 		switch role {
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			constraint = constraint.Negate()
 		default:
-			role = cmp.Or(decoded.PackageRoles[dependency.ID], role)
+			role = cmp.Or(delivery, role)
 		}
 
 		name := dependency.ID
@@ -132,6 +133,7 @@ func packageDependenciesFromModule(
 			},
 			Constraint: constraint,
 			Role:       role,
+			Delivery:   delivery,
 			Mandatory:  mandatory,
 		})
 	}

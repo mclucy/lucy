@@ -1,6 +1,7 @@
 package info
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -307,11 +308,13 @@ func infoArtifactDependencies(
 		distribution := infoDistributionSeparate
 		required := dependency.Mandatory ||
 			dependency.Role == catalog.DependencyRequired
-		switch dependency.Role {
+		switch cmp.Or(dependency.Delivery, dependency.Role) {
 		case catalog.DependencyEmbedded:
 			distribution = infoDistributionBundled
 		case catalog.DependencyServerProvided:
 			distribution = infoDistributionServer
+		}
+		switch dependency.Role {
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			relationship = string(dependency.Role)
 			constraint = constraint.Negate()
