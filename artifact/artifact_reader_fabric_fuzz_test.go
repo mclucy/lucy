@@ -264,7 +264,10 @@ func FuzzReadInfoFabric(f *testing.F) {
 				embeddedDependencies[modID] = struct{}{}
 			}
 			for id := range embeddedDependencies {
-				if want, ok := expectedDependencies[id]; ok && want.role == catalog.DependencyRequired {
+				if want, ok := expectedDependencies[id]; ok &&
+					(want.role == catalog.DependencyRequired ||
+						want.role == catalog.DependencyRecommended ||
+						want.role == catalog.DependencySuggested) {
 					want.role = catalog.DependencyEmbedded
 					expectedDependencies[id] = want
 				}
