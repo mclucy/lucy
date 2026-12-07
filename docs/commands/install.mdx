@@ -47,7 +47,15 @@ The network cache remains a separate, expiring copy of upstream responses and do
 
 ## MCDReforged
 
-When the lock includes MCDReforged, install the `mcdr.version` from `lucy.yaml` and put `mcdreforged` on `PATH` before running `lucy install`. If it differs from the version in the lock, install the `lucy.yaml` version. A lock-only workspace, or a floating `mcdr.version`, has no concrete version in the manifest; install the version recorded in `lucy-lock.yaml`. Install any Python packages the locked plugins need into the same Python environment.
+When the lock includes MCDReforged, the pinned `mcdreforged` executable must be on `PATH` before you run `lucy install`. Install it in an isolated environment:
+
+```bash
+pipx install mcdreforged==<version>
+```
+
+Use the `mcdr.version` from `lucy.yaml`, even if it differs from the existing lock. A lock-only workspace, or a floating `mcdr.version`, has no concrete version in the manifest; install the version recorded in `lucy-lock.yaml`. If Lucy cannot find the executable, the error names the required version and gives an install command. If the installed version differs, the error shows both versions and explains how to replace it or update `lucy.yaml`.
+
+Install any Python packages the locked plugins need into the same Python environment. When they are missing, the error names the interpreter and the required packages and prints the `pip install` command to run.
 
 ## Java
 
@@ -162,4 +170,4 @@ Only the name changes. The installed server, packages, worlds, configuration, an
 
 `--json` prints a machine-readable result, and `--no-interactive` produces append-only output for CI logs. See [Global Flags](/commands/global-flags).
 
-See also [`lucy add`](/commands/add), [`lucy remove`](/commands/remove), and [`lucy file`](/commands/file).
+See also [`lucy add`](/commands/add), [`lucy remove`](/commands/remove), [`lucy upgrade`](/commands/upgrade), and [`lucy file`](/commands/file).
