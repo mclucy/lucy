@@ -1090,7 +1090,7 @@ func TestSupersedeProvidedDependency(t *testing.T) {
 	t.Run("merged exact release demand is kept", func(t *testing.T) {
 		state := newSelectionState()
 		state.install(fabricKey, fabricAPI, nil, false)
-		merged := state.extend(fabricKey, fabricAPI, true)
+		merged := state.install(fabricKey, fabricAPI, state.conflicts[fabricKey], true)
 		state.install(qfapiKey, qfapi, nil, false)
 		if branches := state.supersede(target, qfapiKey); len(branches) != 0 {
 			t.Fatalf("merged exact release demand superseded")

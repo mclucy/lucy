@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"sort"
@@ -27,8 +28,7 @@ type ModuleProblem struct {
 	Dependency string
 	Constraint string
 	Selected   string
-	// Server marks a requirement the server itself answers. No candidate can
-	// change it, so it explains the failure better than any package rejection.
+	// Server marks a requirement the server itself answers.
 	Server  bool
 	Message string
 	// fixedRuntime rules out this native module regardless of other modules.
@@ -40,7 +40,6 @@ type ModuleProblem struct {
 
 func (p ModuleProblem) Error() string { return p.Message }
 
-// Unwrap exposes the typed cause of the problem.
 func (p ModuleProblem) Unwrap() error { return p.cause }
 
 func moduleProblem(
@@ -159,32 +158,25 @@ func (r RejectedMetadataConflict) Describe() string {
 }
 func (r RejectedModules) Describe() string { return r.Problem.Message }
 func (r RejectedServer) Describe() string  { return r.Problem.Message }
-func (RejectedNested) Describe() string {
-	return "a required dependency could not be resolved"
-}
-func (RejectedEmpty) Describe() string { return "no published builds match this server" }
+func (RejectedNested) Describe() string    { return nestedReason }
+func (RejectedEmpty) Describe() string     { return emptyReason }
 
-func (r RejectedVersionMismatch) Reason() string {
-	return "does not match " + r.Selector
-}
+const (
+	nestedReason = "a required dependency could not be resolved"
+	emptyReason  = "no published builds match this server"
+)
 
-func (r RejectedFilePattern) Reason() string {
-	return "filename does not match " + r.Pattern
-}
-func (RejectedPrimaryFile) Reason() string { return "not the primary file" }
-func (RejectedChannel) Reason() string     { return "not a release build" }
+func (r RejectedVersionMismatch) Reason() string { return "does not match " + r.Selector }
+func (r RejectedFilePattern) Reason() string     { return "filename does not match " + r.Pattern }
+func (RejectedPrimaryFile) Reason() string       { return "not the primary file" }
+func (RejectedChannel) Reason() string           { return "not a release build" }
 func (r RejectedMetadataConflict) Reason() string {
 	return "conflicts with " + r.Conflict
 }
 func (r RejectedModules) Reason() string { return r.Problem.Message }
 func (r RejectedServer) Reason() string  { return r.Problem.Message }
-func (RejectedNested) Reason() string {
-	return "a required dependency could not be resolved"
-}
-
-func (RejectedEmpty) Reason() string {
-	return "no published builds match this server"
-}
+func (RejectedNested) Reason() string    { return nestedReason }
+func (RejectedEmpty) Reason() string     { return emptyReason }
 
 func (RejectedVersionMismatch) priority() int  { return 1 }
 func (RejectedFilePattern) priority() int      { return 1 }
@@ -207,9 +199,8 @@ type RejectionGroup struct {
 	LastVersion  string
 }
 
-// Failure explains why a project could not be resolved: which project, how
-// many builds were considered, and why each group was rejected. The command
-// layer renders it; this type only carries facts.
+// Failure explains why a project could not be resolved. The command layer
+// renders it; this type only carries facts.
 type Failure struct {
 	Project    string
 	Provider   catalog.Provider
@@ -219,9 +210,7 @@ type Failure struct {
 	Candidates int
 	Groups     []RejectionGroup
 	Cause      error
-	// Aborted marks a search that stopped before it settled a graph. Project
-	// and Groups describe the candidate it rejected most often; Cause names
-	// the stop.
+	// Aborted marks a search that stopped before it settled a graph.
 	Aborted bool
 }
 
@@ -398,23 +387,17 @@ func (l *rejectionLedger) add(
 
 // summary picks the project whose rejection explains the failure best: a
 // requirement the server cannot satisfy first, then the most specific reasons,
-// ahead of the request that happened to be processed first. Nested failures
-// back up a deeper cause, so ties between projects with direct evidence favor
-// the rejections the report will show; build drops their nested counts.
+// ahead of the request that happened to be processed first.
 func (l *rejectionLedger) summary(minecraft versionpkg.Version, cause error) *Failure {
 	var bestKey projectKey
 	var bestEntry *projectLedger
-	bestPriority := -1
-	bestScore := -1
-	bestDirect := -1
+	bestPriority, bestScore, bestDirect := -1, -1, -1
 	for _, key := range l.order {
 		if !l.failed[key] {
 			continue
 		}
 		entry := l.projects[key]
-		priority := -1
-		score := 0
-		direct := 0
+		priority, score, direct := -1, 0, 0
 		for _, group := range entry.groups {
 			if _, nested := group.rejection.(RejectedNested); !nested {
 				direct += group.count
@@ -431,7 +414,8 @@ func (l *rejectionLedger) summary(minecraft versionpkg.Version, cause error) *Fa
 			continue
 		}
 		if priority > bestPriority ||
-			(priority == bestPriority && (score > bestScore || score == bestScore && direct > bestDirect)) {
+			(priority == bestPriority &&
+				(score > bestScore || score == bestScore && direct > bestDirect)) {
 			bestKey, bestEntry = key, entry
 			bestPriority, bestScore, bestDirect = priority, score, direct
 		}
@@ -472,23 +456,16 @@ func (l *rejectionLedger) build(
 	}
 	// Report the strongest evidence before incidental filter rejections.
 	sort.SliceStable(groups, func(i, j int) bool {
-		left := groups[i].Rejection.priority()
-		right := groups[j].Rejection.priority()
-		if left != right {
-			return left > right
+		left, right := groups[i], groups[j]
+		if left.Rejection.priority() != right.Rejection.priority() {
+			return left.Rejection.priority() > right.Rejection.priority()
 		}
-		if groups[i].Count != groups[j].Count {
-			return groups[i].Count > groups[j].Count
+		if left.Count != right.Count {
+			return left.Count > right.Count
 		}
-		return groups[i].Rejection.Describe() < groups[j].Rejection.Describe()
+		return left.Rejection.Describe() < right.Rejection.Describe()
 	})
-	display := entry.display
-	if display == "" {
-		display = l.displays[key]
-	}
-	if display == "" {
-		display = entry.projectID
-	}
+	display := cmp.Or(entry.display, l.displays[key], entry.projectID)
 	return &Failure{
 		Project:    display,
 		Provider:   entry.provider,

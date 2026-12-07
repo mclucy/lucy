@@ -26,12 +26,7 @@ type listingKey struct {
 }
 
 func listingKeyFor(key projectKey, minecraft string) listingKey {
-	return listingKey{
-		key.provider,
-		key.project,
-		minecraft,
-		key.ecosystem,
-	}
+	return listingKey{key.provider, key.project, minecraft, key.ecosystem}
 }
 
 // CandidateCache shares candidate listings across related searches. It only
@@ -42,11 +37,8 @@ type CandidateCache struct {
 	entries map[listingKey][]upstream.Candidate
 }
 
-// NewCandidateCache constructs an empty listing cache.
 func NewCandidateCache() *CandidateCache {
-	return &CandidateCache{
-		entries: make(map[listingKey][]upstream.Candidate),
-	}
+	return &CandidateCache{entries: make(map[listingKey][]upstream.Candidate)}
 }
 
 func (c *CandidateCache) contains(key listingKey) bool {
@@ -142,17 +134,18 @@ func (p *prefetcher) close() {
 	p.wg.Wait()
 }
 
-func (p *prefetcher) acquire() bool {
-	select {
-	case p.slots <- struct{}{}:
-		return true
-	case <-p.ctx.Done():
-		return false
-	}
-}
-
-func (p *prefetcher) release() {
-	<-p.slots
+// run starts one speculative job. A job canceled before it gets a slot still
+// receives the error so it can complete its registered future.
+func (p *prefetcher) run(job func(error)) {
+	p.wg.Go(func() {
+		select {
+		case p.slots <- struct{}{}:
+			defer func() { <-p.slots }()
+			job(nil)
+		case <-p.ctx.Done():
+			job(p.ctx.Err())
+		}
+	})
 }
 
 // prefetchRequests starts listings for new requests unless the search can try
@@ -188,18 +181,14 @@ func (p *prefetcher) startListing(key listingKey) {
 	future := &listingFuture{done: make(chan struct{})}
 	p.listings[key] = future
 	p.mu.Unlock()
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		if !p.acquire() {
-			future.err = p.ctx.Err()
-			close(future.done)
+	p.run(func(slotErr error) {
+		defer close(future.done)
+		if slotErr != nil {
+			future.err = slotErr
 			return
 		}
-		defer p.release()
 		if list, ok := p.shared.lookup(key); ok {
 			future.list = list
-			close(future.done)
 			return
 		}
 		list, err := p.source(
@@ -216,8 +205,7 @@ func (p *prefetcher) startListing(key listingKey) {
 				p.startAnalysis(list[0], key.ecosystem)
 			}
 		}
-		close(future.done)
-	}()
+	})
 }
 
 // list returns the candidate listing for key, joining the speculative one
@@ -284,20 +272,17 @@ func (p *prefetcher) startAnalysis(
 	future := &analysisFuture{done: make(chan struct{})}
 	p.analyses[key] = future
 	p.mu.Unlock()
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		if !p.acquire() {
+	p.run(func(slotErr error) {
+		if slotErr != nil {
 			p.mu.Lock()
 			if !future.started {
 				future.started = true
-				future.result = analysisResult{fatal: p.ctx.Err()}
+				future.result = analysisResult{fatal: slotErr}
 				close(future.done)
 			}
 			p.mu.Unlock()
 			return
 		}
-		defer p.release()
 		p.mu.Lock()
 		if future.started {
 			// The search took the read over; it publishes the result.
@@ -311,7 +296,7 @@ func (p *prefetcher) startAnalysis(
 		future.result = result
 		close(future.done)
 		p.mu.Unlock()
-	}()
+	})
 }
 
 // analyze returns the analysis of one candidate. It joins a speculative read
@@ -404,11 +389,8 @@ func pinAccepts(
 		return upstream.Candidate{}, false, nil
 	}
 	decision, err := decideCandidate(pin, request)
-	if err != nil {
+	if err != nil || !decision.eligible {
 		return upstream.Candidate{}, false, err
-	}
-	if !decision.eligible {
-		return upstream.Candidate{}, false, nil
 	}
 	if len(request.releaseHints) != 0 &&
 		request.releaseHints[0].releaseID != pin.ReleaseID {

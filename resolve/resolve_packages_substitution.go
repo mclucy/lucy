@@ -101,7 +101,7 @@ func (s *selectionState) supersede(
 	}
 	return append(
 		branches,
-		s.extend(key, withDependents(provider, dependents), false),
+		s.install(key, withDependents(provider, dependents), s.conflicts[key], s.pinned[key]),
 	)
 }
 

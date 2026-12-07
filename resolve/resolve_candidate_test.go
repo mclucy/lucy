@@ -261,12 +261,13 @@ func TestPreferReleaseBuildsForAny(t *testing.T) {
 	beta := testCandidate("1.1.0", "r2", "f2", "demo-1.1.0.jar", time.Unix(2, 0), upstream.ReleaseChannelBeta, true)
 	release := testCandidate("1.0.0", "r1", "f1", "demo-1.0.0.jar", time.Unix(1, 0), upstream.ReleaseChannelRelease, true)
 
-	got := preferReleaseBuilds(
+	got := preferCandidates(
 		[]upstream.Candidate{beta, release},
 		testRequest(versionpkg.Any, "").requirements,
+		nil,
 	)
 	if got[0].ReleaseID != "r1" {
-		t.Fatalf("preferReleaseBuilds()[0] = %q, want the release build", got[0].ReleaseID)
+		t.Fatalf("preferCandidates()[0] = %q, want the release build", got[0].ReleaseID)
 	}
 }
 
@@ -289,9 +290,10 @@ func TestOrderCandidatesLockedBetaStillYieldsToRelease(t *testing.T) {
 	}}
 
 	request := testRequest(versionpkg.Any, "")
-	got := preferReleaseBuilds(
+	got := preferCandidates(
 		orderCandidates([]upstream.Candidate{beta, release}, &previous[0]),
 		request.requirements,
+		nil,
 	)
 	if got[0].ReleaseID != "r1" {
 		t.Fatalf("ordered candidates [0] = %q, want the older release under current behavior", got[0].ReleaseID)
@@ -302,12 +304,13 @@ func TestPreferReleaseHints(t *testing.T) {
 	older := testCandidate("1.0.0", "r1", "f1", "demo-1.0.0.jar", time.Unix(1, 0), upstream.ReleaseChannelRelease, true)
 	newer := testCandidate("1.1.0", "r2", "f2", "demo-1.1.0.jar", time.Unix(2, 0), upstream.ReleaseChannelRelease, true)
 
-	got := preferReleaseHints(
+	got := preferCandidates(
 		[]upstream.Candidate{newer, older},
+		nil,
 		[]releaseHint{{releaseID: "r1"}},
 	)
 	if got[0].ReleaseID != "r1" {
-		t.Fatalf("preferReleaseHints()[0] = %q, want the hinted release", got[0].ReleaseID)
+		t.Fatalf("preferCandidates()[0] = %q, want the hinted release", got[0].ReleaseID)
 	}
 }
 

@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -87,10 +88,11 @@ func (s moduleScope) evaluate(
 		if err != nil {
 			return outcome, err
 		}
-		if alternative.matched {
+		switch {
+		case alternative.matched:
 			alternative.present = alternative.present || outcome.present
 			outcome = alternative
-		} else if !outcome.present && alternative.present {
+		case !outcome.present && alternative.present:
 			outcome.present = true
 			outcome.value = alternative.value
 		}
@@ -117,11 +119,7 @@ func (s moduleScope) leaf(
 	grouped bool,
 ) (requirementOutcome, error) {
 	value, owner := s.lookup(dep.ID)
-	outcome := requirementOutcome{
-		present: value != "",
-		value:   value,
-		owner:   owner,
-	}
+	outcome := requirementOutcome{present: value != "", value: value, owner: owner}
 	var err error
 	switch {
 	case value != "":
@@ -185,11 +183,7 @@ func matchModuleConstraint(
 	if dep.Constraint == "" {
 		return true, nil
 	}
-	matched, err := versionpkg.Match(
-		dep.Constraint,
-		versionpkg.Version(value),
-		dialect,
-	)
+	matched, err := versionpkg.Match(dep.Constraint, versionpkg.Version(value), dialect)
 	if err != nil || matched {
 		return matched, err
 	}
@@ -197,18 +191,17 @@ func matchModuleConstraint(
 }
 
 func (s moduleScope) checks(dep *catalog.DescriptorDependency) bool {
-	return dep.Role != catalog.DependencyPython && (dep.ID != "java" || s.target.JavaMajor != 0)
+	return dep.Role != catalog.DependencyPython &&
+		(dep.ID != "java" || s.target.JavaMajor != 0)
 }
 
 func (s moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
 	if s.runtime[normalizeModuleID(s.ecosystem, dep.ID)].Version == "" {
 		return false
 	}
-	for _, conditions := range [...][]catalog.DescriptorDependency{dep.AnyOf, dep.AllOf, dep.Unless} {
-		for i := range conditions {
-			if !s.fixedByRuntime(&conditions[i]) {
-				return false
-			}
+	for _, conditions := range slices.Concat(dep.AnyOf, dep.AllOf, dep.Unless) {
+		if !s.fixedByRuntime(&conditions) {
+			return false
 		}
 	}
 	return true
@@ -270,29 +263,6 @@ func checkModuleDependencies(
 	return problems
 }
 
-// MissingModuleError reports a module requirement that no selected package
-// provides. Required names the module identity alone, without its constraint,
-// so callers can compare it with the modules adoption reports.
-type MissingModuleError struct {
-	Requiring string
-	Required  string
-	// requirement is the text shown for the requirement: the identity with its
-	// constraint, or the alternatives of an any-of group.
-	requirement string
-}
-
-func (e *MissingModuleError) Error() string {
-	requirement := e.requirement
-	if requirement == "" {
-		requirement = e.Required
-	}
-	return fmt.Sprintf(
-		"module %s requires %s, but no package provides it",
-		e.Requiring,
-		requirement,
-	)
-}
-
 // dependencyProblem describes the problem an evaluated dependency causes, or
 // returns nil when it causes none. An optional dependency outside an any-of
 // group is checked only when a module answers it.
@@ -309,12 +279,7 @@ func dependencyProblem(
 			if outcome.matchedID != "" {
 				breaks = outcome.matchedID
 			}
-			return fmt.Errorf(
-				"module %s breaks %s %s",
-				requiredBy,
-				breaks,
-				outcome.value,
-			)
+			return fmt.Errorf("module %s breaks %s %s", requiredBy, breaks, outcome.value)
 		}
 	case dep.Role == catalog.DependencyRequired ||
 		(dep.Role == catalog.DependencyOptional && len(dep.AnyOf) > 0):
@@ -322,11 +287,11 @@ func dependencyProblem(
 			return nil
 		}
 		if outcome.value == "" {
-			return &MissingModuleError{
-				Requiring:   requiredBy,
-				Required:    dep.ID,
-				requirement: requirement,
-			}
+			return fmt.Errorf(
+				"module %s requires %s, but no package provides it",
+				requiredBy,
+				requirement,
+			)
 		}
 		return fmt.Errorf(
 			"module %s requires %s (selected %s)",

@@ -41,20 +41,9 @@ var loaderRuntimes = map[serverpkg.Product]loaderRuntime{
 // runtimeModuleAliases names runtime module identities that no loader table
 // entry answers directly.
 var runtimeModuleAliases = []string{
-	"minecraft",
-	"java",
-	"fml",
-	"fabric",
-	"fabric-loader",
-	"quilt",
-	"quilt-loader",
-	"bukkit",
-	"paper",
-	"spigot",
-	"bungeecord",
-	"velocity",
-	"sponge",
-	"mcdreforged",
+	"minecraft", "java", "fml", "fabric", "fabric-loader", "quilt",
+	"quilt-loader", "bukkit", "paper", "spigot", "bungeecord", "velocity",
+	"sponge", "mcdreforged",
 }
 
 var runtimeModuleIdentities = func() map[string]struct{} {

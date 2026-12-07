@@ -13,10 +13,7 @@ import (
 
 // clientOnlyIdentities collects module identities that only client-only
 // declarations answer. A loader filters those candidates out of a dedicated
-// server, so requirements they alone would answer are not failures. Each
-// identity is scoped like module resolution, by the environment of the
-// declaring package and the target's module namespace, so it exempts only
-// requirements in that namespace.
+// server, so requirements they alone would answer are not failures.
 func clientOnlyIdentities(
 	packages []document.Package,
 	target Target,
@@ -85,9 +82,8 @@ type moduleProvider struct {
 }
 
 // finalizeModules checks module requirements against the target and drops
-// modules that lose to another selected module with the same identity. It
-// returns the problems it found; only an unparsable or ambiguous module
-// identity is an error.
+// modules that lose to another selected module with the same identity. Only an
+// unparsable or ambiguous module identity is an error.
 func finalizeModules(packages []document.Package, target Target) ([]ModuleProblem, error) {
 	runtime := runtimeModules(target)
 	clientOnly := clientOnlyIdentities(packages, target)
@@ -201,11 +197,10 @@ func ModuleOrder(a, b catalog.DescriptorModule) int {
 }
 
 // buildModuleIndex resolves every module identity to the declaration that
-// answers it. A native module outranks a bundled copy of the same identity.
-// Bundled copies from different packages compare versions; bundled copies from
-// the same package are loader-selected variants, so the one whose requirements
-// the server satisfies wins first. Two native modules in different packages are
-// ambiguous.
+// answers it. A native module outranks a bundled copy. Bundled copies from
+// different packages compare versions; bundled copies from the same package are
+// loader-selected variants, so the one whose requirements the server satisfies
+// wins first. Two native modules in different packages are ambiguous.
 func buildModuleIndex(
 	packages []document.Package,
 	target Target,
@@ -269,8 +264,7 @@ type nativeOwner struct {
 }
 
 // claimNativeModules reserves identities for a direct requirement only after
-// every identity is free. Several declarations within one artifact may share
-// an identity. The caller releases the returned keys on backtrack.
+// every identity is free. The caller releases the returned keys on backtrack.
 func claimNativeModules(owners map[moduleKey]nativeOwner, owner projectKey, p document.Package, target Target) ([]moduleKey, projectKey, error) {
 	var keys []moduleKey
 	for _, module := range p.Modules {
@@ -356,11 +350,8 @@ func moduleWins(
 // the server itself provides hold for target. A wrapper that bundles one nested
 // jar per Minecraft line publishes every variant under one identity with
 // disjoint requirements, and the loader loads the variant the running version
-// satisfies. Requirements that another package answers are not part of that
-// decision, because they do not vary with the server.
-//
-// The second result is false when a requirement cannot be evaluated, so the
-// caller keeps its version order instead of guessing.
+// satisfies. The second result is false when a requirement cannot be
+// evaluated, so the caller keeps its version order instead of guessing.
 func servesTarget(
 	m catalog.DescriptorModule,
 	target Target,

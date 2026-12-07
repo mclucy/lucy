@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
-	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
@@ -73,16 +71,6 @@ func newSelectionState() selectionState {
 func (s *selectionState) selection(key projectKey) (document.Package, bool) {
 	p, ok := s.chosen[key]
 	return p, ok
-}
-
-// extend merges a demand into a selected package. The selection keeps its
-// conflicts and pins; an incoming exact-release demand adds a pin.
-func (s *selectionState) extend(
-	key projectKey,
-	p document.Package,
-	pin bool,
-) selectionBranch {
-	return s.install(key, p, s.conflicts[key], s.pinned[key] || pin)
 }
 
 func (s *selectionState) install(
@@ -253,6 +241,17 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	acceptBroken := request.Strictness == StrictnessAcceptBroken
 	acceptPackageConflicts := request.Strictness == StrictnessAcceptPackageConflicts
 	trace := request.Trace
+	logRejected := func(r projectRequest, candidate upstream.Candidate, reason any) {
+		logger.Debug(
+			"resolve: candidate rejected",
+			"provider", r.key.provider,
+			"project", r.key.project,
+			"origin", r.origin.String(),
+			"candidate", candidate.Version,
+			"file", candidate.Filename,
+			"reason", reason,
+		)
+	}
 	var requests []projectRequest
 	appendRequest := func(environment serverpkg.Environment, ecosystem catalog.Ecosystem, ref string, r document.Requirement) error {
 		provider, project, err := document.ParseReference(ref)
@@ -285,30 +284,16 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		})
 		return nil
 	}
-	var ecosystems []catalog.Ecosystem
-	for ecosystem := range d.Server.Packages {
-		ecosystems = append(ecosystems, ecosystem)
-	}
-	slices.Sort(ecosystems)
-	for _, ecosystem := range ecosystems {
-		var refs []string
-		for ref := range d.Server.Packages[ecosystem] {
-			refs = append(refs, ref)
-		}
-		slices.Sort(refs)
-		for _, ref := range refs {
-			if err := appendRequest(serverpkg.EnvironmentServer, ecosystem, ref, d.Server.Packages[ecosystem][ref]); err != nil {
+	for _, ecosystem := range slices.Sorted(maps.Keys(d.Server.Packages)) {
+		packages := d.Server.Packages[ecosystem]
+		for _, ref := range slices.Sorted(maps.Keys(packages)) {
+			if err := appendRequest(serverpkg.EnvironmentServer, ecosystem, ref, packages[ref]); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
 	if d.MCDR != nil {
-		var refs []string
-		for ref := range d.MCDR.Packages {
-			refs = append(refs, ref)
-		}
-		slices.Sort(refs)
-		for _, ref := range refs {
+		for _, ref := range slices.Sorted(maps.Keys(d.MCDR.Packages)) {
 			if err := appendRequest(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, d.MCDR.Packages[ref]); err != nil {
 				return nil, nil, err
 			}
@@ -360,24 +345,21 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	// operational marks a failure that no candidate rejection explains, such as
 	// a network or checksum error. It outranks the rejection summary.
 	operational := false
-	// hardFail records a failure scoped to the branch being explored. Another
-	// candidate of an enclosing request may still settle a graph.
-	hardFail := func(err error) searchOutcome {
+	fail := func(err error, outcome searchOutcome) searchOutcome {
 		lastErr = err
 		operational = true
-		return branchFailed
+		return outcome
 	}
+	// hardFail records a failure scoped to the branch being explored. Another
+	// candidate of an enclosing request may still settle a graph.
+	hardFail := func(err error) searchOutcome { return fail(err, branchFailed) }
 	// stop ends the search because no remaining candidate reaches a different
 	// answer. Only a failure that holds in every branch qualifies: a cancelled
 	// context, an exhausted search budget, or a manifest requirement that no
 	// catalogue answer can satisfy. A dependency requirement exists only
 	// because one parent candidate selected it, and another candidate of that
 	// parent may not need the project at all, so its failures stay local.
-	stop := func(err error) searchOutcome {
-		lastErr = err
-		operational = true
-		return searchStopped
-	}
+	stop := func(err error) searchOutcome { return fail(err, searchStopped) }
 	listCandidates := func(r projectRequest, prior *document.Package) ([]upstream.Candidate, error) {
 		if list, ok := candidates[r.key]; ok {
 			return list, nil
@@ -548,10 +530,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				}
 			}
 			previous.Binding = document.BindPackage(requirements, sources, demand)
-			branch := state.extend(
+			branch := state.install(
 				r.key,
 				previous,
-				len(r.releaseHints) > 0,
+				state.conflicts[r.key],
+				state.pinned[r.key] || len(r.releaseHints) > 0,
 			)
 			if outcome := backtrack(rest); outcome != branchFailed {
 				return outcome
@@ -664,7 +647,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 						pending[0].key = canonicalKey
 						return backtrack(pending)
 					}
-					list = preferReleaseHints(preferReleaseBuilds(list, r.requirements), r.releaseHints)
+					list = preferCandidates(list, r.requirements, r.releaseHints)
 					listed = true
 				}
 				candidate, list = list[0], list[1:]
@@ -682,15 +665,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			if !decision.eligible {
 				ledger.record(r.key, r.display, string(candidate.Version), decision.rejection)
 				trace.rejected(r.display, string(candidate.Version), decision.reason())
-				logger.Debug(
-					"resolve: candidate rejected",
-					"provider", r.key.provider,
-					"project", r.key.project,
-					"origin", r.origin.String(),
-					"candidate", candidate.Version,
-					"file", candidate.Filename,
-					"reason", decision.reason(),
-				)
+				logRejected(r, candidate, decision.reason())
 				continue
 			}
 			eligible = true
@@ -701,15 +676,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					reason := rejection.Reason()
 					ledger.record(r.key, r.display, string(candidate.Version), rejection)
 					trace.rejected(r.display, string(candidate.Version), reason)
-					logger.Debug(
-						"resolve: candidate rejected",
-						"provider", r.key.provider,
-						"project", r.key.project,
-						"origin", r.origin.String(),
-						"candidate", candidate.Version,
-						"file", candidate.Filename,
-						"reason", reason,
-					)
+					logRejected(r, candidate, reason)
 					continue
 				}
 				logger.Debug(
@@ -738,30 +705,27 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			}
 			a.Hashes = analysis.hashes
 			modules = analysis.modules
-			if analysis.descriptor != nil {
-				explained = false
-				// A descriptor the reader cannot interpret rejects this
-				// candidate. It is content evidence, not an operational
-				// failure of the whole search.
-				message := fmt.Sprintf(
-					"artifact %s has an unreadable %s descriptor: %v",
-					a.Filename,
-					descriptorLoader,
-					analysis.descriptor,
-				)
-				lastErr = analysis.descriptor
-				ledger.record(
-					r.key,
-					r.display,
-					string(candidate.Version),
-					RejectedModules{Problem: ModuleProblem{Message: message}},
-				)
-				trace.rejected(r.display, string(candidate.Version), message)
-				continue
-			}
-			if len(modules) == 0 {
-				message := fmt.Sprintf("artifact %s has no server-visible %s modules", a.Filename, descriptorLoader)
-				lastErr = errors.New(message)
+			if analysis.descriptor != nil || len(modules) == 0 {
+				var message string
+				if analysis.descriptor != nil {
+					explained = false
+					// A descriptor the reader cannot interpret is content
+					// evidence, not an operational failure of the search.
+					message = fmt.Sprintf(
+						"artifact %s has an unreadable %s descriptor: %v",
+						a.Filename,
+						descriptorLoader,
+						analysis.descriptor,
+					)
+					lastErr = analysis.descriptor
+				} else {
+					message = fmt.Sprintf(
+						"artifact %s has no server-visible %s modules",
+						a.Filename,
+						descriptorLoader,
+					)
+					lastErr = errors.New(message)
+				}
 				ledger.record(
 					r.key,
 					r.display,
@@ -830,10 +794,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				}
 				if ok {
 					provider, _ := state.selection(providerKey)
-					branch := state.extend(
+					branch := state.install(
 						providerKey,
 						withDependents(provider, dependencyOf),
-						len(r.releaseHints) != 0,
+						state.conflicts[providerKey],
+						state.pinned[providerKey] || len(r.releaseHints) != 0,
 					)
 					logger.Debug(
 						"resolve: dependency answered by provider",
@@ -1063,17 +1028,12 @@ func mergeArtifactSelections(packages []document.Package) []document.Package {
 // sortPackages orders packages by their persisted identity so validation
 // reports findings in a stable order.
 func sortPackages(packages []document.Package) {
-	sort.Slice(packages, func(i, j int) bool {
-		a, b := &packages[i], &packages[j]
-		if n := strings.Compare(string(a.Environment), string(b.Environment)); n != 0 {
-			return n < 0
-		}
-		if n := strings.Compare(string(a.Ecosystem), string(b.Ecosystem)); n != 0 {
-			return n < 0
-		}
-		if n := strings.Compare(string(a.Provider), string(b.Provider)); n != 0 {
-			return n < 0
-		}
-		return strings.Compare(a.ProjectID, b.ProjectID) < 0
+	slices.SortFunc(packages, func(a, b document.Package) int {
+		return cmp.Or(
+			cmp.Compare(a.Environment, b.Environment),
+			cmp.Compare(a.Ecosystem, b.Ecosystem),
+			cmp.Compare(a.Provider, b.Provider),
+			cmp.Compare(a.ProjectID, b.ProjectID),
+		)
 	})
 }
