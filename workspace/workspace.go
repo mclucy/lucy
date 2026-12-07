@@ -209,6 +209,14 @@ func applicableDeclaration(
 	}, locked
 }
 
+// ApplicableLock returns the lock whose declaration still matches the
+// workspace manifest, or nil when no lock applies. Callers that borrow a
+// locked fact for an observed runtime check that this lock describes it.
+func ApplicableLock(root string) *document.Lock {
+	_, locked := applicableDeclaration(root)
+	return locked
+}
+
 // resolveServerDir returns the directory that holds the server. Only MCDR
 // moves the server away from the anchor. MCDR uses its configured working
 // directory.

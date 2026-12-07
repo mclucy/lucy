@@ -282,9 +282,14 @@ func statusProductObserved(
 	if product.Version != "" && product.Version != versionpkg.Unknown.String() {
 		return product
 	}
-	lock, err := documentpkg.LockFile(root).Read()
-	if err == nil && lock.Server.CoreVersion != "" {
-		product.Version = lock.Server.CoreVersion.String()
+	// The lock states the build version only for the runtime its declaration
+	// selected. An inferred or explicitly chosen installation answers for
+	// itself, so an unproven version stays unknown there.
+	if selection.Source == discovery.SourceDeclared {
+		if lock := workspace.ApplicableLock(root); lock != nil &&
+			lock.Server.CoreVersion != "" {
+			product.Version = lock.Server.CoreVersion.String()
+		}
 	}
 	return product
 }
