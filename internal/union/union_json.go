@@ -100,6 +100,10 @@ func (t *Table[T]) Unmarshal(dec *jsontext.Decoder, dst *T) error {
 		*dst = zero
 		return nil
 	case '{':
+	case jsontext.KindInvalid, jsontext.KindFalse, jsontext.KindTrue,
+		jsontext.KindString, jsontext.KindNumber, jsontext.KindEndObject,
+		jsontext.KindBeginArray, jsontext.KindEndArray:
+		return fmt.Errorf("union: expected an object or null")
 	default:
 		return fmt.Errorf("union: expected an object or null")
 	}

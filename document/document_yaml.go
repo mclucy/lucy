@@ -170,6 +170,7 @@ func mergeYAMLNode(existing, incoming *yaml.Node) {
 	case yaml.AliasNode:
 		existing.Alias = incoming.Alias
 		existing.Value = incoming.Value
+	case yaml.StreamNode:
 	}
 }
 

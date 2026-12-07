@@ -118,9 +118,13 @@ func isPackageProvider(provider catalog.Provider) bool {
 	case catalog.ProviderModrinth, catalog.ProviderCurseForge,
 		catalog.ProviderHangar, catalog.ProviderSpiget, catalog.ProviderMCDR:
 		return true
-	default:
-		return false
+	case catalog.ProviderUnspecified, catalog.ProviderUnknown,
+		catalog.ProviderGitHub, catalog.ProviderMojang, catalog.ProviderFabric,
+		catalog.ProviderQuilt, catalog.ProviderForge, catalog.ProviderNeoForge,
+		catalog.ProviderPaperMC, catalog.ProviderPurpur, catalog.ProviderMaven,
+		catalog.ProviderPyPI:
 	}
+	return false
 }
 
 // NormalizeName trims and validates the user-facing name of a workspace.

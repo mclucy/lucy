@@ -118,7 +118,8 @@ func validatedEntries(entries []serverregistry.Entry) ([]serverregistry.Entry, e
 	for _, entry := range entries {
 		switch entry.State {
 		case serverregistry.StateAvailable, serverregistry.StateLockOnly:
-		default:
+		case serverregistry.StateMissing, serverregistry.StateUnreadable,
+			serverregistry.StateInvalid:
 			problem := entry.Problem
 			if problem == "" {
 				problem = "the workspace cannot be inspected"
@@ -132,6 +133,11 @@ func validatedEntries(entries []serverregistry.Entry) ([]serverregistry.Entry, e
 			return nil, fmt.Errorf(
 				"registered server %s is %s: %s",
 				displayEntry(entry), entry.State, problem,
+			)
+		default:
+			return nil, fmt.Errorf(
+				"registered server %s has unknown state %q",
+				displayEntry(entry), entry.State,
 			)
 		}
 		if _, duplicate := seen[entry.Path]; duplicate {

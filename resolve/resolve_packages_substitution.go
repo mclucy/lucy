@@ -288,6 +288,10 @@ func acceptsVersions(
 				if matched {
 					return false
 				}
+			case catalog.DependencyUnknown, catalog.DependencyRecommended,
+				catalog.DependencySuggested, catalog.DependencyConflict,
+				catalog.DependencyEmbedded, catalog.DependencyServerProvided,
+				catalog.DependencyPython:
 			}
 		}
 	}

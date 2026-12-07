@@ -278,9 +278,11 @@ func dialectFor(platform catalog.Ecosystem) version.Dialect {
 		return version.DialectMaven
 	case catalog.EcosystemMinecraft:
 		return version.DialectMinecraft
-	default:
-		return version.DialectOpaque
+	case catalog.EcosystemUnspecified, catalog.EcosystemQuilt,
+		catalog.EcosystemBukkit, catalog.EcosystemPaper,
+		catalog.EcosystemBungeeCord, catalog.EcosystemVelocity:
 	}
+	return version.DialectOpaque
 }
 
 func assertConstraintSatisfy(

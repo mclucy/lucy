@@ -267,6 +267,16 @@ func installerVersionFromDeclaration(
 		if index := strings.Index(strings.ToLower(declared), infix); index >= 0 {
 			return declared[index+len(infix):]
 		}
+	case server.ProductUnknown, server.ProductMinecraft, server.ProductFabric,
+		server.ProductQuilt, server.ProductMCDReforged, server.ProductCraftBukkit,
+		server.ProductSpigot, server.ProductPaper, server.ProductPurpur,
+		server.ProductFolia, server.ProductLeaves, server.ProductArclight,
+		server.ProductArclightForge, server.ProductArclightNeoForge,
+		server.ProductArclightFabric, server.ProductCatServer, server.ProductYouer,
+		server.ProductSpongeVanilla, server.ProductSpongeForge, server.ProductSpongeNeo,
+		server.ProductBungeeCord, server.ProductVelocity, server.ProductWaterfall,
+		server.ProductReaper, server.ProductLeaf, server.ProductDivine,
+		server.ProductPufferfish:
 	}
 	return ""
 }

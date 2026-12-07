@@ -144,9 +144,21 @@ func paperLineageProduct(product serverpkg.Product) bool {
 	switch product {
 	case serverpkg.ProductPaper, serverpkg.ProductPurpur, serverpkg.ProductFolia:
 		return true
-	default:
-		return false
+	case serverpkg.ProductUnknown, serverpkg.ProductMinecraft,
+		serverpkg.ProductFabric, serverpkg.ProductQuilt,
+		serverpkg.ProductForge, serverpkg.ProductNeoForge,
+		serverpkg.ProductMCDReforged, serverpkg.ProductCraftBukkit,
+		serverpkg.ProductSpigot, serverpkg.ProductLeaves,
+		serverpkg.ProductArclight, serverpkg.ProductArclightForge,
+		serverpkg.ProductArclightNeoForge, serverpkg.ProductArclightFabric,
+		serverpkg.ProductCatServer, serverpkg.ProductYouer,
+		serverpkg.ProductSpongeVanilla, serverpkg.ProductSpongeForge,
+		serverpkg.ProductSpongeNeo, serverpkg.ProductBungeeCord,
+		serverpkg.ProductVelocity, serverpkg.ProductWaterfall,
+		serverpkg.ProductReaper, serverpkg.ProductLeaf,
+		serverpkg.ProductDivine, serverpkg.ProductPufferfish:
 	}
+	return false
 }
 
 // identifyInstalledCoreBuild asks the source which build the installed Paper
@@ -192,9 +204,21 @@ func coreDigestHasher(product serverpkg.Product) (hash.Hash, error) {
 		return sha256.New(), nil
 	case serverpkg.ProductPurpur:
 		return md5.New(), nil
-	default:
-		return nil, fmt.Errorf("product %s has no build digest", product)
+	case serverpkg.ProductUnknown, serverpkg.ProductMinecraft,
+		serverpkg.ProductFabric, serverpkg.ProductQuilt,
+		serverpkg.ProductForge, serverpkg.ProductNeoForge,
+		serverpkg.ProductMCDReforged, serverpkg.ProductCraftBukkit,
+		serverpkg.ProductSpigot, serverpkg.ProductLeaves,
+		serverpkg.ProductArclight, serverpkg.ProductArclightForge,
+		serverpkg.ProductArclightNeoForge, serverpkg.ProductArclightFabric,
+		serverpkg.ProductCatServer, serverpkg.ProductYouer,
+		serverpkg.ProductSpongeVanilla, serverpkg.ProductSpongeForge,
+		serverpkg.ProductSpongeNeo, serverpkg.ProductBungeeCord,
+		serverpkg.ProductVelocity, serverpkg.ProductWaterfall,
+		serverpkg.ProductReaper, serverpkg.ProductLeaf,
+		serverpkg.ProductDivine, serverpkg.ProductPufferfish:
 	}
+	return nil, fmt.Errorf("product %s has no build digest", product)
 }
 
 func digestFile(hasher hash.Hash, path string) (string, error) {

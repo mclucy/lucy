@@ -67,9 +67,9 @@ func (l Logo) size() (string, bool) {
 		return "small", true
 	case LogoLarge:
 		return "large", true
-	default:
-		return "", false
+	case LogoNone:
 	}
+	return "", false
 }
 
 // The logo assets are generated from assets/logos.yaml by scripts/genlogo.
@@ -144,9 +144,10 @@ func logoAssetName(
 		return "velocity"
 	case catalog.EcosystemMCDR:
 		return "mcdr"
-	default:
-		return ""
+	case catalog.EcosystemUnspecified, catalog.EcosystemMinecraft,
+		catalog.EcosystemQuilt, catalog.EcosystemBungeeCord:
 	}
+	return ""
 }
 
 var snapshotVersionPattern = regexp.MustCompile(`^\d\dw\d+[a-z]$`)

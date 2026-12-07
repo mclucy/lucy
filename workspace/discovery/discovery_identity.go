@@ -612,9 +612,9 @@ func strongerOwnership(left, right Ownership) Ownership {
 			return 2
 		case OwnershipUnmanaged:
 			return 1
-		default:
-			return 0
+		case OwnershipUnknown:
 		}
+		return 0
 	}
 	if rank(left) >= rank(right) {
 		return left

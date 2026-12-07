@@ -89,6 +89,12 @@ func (p *prober) scriptEcosystems(file string, plugins []appliedPlugin) []catalo
 				if !slices.Contains(out, platform) {
 					out = append(out, platform)
 				}
+			case catalogpkg.EcosystemUnspecified, catalogpkg.EcosystemMinecraft,
+				catalogpkg.EcosystemQuilt, catalogpkg.EcosystemBukkit,
+				catalogpkg.EcosystemPaper, catalogpkg.EcosystemBungeeCord,
+				catalogpkg.EcosystemVelocity, catalogpkg.EcosystemSponge,
+				catalogpkg.EcosystemMCDR:
+				p.findings.add(file, plugin.line, "plugin "+plugin.id+" requires platform configuration that was not resolved")
 			default:
 				p.findings.add(file, plugin.line, "plugin "+plugin.id+" requires platform configuration that was not resolved")
 			}

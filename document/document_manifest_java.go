@@ -134,6 +134,8 @@ func (j *JavaSelection) UnmarshalYAML(n *yaml.Node) error {
 				return fmt.Errorf("unknown server.java field %q", key)
 			}
 		}
+	case yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode, yaml.StreamNode:
+		return fmt.Errorf("server.java must be a Java major version, auto, or an object")
 	default:
 		return fmt.Errorf("server.java must be a Java major version, auto, or an object")
 	}

@@ -176,6 +176,7 @@ func buildSpongeIdentity(signals spongeManifestSignals) Identity {
 			Name:      "neoforge",
 			Version:   signals.loaderVersion,
 		})
+	case spongeFlavorUnknown, spongeFlavorVanilla:
 	}
 	return NewHybridIdentity(
 		primaryName,

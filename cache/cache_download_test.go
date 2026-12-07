@@ -210,10 +210,10 @@ func digestHex(t *testing.T, algorithm HashAlgorithm, data []byte) string {
 	case HashSHA512:
 		sum := sha512.Sum512(data)
 		return hex.EncodeToString(sum[:])
-	default:
-		t.Fatalf("no digest implementation for %s", algorithm)
-		return ""
+	case HashNone:
 	}
+	t.Fatalf("no digest implementation for %s", algorithm)
+	return ""
 }
 
 func TestCachedDownloadMissThenHitKeepsIndexedFilename(t *testing.T) {

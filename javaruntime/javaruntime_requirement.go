@@ -249,6 +249,11 @@ func packageConstraint(
 		c = Package{From: from, Range: dep.Constraint, dialect: m.VersionDialect}
 	case catalog.DependencyIncompatible:
 		c = Incompatible{From: from, Range: dep.Constraint, dialect: m.VersionDialect}
+	case catalog.DependencyUnknown, catalog.DependencyOptional,
+		catalog.DependencyRecommended, catalog.DependencySuggested,
+		catalog.DependencyConflict, catalog.DependencyEmbedded,
+		catalog.DependencyServerProvided, catalog.DependencyPython:
+		return nil, false
 	default:
 		return nil, false
 	}

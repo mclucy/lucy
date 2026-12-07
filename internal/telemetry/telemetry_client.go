@@ -253,17 +253,16 @@ func (c *Client) effective(state *persistedState) (bool, CollectionPolicy, SkipR
 	if environmentDisabled() {
 		return false, policy, SkipEnvironment
 	}
-	switch policy {
-	case CollectionOptOut:
-		return false, policy, SkipDisabled
-	case CollectionOptIn:
-		return true, policy, SkipNone
-	default:
-		if channelCollectsByDefault(c.channel) {
-			return true, policy, SkipNone
-		}
+	if policy == CollectionOptOut {
 		return false, policy, SkipDisabled
 	}
+	if policy == CollectionOptIn {
+		return true, policy, SkipNone
+	}
+	if channelCollectsByDefault(c.channel) {
+		return true, policy, SkipNone
+	}
+	return false, policy, SkipDisabled
 }
 
 func (c *Client) debug(message string, fields ...any) {

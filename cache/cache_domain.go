@@ -48,15 +48,16 @@ const (
 
 func (h HashAlgorithm) String() string {
 	switch h {
+	case HashNone:
+		return "none"
 	case HashSHA1:
 		return "sha1"
 	case HashSHA256:
 		return "sha256"
 	case HashSHA512:
 		return "sha512"
-	default:
-		return "none"
 	}
+	return "none"
 }
 
 // Integrity is the upstream digest a cached entry was verified against.

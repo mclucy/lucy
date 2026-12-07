@@ -79,7 +79,7 @@ func requirementEnabled(
 			return false
 		}
 		packages = doc.MCDR.Packages
-	default:
+	case server.EnvironmentUnknown:
 		return false
 	}
 	requirement, ok := packages[reference]

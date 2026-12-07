@@ -117,6 +117,18 @@ func (initializeInstallSource) ResolveServerProduct(
 		resolution.Bootstrap = serverpkg.BootstrapMethodForge
 	case serverpkg.ProductPaper, serverpkg.ProductPurpur:
 		resolution.Bootstrap = serverpkg.BootstrapMethodPaperclip
+	case serverpkg.ProductUnknown, serverpkg.ProductMinecraft,
+		serverpkg.ProductMCDReforged, serverpkg.ProductCraftBukkit,
+		serverpkg.ProductSpigot, serverpkg.ProductFolia,
+		serverpkg.ProductLeaves, serverpkg.ProductArclight,
+		serverpkg.ProductArclightForge, serverpkg.ProductArclightNeoForge,
+		serverpkg.ProductArclightFabric, serverpkg.ProductCatServer,
+		serverpkg.ProductYouer, serverpkg.ProductSpongeVanilla,
+		serverpkg.ProductSpongeForge, serverpkg.ProductSpongeNeo,
+		serverpkg.ProductBungeeCord, serverpkg.ProductVelocity,
+		serverpkg.ProductWaterfall, serverpkg.ProductReaper,
+		serverpkg.ProductLeaf, serverpkg.ProductDivine,
+		serverpkg.ProductPufferfish:
 	}
 	if request.Product == serverpkg.ProductFabric {
 		resolution.Artifact.Modules = []catalog.DescriptorModule{{

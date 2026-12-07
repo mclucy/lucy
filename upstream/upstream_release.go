@@ -101,7 +101,7 @@ func knownEcosystem(ecosystem catalog.Ecosystem) bool {
 		catalog.EcosystemVelocity,
 		catalog.EcosystemMCDR:
 		return true
-	default:
-		return false
+	case catalog.EcosystemUnspecified, catalog.EcosystemMinecraft:
 	}
+	return false
 }

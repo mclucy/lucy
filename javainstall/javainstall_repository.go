@@ -120,9 +120,15 @@ func aptRepository(distribution java.Distribution, host *Host) *Repository {
 			"https://apt.corretto.aws/corretto.key",
 			"stable",
 		)
-	default:
-		return nil
+	case java.DistributionAny, java.DistributionLiberica,
+		java.DistributionMicrosoft, java.DistributionOracle,
+		java.DistributionOracleOpenJDK, java.DistributionGraalVM,
+		java.DistributionGraalVMCommunity, java.DistributionSemeru,
+		java.DistributionSapMachine, java.DistributionDragonwell,
+		java.DistributionKona, java.DistributionRedHat,
+		java.DistributionJetBrains:
 	}
+	return nil
 }
 
 func aptVendorRepository(
@@ -189,9 +195,15 @@ func dnfRepository(distribution java.Distribution, host *Host) *Repository {
 			"https://yum.corretto.aws/corretto.key",
 			"Amazon Corretto",
 		)
-	default:
-		return nil
+	case java.DistributionAny, java.DistributionZulu,
+		java.DistributionLiberica, java.DistributionMicrosoft,
+		java.DistributionOracle, java.DistributionOracleOpenJDK,
+		java.DistributionGraalVM, java.DistributionGraalVMCommunity,
+		java.DistributionSemeru, java.DistributionSapMachine,
+		java.DistributionDragonwell, java.DistributionKona,
+		java.DistributionRedHat, java.DistributionJetBrains:
 	}
+	return nil
 }
 
 // adoptiumRPMRepository returns the Adoptium RPM base URL for this host. The

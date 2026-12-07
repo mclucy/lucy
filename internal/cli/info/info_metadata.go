@@ -316,7 +316,9 @@ func infoArtifactDependencies(
 			projected := infoDependencyRequired{base}
 			all = append(all, projected)
 			needs = append(needs, projected)
-		default:
+		case catalog.DependencyUnknown, catalog.DependencyOptional,
+			catalog.DependencyRecommended, catalog.DependencySuggested,
+			catalog.DependencyPython:
 			if dependency.Mandatory {
 				projected := infoDependencyRequired{base}
 				all = append(all, projected)

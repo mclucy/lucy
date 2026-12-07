@@ -63,6 +63,7 @@ const (
 // ResolveMode names the resolution dependency mode.
 func (d DependencySet) ResolveMode() resolve.DependencyMode {
 	switch d {
+	case RequiredDependencies:
 	case OptionalDependencies:
 		return resolve.DependenciesOptional
 	case DeclaredDependencies:

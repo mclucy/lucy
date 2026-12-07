@@ -120,7 +120,10 @@ func packageDependenciesFromModule(
 		switch role {
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			constraint = constraint.Negate()
-		default:
+		case catalog.DependencyUnknown, catalog.DependencyRequired,
+			catalog.DependencyOptional, catalog.DependencyRecommended,
+			catalog.DependencySuggested, catalog.DependencyEmbedded,
+			catalog.DependencyServerProvided, catalog.DependencyPython:
 			role = cmp.Or(delivery, role)
 		}
 

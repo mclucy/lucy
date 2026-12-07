@@ -293,9 +293,13 @@ func upgradeArtifactDialect(ecosystem catalog.Ecosystem) versionpkg.Dialect {
 	switch ecosystem {
 	case catalog.EcosystemBukkit, catalog.EcosystemPaper:
 		return versionpkg.DialectOpaque
-	default:
-		return versionpkg.DialectMaven
+	case catalog.EcosystemUnspecified, catalog.EcosystemMinecraft,
+		catalog.EcosystemFabric, catalog.EcosystemQuilt,
+		catalog.EcosystemForge, catalog.EcosystemNeoForge,
+		catalog.EcosystemBungeeCord, catalog.EcosystemVelocity,
+		catalog.EcosystemSponge, catalog.EcosystemMCDR:
 	}
+	return versionpkg.DialectMaven
 }
 
 // upgradeCatalogue records the roots a bulk upgrade keeps at their locked
