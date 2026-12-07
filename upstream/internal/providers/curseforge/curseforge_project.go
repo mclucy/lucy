@@ -40,35 +40,12 @@ func (p *Provider) resolveSlug(
 	ctx context.Context,
 	slug catalog.Name,
 ) (*modResponse, error) {
-	return resolveProjectCandidates(ctx, slug, p.lookupSlug)
-}
-
-func (p *Provider) lookupSlug(
-	ctx context.Context,
-	slug catalog.Name,
-) (*modResponse, error) {
-	u := slugSearchUrl(slug)
-	var resp searchResponse
-	if err := p.get(ctx, u, &resp); err != nil {
-		return nil, err
-	}
-
-	if len(resp.Data) == 0 {
-		return nil, ErrProjectNotFound
-	}
-
-	if len(resp.Data) == 1 {
-		return &resp.Data[0], nil
-	}
-
-	wanted := input.ToProjectName(slug.String())
-	for i := range resp.Data {
-		if input.ToProjectName(resp.Data[i].Slug) == wanted {
-			return &resp.Data[i], nil
-		}
-	}
-
-	return nil, ErrAmbiguousSlug
+	return resolveProjectCandidates(ctx, slug, func(
+		ctx context.Context,
+		slug catalog.Name,
+	) (*modResponse, error) {
+		return p.resolveSlugInClass(ctx, slug, modsClassId)
+	})
 }
 
 // resolveProjectCandidates tries each spelling of a written slug until a
