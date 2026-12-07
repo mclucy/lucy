@@ -447,10 +447,9 @@ func paperGameVersion(
 	} else if hasConcreteVersion(gameVersion) {
 		return gameVersion, nil
 	}
-	if gameVersion := minecraftVersionPrefix(
-		properties["version"],
-	); hasConcreteVersion(gameVersion) {
-		return gameVersion, nil
+	patchVersion := strings.TrimSpace(properties["version"])
+	if isMinecraftReleaseVersion(patchVersion) {
+		return version.Version(patchVersion), nil
 	}
 	return version.Unknown, nil
 }
