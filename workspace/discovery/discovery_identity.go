@@ -106,6 +106,25 @@ func paperFamilyFork(fork string) bool {
 		server.ProductPufferfish,
 		server.ProductYouer:
 		return true
+	case server.ProductUnknown,
+		server.ProductMinecraft,
+		server.ProductFabric,
+		server.ProductQuilt,
+		server.ProductForge,
+		server.ProductNeoForge,
+		server.ProductMCDReforged,
+		server.ProductArclight,
+		server.ProductArclightForge,
+		server.ProductArclightNeoForge,
+		server.ProductArclightFabric,
+		server.ProductCatServer,
+		server.ProductSpongeVanilla,
+		server.ProductSpongeForge,
+		server.ProductSpongeNeo,
+		server.ProductBungeeCord,
+		server.ProductVelocity,
+		server.ProductWaterfall:
+		return false
 	}
 	return false
 }
