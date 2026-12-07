@@ -269,9 +269,8 @@ func repeatsTriedPin(candidate, pin upstream.Candidate) bool {
 		return false
 	}
 	return candidate.Channel == pin.Channel &&
-		candidate.PrimaryFile == pin.PrimaryFile &&
-		candidate.DependenciesUnknown == pin.DependenciesUnknown &&
-		candidate.CompatibilityUnknown == pin.CompatibilityUnknown &&
+		candidate.FileRole == pin.FileRole &&
+		candidate.Knowledge == pin.Knowledge &&
 		slices.Equal(candidate.Dependencies, pin.Dependencies)
 }
 
