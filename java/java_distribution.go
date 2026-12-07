@@ -8,8 +8,7 @@ import (
 )
 
 // Distribution identifies a branded Java build by its foojay name. The
-// unspecified distribution accepts any build, including unbranded builds from
-// operating system package managers.
+// unspecified distribution accepts any build, including unbranded ones.
 type Distribution string
 
 const (
@@ -51,8 +50,26 @@ var Distributions = []Distribution{
 	DistributionJetBrains,
 }
 
-// String returns the persisted key. The unspecified distribution renders as
-// "any" for display only.
+var distributionTitles = map[Distribution]string{
+	DistributionAny:              "Any",
+	DistributionTemurin:          "Eclipse Temurin",
+	DistributionZulu:             "Azul Zulu",
+	DistributionCorretto:         "Amazon Corretto",
+	DistributionLiberica:         "BellSoft Liberica",
+	DistributionMicrosoft:        "Microsoft Build of OpenJDK",
+	DistributionOracle:           "Oracle JDK",
+	DistributionOracleOpenJDK:    "Oracle OpenJDK",
+	DistributionGraalVM:          "Oracle GraalVM",
+	DistributionGraalVMCommunity: "GraalVM Community",
+	DistributionSemeru:           "IBM Semeru",
+	DistributionSapMachine:       "SapMachine",
+	DistributionDragonwell:       "Alibaba Dragonwell",
+	DistributionKona:             "Tencent Kona",
+	DistributionRedHat:           "Red Hat build of OpenJDK",
+	DistributionJetBrains:        "JetBrains Runtime",
+}
+
+// String returns the persisted key; the unspecified distribution renders "any".
 func (d Distribution) String() string {
 	if d == DistributionAny {
 		return "any"
@@ -62,42 +79,10 @@ func (d Distribution) String() string {
 
 // Title returns the human-facing distribution name.
 func (d Distribution) Title() string {
-	switch d {
-	case DistributionAny:
-		return "Any"
-	case DistributionTemurin:
-		return "Eclipse Temurin"
-	case DistributionZulu:
-		return "Azul Zulu"
-	case DistributionCorretto:
-		return "Amazon Corretto"
-	case DistributionLiberica:
-		return "BellSoft Liberica"
-	case DistributionMicrosoft:
-		return "Microsoft Build of OpenJDK"
-	case DistributionOracle:
-		return "Oracle JDK"
-	case DistributionOracleOpenJDK:
-		return "Oracle OpenJDK"
-	case DistributionGraalVM:
-		return "Oracle GraalVM"
-	case DistributionGraalVMCommunity:
-		return "GraalVM Community"
-	case DistributionSemeru:
-		return "IBM Semeru"
-	case DistributionSapMachine:
-		return "SapMachine"
-	case DistributionDragonwell:
-		return "Alibaba Dragonwell"
-	case DistributionKona:
-		return "Tencent Kona"
-	case DistributionRedHat:
-		return "Red Hat build of OpenJDK"
-	case DistributionJetBrains:
-		return "JetBrains Runtime"
-	default:
-		return string(d)
+	if title, ok := distributionTitles[d]; ok {
+		return title
 	}
+	return string(d)
 }
 
 // Accepts reports whether a build of distribution actual satisfies d.
@@ -105,15 +90,15 @@ func (d Distribution) Accepts(actual Distribution) bool {
 	return d == DistributionAny || d == actual
 }
 
-// ParseDistribution maps a distribution key to its typed value. Keys are
-// case-insensitive, and "any" or the empty key mean the unspecified
-// distribution.
+// ParseDistribution maps a key to its typed value. Keys are case-insensitive;
+// "any" or "" mean the unspecified distribution.
 func ParseDistribution(s string) (Distribution, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" || s == "any" {
 		return DistributionAny, true
 	}
-	if d := Distribution(s); slices.Contains(Distributions, d) {
+	d := Distribution(s)
+	if slices.Contains(Distributions, d) {
 		return d, true
 	}
 	return DistributionAny, false
