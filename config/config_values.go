@@ -211,7 +211,7 @@ func checkStringScalars(data []byte) error {
 			if key != "" && node.Tag != "!!str" && node.Tag != "!!null" {
 				return fmt.Errorf("config %s must be a string", key)
 			}
-		case yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode, yaml.StreamNode:
+		case yaml.DocumentNode, yaml.AliasNode, yaml.StreamNode:
 		}
 		validated[node] = true
 		return nil
