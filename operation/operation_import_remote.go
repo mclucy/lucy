@@ -2,11 +2,13 @@ package operation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -17,13 +19,45 @@ import (
 	"github.com/mclucy/lucy/upstream"
 )
 
-// RemoteImportSource names a modpack on a provider. Project is a slug or, for
+// ImportSource names where an import reads its archive from.
+//
+//sumtype:decl
+type ImportSource interface {
+	isImportSource()
+	String() string
+}
+
+// Local is a path on this machine.
+type Local struct{ Path string }
+
+// URL is an http or https archive address.
+type URL struct{ URL string }
+
+// Pack is a modpack a provider publishes. Project is a slug or, for
 // CurseForge, a numeric id. Version is empty when the source does not pin a
 // version or file, so the resolver chooses the provider's latest pack.
-type RemoteImportSource struct {
+type Pack struct {
 	Provider catalog.Provider
 	Project  string
 	Version  string
+}
+
+func (Local) isImportSource() {}
+
+func (URL) isImportSource() {}
+
+func (Pack) isImportSource() {}
+
+func (s Local) String() string { return s.Path }
+
+func (s URL) String() string { return s.URL }
+
+func (s Pack) String() string {
+	label := string(s.Provider) + ":" + s.Project
+	if s.Version != "" {
+		label += "@" + s.Version
+	}
+	return label
 }
 
 const (
@@ -31,11 +65,49 @@ const (
 	curseforgeIdentifierPrefix = "curseforge:"
 )
 
-// ParseRemoteImportSource recognizes provider identifiers and modpack project
-// pages. ok is false for every other source, which keeps local paths and direct
-// archive URLs on their existing path. A source that is recognized but
-// malformed reports ok with an error, so it fails before any file is touched.
-func ParseRemoteImportSource(source string) (RemoteImportSource, bool, error) {
+// ParseImportSource classifies source as a local path, an http(s) archive
+// address, or a provider modpack. A local path is returned unresolved; the
+// caller anchors it at its invocation directory.
+func ParseImportSource(source string) (ImportSource, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return nil, errors.New("source must not be empty")
+	}
+	if pack, ok, err := parseRemotePack(source); ok {
+		if err != nil {
+			return nil, err
+		}
+		return pack, nil
+	}
+	scheme, rest, found := strings.Cut(source, "://")
+	if !found {
+		return Local{Path: source}, nil
+	}
+	if !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
+		return nil, fmt.Errorf(
+			"source %q uses unsupported URL scheme %q: use an http or https URL, a local path, or a modrinth: or curseforge: reference",
+			source,
+			scheme,
+		)
+	}
+	if rest == "" {
+		return nil, fmt.Errorf("import URL has no host: %s", source)
+	}
+	parsed, err := url.Parse(source)
+	if err != nil {
+		return nil, fmt.Errorf("parse import URL: %w", err)
+	}
+	if parsed.Host == "" {
+		return nil, fmt.Errorf("import URL has no host: %s", source)
+	}
+	return URL{URL: source}, nil
+}
+
+// parseRemotePack recognizes provider identifiers and modpack project pages.
+// ok is false for every other source, which keeps local paths and direct
+// archive URLs on their own path. A recognized but malformed source reports ok
+// with an error, so it fails before any file is touched.
+func parseRemotePack(source string) (Pack, bool, error) {
 	lower := strings.ToLower(source)
 	switch {
 	case strings.HasPrefix(lower, modrinthIdentifierPrefix):
@@ -45,36 +117,36 @@ func ParseRemoteImportSource(source string) (RemoteImportSource, bool, error) {
 	}
 	parsed, err := url.Parse(source)
 	if err != nil || parsed.Scheme != "https" {
-		return RemoteImportSource{}, false, nil
+		return Pack{}, false, nil
 	}
 	segments := strings.FieldsFunc(parsed.Path, func(r rune) bool { return r == '/' })
 	switch strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.") {
 	case "modrinth.com":
 		if len(segments) == 0 || segments[0] != "modpack" {
-			return RemoteImportSource{}, false, nil
+			return Pack{}, false, nil
 		}
 		ref, err := parseModrinthPage(source, segments[1:])
 		return ref, true, err
 	case "curseforge.com":
 		if len(segments) < 2 || segments[0] != "minecraft" || segments[1] != "modpacks" {
-			return RemoteImportSource{}, false, nil
+			return Pack{}, false, nil
 		}
 		ref, err := parseCurseForgePage(source, segments[2:])
 		return ref, true, err
 	}
-	return RemoteImportSource{}, false, nil
+	return Pack{}, false, nil
 }
 
 // parseModrinthIdentifier reads the body of modrinth:<slug>[@<version>].
-func parseModrinthIdentifier(body string) (RemoteImportSource, bool, error) {
+func parseModrinthIdentifier(body string) (Pack, bool, error) {
 	project, version, pinned := strings.Cut(body, "@")
 	if !validRemoteName(project) || (pinned && !validRemoteName(version)) {
-		return RemoteImportSource{}, true, fmt.Errorf(
+		return Pack{}, true, fmt.Errorf(
 			"invalid Modrinth source %q: want modrinth:<slug>[@<version>]",
 			modrinthIdentifierPrefix+body,
 		)
 	}
-	return RemoteImportSource{
+	return Pack{
 		Provider: catalog.ProviderModrinth,
 		Project:  project,
 		Version:  version,
@@ -82,15 +154,15 @@ func parseModrinthIdentifier(body string) (RemoteImportSource, bool, error) {
 }
 
 // parseCurseForgeIdentifier reads the body of curseforge:<slug-or-id>[@<file-id>].
-func parseCurseForgeIdentifier(body string) (RemoteImportSource, bool, error) {
+func parseCurseForgeIdentifier(body string) (Pack, bool, error) {
 	project, file, pinned := strings.Cut(body, "@")
 	if !validRemoteName(project) || (pinned && !isDecimal(file)) {
-		return RemoteImportSource{}, true, fmt.Errorf(
+		return Pack{}, true, fmt.Errorf(
 			"invalid CurseForge source %q: want curseforge:<slug-or-id>[@<file-id>] with a numeric file id",
 			curseforgeIdentifierPrefix+body,
 		)
 	}
-	return RemoteImportSource{
+	return Pack{
 		Provider: catalog.ProviderCurseForge,
 		Project:  project,
 		Version:  file,
@@ -98,38 +170,38 @@ func parseCurseForgeIdentifier(body string) (RemoteImportSource, bool, error) {
 }
 
 // parseModrinthPage reads the path after /modpack/.
-func parseModrinthPage(source string, rest []string) (RemoteImportSource, error) {
+func parseModrinthPage(source string, rest []string) (Pack, error) {
 	switch {
 	case len(rest) == 1 && validRemoteName(rest[0]):
-		return RemoteImportSource{Provider: catalog.ProviderModrinth, Project: rest[0]}, nil
+		return Pack{Provider: catalog.ProviderModrinth, Project: rest[0]}, nil
 	case len(rest) == 3 && rest[1] == "version" &&
 		validRemoteName(rest[0]) && validRemoteName(rest[2]):
-		return RemoteImportSource{
+		return Pack{
 			Provider: catalog.ProviderModrinth,
 			Project:  rest[0],
 			Version:  rest[2],
 		}, nil
 	}
-	return RemoteImportSource{}, fmt.Errorf(
+	return Pack{}, fmt.Errorf(
 		"unsupported Modrinth modpack URL %q: want https://modrinth.com/modpack/<slug>[/version/<version>]",
 		source,
 	)
 }
 
 // parseCurseForgePage reads the path after /minecraft/modpacks/.
-func parseCurseForgePage(source string, rest []string) (RemoteImportSource, error) {
+func parseCurseForgePage(source string, rest []string) (Pack, error) {
 	switch {
 	case len(rest) == 1 && validRemoteName(rest[0]):
-		return RemoteImportSource{Provider: catalog.ProviderCurseForge, Project: rest[0]}, nil
+		return Pack{Provider: catalog.ProviderCurseForge, Project: rest[0]}, nil
 	case len(rest) == 3 && rest[1] == "files" &&
 		validRemoteName(rest[0]) && isDecimal(rest[2]):
-		return RemoteImportSource{
+		return Pack{
 			Provider: catalog.ProviderCurseForge,
 			Project:  rest[0],
 			Version:  rest[2],
 		}, nil
 	}
-	return RemoteImportSource{}, fmt.Errorf(
+	return Pack{}, fmt.Errorf(
 		"unsupported CurseForge modpack URL %q: want https://www.curseforge.com/minecraft/modpacks/<slug>[/files/<file-id>]",
 		source,
 	)
@@ -155,134 +227,197 @@ func isDecimal(value string) bool {
 	return true
 }
 
-// resolveImportSource returns the local archive path for source. Remote modpack
-// references are resolved and downloaded; every other source keeps the
-// local-path and direct-URL handling of acquireImportSource.
+// resolveImportSource returns a local archive path for source and a release
+// function for any temporary download.
 func (s *Service) resolveImportSource(
 	ctx context.Context,
-	source, sha256 string,
-	network *cache.Client,
-	progress importpack.Progress,
-) (string, string, func(), error) {
-	ref, ok, err := ParseRemoteImportSource(source)
-	if err != nil {
-		return "", "", nil, err
-	}
-	if !ok {
-		return acquireImportSource(ctx, source, sha256, network, progress)
-	}
-	return s.acquireRemoteImportSource(ctx, source, ref, sha256, network, progress)
-}
-
-// acquireRemoteImportSource asks the configured resolver for the pack a remote
-// reference names and downloads it. The returned label is the user's source.
-func (s *Service) acquireRemoteImportSource(
-	ctx context.Context,
-	source string,
-	ref RemoteImportSource,
+	source ImportSource,
 	sha256 string,
 	network *cache.Client,
 	progress importpack.Progress,
-) (string, string, func(), error) {
-	if network == nil {
-		return "", "", nil, fmt.Errorf("import source %q requires a network client", source)
+) (string, func(), error) {
+	switch source := source.(type) {
+	case Local:
+		return localImportArchive(source.Path, sha256)
+	case URL:
+		request, err := archiveDownload(source, sha256)
+		if err != nil {
+			return "", nil, err
+		}
+		return fetchImportArchive(ctx, network, request, progress)
+	case Pack:
+		if network == nil {
+			return "", nil, fmt.Errorf("import source %q requires a network client", source.String())
+		}
+		pack, err := s.source.ResolveImportPack(ctx, source.Provider, source.Project, source.Version)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve import source %q: %w", source.String(), err)
+		}
+		request, err := packDownload(source, pack, sha256)
+		if err != nil {
+			return "", nil, err
+		}
+		return fetchImportArchive(ctx, network, request, progress)
 	}
-	pack, err := s.source.ResolveImportPack(ctx, ref.Provider, ref.Project, ref.Version)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("resolve import source %q: %w", source, err)
-	}
-	return downloadImportPack(ctx, source, pack, sha256, network, progress)
+	return "", nil, fmt.Errorf("unsupported import source %T", source)
 }
 
-// downloadImportPack fetches a resolved pack into a private temporary directory
-// through the bounded source download. The provider's digest, preferring SHA-512
-// over SHA-1, is checked on the materialized file, including cache hits that the
-// cache serves without verifying. --sha256 is checked on the same bytes.
-func downloadImportPack(
-	ctx context.Context,
-	source string,
-	pack upstream.ImportPack,
-	sha256 string,
-	network *cache.Client,
-	progress importpack.Progress,
-) (string, string, func(), error) {
-	rawURL := strings.TrimSpace(pack.URL)
-	if rawURL == "" {
-		return "", "", nil, fmt.Errorf("import source %q: resolved pack has no download URL", source)
+// localImportArchive validates a local archive and its operator digest.
+func localImportArchive(path, sha256 string) (string, func(), error) {
+	if !filepath.IsAbs(path) {
+		return "", nil, fmt.Errorf("import source must be an absolute path: %q", path)
 	}
-	parsed, err := url.Parse(rawURL)
+	info, err := os.Stat(path)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("import source %q: parse resolved pack URL: %w", source, err)
+		return "", nil, fmt.Errorf("import source: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("import source is not a regular file: %s", path)
+	}
+	if err := verifyImportSHA256(path, sha256); err != nil {
+		return "", nil, err
+	}
+	return path, func() {}, nil
+}
+
+// archiveDownload describes a direct archive URL download.
+func archiveDownload(source URL, sha256 string) (importDownload, error) {
+	parsed, err := url.Parse(source.URL)
+	if err != nil {
+		return importDownload{}, fmt.Errorf("parse import URL: %w", err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", "", nil, fmt.Errorf(
-			"import source %q: resolved pack URL scheme %q is not http or https",
-			source,
+		return importDownload{}, fmt.Errorf(
+			"unsupported import source scheme %q: use a local file or an http(s) URL",
 			parsed.Scheme,
 		)
 	}
 	if parsed.Host == "" {
-		return "", "", nil, fmt.Errorf("import source %q: resolved pack URL has no host", source)
+		return importDownload{}, fmt.Errorf("import URL has no host: %s", source.URL)
+	}
+	filename := path.Base(parsed.Path)
+	if filename == "" || filename == "." || filename == "/" {
+		filename = "import-source"
+	}
+	return importDownload{
+		Source:   source.URL,
+		URL:      source.URL,
+		Filename: filename,
+		SHA256:   sha256,
+	}, nil
+}
+
+// packDownload describes the download a resolved modpack names. The provider's
+// digest, preferring SHA-512 over SHA-1, is checked on the materialized file.
+func packDownload(source Pack, pack upstream.ImportPack, sha256 string) (importDownload, error) {
+	label := source.String()
+	rawURL := strings.TrimSpace(pack.URL)
+	if rawURL == "" {
+		return importDownload{}, fmt.Errorf("import source %q: resolved pack has no download URL", label)
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return importDownload{}, fmt.Errorf("import source %q: parse resolved pack URL: %w", label, err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return importDownload{}, fmt.Errorf(
+			"import source %q: resolved pack URL scheme %q is not http or https",
+			label,
+			parsed.Scheme,
+		)
+	}
+	if parsed.Host == "" {
+		return importDownload{}, fmt.Errorf("import source %q: resolved pack URL has no host", label)
 	}
 	name := strings.TrimSpace(pack.Filename)
 	if name == "" {
-		return "", "", nil, fmt.Errorf("import source %q: resolved pack has no filename", source)
+		return importDownload{}, fmt.Errorf("import source %q: resolved pack has no filename", label)
 	}
 	name = path.Base(name)
 	if name == "." || name == ".." || name == "/" {
-		return "", "", nil, fmt.Errorf(
+		return importDownload{}, fmt.Errorf(
 			"import source %q: resolved pack filename %q is not a file name",
-			source,
+			label,
 			pack.Filename,
 		)
 	}
-
 	algorithm, digest := importPackDigest(pack.Hashes)
 	if digest == "" && strings.TrimSpace(sha256) == "" {
-		return "", "", nil, fmt.Errorf(
+		return importDownload{}, fmt.Errorf(
 			"import source %q: resolved pack publishes no checksum; pass --sha256 with the expected digest to verify the download",
-			source,
+			label,
 		)
 	}
+	return importDownload{
+		Source:    label,
+		URL:       rawURL,
+		Filename:  name,
+		Algorithm: algorithm,
+		Digest:    digest,
+		SHA256:    sha256,
+	}, nil
+}
 
-	dir, err := os.MkdirTemp("", "lucy-import-pack-*")
+// importDownload describes one archive download and its expected digests.
+type importDownload struct {
+	Source    string
+	URL       string
+	Filename  string
+	Algorithm cache.HashAlgorithm
+	Digest    string
+	SHA256    string
+}
+
+// fetchImportArchive downloads one archive into a private directory and
+// verifies the provider digest and the operator SHA-256 on the same bytes. The
+// cache serves hits without verifying, so both checks run after the download.
+func fetchImportArchive(
+	ctx context.Context,
+	network *cache.Client,
+	request importDownload,
+	progress importpack.Progress,
+) (string, func(), error) {
+	if network == nil {
+		return "", nil, fmt.Errorf("import source %q requires a network client", request.Source)
+	}
+	dir, err := os.MkdirTemp("", "lucy-import-*")
 	if err != nil {
-		return "", "", nil, fmt.Errorf("create import download directory: %w", err)
+		return "", nil, fmt.Errorf("create import download directory: %w", err)
 	}
 	release := func() { _ = os.RemoveAll(dir) }
-	download, err := network.CachedDownload(ctx, rawURL, dir, cache.DownloadOptions{
+	download, err := network.CachedDownload(ctx, request.URL, dir, cache.DownloadOptions{
 		Kind:          cache.KindArtifact,
-		ExpectedHash:  digest,
-		HashAlgorithm: algorithm,
-		Filename:      name,
+		ExpectedHash:  request.Digest,
+		HashAlgorithm: request.Algorithm,
+		Filename:      request.Filename,
 		FileMode:      0o600,
 		MaxBytes:      importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
-			progress.Report(importpack.FileStarted{Name: name, Size: size})
+			progress.Report(importpack.FileStarted{Name: request.Filename, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
-				progress.Report(importpack.FileProgress{Name: name, Read: read, Total: total})
+				progress.Report(importpack.FileProgress{Name: request.Filename, Read: read, Total: total})
 			})
 		},
 	})
 	if err != nil {
 		release()
-		return "", "", nil, fmt.Errorf("download resolved pack for %q: %w", source, err)
+		return "", nil, fmt.Errorf("download import source %q: %w", request.Source, err)
 	}
 	file := download.File.Name()
 	if err := download.File.Close(); err != nil {
 		release()
-		return "", "", nil, err
+		return "", nil, err
 	}
-	if err := verifyImportPackDigest(file, algorithm, digest); err != nil {
+	if err := verifyImportDigest(file, request.Algorithm, request.Digest); err != nil {
 		release()
-		return "", "", nil, fmt.Errorf("verify resolved pack for %q: %w", source, err)
+		return "", nil, fmt.Errorf("verify import source %q: %w", request.Source, err)
 	}
-	if err := verifyImportSHA256(file, sha256); err != nil {
+	if err := verifyImportSHA256(file, request.SHA256); err != nil {
 		release()
-		return "", "", nil, err
+		return "", nil, err
 	}
-	progress.Report(importpack.FileDone{Name: name, FromCache: download.CacheHit})
-	return file, source, release, nil
+	progress.Report(importpack.FileDone{Name: request.Filename, FromCache: download.CacheHit})
+	return file, release, nil
 }
 
 // importPackDigest selects the strongest digest a pack publishes. An absent
@@ -303,13 +438,22 @@ func importPackDigest(hashes map[string]string) (cache.HashAlgorithm, string) {
 	return cache.HashNone, ""
 }
 
-// verifyImportPackDigest checks the materialized pack against the digest the
-// provider published. It runs for cache hits as well, because the cache does not
-// verify bytes it serves. An empty digest means the provider published none.
-func verifyImportPackDigest(file string, algorithm cache.HashAlgorithm, digest string) error {
+// verifyImportDigest checks one provider-published digest on the materialized
+// file. An empty digest means the provider published none.
+func verifyImportDigest(file string, algorithm cache.HashAlgorithm, digest string) error {
 	if digest == "" {
 		return nil
 	}
 	_, err := install.DigestFile(file, map[string]string{algorithm.String(): digest})
+	return err
+}
+
+func verifyImportSHA256(file, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	_, err := install.DigestFile(file, map[string]string{
+		"sha256": strings.ToLower(expected),
+	})
 	return err
 }

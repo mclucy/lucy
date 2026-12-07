@@ -31,9 +31,6 @@ const (
 // a directory name.
 var importArchiveSuffixes = []string{".mrpack", ".tar.gz", ".zip"}
 
-// importJSON is the machine-readable result of `lucy import`.
-var importJSON JSONResult[*operation.ImportResult]
-
 func NewImportCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
@@ -59,7 +56,7 @@ func NewImportCommand(
 			return actionImport(cmd, inv, deps, args[0])
 		},
 	}
-	importJSON.Bind(contracts, cmd)
+	(JSONResult[operation.ImportResult]{}).Bind(contracts, cmd)
 	cmd.Flags().StringP(
 		flagImportDirectoryName,
 		"d",
@@ -105,8 +102,7 @@ func actionImport(
 	deps *Dependencies,
 	source string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
 	opts, err := importOptions(cmd, inv, source)
 	if err != nil {
 		return err
@@ -122,26 +118,17 @@ func importOptions(
 	inv *Invocation,
 	source string,
 ) (operation.ImportOptions, error) {
-	source = strings.TrimSpace(source)
-	if source == "" {
-		return operation.ImportOptions{}, errors.New("source must not be empty")
-	}
-	_, isRemote, err := operation.ParseRemoteImportSource(source)
+	parsed, err := operation.ParseImportSource(source)
 	if err != nil {
 		return operation.ImportOptions{}, err
 	}
-	if !isRemote {
-		if err := rejectImportScheme(source); err != nil {
-			return operation.ImportOptions{}, err
-		}
-	}
-	if _, ok := importURL(source); !ok && !isRemote {
-		source = resolveInvocationPath(inv.Directory, source)
+	if local, ok := parsed.(operation.Local); ok {
+		parsed = operation.Local{Path: resolveInvocationPath(inv.Directory, local.Path)}
 	}
 	target, err := importTarget(
 		inv,
 		flagStringInit(cmd, flagImportDirectoryName),
-		source,
+		parsed,
 	)
 	if err != nil {
 		return operation.ImportOptions{}, err
@@ -180,7 +167,7 @@ func importOptions(
 		return operation.ImportOptions{}, err
 	}
 	return operation.ImportOptions{
-		Source:      source,
+		Source:      parsed,
 		Directory:   target,
 		Name:        name,
 		MCDRVersion: flagStringInit(cmd, flagInitMCDRVersionName),
@@ -192,7 +179,7 @@ func importOptions(
 // importTarget chooses the workspace directory. An explicit directory wins.
 // Without one, an empty or absent invocation directory is used in place; a
 // non-empty one receives a new directory named after the source.
-func importTarget(inv *Invocation, explicit, source string) (string, error) {
+func importTarget(inv *Invocation, explicit string, source operation.ImportSource) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
 		return resolveInvocationPath(inv.Directory, explicit), nil
 	}
@@ -222,7 +209,7 @@ func directoryIsEmpty(dir string) (bool, error) {
 }
 
 // importSlug derives a directory name from a source basename.
-func importSlug(source string) (string, error) {
+func importSlug(source operation.ImportSource) (string, error) {
 	base := importSourceBase(source)
 	for _, suffix := range importArchiveSuffixes {
 		if len(base) > len(suffix) &&
@@ -235,55 +222,31 @@ func importSlug(source string) (string, error) {
 	if slug == "" {
 		return "", fmt.Errorf(
 			"cannot derive a directory name from %s; pass --%s",
-			source,
+			source.String(),
 			flagImportDirectoryName,
 		)
 	}
 	return slug, nil
 }
 
-func importSourceBase(source string) string {
-	if remote, ok, err := operation.ParseRemoteImportSource(source); ok && err == nil {
-		return remote.Project
-	}
-	if parsed, ok := importURL(source); ok {
+func importSourceBase(source operation.ImportSource) string {
+	switch source := source.(type) {
+	case operation.Local:
+		return filepath.Base(source.Path)
+	case operation.URL:
+		parsed, err := url.Parse(source.URL)
+		if err != nil {
+			return ""
+		}
 		base := path.Base(parsed.Path)
 		if base == "/" || base == "." {
 			return ""
 		}
 		return base
+	case operation.Pack:
+		return source.Project
 	}
-	return filepath.Base(source)
-}
-
-// rejectImportScheme reports a source that names a URL scheme other than http
-// or https. Such a source is neither downloadable nor a local path, so treating
-// it as a path would report a misleading missing file.
-func rejectImportScheme(source string) error {
-	scheme, rest, found := strings.Cut(source, "://")
-	if !found || rest == "" {
-		return nil
-	}
-	if strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https") {
-		return nil
-	}
-	return fmt.Errorf(
-		"source %q uses unsupported URL scheme %q: use an http or https URL, a local path, or a modrinth: or curseforge: reference",
-		source,
-		scheme,
-	)
-}
-
-// importURL reports whether source is an http or https URL.
-func importURL(source string) (*url.URL, bool) {
-	parsed, err := url.Parse(source)
-	if err != nil || parsed.Host == "" {
-		return nil, false
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, false
-	}
-	return parsed, true
+	return ""
 }
 
 func validImportSHA256(value string) bool {
@@ -316,21 +279,38 @@ func importWorkspace(
 		return output.Failure(err)
 	}
 	output.EndProgress()
-	reportSetupWarnings(output.Output, result.Warnings)
-	reportDiscoveryFindings(&result.Discovery, output.Output)
+	facts := importFacts(result)
+	warnings := make([]error, len(facts.Warnings))
+	for index, message := range facts.Warnings {
+		warnings[index] = errors.New(message)
+	}
+	reportSetupWarnings(output.Output, warnings)
+	reportDiscoveryFindings(&facts.Discovery, output.Output)
 	if output.JSON() {
-		return importJSON.Write(output.Output, result)
+		return (JSONResult[operation.ImportResult]{}).Write(output.Output, result)
 	}
 	writeImportReport(output.Human(), inv, result)
 	return nil
 }
 
+// importFacts reads the facts both import outcomes report.
+func importFacts(result operation.ImportResult) operation.ImportFacts {
+	switch result := result.(type) {
+	case *operation.Extracted:
+		return result.ImportFacts
+	case *operation.Imported:
+		return result.ImportFacts
+	}
+	return operation.ImportFacts{}
+}
+
 func writeImportReport(
 	w io.Writer,
 	inv *Invocation,
-	result *operation.ImportResult,
+	result operation.ImportResult,
 ) {
-	if !result.Initialized {
+	switch result := result.(type) {
+	case *operation.Extracted:
 		fmt.Fprintf(
 			w,
 			"Extracted %s into %s\n",
@@ -339,38 +319,38 @@ func writeImportReport(
 		)
 		fmt.Fprintln(w, "  Server: not detected")
 		fmt.Fprintf(w, "  Files: %s\n", importFileCount(result.ServerFiles))
-		writeImportFindings(w, result)
-		return
+		writeImportFindings(w, result.ImportFacts)
+	case *operation.Imported:
+		fmt.Fprintf(
+			w,
+			"Imported %s into %s\n",
+			result.Name,
+			displayCreatePath(result.Workspace, inv.Directory),
+		)
+		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
+		fmt.Fprintf(
+			w,
+			"  Files: %d server, %d client files skipped\n",
+			result.ServerFiles,
+			result.SkippedClient,
+		)
+		fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
+		writeImportFindings(w, result.ImportFacts)
 	}
-	fmt.Fprintf(
-		w,
-		"Imported %s into %s\n",
-		result.Name,
-		displayCreatePath(result.Workspace, inv.Directory),
-	)
-	fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
-	fmt.Fprintf(
-		w,
-		"  Files: %d server, %d client files skipped\n",
-		result.ServerFiles,
-		result.SkippedClient,
-	)
-	fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
-	writeImportFindings(w, result)
 }
 
 // writeImportFindings reports the files lucy does not manage and the lines
 // that need attention. Both import outcomes share them.
-func writeImportFindings(w io.Writer, result *operation.ImportResult) {
-	if len(result.Unmanaged) > 0 {
-		fmt.Fprintf(w, "  Unmanaged: %d files\n", len(result.Unmanaged))
-		for _, file := range result.Unmanaged {
+func writeImportFindings(w io.Writer, facts operation.ImportFacts) {
+	if len(facts.Unmanaged) > 0 {
+		fmt.Fprintf(w, "  Unmanaged: %d files\n", len(facts.Unmanaged))
+		for _, file := range facts.Unmanaged {
 			fmt.Fprintf(w, "    %s\n", file)
 		}
 	}
-	if len(result.Review) > 0 {
+	if len(facts.Review) > 0 {
 		fmt.Fprintln(w, "  Review:")
-		for _, line := range result.Review {
+		for _, line := range facts.Review {
 			fmt.Fprintf(w, "    %s\n", line)
 		}
 	}
@@ -383,7 +363,7 @@ func importFileCount(count int) string {
 	return fmt.Sprintf("%d files", count)
 }
 
-func importServerLabel(result *operation.ImportResult) string {
+func importServerLabel(result *operation.Imported) string {
 	label := result.Product
 	if result.CoreVersion != "" {
 		label += " " + result.CoreVersion

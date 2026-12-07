@@ -2,17 +2,19 @@ package operation
 
 import (
 	"context"
+	"encoding/json/jsontext"
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/install"
+	"github.com/mclucy/lucy/internal/union"
 	"github.com/mclucy/lucy/workspace/discovery"
 )
 
 // ImportOptions describes one external server source and its target workspace.
 // Directory must be an absolute path that is absent or empty.
 type ImportOptions struct {
-	Source        string
+	Source        ImportSource
 	Directory     string
 	Name          string
 	MCDRVersion   string
@@ -22,28 +24,65 @@ type ImportOptions struct {
 	Trace         *install.Trace
 }
 
-// ImportResult reports the materialized source and the adopted workspace.
-type ImportResult struct {
-	Workspace       string             `json:"workspace"`
-	Initialized     bool               `json:"initialized"`
-	Source          string             `json:"source"`
-	Format          string             `json:"format"`
-	Name            string             `json:"name"`
+// ImportFacts are the workspace facts both import outcomes report.
+type ImportFacts struct {
+	Workspace     string           `json:"workspace"`
+	Source        string           `json:"source"`
+	Name          string           `json:"name"`
+	ServerFiles   int              `json:"server_files"`
+	SkippedClient int              `json:"skipped_client"`
+	Overrides     int              `json:"overrides"`
+	Skipped       []string         `json:"skipped,omitempty"`
+	Unmanaged     []string         `json:"unmanaged,omitempty"`
+	Review        []string         `json:"review,omitempty"`
+	Warnings      []string         `json:"warnings,omitempty"`
+	Discovery     discovery.Result `json:"-"`
+}
+
+// ImportResult is the sealed union of import outcomes. The variant records
+// whether the imported tree became a workspace.
+//
+//sumtype:decl
+type ImportResult interface{ isImportResult() }
+
+// Extracted reports a tree published as-is because it declares no runtime.
+type Extracted struct {
+	ImportFacts
+}
+
+// Imported reports an imported tree adopted as a workspace.
+type Imported struct {
+	ImportFacts
 	Minecraft       string             `json:"minecraft"`
 	Product         string             `json:"product"`
 	CoreVersion     string             `json:"core_version"`
-	ServerFiles     int                `json:"server_files"`
-	SkippedClient   int                `json:"skipped_client"`
-	Overrides       int                `json:"overrides"`
 	ManagedPackages int                `json:"managed_packages"`
-	Skipped         []string           `json:"skipped,omitempty"`
-	Unmanaged       []string           `json:"unmanaged,omitempty"`
-	Review          []string           `json:"review,omitempty"`
-	WarningMessages []string           `json:"warnings,omitempty"`
 	Manifest        *document.Manifest `json:"-"`
 	Lock            *document.Lock     `json:"-"`
-	Warnings        []error            `json:"-"`
-	Discovery       discovery.Result   `json:"-"`
+}
+
+func (*Extracted) isImportResult() {}
+
+func (*Imported) isImportResult() {}
+
+var importResultVariants = union.New([]union.Variant[ImportResult]{
+	{Kind: "extracted", Zero: (*Extracted)(nil)},
+	{Kind: "imported", Zero: (*Imported)(nil)},
+}...)
+
+// ResultUnions lists the union tables used in operation results.
+func ResultUnions() []union.Definition {
+	return []union.Definition{importResultVariants}
+}
+
+func (r *Extracted) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type wire Extracted
+	return union.MarshalVariant(enc, "extracted", (*wire)(r))
+}
+
+func (r *Imported) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type wire Imported
+	return union.MarshalVariant(enc, "imported", (*wire)(r))
 }
 
 // Import materializes source and publishes the workspace at Directory. A
@@ -55,6 +94,6 @@ func (s *Service) Import(
 	ctx context.Context,
 	opts ImportOptions,
 	network *cache.Client,
-) (*ImportResult, error) {
+) (ImportResult, error) {
 	return s.importSource(ctx, opts, network)
 }

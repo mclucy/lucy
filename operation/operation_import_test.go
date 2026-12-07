@@ -95,6 +95,25 @@ func fileSHA256(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// modrinthPack names the test modpack, pinned to version when it is not empty.
+func modrinthPack(version string) Pack {
+	return Pack{
+		Provider: catalog.ProviderModrinth,
+		Project:  "all-the-mods",
+		Version:  version,
+	}
+}
+
+// importedResult requires an import that adopted its tree as a workspace.
+func importedResult(t *testing.T, result ImportResult) *Imported {
+	t.Helper()
+	imported, ok := result.(*Imported)
+	if !ok {
+		t.Fatalf("Import result = %T, want *Imported", result)
+	}
+	return imported
+}
+
 // assertNoImportStage fails when any staging leftover remains in dir.
 func assertNoImportStage(t *testing.T, dir string) {
 	t.Helper()
@@ -116,18 +135,16 @@ func TestImportTreeArchivePublishesWorkspace(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "imported")
 
 	result, err := service.Import(t.Context(), ImportOptions{
-		Source:    zipPath,
+		Source:    Local{Path: zipPath},
 		Directory: target,
 		SHA256:    fileSHA256(t, zipPath),
 	}, nil)
 	if err != nil {
 		t.Fatalf("Import: %v", err)
 	}
-	if result.Format != "tree" {
-		t.Fatalf("Format = %q, want tree", result.Format)
-	}
-	if result.Minecraft != "1.21.4" {
-		t.Fatalf("Minecraft = %q, want 1.21.4", result.Minecraft)
+	imported := importedResult(t, result)
+	if imported.Minecraft != "1.21.4" {
+		t.Fatalf("Minecraft = %q, want 1.21.4", imported.Minecraft)
 	}
 	for _, name := range []string{documentpkg.ManifestFilename, documentpkg.LockFilename} {
 		if _, err := os.Stat(filepath.Join(target, name)); err != nil {
@@ -179,31 +196,31 @@ func TestImportLeavesTargetUntouchedOnFailure(t *testing.T) {
 		{
 			name: "missing source",
 			opts: func(target string) ImportOptions {
-				return ImportOptions{Source: filepath.Join(t.TempDir(), "missing.zip"), Directory: target}
+				return ImportOptions{Source: Local{Path: filepath.Join(t.TempDir(), "missing.zip")}, Directory: target}
 			},
 		},
 		{
 			name: "sha256 mismatch",
 			opts: func(target string) ImportOptions {
-				return ImportOptions{Source: zipPath, Directory: target, SHA256: strings.Repeat("0", 64)}
+				return ImportOptions{Source: Local{Path: zipPath}, Directory: target, SHA256: strings.Repeat("0", 64)}
 			},
 		},
 		{
 			name: "unsupported format",
 			opts: func(target string) ImportOptions {
-				return ImportOptions{Source: textPath, Directory: target}
+				return ImportOptions{Source: Local{Path: textPath}, Directory: target}
 			},
 		},
 		{
 			name: "non-http scheme",
 			opts: func(target string) ImportOptions {
-				return ImportOptions{Source: "ftp://example.com/server.zip", Directory: target}
+				return ImportOptions{Source: URL{URL: "ftp://example.com/server.zip"}, Directory: target}
 			},
 		},
 		{
 			name: "relative target",
 			opts: func(target string) ImportOptions {
-				return ImportOptions{Source: zipPath, Directory: filepath.Base(target)}
+				return ImportOptions{Source: Local{Path: zipPath}, Directory: filepath.Base(target)}
 			},
 		},
 	}
@@ -237,7 +254,7 @@ func TestImportRejectsNonEmptyTarget(t *testing.T) {
 	}
 
 	if _, err := service.Import(t.Context(), ImportOptions{
-		Source:    zipPath,
+		Source:    Local{Path: zipPath},
 		Directory: target,
 	}, nil); err == nil {
 		t.Fatal("Import into non-empty target succeeded, want error")
@@ -406,14 +423,15 @@ func TestImportReportsDescriptorPackageWithoutReleaseAsUnmanaged(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "imported")
 
 	result, err := service.Import(t.Context(), ImportOptions{
-		Source:    zipImportTree(t, srcDir),
+		Source:    Local{Path: zipImportTree(t, srcDir)},
 		Directory: target,
 	}, nil)
 	if err != nil {
 		t.Fatalf("Import: %v", err)
 	}
-	if !slices.Contains(result.Unmanaged, "mods/example.jar") {
-		t.Fatalf("Unmanaged = %v, want mods/example.jar", result.Unmanaged)
+	imported := importedResult(t, result)
+	if !slices.Contains(imported.Unmanaged, "mods/example.jar") {
+		t.Fatalf("Unmanaged = %v, want mods/example.jar", imported.Unmanaged)
 	}
 }
 
@@ -526,109 +544,115 @@ func serveImportPack(t *testing.T, data []byte) string {
 	return server.URL + "/files/server.zip"
 }
 
-func TestParseRemoteImportSource(t *testing.T) {
+func TestParseImportSource(t *testing.T) {
 	tests := []struct {
 		name    string
 		source  string
-		want    RemoteImportSource
-		ok      bool
+		want    ImportSource
 		wantErr bool
 	}{
 		{
 			name:   "modrinth slug",
 			source: "modrinth:all-the-mods",
-			want:   RemoteImportSource{Provider: catalog.ProviderModrinth, Project: "all-the-mods"},
-			ok:     true,
+			want:   Pack{Provider: catalog.ProviderModrinth, Project: "all-the-mods"},
 		},
 		{
 			name:   "modrinth version pin",
 			source: "modrinth:all-the-mods@1.2.0",
-			want: RemoteImportSource{
+			want: Pack{
 				Provider: catalog.ProviderModrinth,
 				Project:  "all-the-mods",
 				Version:  "1.2.0",
 			},
-			ok: true,
 		},
 		{
 			name:   "curseforge slug",
 			source: "curseforge:all-the-mods",
-			want:   RemoteImportSource{Provider: catalog.ProviderCurseForge, Project: "all-the-mods"},
-			ok:     true,
+			want:   Pack{Provider: catalog.ProviderCurseForge, Project: "all-the-mods"},
 		},
 		{
 			name:   "curseforge numeric id with file pin",
 			source: "curseforge:123456@4567890",
-			want: RemoteImportSource{
+			want: Pack{
 				Provider: catalog.ProviderCurseForge,
 				Project:  "123456",
 				Version:  "4567890",
 			},
-			ok: true,
 		},
 		{
 			name:   "modrinth page",
 			source: "https://modrinth.com/modpack/all-the-mods",
-			want:   RemoteImportSource{Provider: catalog.ProviderModrinth, Project: "all-the-mods"},
-			ok:     true,
+			want:   Pack{Provider: catalog.ProviderModrinth, Project: "all-the-mods"},
 		},
 		{
 			name:   "modrinth page with version",
 			source: "https://modrinth.com/modpack/all-the-mods/version/1.2.0",
-			want: RemoteImportSource{
+			want: Pack{
 				Provider: catalog.ProviderModrinth,
 				Project:  "all-the-mods",
 				Version:  "1.2.0",
 			},
-			ok: true,
 		},
 		{
 			name:   "curseforge page",
 			source: "https://www.curseforge.com/minecraft/modpacks/all-the-mods",
-			want:   RemoteImportSource{Provider: catalog.ProviderCurseForge, Project: "all-the-mods"},
-			ok:     true,
+			want:   Pack{Provider: catalog.ProviderCurseForge, Project: "all-the-mods"},
 		},
 		{
 			name:   "curseforge page with file",
 			source: "https://www.curseforge.com/minecraft/modpacks/all-the-mods/files/4567890",
-			want: RemoteImportSource{
+			want: Pack{
 				Provider: catalog.ProviderCurseForge,
 				Project:  "all-the-mods",
 				Version:  "4567890",
 			},
-			ok: true,
 		},
-		{name: "modrinth empty version", source: "modrinth:all-the-mods@", ok: true, wantErr: true},
-		{name: "modrinth missing slug", source: "modrinth:", ok: true, wantErr: true},
-		{name: "curseforge non-numeric file", source: "curseforge:all-the-mods@latest", ok: true, wantErr: true},
+		{name: "modrinth empty version", source: "modrinth:all-the-mods@", wantErr: true},
+		{name: "modrinth missing slug", source: "modrinth:", wantErr: true},
+		{name: "curseforge non-numeric file", source: "curseforge:all-the-mods@latest", wantErr: true},
 		{
 			name:    "curseforge file page with non-numeric file",
 			source:  "https://www.curseforge.com/minecraft/modpacks/all-the-mods/files/abc",
-			ok:      true,
 			wantErr: true,
 		},
 		{
 			name:    "modrinth page with unknown subpath",
 			source:  "https://modrinth.com/modpack/all-the-mods/versions",
-			ok:      true,
 			wantErr: true,
 		},
-		{name: "direct archive URL", source: "https://example.com/packs/server.zip"},
-		{name: "unrecognized host stays direct", source: "https://example.org/modpack/all-the-mods"},
-		{name: "http modrinth page stays direct", source: "http://modrinth.com/modpack/all-the-mods"},
-		{name: "local path", source: "./server.zip"},
+		{
+			name:   "direct archive URL",
+			source: "https://example.com/packs/server.zip",
+			want:   URL{URL: "https://example.com/packs/server.zip"},
+		},
+		{
+			name:   "unrecognized host stays direct",
+			source: "https://example.org/modpack/all-the-mods",
+			want:   URL{URL: "https://example.org/modpack/all-the-mods"},
+		},
+		{
+			name:   "http modrinth page stays direct",
+			source: "http://modrinth.com/modpack/all-the-mods",
+			want:   URL{URL: "http://modrinth.com/modpack/all-the-mods"},
+		},
+		{
+			name:   "local path",
+			source: "./server.zip",
+			want:   Local{Path: "./server.zip"},
+		},
+		{name: "unsupported scheme", source: "ftp://example.com/server.zip", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok, err := ParseRemoteImportSource(tt.source)
+			got, err := ParseImportSource(tt.source)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("ParseRemoteImportSource(%q) error = %v, wantErr %v", tt.source, err, tt.wantErr)
+				t.Fatalf("ParseImportSource(%q) error = %v, wantErr %v", tt.source, err, tt.wantErr)
 			}
-			if ok != tt.ok {
-				t.Fatalf("ParseRemoteImportSource(%q) ok = %v, want %v", tt.source, ok, tt.ok)
+			if tt.wantErr {
+				return
 			}
-			if got != tt.want {
-				t.Fatalf("ParseRemoteImportSource(%q) = %+v, want %+v", tt.source, got, tt.want)
+			if fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", tt.want) {
+				t.Fatalf("ParseImportSource(%q) = %+v, want %+v", tt.source, got, tt.want)
 			}
 		})
 	}
@@ -697,7 +721,7 @@ func TestImportRemoteSourceFailuresLeaveTargetUntouched(t *testing.T) {
 			target := filepath.Join(parent, "imported")
 			_, err := service.Import(
 				t.Context(),
-				ImportOptions{Source: "modrinth:all-the-mods", Directory: target},
+				ImportOptions{Source: modrinthPack(""), Directory: target},
 				newRemoteImportNetwork(t),
 			)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
@@ -738,14 +762,15 @@ func TestImportRemoteSourceDownloadsResolvedPack(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "imported")
 	result, err := service.Import(
 		t.Context(),
-		ImportOptions{Source: "modrinth:all-the-mods@1.2.0", Directory: target},
+		ImportOptions{Source: modrinthPack("1.2.0"), Directory: target},
 		newRemoteImportNetwork(t),
 	)
 	if err != nil {
 		t.Fatalf("Import: %v", err)
 	}
-	if result.Source != "modrinth:all-the-mods@1.2.0" {
-		t.Fatalf("result.Source = %q, want the user identifier", result.Source)
+	imported := importedResult(t, result)
+	if imported.Source != "modrinth:all-the-mods@1.2.0" {
+		t.Fatalf("result.Source = %q, want the modpack identifier", imported.Source)
 	}
 }
 
@@ -782,7 +807,7 @@ func TestImportRemotePackVerificationFailuresLeaveTargetUntouched(t *testing.T) 
 			if _, err := service.Import(
 				t.Context(),
 				ImportOptions{
-					Source:    "modrinth:all-the-mods",
+					Source:    modrinthPack(""),
 					Directory: target,
 					SHA256:    tt.sha256,
 				},
@@ -809,14 +834,15 @@ func TestImportDirectURLBypassesRemoteResolver(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "imported")
 	result, err := service.Import(
 		t.Context(),
-		ImportOptions{Source: directURL, Directory: target},
+		ImportOptions{Source: URL{URL: directURL}, Directory: target},
 		newRemoteImportNetwork(t),
 	)
 	if err != nil {
 		t.Fatalf("Import direct URL: %v", err)
 	}
-	if result.Source != directURL {
-		t.Fatalf("result.Source = %q, want %q", result.Source, directURL)
+	imported := importedResult(t, result)
+	if imported.Source != directURL {
+		t.Fatalf("result.Source = %q, want %q", imported.Source, directURL)
 	}
 }
 
@@ -841,7 +867,7 @@ func TestImportRemotePackDigestVerifiesCacheHit(t *testing.T) {
 	direct := newRemoteImportTestService(t, &fakePackResolver{})
 	if _, err := direct.Import(
 		t.Context(),
-		ImportOptions{Source: packURL, Directory: filepath.Join(t.TempDir(), "direct")},
+		ImportOptions{Source: URL{URL: packURL}, Directory: filepath.Join(t.TempDir(), "direct")},
 		network,
 	); err != nil {
 		t.Fatalf("prime cache from direct URL: %v", err)
@@ -882,7 +908,7 @@ func TestImportRemotePackDigestVerifiesCacheHit(t *testing.T) {
 			target := filepath.Join(parent, "imported")
 			_, err := service.Import(
 				t.Context(),
-				ImportOptions{Source: "modrinth:all-the-mods", Directory: target},
+				ImportOptions{Source: modrinthPack(""), Directory: target},
 				network,
 			)
 			if got := downloads.Load(); got != 1 {
