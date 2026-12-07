@@ -30,7 +30,7 @@ func NewCommand(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
-	searchCmd := &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "search",
 		Short: help.SearchShort,
 		Args:  cobra.ExactArgs(1),
@@ -54,35 +54,31 @@ func NewCommand(
 			_, err := searchRegistry(registry)
 			return err
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionSearch(cmd, inv, apps, args)
-		},
 	}
-	cli.RegisterResult[[]searchResultDocument](contracts, searchCmd)
-	searchCmd.Flags().String(
+	cmd.Flags().String(
 		flagSortName,
 		"relevance",
 		"Sort results by SORT (relevance, downloads, newest)",
 	)
-	searchCmd.Flags().BoolP(
+	cmd.Flags().BoolP(
 		flagIncludeClientName,
 		"c",
 		false,
 		"Also show client-only mods in results",
 	)
-	searchCmd.Flags().String(
+	cmd.Flags().String(
 		flagEcosystemName,
 		"",
 		"Filter results by ecosystem (fabric, quilt, forge, neoforge, bukkit, paper)",
 	)
-	searchCmd.Flags().StringP(
+	cmd.Flags().StringP(
 		flagRegistryName,
 		"s",
 		"",
 		"Restrict results to REGISTRY",
 	)
-	cli.AddLongFlag(searchCmd)
-	_ = searchCmd.RegisterFlagCompletionFunc(
+	cli.AddLongFlag(cmd)
+	_ = cmd.RegisterFlagCompletionFunc(
 		flagRegistryName,
 		func(cmd *cobra.Command, args []string, toComplete string) (
 			[]string,
@@ -95,7 +91,7 @@ func NewCommand(
 			return cli.ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
 		},
 	)
-	_ = searchCmd.RegisterFlagCompletionFunc(
+	_ = cmd.RegisterFlagCompletionFunc(
 		flagSortName,
 		func(cmd *cobra.Command, args []string, toComplete string) (
 			[]string,
@@ -105,7 +101,7 @@ func NewCommand(
 			return cli.ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
 		},
 	)
-	_ = searchCmd.RegisterFlagCompletionFunc(
+	_ = cmd.RegisterFlagCompletionFunc(
 		flagEcosystemName,
 		func(cmd *cobra.Command, args []string, toComplete string) (
 			[]string,
@@ -118,7 +114,40 @@ func NewCommand(
 			return cli.ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
 		},
 	)
-	return searchCmd
+	return (cli.Command[[]upstream.SearchResponse]{
+		Cobra: cmd,
+		Sink:  cli.Query,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			[]upstream.SearchResponse,
+			error,
+		) {
+			return actionSearch(cmd, inv, apps, args)
+		},
+		Text: func(
+			cmd *cobra.Command,
+			out *cli.Output,
+			_ []string,
+			results []upstream.SearchResponse,
+		) error {
+			long, _ := cmd.Flags().GetBool(cli.FlagLong)
+			return out.Document(func(
+				writer io.Writer,
+				screen style.Terminal,
+			) error {
+				rendered := renderSearchResults(
+					results,
+					long,
+					inv.Theme,
+					screen,
+				)
+				if rendered == "" {
+					return nil
+				}
+				_, err := io.WriteString(writer, rendered)
+				return err
+			})
+		},
+	}).Register(contracts, inv)
 }
 
 func actionSearch(
@@ -126,24 +155,23 @@ func actionSearch(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) ([]upstream.SearchResponse, error) {
 	ctx := cmd.Context()
 	machine, err := apps()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sortOrder, _ := cmd.Flags().GetString(flagSortName)
 	client, _ := cmd.Flags().GetBool(flagIncludeClientName)
-	long, _ := cmd.Flags().GetBool(cli.FlagLong)
 	ecosystemArg, _ := cmd.Flags().GetString(flagEcosystemName)
 	resolvedEcosystem, err := searchEcosystem(ecosystemArg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	registryArg, _ := cmd.Flags().GetString(flagRegistryName)
 	specifiedRegistry, err := searchRegistry(registryArg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	audience := upstream.AudienceServer
@@ -165,68 +193,42 @@ func actionSearch(
 		if specifiedRegistry != catalog.ProviderUnspecified {
 			errArg = specifiedRegistry.String()
 		}
-		return fmt.Errorf("%w: %s", err, errArg)
+		return nil, fmt.Errorf("%w: %s", err, errArg)
 	}
 
 	results, errs := machine.Router.SearchMany(ctx, providers, query)
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	applySearchSort(results, Sort(sortOrder))
 
 	if err := searchResultError(results, errs); err != nil {
-		return err
+		return nil, err
 	}
 
-	output := cli.NewOutput(cmd, inv, cli.Query)
-
-	var noResultSources []string
-	for _, err := range errs {
-		if isNoResultsError(err.Err) {
-			noResultSources = append(noResultSources, err.Provider.Title())
+	for _, providerErr := range errs {
+		if isNoResultsError(providerErr.Err) {
+			// Keep the provider in the result so its empty section answers
+			// where the missing results came from.
+			results = append(results, upstream.SearchResponse{
+				Provider: providerErr.Provider,
+				Items:    []upstream.SearchResult{},
+			})
 			continue
 		}
 		// Another provider can answer, so a failure here is diagnostic. When
 		// every provider fails, searchResultError already fails the command.
 		inv.Logger.Warn(fmt.Errorf(
 			"could not search %s: %w",
-			err.Provider.Title(),
-			err.Err,
+			providerErr.Provider.Title(),
+			providerErr.Err,
 		))
 	}
 
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if output.JSON() {
-		return output.WriteJSON(newSearchResultDocuments(results))
-	}
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return output.Document(func(out io.Writer, screen style.Terminal) error {
-		var sb strings.Builder
-		for i, res := range results {
-			if i > 0 {
-				sb.WriteString("\n")
-			}
-			if long {
-				sb.WriteString(renderSearchLong(res, inv.Theme, screen))
-			} else {
-				sb.WriteString(renderSearchCompact(res, inv.Theme, screen))
-			}
-		}
-		if len(noResultSources) > 0 {
-			sb.WriteString(
-				inv.Theme.Muted(
-					"No results from "+strings.Join(noResultSources, ", "),
-				) + "\n",
-			)
-		}
-		_, err := io.WriteString(out, sb.String())
-		return err
-	})
+	return results, nil
 }
 
 func searchEcosystem(value string) (catalog.Ecosystem, error) {
@@ -283,22 +285,42 @@ func searchResultReference(item upstream.SearchResult) string {
 	}.String()
 }
 
-func renderSearchCompact(
-	res upstream.SearchResponse,
+// renderSearchResults renders every provider section in the selected detail
+// level. Section headers and the empty case are shared by both levels.
+func renderSearchResults(
+	results []upstream.SearchResponse,
+	long bool,
 	theme style.Theme,
-	screen style.Terminal,
+	terminal style.Terminal,
 ) string {
 	var sb strings.Builder
-	sb.WriteString(searchSectionHeader(res, theme))
-
-	if len(res.Items) == 0 {
-		sb.WriteString(theme.Muted("  (no results)") + "\n")
-		return sb.String()
+	for index, response := range results {
+		if index > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString(searchSectionHeader(response, theme))
+		if len(response.Items) == 0 {
+			sb.WriteString(theme.Muted("  (no results)") + "\n")
+			continue
+		}
+		if long {
+			renderSearchLongItems(&sb, response.Items, theme, terminal)
+		} else {
+			renderSearchCompactItems(&sb, response.Items, theme, terminal)
+		}
 	}
+	return sb.String()
+}
 
+func renderSearchCompactItems(
+	sb *strings.Builder,
+	items []upstream.SearchResult,
+	theme style.Theme,
+	screen style.Terminal,
+) {
 	width := max(20, screen.Width)
 	nameWidth := 0
-	for _, item := range res.Items {
+	for _, item := range items {
 		nameWidth = max(nameWidth, len("  "+searchResultReference(item)))
 	}
 	nameWidth = min(nameWidth, max(10, width/2))
@@ -323,7 +345,7 @@ func renderSearchCompact(
 			},
 		)
 
-	for _, item := range res.Items {
+	for _, item := range items {
 		// The row label is the installable project name. A title only fills an
 		// absent description, because search exists to discover that name.
 		summary := item.Description
@@ -337,24 +359,16 @@ func renderSearchCompact(
 	}
 	sb.WriteString(t.String())
 	sb.WriteString("\n")
-	return sb.String()
 }
 
-func renderSearchLong(
-	res upstream.SearchResponse,
+func renderSearchLongItems(
+	sb *strings.Builder,
+	items []upstream.SearchResult,
 	theme style.Theme,
 	terminal style.Terminal,
-) string {
-	var sb strings.Builder
-	sb.WriteString(searchSectionHeader(res, theme))
-
-	if len(res.Items) == 0 {
-		sb.WriteString(theme.Muted("  (no results)") + "\n")
-		return sb.String()
-	}
-
-	for i, item := range res.Items {
-		if i > 0 {
+) {
+	for index, item := range items {
+		if index > 0 {
 			sb.WriteString("\n")
 		}
 		displayName := item.ProjectName
@@ -381,7 +395,6 @@ func renderSearchLong(
 		installID := searchResultReference(item)
 		sb.WriteString("  " + theme.Muted(installID) + "\n")
 	}
-	return sb.String()
 }
 
 func searchSectionHeader(

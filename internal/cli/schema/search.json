@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
-    "github.com.mclucy.lucy.internal.cli.search.searchResultDocument": {
+    "github.com.mclucy.lucy.upstream.SearchResponse": {
       "properties": {
         "provider": {
           "type": "string"
@@ -52,7 +52,7 @@
     }
   },
   "items": {
-    "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.search.searchResultDocument"
+    "$ref": "#/$defs/github.com.mclucy.lucy.upstream.SearchResponse"
   },
   "type": "array",
   "title": "lucy search JSON result"
