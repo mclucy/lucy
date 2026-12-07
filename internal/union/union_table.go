@@ -11,6 +11,12 @@ import (
 // Discriminator is the JSON member reserved by every union.
 const Discriminator = "kind"
 
+// Definition exposes a table's variants without a type parameter.
+type Definition interface {
+	Type() reflect.Type
+	Variants() iter.Seq2[string, reflect.Type]
+}
+
 // Variant associates a wire kind with a concrete struct or pointer to a struct.
 // Zero identifies the type. Its contents are not used, and a typed nil pointer is valid.
 type Variant[T any] struct {
