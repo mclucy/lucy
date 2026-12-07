@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -80,23 +81,36 @@ func (s *downloadStore) localMaterialize(
 	}
 	s.localMu.Lock()
 	defer s.localMu.Unlock()
-	file := s.matchLocal(pins)
-	if file == nil {
-		return artifact.MaterializedFile{}, false, nil
-	}
-	if file.storePath == "" {
-		if !confined(file) {
-			return artifact.MaterializedFile{}, false, nil
+	for index := range s.local {
+		file := &s.local[index]
+		if !file.matches(pins) {
+			continue
 		}
-		pins["sha256"] = file.digests["sha256"]
+		if file.storePath != "" {
+			return file.materialization(pins), true, nil
+		}
+		if !confined(file) {
+			continue
+		}
+		expected := maps.Clone(pins)
+		expected["sha256"] = file.digests["sha256"]
 		if err := ctx.Err(); err != nil {
 			return artifact.MaterializedFile{}, false, err
 		}
-		if err := s.importLocal(file, pins); err != nil {
+		err := s.importLocal(file, expected)
+		switch {
+		case err == nil:
+			return file.materialization(expected), true, nil
+		case errors.Is(err, errArtifactDigestMismatch),
+			errors.Is(err, os.ErrNotExist):
+			// The workspace copy changed or vanished after observation. Try
+			// the next observed copy, then fall back to normal acquisition.
+			continue
+		default:
 			return artifact.MaterializedFile{}, false, err
 		}
 	}
-	return file.materialization(pins), true, nil
+	return artifact.MaterializedFile{}, false, nil
 }
 
 // materialization returns a fresh digest map for one request: the store's
@@ -110,15 +124,6 @@ func (f *localRuntimeFile) materialization(requested map[string]string) artifact
 		hashes[algorithm] = f.digests[algorithm]
 	}
 	return artifact.MaterializedFile{Path: f.storePath, Hashes: hashes}
-}
-
-func (s *downloadStore) matchLocal(pins map[string]string) *localRuntimeFile {
-	for index := range s.local {
-		if s.local[index].matches(pins) {
-			return &s.local[index]
-		}
-	}
-	return nil
 }
 
 // matches first rejects files any known digest already disproves, then
