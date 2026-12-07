@@ -39,48 +39,34 @@ func readInfo(filePath string, inputs *descriptorInputs) ([]PackageInfo, error) 
 	if !supportedExt(ext) {
 		return nil, fmt.Errorf("unsupported artifact format: %s", ext)
 	}
-
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open artifact: %w", err)
 	}
 	defer file.Close()
-
 	stat, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat artifact: %w", err)
 	}
-
 	zipReader, err := zip.NewReader(file, stat.Size())
 	if err != nil {
 		return nil, fmt.Errorf("read zip: %w", err)
 	}
-
+	read := descriptorRead{view: packageDescriptors, inputs: inputs}
 	if ext == ".pyz" || ext == ".mcdr" {
-		decoded, err := decodeMCDRDescriptor(zipReader, descriptorRead{
-			view:   packageDescriptors,
-			inputs: inputs,
-		})
+		decoded, err := decodeMCDRDescriptor(zipReader, read)
 		if err != nil {
 			return nil, err
 		}
 		return packageInfosFromDecoded(filePath, decoded), nil
 	}
-
-	decoded, err := readDescriptors(
-		zipReader,
-		catalog.EcosystemUnspecified,
-		descriptorRead{view: packageDescriptors, inputs: inputs},
-	)
+	decoded, err := readDescriptors(zipReader, catalog.EcosystemUnspecified, read)
 	if err != nil {
 		return nil, err
 	}
 	var results []PackageInfo
 	for _, descriptor := range decoded {
-		results = append(
-			results,
-			packageInfosFromDecoded(filePath, descriptor)...,
-		)
+		results = append(results, packageInfosFromDecoded(filePath, descriptor)...)
 	}
 	if jarEcosystemsConflict(results) {
 		return nil, fmt.Errorf(
@@ -88,7 +74,6 @@ func readInfo(filePath string, inputs *descriptorInputs) ([]PackageInfo, error) 
 			filePath,
 		)
 	}
-
 	return results, nil
 }
 
@@ -110,7 +95,7 @@ func PreferredPackageInfos(
 	}
 	for _, ecosystem := range runtime.Loads() {
 		selected := slices.DeleteFunc(
-			append([]PackageInfo(nil), infos...),
+			slices.Clone(infos),
 			func(info PackageInfo) bool {
 				return info.Ref.Ecosystem != ecosystem
 			},
@@ -134,7 +119,6 @@ func loaderIdentity(infos []PackageInfo) catalog.Ecosystem {
 	if len(present) < 2 {
 		return catalog.EcosystemUnspecified
 	}
-
 	var candidate catalog.Ecosystem
 	for _, ecosystem := range present {
 		covers := true

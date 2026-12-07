@@ -2,12 +2,12 @@ package artifact
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -43,9 +43,9 @@ func descriptorSideResult(modules []catalog.DescriptorModule) (clientOnly, known
 		return false, false
 	}
 	for _, module := range modules {
+		// Forge and NeoForge descriptors carry no mod-level side, and a Fabric
+		// or Quilt parent without an environment stays server-side.
 		if !module.ClientSideOnly {
-			// Forge and NeoForge descriptors carry no mod-level side, and a
-			// Fabric or Quilt parent without an environment stays server-side.
 			return false, true
 		}
 	}
@@ -87,8 +87,14 @@ func normalizeModules(modules []catalog.DescriptorModule) []catalog.DescriptorMo
 		slices.Sort(modules[i].ClientOnly)
 		normalizeDescriptorDependencies(modules[i].Dependencies)
 	}
-	sort.Slice(modules, func(i, j int) bool {
-		return compareDescriptorModule(modules[i], modules[j]) < 0
+	slices.SortFunc(modules, func(a, b catalog.DescriptorModule) int {
+		return cmp.Or(
+			cmp.Compare(a.NestedPath, b.NestedPath),
+			cmp.Compare(a.DescriptorPath, b.DescriptorPath),
+			cmp.Compare(a.ID, b.ID),
+			cmp.Compare(a.Version, b.Version),
+			cmp.Compare(a.Ecosystem, b.Ecosystem),
+		)
 	})
 	return modules
 }
@@ -134,15 +140,13 @@ func descriptorModuleNames(module catalog.DescriptorModule) []string {
 }
 
 func mergeModuleNames(existing, added []string) []string {
-	merged := append(append([]string(nil), existing...), added...)
+	merged := slices.Concat(existing, added)
 	slices.Sort(merged)
 	return slices.Compact(merged)
 }
 
 func normalizeDescriptorDependencies(deps []catalog.DescriptorDependency) {
-	sort.Slice(deps, func(a, b int) bool {
-		return compareDescriptorDependency(deps[a], deps[b]) < 0
-	})
+	slices.SortFunc(deps, compareDescriptorDependency)
 	for i := range deps {
 		normalizeDescriptorDependencies(deps[i].AnyOf)
 		normalizeDescriptorDependencies(deps[i].AllOf)
@@ -150,54 +154,30 @@ func normalizeDescriptorDependencies(deps []catalog.DescriptorDependency) {
 	}
 }
 
-func compareDescriptorModule(a, b catalog.DescriptorModule) int {
-	if n := strings.Compare(a.NestedPath, b.NestedPath); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.DescriptorPath, b.DescriptorPath); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.ID, b.ID); n != 0 {
-		return n
-	}
-	if n := strings.Compare(string(a.Version), string(b.Version)); n != 0 {
-		return n
-	}
-	return strings.Compare(string(a.Ecosystem), string(b.Ecosystem))
+func compareDescriptorDependency(a, b catalog.DescriptorDependency) int {
+	return cmp.Or(
+		cmp.Compare(a.Role, b.Role),
+		cmp.Compare(a.ID, b.ID),
+		cmp.Compare(a.Constraint, b.Constraint),
+		cmp.Compare(a.Ordering, b.Ordering),
+		cmp.Compare(a.Phase, b.Phase),
+		cmp.Compare(a.Load, b.Load),
+		compareBool(a.JoinClasspath, b.JoinClasspath),
+		cmp.Compare(a.Provider, b.Provider),
+		cmp.Compare(a.ProjectID, b.ProjectID),
+		cmp.Compare(a.ModuleID, b.ModuleID),
+	)
 }
 
-func compareDescriptorDependency(a, b catalog.DescriptorDependency) int {
-	if n := strings.Compare(string(a.Role), string(b.Role)); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.ID, b.ID); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.Constraint, b.Constraint); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.Ordering, b.Ordering); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.Phase, b.Phase); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.Load, b.Load); n != 0 {
-		return n
-	}
-	if a.JoinClasspath != b.JoinClasspath {
-		if a.JoinClasspath {
-			return 1
-		}
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
 		return -1
+	default:
+		return 1
 	}
-	if n := strings.Compare(string(a.Provider), string(b.Provider)); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.ProjectID, b.ProjectID); n != 0 {
-		return n
-	}
-	return strings.Compare(a.ModuleID, b.ModuleID)
 }
 
 // inspectArchive reads one archive with the descriptor precedence of loader
@@ -213,20 +193,13 @@ func inspectArchive(
 	if depth > 16 {
 		return nil, fmt.Errorf("nested archive depth exceeds 16")
 	}
-	decoded, err := decodeArchiveDescriptor(
-		z,
-		loader,
-		member,
-		minecraft,
-		inputs,
-	)
+	decoded, err := decodeArchiveDescriptor(z, loader, member, minecraft, inputs)
 	if err != nil {
 		return nil, err
 	}
 	if decoded == nil {
 		return nil, nil
 	}
-
 	modules := decoded.catalogModules()
 	if decoded.SkipNested {
 		return modules, nil
@@ -246,14 +219,7 @@ func inspectArchive(
 			if member != "" {
 				path = member + "/" + path
 			}
-			nestedModules, err := inspectArchive(
-				nested,
-				loader,
-				path,
-				depth+1,
-				minecraft,
-				nil,
-			)
+			nestedModules, err := inspectArchive(nested, loader, path, depth+1, minecraft, nil)
 			if err != nil {
 				return err
 			}
@@ -315,7 +281,10 @@ else: raise ValueError("missing static PLUGIN_METADATA")`
 
 func ModuleProvides(m catalog.DescriptorModule, id string) bool {
 	if m.Ecosystem == catalog.EcosystemBukkit {
-		return strings.EqualFold(m.ID, id) || slices.ContainsFunc(m.Provides, func(p string) bool { return strings.EqualFold(p, id) })
+		return strings.EqualFold(m.ID, id) ||
+			slices.ContainsFunc(m.Provides, func(p string) bool {
+				return strings.EqualFold(p, id)
+			})
 	}
 	return m.ID == id || slices.Contains(m.Provides, id)
 }

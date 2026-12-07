@@ -26,7 +26,6 @@ func decodeFabricDescriptor(
 	if err != nil || modInfo == nil {
 		return nil, err
 	}
-
 	module := catalog.DescriptorModule{
 		ID:             modInfo.ID,
 		Version:        version.Version(modInfo.Version),
@@ -61,7 +60,6 @@ func decodeFabricDescriptor(
 			)
 		}
 	}
-
 	nested := make([]string, 0, len(modInfo.Jars))
 	for _, jar := range modInfo.Jars {
 		nested = append(nested, jar.File)
@@ -81,9 +79,19 @@ func decodeFabricDescriptor(
 		if err != nil {
 			return nil, err
 		}
+		authors := make([]string, len(modInfo.Authors))
+		for i, author := range modInfo.Authors {
+			authors[i] = string(author)
+		}
 		decoded = packageView{
-			Module:       module,
-			Metadata:     fabricArtifactMetadata(modInfo),
+			Module: module,
+			Metadata: catalog.Metadata{
+				Title:       modInfo.Name,
+				Description: modInfo.Description,
+				License:     strings.Join(modInfo.License, ", "),
+				Authors:     persons(authors),
+				URLs:        contactURLs(modInfo.Contact),
+			},
 			Dependencies: dependencies,
 		}
 	}
@@ -136,18 +144,6 @@ func fabricPackageRole(
 	return catalog.DependencyUnknown
 }
 
-func fabricArtifactMetadata(
-	modInfo *fileschema.FileFabricModIdentifier,
-) catalog.Metadata {
-	return catalog.Metadata{
-		Title:       modInfo.Name,
-		Description: modInfo.Description,
-		License:     strings.Join(modInfo.License, ", "),
-		Authors:     fabricArtifactAuthors(modInfo.Authors),
-		URLs:        fabricArtifactURLs(modInfo.Contact),
-	}
-}
-
 func fabricEmbeddedModNames(
 	zipRdr *zip.Reader,
 	modInfo *fileschema.FileFabricModIdentifier,
@@ -156,7 +152,6 @@ func fabricEmbeddedModNames(
 	for id := range modInfo.Depends {
 		depNames = append(depNames, id)
 	}
-
 	names := make(map[string]struct{}, len(modInfo.Jars))
 	paths := make([]string, 0, len(modInfo.Jars))
 	for _, jar := range modInfo.Jars {
@@ -197,41 +192,4 @@ func fabricRecordEmbeddedName(names map[string]struct{}, id string) {
 		return
 	}
 	names[string(input.ToProjectName(id))] = struct{}{}
-}
-
-func fabricArtifactAuthors(authors []fileschema.FabricAuthor) []catalog.Person {
-	translated := make([]catalog.Person, len(authors))
-	for i, author := range authors {
-		translated[i] = catalog.Person{Name: string(author)}
-	}
-	return translated
-}
-
-func fabricArtifactURLs(contact map[string]string) []catalog.URL {
-	urlSpecs := []struct {
-		key     string
-		name    string
-		urlType catalog.URLType
-	}{
-		{key: "homepage", name: "Homepage", urlType: catalog.URLHome},
-		{key: "sources", name: "Source", urlType: catalog.URLSource},
-		{key: "issues", name: "Issues", urlType: catalog.URLIssues},
-	}
-
-	urls := make([]catalog.URL, 0, len(urlSpecs))
-	for _, spec := range urlSpecs {
-		url := contact[spec.key]
-		if url == "" {
-			continue
-		}
-		urls = append(
-			urls,
-			catalog.URL{
-				Name: spec.name,
-				Type: spec.urlType,
-				URL:  url,
-			},
-		)
-	}
-	return urls
 }

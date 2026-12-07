@@ -29,14 +29,14 @@ func decodeQuiltDescriptor(
 	if err != nil {
 		return nil, err
 	}
-	var decoded decodedModule = moduleOnly{Module: *module}
+	var decoded decodedModule = moduleOnly{Module: module}
 	if request.view == packageDescriptors {
 		embeddedNames, err := quiltEmbeddedNames(zipRdr, loader)
 		if err != nil {
 			return nil, err
 		}
 		dependencies, err := packageDependenciesFromModule(
-			*module,
+			module,
 			catalog.EcosystemQuilt,
 			quiltPackageRoles(module.Dependencies, embeddedNames),
 			quiltDependencyPackageNames(module.Dependencies),
@@ -45,7 +45,7 @@ func decodeQuiltDescriptor(
 			return nil, err
 		}
 		decoded = packageView{
-			Module:       *module,
+			Module:       module,
 			Metadata:     quiltArtifactMetadata(loader.Metadata),
 			Dependencies: dependencies,
 		}
@@ -66,10 +66,7 @@ func readQuiltDescriptor(zipRdr *zip.Reader) (*quiltModFile, error) {
 	if err := unmarshalDescriptor(raw, descriptor); err != nil {
 		return nil, err
 	}
-	if err := validateQuiltDescriptor(descriptor); err != nil {
-		return nil, err
-	}
-	return descriptor, nil
+	return descriptor, validateQuiltDescriptor(descriptor)
 }
 
 // quiltModule converts one quilt_loader descriptor into the module the
@@ -77,9 +74,8 @@ func readQuiltDescriptor(zipRdr *zip.Reader) (*quiltModFile, error) {
 func quiltModule(
 	descriptor *quiltModFile,
 	member string,
-) (*catalog.DescriptorModule, error) {
+) (catalog.DescriptorModule, error) {
 	loader := &descriptor.Loader
-
 	provides := make([]string, 0, len(loader.Provides))
 	var providedVersions map[string]version.Version
 	for _, provided := range loader.Provides {
@@ -94,13 +90,11 @@ func quiltModule(
 			providedVersions[provided.ID] = provided.Version
 		}
 	}
-
 	dependencies, err := quiltDescriptorDependencies(loader)
 	if err != nil {
-		return nil, err
+		return catalog.DescriptorModule{}, err
 	}
-
-	return &catalog.DescriptorModule{
+	return catalog.DescriptorModule{
 		ID:               loader.ID,
 		Version:          version.Version(loader.Version),
 		Ecosystem:        catalog.EcosystemQuilt,
@@ -115,9 +109,8 @@ func quiltModule(
 	}, nil
 }
 
-// quiltDescriptorDependencies translates depends and breaks. A nested array in
-// depends offers any-of alternatives, and a nested array in breaks applies
-// every entry.
+// quiltDescriptorDependencies translates depends and breaks. A depends entry
+// offers any-of alternatives, and a breaks entry applies every alternative.
 func quiltDescriptorDependencies(
 	loader *quiltLoader,
 ) ([]catalog.DescriptorDependency, error) {
@@ -127,44 +120,26 @@ func quiltDescriptorDependencies(
 		len(loader.Depends)+len(loader.Breaks),
 	)
 	for _, entry := range loader.Depends {
-		alternatives := entry.serverAlternatives()
-		if len(alternatives) == 0 {
+		converted, err := quiltEntryDependencies(entry, catalog.DependencyRequired)
+		if err != nil {
+			return nil, err
+		}
+		if len(converted) == 0 {
 			continue
 		}
-		// A depends array is any-of. Each alternative keeps its own optional
-		// flag: an absent optional alternative satisfies the group, while an
-		// absent required alternative does not.
-		converted := make([]catalog.DescriptorDependency, 0, len(alternatives))
-		for _, alternative := range alternatives {
-			kind := catalog.DependencyRequired
-			if alternative.Optional {
-				kind = catalog.DependencyOptional
-			}
-			dependency, err := quiltDescriptorDependency(alternative, kind)
-			if err != nil {
-				return nil, err
-			}
-			converted = append(converted, dependency)
-		}
+		// An absent optional alternative satisfies the group, while an absent
+		// required alternative does not.
 		primary := converted[0]
 		primary.AnyOf = append(primary.AnyOf, converted[1:]...)
 		dependencies = append(dependencies, primary)
 	}
 	for _, entry := range loader.Breaks {
-		alternatives := entry.serverAlternatives()
-		if len(alternatives) == 0 {
-			continue
+		converted, err := quiltEntryDependencies(entry, catalog.DependencyIncompatible)
+		if err != nil {
+			return nil, err
 		}
-		converted := make([]catalog.DescriptorDependency, 0, len(alternatives))
-		for _, alternative := range alternatives {
-			dependency, err := quiltDescriptorDependency(
-				alternative,
-				catalog.DependencyIncompatible,
-			)
-			if err != nil {
-				return nil, err
-			}
-			converted = append(converted, dependency)
+		if len(converted) == 0 {
+			continue
 		}
 		primary := converted[0]
 		primary.AllOf = append(primary.AllOf, converted[1:]...)
@@ -173,19 +148,28 @@ func quiltDescriptorDependencies(
 	return dependencies, nil
 }
 
-func quiltDescriptorDependency(
+func quiltEntryDependencies(
 	entry quiltDependencyEntry,
 	kind catalog.DependencyRole,
-) (catalog.DescriptorDependency, error) {
-	dependency, err := quiltVersionNode(entry.Versions, entry.ID, kind)
-	if err != nil {
-		return catalog.DescriptorDependency{}, err
+) ([]catalog.DescriptorDependency, error) {
+	alternatives := entry.serverAlternatives()
+	converted := make([]catalog.DescriptorDependency, 0, len(alternatives))
+	for _, alternative := range alternatives {
+		role := kind
+		if alternative.Optional && kind == catalog.DependencyRequired {
+			role = catalog.DependencyOptional
+		}
+		dependency, err := quiltVersionNode(alternative.Versions, alternative.ID, role)
+		if err != nil {
+			return nil, err
+		}
+		dependency.Unless, err = quiltDescriptorConditions(alternative.Unless)
+		if err != nil {
+			return nil, err
+		}
+		converted = append(converted, dependency)
 	}
-	dependency.Unless, err = quiltDescriptorConditions(entry.Unless)
-	if err != nil {
-		return catalog.DescriptorDependency{}, err
-	}
-	return dependency, nil
+	return converted, nil
 }
 
 func quiltDescriptorConditions(
@@ -219,11 +203,10 @@ func quiltPackageRoles(
 ) map[string]catalog.DependencyRole {
 	roles := make(map[string]catalog.DependencyRole, len(dependencies))
 	for _, dependency := range dependencies {
-		if quiltDependencyServerID(quiltDependencyName(dependency.ID)) {
+		switch {
+		case quiltDependencyServerID(quiltDependencyName(dependency.ID)):
 			roles[dependency.ID] = catalog.DependencyServerProvided
-			continue
-		}
-		if quiltEmbeddedName(embeddedNames, dependency.ID) {
+		case quiltEmbeddedName(embeddedNames, dependency.ID):
 			roles[dependency.ID] = catalog.DependencyEmbedded
 		}
 	}
@@ -273,55 +256,42 @@ func quiltArtifactMetadata(metadata *quiltMetadata) catalog.Metadata {
 	if metadata == nil {
 		return catalog.Metadata{}
 	}
-	return catalog.Metadata{
-		Title:       metadata.Name,
-		Description: metadata.Description,
-		License:     string(metadata.License),
-		Authors:     quiltArtifactAuthors(metadata.Contributors),
-		URLs:        quiltArtifactURLs(metadata.Contact),
-	}
-}
-
-func quiltArtifactAuthors(contributors map[string]any) []catalog.Person {
-	names := make([]string, 0, len(contributors))
-	for name := range contributors {
+	names := make([]string, 0, len(metadata.Contributors))
+	for name := range metadata.Contributors {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-
 	authors := make([]catalog.Person, 0, len(names))
 	for _, name := range names {
 		authors = append(authors, catalog.Person{
 			Name: name,
-			Role: quiltRole(contributors[name]),
+			Role: quiltRole(metadata.Contributors[name]),
 		})
 	}
-	return authors
+	return catalog.Metadata{
+		Title:       metadata.Name,
+		Description: metadata.Description,
+		License:     string(metadata.License),
+		Authors:     authors,
+		URLs:        contactURLs(metadata.Contact),
+	}
 }
 
-func quiltArtifactURLs(contact map[string]string) []catalog.URL {
-	urlSpecs := []struct {
-		key     string
-		name    string
-		urlType catalog.URLType
-	}{
-		{key: "homepage", name: "Homepage", urlType: catalog.URLHome},
-		{key: "sources", name: "Source", urlType: catalog.URLSource},
-		{key: "issues", name: "Issues", urlType: catalog.URLIssues},
-	}
-
-	urls := make([]catalog.URL, 0, len(urlSpecs))
-	for _, spec := range urlSpecs {
-		url := contact[spec.key]
-		if url == "" {
-			continue
+func quiltRole(value any) string {
+	switch roles := value.(type) {
+	case string:
+		return roles
+	case []any:
+		parts := make([]string, 0, len(roles))
+		for _, role := range roles {
+			if text, ok := role.(string); ok && text != "" {
+				parts = append(parts, text)
+			}
 		}
-		urls = append(
-			urls,
-			catalog.URL{Name: spec.name, Type: spec.urlType, URL: url},
-		)
+		return strings.Join(parts, ", ")
+	default:
+		return ""
 	}
-	return urls
 }
 
 // quiltEmbeddedNames lists the identities the jars field bundles. Nested jars
@@ -331,16 +301,12 @@ func quiltEmbeddedNames(
 	zipRdr *zip.Reader,
 	loader *quiltLoader,
 ) (map[string]struct{}, error) {
-	dependencyNames := make([]string, 0, len(loader.Depends))
+	var dependencyNames []string
 	for _, entry := range loader.Depends {
 		for _, alternative := range entry.serverAlternatives() {
-			dependencyNames = append(
-				dependencyNames,
-				quiltDependencyName(alternative.ID),
-			)
+			dependencyNames = append(dependencyNames, quiltDependencyName(alternative.ID))
 		}
 	}
-
 	names := make(map[string]struct{}, len(loader.Jars))
 	err := nestedArchives(
 		zipRdr,
@@ -384,13 +350,9 @@ func quiltRecordNestedNames(
 		}
 		return true, nil
 	}
-
 	raw, err := readZipEntryBytes(nested, "fabric.mod.json")
-	if err != nil {
+	if err != nil || raw == nil {
 		return false, err
-	}
-	if raw == nil {
-		return false, nil
 	}
 	fabric := &fileschema.FileFabricModIdentifier{}
 	if err := unmarshalDescriptor(raw, fabric); err != nil {

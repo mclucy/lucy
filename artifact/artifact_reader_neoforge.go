@@ -4,102 +4,12 @@ import (
 	"archive/zip"
 	"strconv"
 	"strings"
-
-	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/internal/fsutil"
 )
 
 const (
 	neoforgeModsTomlPath       = "META-INF/neoforge.mods.toml"
 	legacyNeoforgeModsTomlPath = "META-INF/mods.toml"
 )
-
-// decodeNeoForgeDescriptor reads the NeoForge descriptor and its JarJar
-// containers.
-func decodeNeoForgeDescriptor(
-	zipRdr *zip.Reader,
-	request descriptorRead,
-) (*decodedDescriptor, error) {
-	descriptor, err := readNeoforgeDescriptor(zipRdr, request.minecraft, request.inputs)
-	if err != nil {
-		return nil, err
-	}
-	jarjarMeta, err := readJarjarMetadata(zipRdr)
-	if err != nil {
-		return nil, err
-	}
-	nested := jarjarNestedPaths(jarjarMeta)
-	attributes, err := readManifestAttributes(
-		zipRdr,
-		fsutil.MaxNestedZipEntryBytes,
-	)
-	if err != nil {
-		return nil, err
-	}
-	service := neoforgeServiceProvider(zipRdr)
-	if service {
-		if embedded := manifestAttribute(attributes, "Embedded-Dependencies-Mod"); embedded != "" {
-			nested = append(nested, embedded)
-		}
-	}
-	if descriptor == nil {
-		if !forgeLoadsWithoutDescriptor(manifestAttribute(attributes, "FMLModType")) && !service {
-			return nil, nil
-		}
-		if !service && len(nested) == 0 {
-			return nil, nil
-		}
-		return &decodedDescriptor{Nested: nested}, nil
-	}
-
-	var embeddedModIDs map[string]bool
-	var embeddedDependencies []catalog.Dependency
-	if request.view == packageDescriptors {
-		embeddedModIDs = jarjarEmbeddedModIDs(
-			zipRdr,
-			jarjarMeta,
-			func(nested *zip.Reader) (*decodedModsToml, error) {
-				return readNeoforgeDescriptor(nested, request.minecraft, nil)
-			},
-		)
-		embeddedDependencies, err = jarjarEmbeddedDependencies(jarjarMeta)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	decoded, err := forgeDecodedDescriptor(
-		descriptor,
-		attributes,
-		request.member,
-		catalog.EcosystemNeoForge,
-		request.view,
-		embeddedModIDs,
-		embeddedDependencies,
-	)
-	if err != nil {
-		return nil, err
-	}
-	decoded.Nested = nested
-	return decoded, nil
-}
-
-// neoforgeServiceProvider reports whether the jar supplies a ModLauncher or
-// NeoForge service. FML loads such a jar into its service layer and excludes it
-// from the mods-folder scan, so the jar itself is not a mod.
-func neoforgeServiceProvider(zipRdr *zip.Reader) bool {
-	for _, file := range zipRdr.File {
-		switch file.Name {
-		case "META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
-			"META-INF/services/net.neoforged.neoforgespi.locating.IModLocator",
-			"META-INF/services/net.neoforged.neoforgespi.locating.IDependencyLocator",
-			"META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator",
-			"META-INF/services/net.neoforged.fml.loading.ImmediateWindowProvider":
-			return true
-		}
-	}
-	return false
-}
 
 // readNeoforgeDescriptor selects the descriptor path of this FML line. FML 3
 // (Minecraft 1.20.6) probes neoforge.mods.toml; earlier lines probe the shared
@@ -123,20 +33,15 @@ func readNeoforgeDescriptor(
 	return readModsToml(zipRdr, legacyNeoforgeModsTomlPath, inputs)
 }
 
-// neoforgeReadsNeoDescriptor reports whether the FML line for minecraft
-// probes META-INF/neoforge.mods.toml. FML 3 starts with Minecraft 1.20.6.
+// neoforgeReadsNeoDescriptor reports whether the FML line for minecraft probes
+// META-INF/neoforge.mods.toml. FML 3 starts with Minecraft 1.20.6.
 func neoforgeReadsNeoDescriptor(minecraft string) bool {
 	major, minor, patch, ok := minecraftVersion(minecraft)
 	if !ok {
 		return true
 	}
-	if major != 1 {
-		return major > 1
-	}
-	if minor != 20 {
-		return minor > 20
-	}
-	return patch >= 6
+	return major > 1 ||
+		major == 1 && (minor > 20 || minor == 20 && patch >= 6)
 }
 
 func minecraftVersion(raw string) (major, minor, patch int, ok bool) {
