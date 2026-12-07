@@ -27,7 +27,6 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 		if rel.Asset.HashSha256 != "" {
 			hashes["sha256"] = rel.Asset.HashSha256
 		}
-		channel := rel.Channel()
 		projectID := history.ID
 		if projectID == "" {
 			projectID = name
@@ -43,7 +42,7 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 				URL:       rel.Asset.BrowserDownloadUrl,
 				Hashes:    hashes,
 			},
-			Channel:      channel,
+			Channel:      rel.Channel(),
 			PublishedAt:  rel.CreatedAt,
 			FileRole:     upstream.FilePrimary,
 			Dependencies: []upstream.ProjectDependency{},
