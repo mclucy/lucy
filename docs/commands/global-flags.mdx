@@ -5,7 +5,7 @@ description: "Common output and diagnostic options"
 
 ## Output and automation
 
-Use `--no-color` to disable colors, or `--no-interactive` to disable prompts. Progress prints as append-only lines and follows the color state; `--json` suppresses it. A command that must ask for a choice without a terminal fails and names the flag that supplies it; a command with a safe non-interactive default, such as `lucy upgrade`, uses that default instead. `--no-style` combines both options.
+Use `--no-color` to disable colors, or `--no-interactive` to disable prompts. Progress prints as append-only lines and follows the color state; `--json` suppresses it. A command that must ask for a choice without a terminal fails and names the flag that supplies it. `lucy upgrade` also fails when its plan has changes without a terminal, unless `--no-interactive` or JSON output is enabled. `--no-style` combines both options.
 
 Commands that support machine-readable output accept `--json` or `--json-compact`. For example:
 
@@ -52,7 +52,7 @@ The value must be an available name from [`lucy server list`](/commands/install#
 </ParamField>
 
 <ParamField query="--no-interactive" type="boolean" default="false">
-  Disable prompts and other interactive effects. A command that would have to ask for input fails instead, naming the flag that carries the same choice; a command with a safe non-interactive default uses it.
+  Disable prompts and other interactive effects. A command that would have to ask for input fails instead, naming the flag that carries the same choice.
 </ParamField>
 
 <ParamField query="--no-style" type="boolean" default="false">

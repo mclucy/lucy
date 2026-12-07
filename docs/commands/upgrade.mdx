@@ -17,11 +17,11 @@ The lock must match the current manifest. Run [`lucy install`](/commands/install
 
 ## What changes
 
-Upgrade resolves once and takes the newest compatible build for each chosen package. The locked version is a floor: a package never moves to an older build. Packages that were not chosen stay at their locked builds, and their dependencies still resolve around the upgrade.
+Upgrade resolves once and takes the newest compatible build for each chosen package. The locked version is a floor when release labels compare: a package never moves to a lower one. When labels do not compare, upgrade uses publication dates, so a later-published build can replace one with a seemingly newer label. Packages that were not chosen stay at their locked builds, and their dependencies still resolve around the upgrade.
 
 A chosen package declared with an exact version is rewritten in `lucy.yaml` to the version that was selected. A floating selector such as `any`, `stable`, or `beta` stays floating. When the selected version equals the locked one, `lucy.yaml` is left alone.
 
-Upgrade installs the result through the same transaction as [`lucy install`](/commands/install): it adds, replaces, and removes the files it manages, and it never overwrites unmanaged files or tracked working files.
+Upgrade installs the result through the same transaction as [`lucy install`](/commands/install): it adds, replaces, and removes the files it manages. An unmanaged file at a package destination stops the upgrade, and tracked working files are preserved. A runtime output with other bytes is replaced, and its before-image stays under `.lucy/displaced/`.
 
 When nothing changes, lucy reports that the workspace is already up to date and writes nothing.
 

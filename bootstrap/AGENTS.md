@@ -6,7 +6,7 @@ Prepares runnable server trees inside an installation staging directory.
 
 - Prepares locked server products (`PrepareLocked`) by dispatching on the lock's `bootstrap` method: `vanilla`, `paperclip`, `fabric`, `quilt`, and `forge`. An empty or unknown method is invalid.
 - Staging role: populates the server directory inside a caller-supplied staging root (`stage/server.directory`). Never writes to live workspace paths and makes no ownership or receipt publication claims; staging cleanup, verification, commit, and rollback belong to callers in `install`.
-- Runtime contracts: provides start commands and MCDR log handlers (`LaunchFor`), declared outputs and their zones (`Outputs`, `OutputSpecs`, `ClassifyOutput`), input placement (`InputPath`), the core path (`CorePath`), and staged image inspection (`StagedImage`).
+- Runtime contracts: provides start commands and MCDR log handlers (`LaunchFor`), declared outputs and their zones (`Outputs`, `ClassifyOutput`), input placement (`InputPath`), the core path (`CorePath`), and staged image inspection (`StagedImage`).
 
 ## Invariants & Behavior
 

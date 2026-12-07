@@ -13,7 +13,7 @@ The discovery model is typed data. An `Identity` combines the primary versioned 
 
 `Select` takes a `Request`: a directly chosen installation, an invocation expectation, a persisted declaration, or inference under a policy. It produces exactly one `SelectionOutcome`: no selection, selected with a source (`explicit`, `declared`, `inferred`, `coverage`, `preferred`), ambiguous matches, unmatched observed installations, a missing declared installation, or invalid candidates. Selection never writes files.
 
-Precedence follows that order. Coverage counts recognized entry points, payloads, and libraries; a candidate must strictly exceed every other candidate's coverage. Lucy warns `multiple server runtimes found; using X automatically`, naming the other runtimes and the `lucy init --core <product>` command that selects one. A tie stays ambiguous. A missing declared installation and an ambiguous selection are distinct outcomes; neither proves that the directory has no server files. The preference policy ranks the remaining candidates by product tier, then by entry-point ownership, and finally by a stable identity and path order.
+Precedence follows that order. Coverage counts recognized entry points, payloads, and libraries; a candidate must strictly exceed every other candidate's coverage. Lucy warns `multiple server runtimes found; using X automatically`, naming the other runtimes and the `lucy init --core <product>` command that selects one. A coverage tie stays ambiguous under the strict policy; `status` and `info` select under the preference policy, which resolves a tie to the preferred installation. A missing declared installation and an ambiguous selection are distinct outcomes; neither proves that the directory has no server files. The preference policy compares product tier and product order before entry-point ownership, then falls back to a stable identity and path order.
 
 Workspace observation assembles local observations of installations, environment wrappers, declarations, and package files. Reselection refreshes package observations; upstream identification must be repeated afterward.
 
@@ -21,7 +21,7 @@ Package descriptors provide local module metadata. Observation keeps distinct pa
 
 ## Paper-family detection
 
-A confirmed CraftBukkit-derived runtime is identified from `META-INF/libraries.list`, whose API artifact coordinates name the fork. Titles, main classes, and patch markers are the legacy fallback for jars without that list. A confirmed child brand subsumes its parent; unrelated sibling claims stay separate installations so ambiguity is reported instead of guessed.
+A confirmed CraftBukkit-derived runtime is identified from `META-INF/libraries.list`, whose API artifact coordinates name the fork. Titles, main classes, and patch markers are the legacy fallback for jars whose list names no recognized API coordinate. A confirmed child brand subsumes its parent; unrelated sibling claims stay separate installations so ambiguity is reported instead of guessed.
 
 | Brand | Derives from | API coordinate | Plugin contract |
 | --- | --- | --- | --- |

@@ -46,7 +46,7 @@ The output style flags are persistent on the root command, and every subcommand 
 
 - `--json` prints JSON indented with two spaces, and `--json-compact` prints it on one line. `--json-compact` wins when both are set. Only commands that render machine-readable output read them, through `cli.JSONMode`.
 - `--no-color` strips ANSI foreground colors. Text attributes such as bold or faint survive; a color-off style keeps its bare attributes.
-- `--no-interactive` disables prompts and other interactive effects. A command that would ask for input fails instead, and the error names the flag that carries the same choice; a command with a safe non-interactive default, such as `upgrade`, uses that default. Progress lines stay append-only and are suppressed only by machine output.
+- `--no-interactive` disables prompts and other interactive effects. A command that would ask for input fails instead, and the error names the flag that carries the same choice. `upgrade` fails without a terminal when its plan has changes, unless `--no-interactive` or machine output is enabled. Progress lines stay append-only and are suppressed only by machine output.
 - `--no-style` is exactly `--no-color` combined with `--no-interactive`.
 - `--yes` is not a global flag and not part of this family. It only answers a y/n prompt and never substitutes for the flag that replaces a selection.
 

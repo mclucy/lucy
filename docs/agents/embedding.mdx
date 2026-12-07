@@ -85,4 +85,4 @@ One `App` can serve concurrent operations on different workspace roots: the cach
 
 ## Proof
 
-`e2e/consumer` is the executable proof. It imports only `app` and `linkmode`, creates temporary data, config, and cache roots, opens an artifact store, and closes the app. `go test ./e2e/consumer` also checks that the consumer's dependency closure contains no command package, CLI framework, or terminal UI package. `go run ./e2e/consumer` prints the data root it used.
+`e2e/consumer` is the executable proof. It imports only `app` and `linkmode`, creates temporary data, config, and cache roots, opens an artifact store, and closes the app. `go -C e2e/consumer test ./...` also checks that the consumer's dependency closure contains no command package, CLI framework, or terminal UI package. `go -C e2e/consumer run .` prints the data root it used.
