@@ -477,8 +477,8 @@ func archiveContains(zipReader *zip.Reader, name string) bool {
 }
 
 // productEntryPrefixExists reports whether any entry below entryPrefix exists:
-// a package directory inside a directory artifact, or any archive entry that
-// starts with the prefix.
+// a non-empty package directory inside a directory artifact, or any archive
+// entry that starts with the prefix.
 func productEntryPrefixExists(
 	s *scan,
 	primary *artifact,
@@ -488,10 +488,17 @@ func productEntryPrefixExists(
 		return false, nil
 	}
 	if primary.IsDirectory() {
-		nested, ok := s.File(
+		packageDir, ok := s.File(
 			filepath.Join(primary.Path(), filepath.FromSlash(entryPrefix)),
 		)
-		return ok && nested.IsDirectory(), nil
+		if !ok || !packageDir.IsDirectory() {
+			return false, nil
+		}
+		entries, err := s.ReadDir(packageDir.Path())
+		if err != nil {
+			return false, err
+		}
+		return len(entries) > 0, nil
 	}
 
 	archive, err := primary.Archive()

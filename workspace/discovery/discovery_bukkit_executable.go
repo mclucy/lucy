@@ -20,6 +20,9 @@ const (
 	paperBuildInfoLeavesPrefix      = "Leaves\t"
 	paperPatchPropertiesPath        = "patch.properties"
 	paperPatchReaperToken           = "paperMC.patch"
+	paperLeavesclipVersionPath      = "META-INF/leavesclip-version"
+	paperLeaperNamespace            = "cn/dreeam/leaper/"
+	paperLeavesclipNamespace        = "org/leavesmc/leavesclip/"
 	paperYouerNamespace             = "com/mohistmc/launcher/youer/"
 	bukkitFork                      = "bukkit"
 )
@@ -34,12 +37,16 @@ const (
 	paperAPIFolia
 )
 
-// paperEvidence is how strongly a legacy marker identifies a runtime.
+// paperEvidence names the legacy marker that alone proves a Bukkit-family
+// runtime. The other markers of a row are hints that need a Bukkit signal.
 type paperEvidence uint8
 
 const (
 	paperEvidenceHint paperEvidence = iota
-	paperEvidenceConfirmation
+	// paperEvidencePatch means the patch marker confirms.
+	paperEvidencePatch
+	// paperEvidenceIdentity means a manifest title or main class confirms.
+	paperEvidenceIdentity
 )
 
 // paperBrandRow is one supported Paper-family fork. Coordinates are the API
@@ -54,7 +61,7 @@ type paperBrandRow struct {
 	titles      []string
 	mainClasses []string
 	patches     []string
-	// evidence marks a legacy marker that alone proves a Bukkit-family
+	// evidence names the legacy marker that alone proves a Bukkit-family
 	// runtime without a CraftBukkit manifest signal.
 	evidence paperEvidence
 }
@@ -110,7 +117,7 @@ var paperBrandRows = [...]paperBrandRow{
 		pluginAPI: paperAPIPaper,
 		titles:    []string{"Reaper"},
 		patches:   []string{paperPatchReaperToken},
-		evidence:  paperEvidenceConfirmation,
+		evidence:  paperEvidencePatch,
 	},
 	{
 		product:     server.ProductYouer,
@@ -118,7 +125,7 @@ var paperBrandRows = [...]paperBrandRow{
 		pluginAPI:   paperAPIPaper,
 		titles:      []string{"Youer"},
 		mainClasses: []string{"youer"},
-		evidence:    paperEvidenceConfirmation,
+		evidence:    paperEvidenceIdentity,
 	},
 }
 
@@ -250,13 +257,24 @@ func paperProbedProducts(
 			products = append(products, probe.product)
 		}
 	}
-	// Leaves also stamps its build identity into META-INF/build-info, which
-	// older jars carry instead of the leavesclip markers.
+	// The sidecars carry the Leaves build identity rather than a launchable
+	// class, so only their content is evidence.
 	buildInfo, err := readProductText(s, primary, paperBuildInfoPath)
 	if err != nil {
 		return nil, err
 	}
 	if strings.HasPrefix(buildInfo, paperBuildInfoLeavesPrefix) {
+		products = append(products, server.ProductLeaves)
+	}
+	leavesclipVersion, err := readProductText(
+		s,
+		primary,
+		paperLeavesclipVersionPath,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if leavesclipVersion != "" {
 		products = append(products, server.ProductLeaves)
 	}
 	return products, nil
@@ -268,12 +286,12 @@ var paperForkProbes = [...]struct {
 	// prefix matches any entry below entry instead of the exact entry.
 	prefix bool
 }{
-	{product: server.ProductLeaf, entry: "cn/dreeam/leaper/Main.class"},
+	{product: server.ProductLeaf, entry: paperLeaperNamespace, prefix: true},
 	{
 		product: server.ProductLeaves,
-		entry:   "org/leavesmc/leavesclip/Main.class",
+		entry:   paperLeavesclipNamespace,
+		prefix:  true,
 	},
-	{product: server.ProductLeaves, entry: "META-INF/leavesclip-version"},
 	{
 		product: server.ProductYouer,
 		entry:   paperYouerNamespace,
@@ -310,12 +328,18 @@ func paperLegacyProducts(
 	products := make([]server.Product, 0, len(paperBrandRows))
 	confirmed := false
 	for _, row := range paperBrandRows {
-		if matchesAnyTitle(titles, row.titles) ||
-			matchesAnyMainClass(mainClasses, row.mainClasses) ||
-			matchesAnyPatch(properties, row.patches) {
-			products = append(products, row.product)
-			confirmed = confirmed ||
-				row.evidence == paperEvidenceConfirmation
+		titleMatch := matchesAnyTitle(titles, row.titles)
+		mainClassMatch := matchesAnyMainClass(mainClasses, row.mainClasses)
+		patchMatch := matchesAnyPatch(properties, row.patches)
+		if !titleMatch && !mainClassMatch && !patchMatch {
+			continue
+		}
+		products = append(products, row.product)
+		switch row.evidence {
+		case paperEvidencePatch:
+			confirmed = confirmed || patchMatch
+		case paperEvidenceIdentity:
+			confirmed = confirmed || titleMatch || mainClassMatch
 		}
 	}
 	return mostDerivedPaperProducts(products), confirmed
