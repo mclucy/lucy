@@ -182,7 +182,14 @@ func (s *Service) PlanUpgrade(
 			return nil, fmt.Errorf("resolution did not select %s", manifestRoot.Reference)
 		}
 		selector := manifestRoot.Requirement.Selector
-		if selector == "" || selector.CanInfer() || chosen.Version == manifestRoot.Previous.Version {
+		if selector == "" || selector.CanInfer() {
+			continue
+		}
+		// A new artifact can reuse the locked version label, so the pin must
+		// also follow the release and file identities.
+		if chosen.Version == manifestRoot.Previous.Version &&
+			chosen.ReleaseID == manifestRoot.Previous.ReleaseID &&
+			chosen.FileID == manifestRoot.Previous.FileID {
 			continue
 		}
 		if err := setRootSelector(
