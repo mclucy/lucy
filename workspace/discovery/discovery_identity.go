@@ -65,13 +65,17 @@ func NewVanillaIdentity(minecraft versionpkg.Version) Identity {
 }
 
 // NewPaperIdentity is a CraftBukkit-derived server. Fork is the normalized
-// lineage spelling; Build is the core build number.
+// lineage spelling; Build is the core build number. A known product outside
+// the Bukkit family returns the invalid zero identity.
 func NewPaperIdentity(
 	fork string,
 	minecraft versionpkg.Version,
 	build versionpkg.Version,
 ) Identity {
 	fork = strings.ToLower(strings.TrimSpace(fork))
+	if !paperFamilyFork(fork) {
+		return Identity{}
+	}
 	return Identity{
 		primary: catalog.VersionedRef{
 			Ecosystem: paperForkEcosystem(fork),
@@ -80,6 +84,30 @@ func NewPaperIdentity(
 		},
 		minecraft: normalizedVersion(minecraft),
 	}
+}
+
+// paperFamilyFork reports whether fork names a CraftBukkit-derived product, or
+// an unknown spelling that a caller may still attribute to Paper.
+func paperFamilyFork(fork string) bool {
+	product, known := server.ParseProduct(fork)
+	if !known {
+		return true
+	}
+	switch product {
+	case server.ProductCraftBukkit,
+		server.ProductSpigot,
+		server.ProductPaper,
+		server.ProductPurpur,
+		server.ProductFolia,
+		server.ProductLeaves,
+		server.ProductReaper,
+		server.ProductLeaf,
+		server.ProductDivine,
+		server.ProductPufferfish,
+		server.ProductYouer:
+		return true
+	}
+	return false
 }
 
 // NewFabricIdentity is a Fabric loader runtime.
