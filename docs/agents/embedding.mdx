@@ -61,7 +61,7 @@ Call operations on `machine.Operations`. Every workspace operation takes an abso
 - `Sync(ctx, root, install.Converge)` converges a workspace; `install.Resolve`, `install.Preview`, `install.Apply`, and `install.Adopt` are the other modes `install.Service.Sync` accepts.
 - `Initialize` adopts an existing server, `Create` writes a new one, and `Import` materializes an archive or remote source.
 - `Add`, `Remove`, `Downgrade`, `Deinitialize`, `RenameServer`, and `SetJava` change one workspace.
-- `PlanUpgrade` previews the newest compatible versions without writing, and `ApplyUpgrade` commits that preview through the ordinary installation transaction.
+- `PlanUpgrade` previews the newest compatible versions without staging or committing the upgrade. Planning still fetches artifacts into the store and recovers an interrupted workspace transaction first. `ApplyUpgrade` commits that preview through the ordinary installation transaction.
 
 Operations return typed results. `install.Result` carries the outcome union (`replayed`, `resolved`, `rebound`, `adopted`), per-package changes (`added`, `removed`, `upgraded`, `downgraded`, `rebuilt`, `changed`, `unchanged`), file and fetch counts, phases, diagnostics, the selected Java check, and warnings. `operation` results add workspace facts; `operation.Import` returns `Extracted` or `Imported`, and `operation.CreateFailure` distinguishes pre-publication from post-publication failures.
 

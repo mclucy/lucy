@@ -50,10 +50,10 @@ The network cache remains a separate, expiring copy of upstream responses and do
 When the lock includes MCDReforged, the pinned `mcdreforged` executable must be on `PATH` before you run `lucy install`. Install it in an isolated environment:
 
 ```bash
-pipx install mcdreforged==<version>
+pipx install mcdreforged==2.14.0
 ```
 
-Use the `mcdr.version` from `lucy.yaml`, even if it differs from the existing lock. A lock-only workspace, or a floating `mcdr.version`, has no concrete version in the manifest; install the version recorded in `lucy-lock.yaml`. If Lucy cannot find the executable, the error names the required version and gives an install command. If the installed version differs, the error shows both versions and explains how to replace it or update `lucy.yaml`.
+Use the version `lucy.yaml` pins when it names an exact version. A floating selector such as `latest` keeps the exact version already recorded in `lucy-lock.yaml`, so install that version. If Lucy cannot find the executable, the error names the required version and gives an install command. If the installed version differs, the error shows both versions and explains how to replace it or update `lucy.yaml`.
 
 Install any Python packages the locked plugins need into the same Python environment. When they are missing, the error names the interpreter and the required packages and prints the `pip install` command to run.
 
