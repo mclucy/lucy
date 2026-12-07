@@ -90,8 +90,7 @@ func (s *Store) GC(registry *serverregistry.Registry) (Report, error) {
 	for digest := range snapshotReferences {
 		referenced[digest] = struct{}{}
 	}
-	var report Report
-	report.SnapshotsRemoved = snapshotsRemoved
+	report := Report{SnapshotsRemoved: snapshotsRemoved}
 	removed, err := s.content.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
 		return referenced, nil, nil
 	})
@@ -116,29 +115,8 @@ func validatedEntries(entries []serverregistry.Entry) ([]serverregistry.Entry, e
 	validated := make([]serverregistry.Entry, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		switch entry.State {
-		case serverregistry.StateAvailable, serverregistry.StateLockOnly:
-		case serverregistry.StateMissing, serverregistry.StateUnreadable,
-			serverregistry.StateInvalid:
-			problem := entry.Problem
-			if problem == "" {
-				problem = "the workspace cannot be inspected"
-			}
-			if entry.State == serverregistry.StateMissing {
-				return nil, fmt.Errorf(
-					"registered server %s is missing: %s; if its directory no longer exists, remove the entry with `lucy server forget <path>`",
-					displayEntry(entry), problem,
-				)
-			}
-			return nil, fmt.Errorf(
-				"registered server %s is %s: %s",
-				displayEntry(entry), entry.State, problem,
-			)
-		default:
-			return nil, fmt.Errorf(
-				"registered server %s has unknown state %q",
-				displayEntry(entry), entry.State,
-			)
+		if err := validateEntry(entry); err != nil {
+			return nil, err
 		}
 		if _, duplicate := seen[entry.Path]; duplicate {
 			continue
@@ -152,25 +130,43 @@ func validatedEntries(entries []serverregistry.Entry) ([]serverregistry.Entry, e
 	return validated, nil
 }
 
+func validateEntry(entry serverregistry.Entry) error {
+	switch entry.State {
+	case serverregistry.StateAvailable, serverregistry.StateLockOnly:
+		return nil
+	case serverregistry.StateMissing:
+		problem := entry.Problem
+		if problem == "" {
+			problem = "the workspace cannot be inspected"
+		}
+		return fmt.Errorf(
+			"registered server %s is missing: %s; if its directory no longer exists, remove the entry with `lucy server forget <path>`",
+			displayEntry(entry), problem,
+		)
+	case serverregistry.StateUnreadable, serverregistry.StateInvalid:
+		problem := entry.Problem
+		if problem == "" {
+			problem = "the workspace cannot be inspected"
+		}
+		return fmt.Errorf("registered server %s is %s: %s", displayEntry(entry), entry.State, problem)
+	default:
+		return fmt.Errorf("registered server %s has unknown state %q", displayEntry(entry), entry.State)
+	}
+}
+
 // lockWorkspaces takes every registered workspace's writer lock without
 // creating or changing workspace state. An active operation is a reason to
 // refuse collection, not a reason to wait: reference state would keep moving
 // while it completed.
 func lockWorkspaces(entries []serverregistry.Entry) ([]*fsutil.FileLock, error) {
 	locks := make([]*fsutil.FileLock, 0, len(entries))
-	fail := func(reason error) ([]*fsutil.FileLock, error) {
-		for i := len(locks) - 1; i >= 0; i-- {
-			_ = locks[i].Close()
-		}
-		return nil, reason
-	}
 	for _, entry := range entries {
 		lock, err := lockWorkspace(entry.Path)
 		if err != nil {
-			return fail(fmt.Errorf(
-				"registered server %s cannot be held still: %w",
-				displayEntry(entry), err,
-			))
+			for i := len(locks) - 1; i >= 0; i-- {
+				_ = locks[i].Close()
+			}
+			return nil, fmt.Errorf("registered server %s cannot be held still: %w", displayEntry(entry), err)
 		}
 		locks = append(locks, lock)
 	}
@@ -201,12 +197,15 @@ func sameRegistrySet(expected, current []serverregistry.Entry) bool {
 	for _, entry := range current {
 		currentByPath[entry.Path] = entry.State
 	}
+	if len(currentByPath) != len(expected) {
+		return false
+	}
 	for _, entry := range expected {
-		if state, ok := currentByPath[entry.Path]; !ok || state != entry.State {
+		if currentByPath[entry.Path] != entry.State {
 			return false
 		}
 	}
-	return len(currentByPath) == len(expected)
+	return true
 }
 
 func displayEntry(entry serverregistry.Entry) string {
@@ -216,13 +215,18 @@ func displayEntry(entry serverregistry.Entry) string {
 	return entry.Path
 }
 
-func lockReferences(entries []serverregistry.Entry) (map[cas.Digest]struct{}, map[cas.Digest]struct{}, error) {
+func lockReferences(
+	entries []serverregistry.Entry,
+) (map[cas.Digest]struct{}, map[cas.Digest]struct{}, error) {
 	referenced := make(map[cas.Digest]struct{})
 	snapshotKeys := make(map[cas.Digest]struct{})
 	for _, entry := range entries {
 		journal := filepath.Join(entry.Path, workspacewrite.JournalName)
 		if _, err := os.Lstat(journal); err == nil {
-			return nil, nil, fmt.Errorf("registered server %s has an interrupted installation; finish it with `lucy install`, or with the build that wrote an earlier journal, before collecting", displayEntry(entry))
+			return nil, nil, fmt.Errorf(
+				"registered server %s has an interrupted installation; finish it with `lucy install`, or with the build that wrote an earlier journal, before collecting",
+				displayEntry(entry),
+			)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("inspect installation journal for registered server %s: %w", displayEntry(entry), err)
 		}
@@ -232,20 +236,14 @@ func lockReferences(entries []serverregistry.Entry) (map[cas.Digest]struct{}, ma
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"registered server %s has an unreadable lock: %w",
-				displayEntry(entry), err,
-			)
+			return nil, nil, fmt.Errorf("registered server %s has an unreadable lock: %w", displayEntry(entry), err)
 		}
 		if err := addLockReferences(referenced, entry, locked); err != nil {
 			return nil, nil, err
 		}
 		key, err := snapshot.Key(locked.Server)
 		if err != nil {
-			return nil, nil, fmt.Errorf(
-				"server %s: bootstrap recipe key: %w",
-				displayEntry(entry), err,
-			)
+			return nil, nil, fmt.Errorf("server %s: bootstrap recipe key: %w", displayEntry(entry), err)
 		}
 		snapshotKeys[key] = struct{}{}
 	}
@@ -296,10 +294,7 @@ func addArtifactReference(
 	}
 	digest, err := cas.ParseDigest("sha256:" + value)
 	if err != nil {
-		return fmt.Errorf(
-			"server %s: %s has an invalid sha256 digest %q: %w",
-			owner, name, value, err,
-		)
+		return fmt.Errorf("server %s: %s has an invalid sha256 digest %q: %w", owner, name, value, err)
 	}
 	referenced[digest] = struct{}{}
 	return nil
