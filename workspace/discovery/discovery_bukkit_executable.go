@@ -14,6 +14,7 @@ const (
 	bukkitManifestMainClass         = "org.bukkit.craftbukkit.Main"
 	bukkitImplementationCraftBukkit = "CraftBukkit"
 	paperLibrariesListPath          = "META-INF/libraries.list"
+	paperVersionsListPath           = "META-INF/versions.list"
 	paperMetaMainClassPath          = "META-INF/main-class"
 	paperPatchPropertiesPath        = "patch.properties"
 	paperPatchReaperToken           = "paperMC.patch"
@@ -184,10 +185,13 @@ func inspectBukkitInstallation(
 	if !paperBukkitConfirmed(manifest, metaMainClass) && !legacyConfirmed {
 		return nil, nil
 	}
-	products := paperCoordinateProducts(libraries)
-	if len(products) == 0 {
-		products = legacyProducts
+	products, err := paperProbedProducts(s, primary)
+	if err != nil {
+		return nil, err
 	}
+	products = append(products, paperCoordinateProducts(libraries)...)
+	products = append(products, legacyProducts...)
+	products = mostDerivedPaperProducts(products)
 	compatibilities := make([]paperCompatibility, 0, len(products))
 	for _, product := range products {
 		compatibilities = append(compatibilities, paperCompatibility{
@@ -196,9 +200,7 @@ func inspectBukkitInstallation(
 		})
 	}
 	if len(compatibilities) == 0 {
-		compatibilities = []paperCompatibility{
-			paperFallbackCompatibility(libraries),
-		}
+		compatibilities = []paperCompatibility{{plugin: paperAPIBukkit}}
 	}
 
 	gameVersion, err := paperGameVersion(s, primary, manifest, properties)
@@ -218,6 +220,38 @@ func inspectBukkitInstallation(
 		installations = append(installations, installation)
 	}
 	return installations, nil
+}
+
+// paperProbedProducts returns the forks a jar proves by markers that predate
+// the API library list. Legacy Paperclip jars carry these sidecars and
+// launcher classes.
+func paperProbedProducts(
+	s *scan,
+	primary *artifact,
+) ([]server.Product, error) {
+	var products []server.Product
+	for _, probe := range paperForkProbes {
+		found, err := productEntryExists(s, primary, probe.entry)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			products = append(products, probe.product)
+		}
+	}
+	return products, nil
+}
+
+var paperForkProbes = [...]struct {
+	product server.Product
+	entry   string
+}{
+	{product: server.ProductLeaf, entry: "cn/dreeam/leaper/Main.class"},
+	{
+		product: server.ProductLeaves,
+		entry:   "org/leavesmc/leavesclip/Main.class",
+	},
+	{product: server.ProductLeaves, entry: "META-INF/leavesclip-version"},
 }
 
 func paperCoordinateProducts(libraries []string) []server.Product {
@@ -314,40 +348,6 @@ func paperPluginAPIProduct(product server.Product) paperPluginAPI {
 	return paperAPIPaper
 }
 
-// paperFallbackCompatibility classifies a confirmed Bukkit-family runtime
-// with no recognized brand. A Paper API artifact still yields a usable
-// Paper-family runtime; a plain Bukkit-family jar stays on the Bukkit plugin
-// contract.
-func paperFallbackCompatibility(libraries []string) paperCompatibility {
-	for _, line := range libraries {
-		coordinate := paperCoordinate(line)
-		switch coordinate {
-		case "org.spigotmc:spigot-api", "org.bukkit:bukkit":
-			// The plain Bukkit baseline stays on the Bukkit plugin contract.
-			continue
-		}
-		if strings.HasSuffix(coordinate, "-api") {
-			return paperCompatibility{plugin: paperAPIPaper}
-		}
-	}
-	return paperCompatibility{plugin: paperAPIBukkit}
-}
-
-// paperCoordinate returns the group:artifact coordinate of one
-// META-INF/libraries.list line.
-func paperCoordinate(line string) string {
-	fields := strings.Split(line, "\t")
-	candidate := line
-	if len(fields) >= 2 {
-		candidate = fields[1]
-	}
-	parts := strings.Split(candidate, ":")
-	if len(parts) < 2 {
-		return ""
-	}
-	return parts[0] + ":" + parts[1]
-}
-
 func paperBukkitConfirmed(
 	manifest []map[string]string,
 	metaMainClass string,
@@ -391,10 +391,38 @@ func paperGameVersion(
 	); hasConcreteVersion(gameVersion) {
 		return gameVersion, nil
 	}
+	if gameVersion, err := paperVersionsListVersion(s, primary); err != nil {
+		return version.Unknown, err
+	} else if hasConcreteVersion(gameVersion) {
+		return gameVersion, nil
+	}
 	if gameVersion := minecraftVersionPrefix(
 		properties["version"],
 	); hasConcreteVersion(gameVersion) {
 		return gameVersion, nil
+	}
+	return version.Unknown, nil
+}
+
+// paperVersionsListVersion returns the Minecraft release named by one
+// META-INF/versions.list line, or Unknown.
+func paperVersionsListVersion(
+	s *scan,
+	primary *artifact,
+) (version.Version, error) {
+	lines, err := readProductLines(s, primary, paperVersionsListPath)
+	if err != nil {
+		return version.Unknown, err
+	}
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		candidate := strings.TrimSpace(fields[1])
+		if isMinecraftReleaseVersion(candidate) {
+			return version.Version(candidate), nil
+		}
 	}
 	return version.Unknown, nil
 }

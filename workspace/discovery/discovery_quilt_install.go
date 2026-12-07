@@ -53,7 +53,7 @@ func quiltLauncherInstallation(s *scan, file *artifact) (Installation, bool) {
 	if err != nil {
 		return Installation{}, false
 	}
-	mainClass, ok := readArchiveManifestValue(archive, "main-class")
+	mainClass, ok := readArchiveMainManifestValue(archive, "main-class")
 	if !ok || mainClass != quiltLauncherMainClass {
 		return Installation{}, false
 	}

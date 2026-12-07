@@ -90,7 +90,7 @@ func artifactHasLaunchMainClass(file *artifact) bool {
 	if err != nil {
 		return false
 	}
-	mainClass, ok := readArchiveManifestValue(archive, "main-class")
+	mainClass, ok := readArchiveMainManifestValue(archive, "main-class")
 	return ok && strings.TrimSpace(mainClass) != ""
 }
 

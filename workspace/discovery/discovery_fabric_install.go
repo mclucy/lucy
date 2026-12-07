@@ -62,7 +62,7 @@ func fabricMetaLauncherInstallation(
 	if err != nil {
 		return Installation{}, false
 	}
-	mainClass, ok := readArchiveManifestValue(archive, "main-class")
+	mainClass, ok := readArchiveMainManifestValue(archive, "main-class")
 	if !ok || mainClass != fabricMetaLauncherMainClass {
 		return Installation{}, false
 	}
@@ -234,7 +234,7 @@ func fabricServerPayloadMatches(
 	if err != nil || spec.installer {
 		return false
 	}
-	return spec.version() == gameVersion
+	return spec.gameVersion() == gameVersion
 }
 
 // fabricLaunchJarIdentity validates a generated Fabric launch jar from its

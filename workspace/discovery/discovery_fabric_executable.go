@@ -46,7 +46,7 @@ func parseFabricInstallProperties(zipReader *zip.Reader) (
 	gameVersion = versionpkg.Version(
 		strings.TrimSpace(properties["game-version"]),
 	)
-	if loaderVersion == versionpkg.Unknown || gameVersion == versionpkg.Unknown {
+	if !hasConcreteVersion(loaderVersion) || !hasConcreteVersion(gameVersion) {
 		return versionpkg.Unknown, versionpkg.Unknown, false
 	}
 	return loaderVersion, gameVersion, true
@@ -152,7 +152,7 @@ func parseServerJarGameVersion(file *artifact) versionpkg.Version {
 	if err != nil || spec.installer {
 		return versionpkg.Unknown
 	}
-	return spec.version()
+	return spec.gameVersion()
 }
 
 // fabricLauncherServerJarPath returns the server jar that the launch shim at

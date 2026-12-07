@@ -106,6 +106,20 @@ func readArchiveManifestValue(zipReader *zip.Reader, key string) (string, bool) 
 	return value, value != ""
 }
 
+// readArchiveMainManifestValue returns one attribute of the main manifest
+// section.
+func readArchiveMainManifestValue(
+	zipReader *zip.Reader,
+	key string,
+) (string, bool) {
+	manifest, ok := readArchiveManifest(zipReader)
+	if !ok {
+		return "", false
+	}
+	value := manifestMainValue(manifest, key)
+	return value, value != ""
+}
+
 // parseProperties parses a Java properties payload into key/value pairs.
 func parseProperties(data []byte) map[string]string {
 	properties := make(map[string]string)
