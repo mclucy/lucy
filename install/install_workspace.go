@@ -125,6 +125,17 @@ func (s *Service) stageInstall(
 	result *Result,
 ) ([]filetrack.Diagnostic, error) {
 	resolved := plan.resolved
+	// A replay commits the lock it resolved, but staging may enrich that lock
+	// with digests. Capture its identity so the result reports the bytes the
+	// commit actually wrote.
+	lockBefore := ""
+	if !plan.publishManifest && !plan.publishLock {
+		fingerprint, err := resolved.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		lockBefore = fingerprint
+	}
 	if err := filetrack.ValidateOwnership(root, resolved.Files, resolved); err != nil {
 		return nil, err
 	}
@@ -309,6 +320,13 @@ func (s *Service) stageInstall(
 	result.Files = counts
 	result.PublishedManifest = plan.publishManifest
 	result.PublishedLock = plan.publishLock || plan.publishManifest
+	if lockBefore != "" {
+		fingerprint, err := resolved.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		result.PublishedLock = fingerprint != lockBefore
+	}
 	installed = true
 	return s.provisionCommitted(ctx, root, resolved, plan)
 }
