@@ -238,6 +238,9 @@ func buildGraph(packages []normalizedPackage) *Graph {
 	// descriptors, and the lock keeps them.
 	for _, artifact := range artifacts {
 		for _, dep := range projectDependencies[artifact.Key()] {
+			if negativeDependency(dep.Role) {
+				continue
+			}
 			child := resolveProjectDependency(graph, artifact, dep)
 			if child == nil || child == artifact ||
 				slices.Contains(artifact.Children, Node(child)) {
@@ -255,6 +258,9 @@ func buildGraph(packages []normalizedPackage) *Graph {
 			continue
 		}
 		for _, dep := range deps {
+			if negativeDependency(dep.Role) {
+				continue
+			}
 			child := resolveDependencyNode(graph, node, dep)
 			if child == nil || child == Node(node) || slices.Contains(node.Children, child) {
 				continue
@@ -292,6 +298,13 @@ func resolveProjectDependency(
 		return nil
 	}
 	return node
+}
+
+// negativeDependency reports a relationship that forbids another package
+// instead of requiring it, so the graph draws no edge for it.
+func negativeDependency(role catalog.DependencyRole) bool {
+	return role == catalog.DependencyIncompatible ||
+		role == catalog.DependencyConflict
 }
 
 // resolveDependencyNode maps a declared dependency onto a graph node. A native
