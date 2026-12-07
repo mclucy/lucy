@@ -201,6 +201,25 @@ func (v versionJSON) gameVersion() version.Version {
 	return version.Unknown
 }
 
+// minecraftVersion returns the Minecraft version the spec names. A clean
+// release id wins, because a legacy id can append a build hash; when the spec
+// names no release, a snapshot or prerelease id is the fallback.
+func (v versionJSON) minecraftVersion() version.Version {
+	if release := v.gameVersion(); release != version.Unknown {
+		return release
+	}
+	for _, candidate := range [...]version.Version{
+		v.ID,
+		v.Name,
+		v.ReleaseTarget,
+	} {
+		if isMinecraftPrereleaseVersion(candidate) {
+			return candidate
+		}
+	}
+	return version.Unknown
+}
+
 // isMinecraftReleaseVersion reports whether value is a positively identified
 // Minecraft release id. Minecraft uses dotted numeric ids: the classic 1.x
 // line and the year-based 26.x line. Arbitrary plugin versions such as 2.5.0
@@ -225,6 +244,23 @@ func isMinecraftReleaseVersion(value string) bool {
 		return false
 	}
 	return major == 1 || major >= 26
+}
+
+// isMinecraftPrereleaseVersion reports whether value is a Minecraft snapshot or
+// prerelease id, which isMinecraftReleaseVersion rejects.
+func isMinecraftPrereleaseVersion(value version.Version) bool {
+	parsed, err := version.ParseVersion(value, version.DialectMinecraft)
+	if err != nil || parsed == nil {
+		return false
+	}
+	switch typed := parsed.(type) {
+	case *version.Pre26MinecraftSnapshotVersion,
+		*version.Post26MinecraftSnapshotVersion:
+		return true
+	case *version.MinecraftVersion:
+		return typed.Prerelease != ""
+	}
+	return false
 }
 
 // minecraftVersionFromName returns the first Minecraft release token in a

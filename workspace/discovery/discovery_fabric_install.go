@@ -234,7 +234,7 @@ func fabricServerPayloadMatches(
 	if err != nil || spec.installer {
 		return false
 	}
-	return spec.gameVersion() == gameVersion
+	return spec.minecraftVersion() == gameVersion
 }
 
 // fabricLaunchJarIdentity validates a generated Fabric launch jar from its

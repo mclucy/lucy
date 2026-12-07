@@ -131,7 +131,7 @@ func parseFabricLauncherSidecarGameVersion(
 	if err != nil {
 		return versionpkg.Unknown
 	}
-	return spec.gameVersion()
+	return spec.minecraftVersion()
 }
 
 // parseServerJarGameVersion reads the game version from the version.json of a
