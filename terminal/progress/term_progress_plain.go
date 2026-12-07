@@ -28,6 +28,7 @@ type plain struct {
 	status     string
 	lastStatus string
 	lastPrint  time.Time
+	logPending string
 	closed     bool
 	stop       chan struct{}
 	done       chan struct{}
@@ -147,6 +148,10 @@ func (p *plain) Close() {
 		return
 	}
 	p.closed = true
+	if p.logPending != "" {
+		p.writeLogLineLocked(p.logPending)
+		p.logPending = ""
+	}
 	p.mu.Unlock()
 	close(p.stop)
 	<-p.done
@@ -168,8 +173,18 @@ func (w plainLogWriter) Write(data []byte) (int, error) {
 	if w.renderer.closed {
 		return io.Discard.Write(data)
 	}
-	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
-		_, _ = io.WriteString(w.renderer.out, w.renderer.theme.Muted("  │ "+line)+"\n")
+	w.renderer.logPending += string(data)
+	for {
+		line, rest, complete := strings.Cut(w.renderer.logPending, "\n")
+		if !complete {
+			break
+		}
+		w.renderer.writeLogLineLocked(line)
+		w.renderer.logPending = rest
 	}
 	return len(data), nil
+}
+
+func (p *plain) writeLogLineLocked(line string) {
+	_, _ = io.WriteString(p.out, p.theme.Muted("  │ "+line)+"\n")
 }
