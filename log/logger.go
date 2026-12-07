@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -19,6 +21,25 @@ type Logger struct {
 	path       string
 	diagnostic *slog.Logger
 	mirror     *slog.Logger
+}
+
+// DefaultDirectory names the per-user directory that holds Lucy's diagnostic
+// records.
+func DefaultDirectory() string {
+	switch runtime.GOOS {
+	case "windows":
+		return filepath.Join(os.Getenv("APPDATA"), "lucy", "logs")
+	case "darwin":
+		return filepath.Join(os.Getenv("HOME"), "Library", "Logs", "lucy")
+	case "linux":
+		return filepath.Join(os.Getenv("HOME"), ".local", "share", "lucy", "logs")
+	default:
+		return "logs"
+	}
+}
+
+func DefaultFile() string {
+	return filepath.Join(DefaultDirectory(), "lucy.log")
 }
 
 // New records all diagnostic levels in path. The level selects which records
@@ -46,9 +67,19 @@ func New(path, level string, mirror io.Writer) (*Logger, error) {
 	return logger, nil
 }
 
+func openLogFile(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create log directory: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open log file %q: %w", path, err)
+	}
+	return file, nil
+}
+
 func parseLevel(level string) (slog.Level, error) {
-	// The charm logger accepted a fatal level. No record uses it, so it
-	// mirrors nothing.
+	// The charm logger accepted a fatal level. No record uses it.
 	if strings.EqualFold(level, "fatal") {
 		return slog.LevelError + 1, nil
 	}

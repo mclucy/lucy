@@ -16,17 +16,14 @@ import (
 const maxSpoolBytes = 64 << 20
 
 // truncationMarker ends a file that omitted output. Room for it is reserved
-// from maxSpoolBytes, so the file stays within the bound.
+// from maxSpoolBytes.
 const truncationMarker = "\n[process output truncated]\n"
 
-// contentLimit bounds headers and subprocess output, leaving the marker its
-// space inside maxSpoolBytes.
 const contentLimit int64 = maxSpoolBytes - int64(len(truncationMarker))
 
 // ProcessLog reports what became of a retained process log. Observed counts
-// every byte the subprocesses printed; Stored counts the bytes the file
-// holds, including command headers. Truncated reports that the file is
-// incomplete because the size bound was reached or a write failed.
+// every byte the subprocesses printed; Stored counts the bytes the file holds,
+// including command headers. Truncated reports that the file is incomplete.
 type ProcessLog struct {
 	Path      string
 	Observed  int64
@@ -36,11 +33,10 @@ type ProcessLog struct {
 
 // ProcessSpool retains the combined output of the subprocesses one command
 // runs. The file appears in the platform log directory under "installer" when
-// the first subprocess is about to start, because its command header is
-// written before the child runs. The command boundary retains the file when a
-// step fails and discards it when the command succeeds, so a surviving file is
-// always failure evidence. Writes are safe from concurrent copy goroutines,
-// which the process package starts for stdout and stderr separately.
+// the first subprocess is about to start. The command boundary retains the
+// file when a step fails and discards it when the command succeeds, so a
+// surviving file is always failure evidence. Writes are safe from the
+// concurrent copy goroutines of the process package.
 type ProcessSpool struct {
 	mu          sync.Mutex
 	prefix      string
@@ -67,9 +63,8 @@ func NewProcessSpool(prefix string, logger *Logger) *ProcessSpool {
 // reports the full input length: the copy goroutines of the process package
 // read a short write as a broken pipe and would fail the command over its
 // diagnostic record. A spool that cannot create or write its file keeps
-// counting and lets the command proceed; the retained log then reports how
-// much evidence was lost. Output that arrives after Retain or Discard is
-// accepted and dropped, so the retained file stays the evidence it named.
+// counting and lets the command proceed. Output that arrives after Retain or
+// Discard is accepted and dropped.
 func (s *ProcessSpool) Write(data []byte) (int, error) {
 	total := len(data)
 	s.mu.Lock()
@@ -102,8 +97,7 @@ func (s *ProcessSpool) Section(label string) {
 
 // Retain closes the file and reports where the evidence survives. Retention is
 // terminal: a repeated call reports the same log, and no later write reopens
-// the file. It reports no log when no file was created, so a failure without
-// a subprocess run names no file.
+// the file. It reports no log when no file was created.
 func (s *ProcessSpool) Retain() (ProcessLog, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,16 +142,12 @@ func (s *ProcessSpool) Discard() {
 }
 
 // append stores what fits of data and, when it must drop bytes, ends the file
-// with the truncation marker. Headers and subprocess output share the bound,
-// so neither can push the file past it.
+// with the truncation marker. Headers and subprocess output share the bound.
 func (s *ProcessSpool) append(data []byte) {
 	if s.capped || s.writeErr {
 		return
 	}
-	room := contentLimit - s.written
-	if room < 0 {
-		room = 0
-	}
+	room := max(contentLimit-s.written, 0)
 	if int64(len(data)) <= room {
 		s.store(data)
 		return
@@ -169,9 +159,8 @@ func (s *ProcessSpool) append(data []byte) {
 	s.store([]byte(truncationMarker))
 }
 
-// store writes what the file accepts and counts it. The spool is a diagnostic
-// record; a file that stopped accepting writes must never fail or spam over
-// the command it records.
+// store writes what the file accepts and counts it. A file that stopped
+// accepting writes must never fail or spam over the command it records.
 func (s *ProcessSpool) store(data []byte) {
 	if len(data) == 0 {
 		return
@@ -185,8 +174,7 @@ func (s *ProcessSpool) store(data []byte) {
 }
 
 // ensure creates the file on first use. It reports whether writes may
-// continue; a creation failure is permanent for this spool so a repeated
-// warning leaves the output it reports intact.
+// continue; a creation failure is permanent for this spool.
 func (s *ProcessSpool) ensure() bool {
 	if s.file != nil {
 		return true
@@ -205,8 +193,8 @@ func (s *ProcessSpool) ensure() bool {
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		// Another spool of the same second took the timestamped name,
-		// so the random suffix keeps this run's evidence.
+		// Another spool of the same second took the timestamped name, so the
+		// random suffix keeps this run's evidence.
 		file, err = os.CreateTemp(directory, s.prefix+"-"+stamp+"-*.log")
 	}
 	if err != nil {
