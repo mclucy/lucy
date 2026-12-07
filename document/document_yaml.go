@@ -12,25 +12,40 @@ import (
 )
 
 func checkYAMLFields(node *yaml.Node, fields ...string) error {
-	return checkYAMLFieldsPath(node, fields, map[*yaml.Node]bool{})
+	return checkYAMLFieldsPath(
+		node,
+		fields,
+		map[*yaml.Node]bool{},
+		map[*yaml.Node]bool{},
+	)
 }
 
 // checkYAMLFieldsPath checks the keys of one mapping. onPath holds the
 // containers the current walk reached, so a merge that reaches one of them
-// again is rejected instead of followed forever.
-func checkYAMLFieldsPath(node *yaml.Node, fields []string, onPath map[*yaml.Node]bool) error {
+// again is rejected instead of followed forever. done holds the containers
+// that already passed the walk, so a merge that reaches one of them again
+// skips it instead of validating its subtree once per reference.
+func checkYAMLFieldsPath(
+	node *yaml.Node,
+	fields []string,
+	onPath map[*yaml.Node]bool,
+	done map[*yaml.Node]bool,
+) error {
 	if node.Kind != yaml.MappingNode {
 		return errors.New("expected a YAML mapping")
 	}
 	if onPath[node] {
 		return errors.New("YAML merge refers to a mapping that contains it")
 	}
+	if done[node] {
+		return nil
+	}
 	onPath[node] = true
 	defer delete(onPath, node)
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
 		if key.Value == "<<" {
-			if err := checkMergedYAMLFields(value, fields, onPath); err != nil {
+			if err := checkMergedYAMLFields(value, fields, onPath, done); err != nil {
 				return err
 			}
 			continue
@@ -39,28 +54,38 @@ func checkYAMLFieldsPath(node *yaml.Node, fields []string, onPath map[*yaml.Node
 			return fmt.Errorf("unknown YAML field %q", key.Value)
 		}
 	}
+	done[node] = true
 	return nil
 }
 
 // checkMergedYAMLFields checks the keys a merge key contributes.
-func checkMergedYAMLFields(node *yaml.Node, fields []string, onPath map[*yaml.Node]bool) error {
+func checkMergedYAMLFields(
+	node *yaml.Node,
+	fields []string,
+	onPath map[*yaml.Node]bool,
+	done map[*yaml.Node]bool,
+) error {
 	if node.Kind == yaml.AliasNode {
 		node = node.Alias
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		return checkYAMLFieldsPath(node, fields, onPath)
+		return checkYAMLFieldsPath(node, fields, onPath, done)
 	case yaml.SequenceNode:
 		if onPath[node] {
 			return errors.New("YAML merge refers to a sequence that contains it")
 		}
+		if done[node] {
+			return nil
+		}
 		onPath[node] = true
 		defer delete(onPath, node)
 		for _, item := range node.Content {
-			if err := checkMergedYAMLFields(item, fields, onPath); err != nil {
+			if err := checkMergedYAMLFields(item, fields, onPath, done); err != nil {
 				return err
 			}
 		}
+		done[node] = true
 		return nil
 	default:
 		return errors.New("YAML merge requires a mapping or a sequence of mappings")
