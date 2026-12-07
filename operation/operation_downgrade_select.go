@@ -49,9 +49,9 @@ func (s *Service) selectDowngradeTargets(
 	ecosystem catalog.Ecosystem,
 	steps int,
 ) ([]downgradeTarget, error) {
-	ecosystem = selectedEcosystem(d, ecosystem)
-	if ecosystem == catalog.EcosystemUnspecified {
-		return nil, fmt.Errorf("specify a package ecosystem supported by the declared server")
+	ecosystem, err := servedEcosystem(d, ecosystem)
+	if err != nil {
+		return nil, err
 	}
 	targets := make([]downgradeTarget, 0, len(args))
 	seen := map[string]bool{}

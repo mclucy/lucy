@@ -3,7 +3,6 @@ package operation
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -134,10 +133,10 @@ func servedEcosystem(
 func servedEcosystemForFile(
 	ctx context.Context,
 	analysis *artifact.Analysis,
-	served map[catalog.Ecosystem]struct{},
+	served []catalog.Ecosystem,
 	minecraft string,
 ) (catalog.Ecosystem, bool) {
-	for _, ecosystem := range slices.Sorted(maps.Keys(served)) {
+	for _, ecosystem := range served {
 		if ecosystem == catalog.EcosystemMCDR {
 			continue
 		}
@@ -300,43 +299,4 @@ func (s *Service) Remove(ctx context.Context, root string, args []string, ecosys
 		return nil, err
 	}
 	return s.install.Sync(ctx, root, mode)
-}
-
-func selectedEcosystem(d *documentpkg.Manifest, requested catalog.Ecosystem) catalog.Ecosystem {
-	if requested != catalog.EcosystemUnspecified {
-		return requested
-	}
-	target := resolve.Target{Product: d.Server.Core.Product}
-	if runtime, ok := target.PackageRuntime(); ok {
-		return runtime
-	}
-	if d.Server.Core.Repository != "" {
-		return catalog.EcosystemPaper
-	}
-	if d.MCDR != nil {
-		return catalog.EcosystemMCDR
-	}
-	return catalog.EcosystemUnspecified
-}
-
-// servedEcosystemSet returns the package ecosystems that the declared server
-// can load. A probed runtime also reports bridged ecosystems, such as Fabric
-// through Sinytra Connector. Only ecosystems the declared product loads enter
-// the set. Without a probe, the declared product decides.
-func servedEcosystemSet(d *documentpkg.Manifest, observed *workspace.Workspace) map[catalog.Ecosystem]struct{} {
-	target := resolve.Target{Product: d.Server.Core.Product}
-	served := map[catalog.Ecosystem]struct{}{}
-	if observed != nil {
-		for _, offer := range observed.ServedEcosystems() {
-			if resolve.SupportsPackages(target, offer.Ecosystem) {
-				served[offer.Ecosystem] = struct{}{}
-			}
-		}
-	}
-	if len(served) == 0 {
-		if ecosystem := selectedEcosystem(d, catalog.EcosystemUnspecified); ecosystem != catalog.EcosystemUnspecified {
-			served[ecosystem] = struct{}{}
-		}
-	}
-	return served
 }
