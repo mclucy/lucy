@@ -10,6 +10,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const flagTreeDepthName = "depth"
+
 func NewTreeCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
@@ -21,11 +23,28 @@ func NewTreeCommand(
 		Args:  cobra.NoArgs,
 	}
 	treeCmd.Flags().Int(
-		"depth",
+		flagTreeDepthName,
 		0,
 		"Limit dependency tree depth (0 = unlimited)",
 	)
-	return registerGraphCommand(contracts, inv, treeCmd, treeDocument, renderTreeResult)
+	return registerGraphCommand(
+		contracts,
+		inv,
+		treeCmd,
+		func(
+			cmd *cobra.Command,
+			output *Output,
+			graph *depgraph.Graph,
+			warnings []string,
+		) treeOutput {
+			maxDepth, _ := cmd.Flags().GetInt(flagTreeDepthName)
+			if output.JSON() {
+				maxDepth = 0
+			}
+			return treeDocument(graph, warnings, maxDepth)
+		},
+		renderTreeResult,
+	)
 }
 
 func renderTreeResult(
@@ -117,11 +136,15 @@ type treeOutput struct {
 	Warnings []string    `json:"warnings,omitempty"`
 }
 
-func treeDocument(graph *depgraph.Graph, warnings []string) treeOutput {
+func treeDocument(
+	graph *depgraph.Graph,
+	warnings []string,
+	maxDepth int,
+) treeOutput {
 	visited := make(map[string]bool)
 	jsonRoots := make([]*treeNode, 0, len(graph.Roots))
 	for _, root := range graph.Roots {
-		jsonRoots = append(jsonRoots, buildJSONNode(root, visited))
+		jsonRoots = append(jsonRoots, buildJSONNode(root, visited, 0, maxDepth))
 	}
 	return treeOutput{
 		Roots:    jsonRoots,
@@ -129,7 +152,15 @@ func treeDocument(graph *depgraph.Graph, warnings []string) treeOutput {
 	}
 }
 
-func buildJSONNode(node depgraph.Node, visited map[string]bool) *treeNode {
+// buildJSONNode projects one graph node and its descendants. A positive
+// maxDepth stops expansion at that depth, so a shallow human tree never
+// allocates the paths below it.
+func buildJSONNode(
+	node depgraph.Node,
+	visited map[string]bool,
+	depth int,
+	maxDepth int,
+) *treeNode {
 	t := treeNodeFrom(node)
 	key := node.Key()
 	if visited[key] {
@@ -138,10 +169,13 @@ func buildJSONNode(node depgraph.Node, visited map[string]bool) *treeNode {
 	}
 	visited[key] = true
 	children := nodeChildren(node)
-	if len(children) > 0 {
+	if len(children) > 0 && (maxDepth <= 0 || depth < maxDepth) {
 		t.Children = make([]*treeNode, 0, len(children))
 		for _, child := range children {
-			t.Children = append(t.Children, buildJSONNode(child, visited))
+			t.Children = append(
+				t.Children,
+				buildJSONNode(child, visited, depth+1, maxDepth),
+			)
 		}
 	}
 	delete(visited, key)

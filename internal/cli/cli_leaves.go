@@ -19,7 +19,20 @@ func NewLeavesCommand(
 		Short: help.LeavesShort,
 		Args:  cobra.NoArgs,
 	}
-	return registerGraphCommand(contracts, inv, leavesCmd, leavesDocument, renderLeavesResult)
+	return registerGraphCommand(
+		contracts,
+		inv,
+		leavesCmd,
+		func(
+			_ *cobra.Command,
+			_ *Output,
+			graph *depgraph.Graph,
+			warnings []string,
+		) leavesOutput {
+			return leavesDocument(graph, warnings)
+		},
+		renderLeavesResult,
+	)
 }
 
 func renderLeavesResult(
