@@ -95,7 +95,9 @@
   "type": "object",
   "required": [
     "message",
+    "phase",
     "complete",
+    "state",
     "enabled",
     "disabled",
     "restored"

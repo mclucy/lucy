@@ -65,8 +65,8 @@ func NewBisectCommand(
 	}
 	MarkHelpOnly(bisectCmd)
 	RegisterResult[bisectOutput](contracts, bisectStartCmd)
-	RegisterResult[bisectOutput](contracts, bisectGoodCmd)
-	RegisterResult[bisectOutput](contracts, bisectBadCmd)
+	RegisterResult[bisectVerdict](contracts, bisectGoodCmd)
+	RegisterResult[bisectVerdict](contracts, bisectBadCmd)
 	RegisterResult[bisectOutput](contracts, bisectStatusCmd)
 	RegisterResult[bisectOutput](contracts, bisectResetCmd)
 	bisectCmd.AddCommand(
@@ -90,6 +90,55 @@ type bisectOutput struct {
 	Disabled int          `json:"disabled"`
 	Restored int          `json:"restored"`
 	Warnings []string     `json:"warnings,omitempty"`
+}
+
+// bisectVerdict is the result of a verdict command. A recorded answer always
+// reports the session it observed, so the phase and view are not optional.
+type bisectVerdict struct {
+	Message  string      `json:"message"`
+	Phase    string      `json:"phase"`
+	Pending  string      `json:"pending,omitempty"`
+	Complete bool        `json:"complete"`
+	Found    *bisect.Mod `json:"found,omitempty"`
+	State    bisect.View `json:"state"`
+	Enabled  int         `json:"enabled"`
+	Disabled int         `json:"disabled"`
+	Restored int         `json:"restored"`
+	Warnings []string    `json:"warnings,omitempty"`
+}
+
+func (view bisectOutput) verdict() bisectVerdict {
+	state := bisect.View{}
+	if view.State != nil {
+		state = *view.State
+	}
+	return bisectVerdict{
+		Message:  view.Message,
+		Phase:    view.Phase,
+		Pending:  view.Pending,
+		Complete: view.Complete,
+		Found:    view.Found,
+		State:    state,
+		Enabled:  view.Enabled,
+		Disabled: view.Disabled,
+		Restored: view.Restored,
+		Warnings: view.Warnings,
+	}
+}
+
+func (view bisectVerdict) output() bisectOutput {
+	return bisectOutput{
+		Message:  view.Message,
+		Phase:    view.Phase,
+		Pending:  view.Pending,
+		Complete: view.Complete,
+		Found:    view.Found,
+		State:    &view.State,
+		Enabled:  view.Enabled,
+		Disabled: view.Disabled,
+		Restored: view.Restored,
+		Warnings: view.Warnings,
+	}
 }
 
 func bisectOutputFrom(outcome bisect.Outcome) bisectOutput {
@@ -157,12 +206,23 @@ func outputBisect(
 	inv *Invocation,
 	view bisectOutput,
 ) error {
+	return outputBisectValue(cmd, inv, view, view)
+}
+
+// outputBisectValue writes the declared verdict contract in machine mode and
+// renders the shared view in human mode.
+func outputBisectValue(
+	cmd *cobra.Command,
+	inv *Invocation,
+	view bisectOutput,
+	wire any,
+) error {
 	output := NewOutput(cmd, inv, Operation)
 	if cmd.Name() == "status" && cmd.Parent() != nil && cmd.Parent().Name() == "bisect" {
 		output = NewOutput(cmd, inv, Query)
 	}
 	if output.JSON() {
-		return output.WriteJSON(view)
+		return output.WriteJSON(wire)
 	}
 	if _, err := fmt.Fprintln(output.Human(), formatBisectOutput(view)); err != nil {
 		return err
@@ -307,7 +367,8 @@ func actionBisectGood(
 	}
 	output := bisectOutputFrom(outcome)
 	output.Message = bisectVerdictMessage(outcome, "good")
-	return outputBisect(cmd, inv, output)
+	verdict := output.verdict()
+	return outputBisectValue(cmd, inv, output, verdict)
 }
 
 func actionBisectBad(
@@ -332,7 +393,8 @@ func actionBisectBad(
 	}
 	output := bisectOutputFrom(outcome)
 	output.Message = bisectVerdictMessage(outcome, "bad")
-	return outputBisect(cmd, inv, output)
+	verdict := output.verdict()
+	return outputBisectValue(cmd, inv, output, verdict)
 }
 
 // bisectVerdictMessage names the outcome of the verdict a leaf completed.
