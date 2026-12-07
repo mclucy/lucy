@@ -64,6 +64,11 @@ type Workspace struct {
 	// lock, if any. Later selections keep its authority.
 	declared *discovery.Expectation
 
+	// locked is the lock snapshot this observation derived declared from, if
+	// any. Reporters read locked facts from it instead of the files on disk,
+	// which may have changed since the observation.
+	locked *document.Lock
+
 	// selectionErr records why the current selection is not valid. A nil
 	// error means the observation selected a runtime.
 	selectionErr error
@@ -96,6 +101,7 @@ func Observe(
 		Wrappers:  wrappers,
 		Warnings:  warnings,
 		declared:  declaration,
+		locked:    locked,
 		analyses:  analyses,
 	}
 	if locked != nil {
@@ -209,12 +215,15 @@ func applicableDeclaration(
 	}, locked
 }
 
-// ApplicableLock returns the lock whose declaration still matches the
-// workspace manifest, or nil when no lock applies. Callers that borrow a
-// locked fact for an observed runtime check that this lock describes it.
-func ApplicableLock(root string) *document.Lock {
-	_, locked := applicableDeclaration(root)
-	return locked
+// ApplicableLock returns the lock snapshot whose declaration this observation
+// applied, or nil when no lock applied. Callers that borrow a locked fact for
+// an observed runtime read it here so they never combine facts from the
+// manifest and lock as they stand on disk.
+func (ws *Workspace) ApplicableLock() *document.Lock {
+	if ws == nil {
+		return nil
+	}
+	return ws.locked
 }
 
 // resolveServerDir returns the directory that holds the server. Only MCDR

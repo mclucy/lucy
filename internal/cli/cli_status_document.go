@@ -240,7 +240,7 @@ func statusEvidenceFromObservation(
 		activity = statusActivityRunning
 	}
 	return statusEvidence{
-		Product:              statusProductObserved(selection, root),
+		Product:              statusProductObserved(selection, observed.ApplicableLock()),
 		Minecraft:            selection.MinecraftVersion().String(),
 		Activity:             activity,
 		Components:           statusRuntimeComponents(selection),
@@ -256,7 +256,7 @@ func statusEvidenceFromObservation(
 // back to the build the lock adopted.
 func statusProductObserved(
 	selection *discovery.Selected,
-	root string,
+	lock *documentpkg.Lock,
 ) statusProduct {
 	if selection == nil || selection.Installation == nil {
 		return statusProduct{}
@@ -285,11 +285,9 @@ func statusProductObserved(
 	// The lock states the build version only for the runtime its declaration
 	// selected. An inferred or explicitly chosen installation answers for
 	// itself, so an unproven version stays unknown there.
-	if selection.Source == discovery.SourceDeclared {
-		if lock := workspace.ApplicableLock(root); lock != nil &&
-			lock.Server.CoreVersion != "" {
-			product.Version = lock.Server.CoreVersion.String()
-		}
+	if selection.Source == discovery.SourceDeclared && lock != nil &&
+		lock.Server.CoreVersion != "" {
+		product.Version = lock.Server.CoreVersion.String()
 	}
 	return product
 }
