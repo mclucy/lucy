@@ -478,7 +478,7 @@ func archiveContains(zipReader *zip.Reader, name string) bool {
 // archiveClassPath returns the entries of the first Class-Path attribute in
 // a jar manifest.
 func archiveClassPath(zipReader *zip.Reader) []string {
-	value, ok := readArchiveManifestValue(zipReader, "class-path")
+	value, ok := readArchiveMainManifestValue(zipReader, "class-path")
 	if !ok {
 		return nil
 	}
