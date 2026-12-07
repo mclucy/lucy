@@ -137,8 +137,14 @@ func (r *Receipt) Validate() error {
 		if entry.Origin == nil {
 			return fmt.Errorf("receipt entry %s lacks an origin", entry.Path)
 		}
-		if origin, ok := entry.Origin.(Package); ok && origin.ID == "" {
-			return fmt.Errorf("receipt entry %s has an empty package identity", entry.Path)
+		switch origin := entry.Origin.(type) {
+		case Package:
+			if origin.ID == "" {
+				return fmt.Errorf("receipt entry %s has an empty package identity", entry.Path)
+			}
+		case Bootstrap, MCDR:
+		default:
+			return fmt.Errorf("receipt entry %s has unsupported origin %T", entry.Path, entry.Origin)
 		}
 		clean, err := validateReceiptPath("path", entry.Path)
 		if err != nil {
