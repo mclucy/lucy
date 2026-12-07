@@ -191,6 +191,12 @@ func checkStringScalars(data []byte) error {
 		onPath[node] = true
 		defer delete(onPath, node)
 		switch node.Kind {
+		case yaml.SequenceNode:
+			for _, item := range node.Content {
+				if err := walk(item, key); err != nil {
+					return err
+				}
+			}
 		case yaml.MappingNode:
 			for i := 0; i+1 < len(node.Content); i += 2 {
 				name := node.Content[i].Value
