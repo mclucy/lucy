@@ -163,17 +163,27 @@ func mergeConfigBytes(existing []byte, values *Values) ([]byte, error) {
 }
 
 // checkStringScalars rejects non-string scalars for configuration settings,
-// which are all strings. A quoted number stays a string.
+// which are all strings. A quoted number stays a string. An alias that reaches
+// a node already on the walk path is rejected instead of walked forever.
 func checkStringScalars(data []byte) error {
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil || len(document.Content) == 0 {
 		return nil
 	}
+	onPath := map[*yaml.Node]bool{}
 	var walk func(node *yaml.Node, key string) error
 	walk = func(node *yaml.Node, key string) error {
 		if node.Kind == yaml.AliasNode {
 			node = node.Alias
 		}
+		if onPath[node] {
+			if key == "" {
+				return errors.New("config contains a recursive alias")
+			}
+			return fmt.Errorf("config %s contains a recursive alias", key)
+		}
+		onPath[node] = true
+		defer delete(onPath, node)
 		switch node.Kind {
 		case yaml.MappingNode:
 			for i := 0; i+1 < len(node.Content); i += 2 {
