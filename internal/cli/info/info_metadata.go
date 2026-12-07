@@ -339,6 +339,10 @@ func infoDependencyDelivery(role catalog.DependencyRole) string {
 		return infoDependencyDeliveryBundled
 	case catalog.DependencyServerProvided:
 		return infoDependencyDeliveryServer
+	case catalog.DependencyUnknown, catalog.DependencyRequired,
+		catalog.DependencyOptional, catalog.DependencyRecommended,
+		catalog.DependencySuggested, catalog.DependencyConflict,
+		catalog.DependencyIncompatible, catalog.DependencyPython:
 	}
 	return ""
 }
