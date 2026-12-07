@@ -109,12 +109,17 @@ type InvalidSelection struct {
 	Candidates []Installation
 }
 
+// UnsupportedSelection reports a request form the selector does not
+// implement.
+type UnsupportedSelection struct{}
+
 func (NoSelection) isSelectionOutcome()              {}
 func (Selected) isSelectionOutcome()                 {}
 func (AmbiguousSelection) isSelectionOutcome()       {}
 func (UnmatchedSelection) isSelectionOutcome()       {}
 func (MissingDeclaredSelection) isSelectionOutcome() {}
 func (InvalidSelection) isSelectionOutcome()         {}
+func (UnsupportedSelection) isSelectionOutcome()     {}
 
 // IsValid reports whether the selection names a launchable installation.
 func (s Selected) IsValid() bool {
@@ -160,14 +165,31 @@ func (r *Result) Select(request Request) error {
 	switch typed := request.(type) {
 	case InstallationRequest:
 		return r.selectDirect(typed.Installation, selectable)
+	case *InstallationRequest:
+		if typed != nil {
+			return r.selectDirect(typed.Installation, selectable)
+		}
 	case ExpectationRequest:
 		return r.selectExpectation(&typed.Expectation, selectable)
+	case *ExpectationRequest:
+		if typed != nil {
+			return r.selectExpectation(&typed.Expectation, selectable)
+		}
 	case DeclarationRequest:
 		return r.selectDeclared(&typed.Expectation, selectable)
+	case *DeclarationRequest:
+		if typed != nil {
+			return r.selectDeclared(&typed.Expectation, selectable)
+		}
 	case InferredRequest:
 		return r.selectInferred(typed.Policy, selectable)
+	case *InferredRequest:
+		if typed != nil {
+			return r.selectInferred(typed.Policy, selectable)
+		}
 	}
-	return nil
+	r.Selection = UnsupportedSelection{}
+	return &SelectionError{Outcome: UnsupportedSelection{}}
 }
 
 // selectDirect applies a caller's direct installation choice. The installation

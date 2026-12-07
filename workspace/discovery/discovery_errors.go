@@ -28,6 +28,8 @@ func (e *SelectionError) Error() string {
 		return "the declared server installation is not installed"
 	case InvalidSelection:
 		return "no launchable server installation was found"
+	case UnsupportedSelection:
+		return "the selection request is not supported"
 	}
 	return "server selection failed"
 }
