@@ -8,8 +8,8 @@ import (
 	"github.com/mclucy/lucy/catalog"
 )
 
-// Registry is one configured package registry. It answers searches, project
-// metadata, published builds, and the candidates of an explicit project.
+// Registry is one configured package registry: searches, project metadata,
+// published builds, and the candidates of an explicit project.
 type Registry interface {
 	Provider() catalog.Provider
 	Search(ctx context.Context, query Query) (SearchResponse, error)
@@ -31,8 +31,7 @@ type ArtifactFingerprint interface {
 type Audience uint8
 
 const (
-	// AudienceServer keeps projects that cannot run on a dedicated server out
-	// of the result.
+	// AudienceServer keeps projects that cannot run on a dedicated server out.
 	AudienceServer Audience = iota
 	// AudienceAny returns projects for either side.
 	AudienceAny
@@ -58,7 +57,8 @@ type Info struct {
 }
 
 // SearchResult represents a single search result with optional metadata.
-// Providers populate what their API returns; display layer handles zero values.
+// Providers populate what their API returns; the display layer handles zero
+// values.
 type SearchResult struct {
 	ProjectName string           `json:"project"`
 	Provider    catalog.Provider `json:"provider"`

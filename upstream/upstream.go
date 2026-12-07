@@ -1,12 +1,11 @@
 // Package upstream defines the core upstream abstraction layer.
 //
 // catalog.Provider identifies the source for metadata or artifacts. A provider
-// may also serve a package registry: a Registry implementation answers
-// searches, project metadata, builds, and candidates. A registered provider may
-// additionally identify artifact content (HashLookup) or publish server packs.
+// may serve a package registry (Registry: search, project metadata, builds,
+// candidates) and may additionally identify artifact content (HashLookup).
 //
 // Dependency inversion: this package defines the capability interfaces and
-// normalized conversion contracts. Concrete providers implement those small
-// interfaces and depend on these contracts, not the other way around.
-// Callers execute capability interfaces through upstream/routing.
+// normalized conversion contracts; concrete providers implement those small
+// interfaces and depend on these contracts. Callers execute them through
+// upstream/routing.
 package upstream
