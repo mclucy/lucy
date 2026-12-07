@@ -1,13 +1,9 @@
 package operation
 
 import (
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 )
 
@@ -15,42 +11,37 @@ import (
 // It returns the name the manifest carried before the change. Every other
 // declaration, the lockfile, and installed server content stay untouched, so
 // no dependency or runtime work follows a rename.
-func (s *Service) RenameServer(root string, name string) (previous string, resultErr error) {
-	root, err := filepath.Abs(root)
+func (s *Service) RenameServer(root string, name string) (string, error) {
+	name, err := document.NormalizeName(name)
 	if err != nil {
 		return "", err
 	}
-	name, err = document.NormalizeName(name)
+	var previous string
+	err = s.withWorkspace(root, func(w *workspaceSession) error {
+		manifest, err := w.manifestDocument()
+		if err != nil {
+			return err
+		}
+		if manifest == nil {
+			return fmt.Errorf("no lucy workspace found in %s", w.Root)
+		}
+		if err := workspacewrite.SafePath(w.Root, document.ManifestFilename); err != nil {
+			return err
+		}
+		previous = manifest.Name
+		if previous == name {
+			s.logger.Debug("server name unchanged", "root", w.Root, "name", name)
+			return nil
+		}
+		manifest.Name = name
+		if err := document.ManifestFile(w.Root).Write(manifest); err != nil {
+			return err
+		}
+		s.logger.Info("server renamed", "root", w.Root, "previous", previous, "name", name)
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	if err := workspacewrite.SafePath(root, document.ManifestFilename); err != nil {
-		return "", err
-	}
-	writer, err := workspacewrite.Lock(root, s.logger)
-	if err != nil {
-		return "", err
-	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	if err := filetrack.RecoverLocked(root, s.logger); err != nil {
-		return "", err
-	}
-	manifest, err := document.ManifestFile(root).Read()
-	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("no lucy workspace found in %s", root)
-	}
-	if err != nil {
-		return "", err
-	}
-	previous = manifest.Name
-	if previous == name {
-		s.logger.Debug("server name unchanged", "root", root, "name", name)
-		return previous, nil
-	}
-	manifest.Name = name
-	if err := document.ManifestFile(root).Write(manifest); err != nil {
-		return "", err
-	}
-	s.logger.Info("server renamed", "root", root, "previous", previous, "name", name)
 	return previous, nil
 }

@@ -10,12 +10,9 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/artifact"
-	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	documentpkg "github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/workspacewrite"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
@@ -81,7 +78,8 @@ func (e *CreateResolveError) Error() string { return e.Err.Error() }
 
 func (e *CreateResolveError) Unwrap() error { return e.Err }
 
-// CreatePublishError reports a failure while publishing the manifest and lock.
+// CreatePublishError reports a failure while publishing the manifest and
+// lock.
 type CreatePublishError struct {
 	Workspace       string
 	ManifestWritten bool
@@ -104,8 +102,8 @@ func (e *CreateRegistrationError) Error() string { return e.Err.Error() }
 
 func (e *CreateRegistrationError) Unwrap() error { return e.Err }
 
-// CreateInstallError reports a failure after the workspace was published. The
-// manifest and lock stay in place so the installation can be retried.
+// CreateInstallError reports a failure after the workspace was published.
+// The manifest and lock stay in place so the installation can be retried.
 type CreateInstallError struct {
 	Workspace string
 	Err       error
@@ -115,10 +113,10 @@ func (e *CreateInstallError) Error() string { return e.Err.Error() }
 
 func (e *CreateInstallError) Unwrap() error { return e.Err }
 
-// InspectCreateTarget observes path without creating it. Entries carries at
-// most five names so a later warning can name what is already there.
+// InspectCreateTarget observes an absolute path without creating it. Entries
+// carries at most five names so a later warning can name what is already there.
 func InspectCreateTarget(path string) (CreateTarget, error) {
-	absolute, err := createAbsolute(path)
+	absolute, err := absoluteRoot(path)
 	if err != nil {
 		return CreateTarget{}, err
 	}
@@ -167,7 +165,7 @@ func InspectCreateTarget(path string) (CreateTarget, error) {
 // Create writes a new manifest and lock in opts.Directory, then optionally
 // installs the server. It does not prompt; the command boundary owns choices.
 func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *CreateResult, resultErr error) {
-	root, err := createAbsolute(opts.Directory)
+	root, err := absoluteRoot(opts.Directory)
 	if err != nil {
 		return nil, err
 	}
@@ -184,137 +182,114 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	lease, err := artifactstore.AcquireOperation()
+	lease, err := s.install.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
-	writer, err := workspacewrite.Lock(root, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	releaseWriter := func() error {
-		if writer == nil {
-			return nil
+	err = s.withWorkspace(root, func(w *workspaceSession) error {
+		manifest, manifestErr := w.manifestDocument()
+		if manifestErr != nil && !opts.Force {
+			return manifestErr
 		}
-		closeErr := writer.Close()
-		writer = nil
-		return closeErr
-	}
-	defer func() { resultErr = errors.Join(resultErr, releaseWriter()) }()
-	if err := filetrack.RecoverLocked(root, s.logger); err != nil {
-		return nil, err
-	}
-	manifestExisted := false
-	switch _, err := os.Stat(filepath.Join(root, documentpkg.ManifestFilename)); {
-	case err == nil:
-		manifestExisted = true
-		if !opts.Force {
-			return nil, fmt.Errorf(
+		previous, err := w.previousDocument()
+		if err != nil {
+			return err
+		}
+		if manifest != nil && !opts.Force {
+			return fmt.Errorf(
 				"lucy.yaml exists in %s; pass --force to replace declared intent",
-				root,
+				w.Root,
 			)
 		}
-	case errors.Is(err, os.ErrNotExist):
-	default:
-		return nil, err
-	}
-	var replaced *documentpkg.Manifest
-	if opts.Force && manifestExisted {
-		replaced, _ = documentpkg.ManifestFile(root).Read()
-	}
-	old, err := documentpkg.LockFile(root).Read()
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		old = nil
-	}
-	name := strings.TrimSpace(opts.Name)
-	if name == "" {
-		name = filepath.Base(root)
-	}
-	document := newCreateDocument(opts, name)
-	if err := document.Normalize(); err != nil {
-		return nil, newCreateResolveError(root, document, err)
-	}
-	resolution, err := s.install.Sync(ctx, root, install.Resolve{
-		Basis: install.Basis{
-			Manifest:    document,
-			Previous:    old,
-			Acquisition: install.Acquisition{Trace: opts.Trace, Materialize: opts.Materialize},
-		},
-	})
-	if err != nil {
-		return nil, newCreateResolveError(root, document, err)
-	}
-	resolved := resolution.Resolved
-	manifestFile := documentpkg.ManifestFile(root)
-	writeManifest := manifestFile.Write
-	if opts.Force {
-		writeManifest = manifestFile.Replace
-	}
-	if err := writeManifest(document); err != nil {
-		return nil, &CreatePublishError{Workspace: root, Err: err}
-	}
-	publishedLock := resolved != old
-	if publishedLock {
-		if err := documentpkg.LockFile(root).Write(resolved); err != nil {
-			return nil, &CreatePublishError{
-				Workspace:       root,
-				ManifestWritten: true,
-				Err:             err,
+		name := strings.TrimSpace(opts.Name)
+		if name == "" {
+			name = filepath.Base(w.Root)
+		}
+		document := newCreateDocument(opts, name)
+		if err := document.Normalize(); err != nil {
+			return newCreateResolveError(w.Root, document, err)
+		}
+		resolution, err := s.install.Sync(ctx, w.Root, install.Resolve{
+			Basis: install.Basis{
+				Manifest:    document,
+				Previous:    previous,
+				Acquisition: install.Acquisition{Trace: opts.Trace, Materialize: opts.Materialize},
+			},
+		})
+		if err != nil {
+			return newCreateResolveError(w.Root, document, err)
+		}
+		resolved := resolution.Resolved
+		manifestFile := documentpkg.ManifestFile(w.Root)
+		writeManifest := manifestFile.Write
+		if opts.Force {
+			writeManifest = manifestFile.Replace
+		}
+		if err := writeManifest(document); err != nil {
+			return &CreatePublishError{Workspace: w.Root, Err: err}
+		}
+		publishedLock := resolved != previous
+		if publishedLock {
+			if err := documentpkg.LockFile(w.Root).Write(resolved); err != nil {
+				return &CreatePublishError{
+					Workspace:       w.Root,
+					ManifestWritten: true,
+					Err:             err,
+				}
 			}
 		}
-	}
-	result = &CreateResult{
-		Workspace:        root,
-		NonEmpty:         target.NonEmpty,
-		ReplacedManifest: manifestExisted,
-		Manifest:         document,
-		Lock:             resolved,
-	}
-	if resolution != nil {
-		result.Result = *resolution
-	}
-	result.Schema = install.ResultSchema
-	result.Outcome = install.Resolved{Reason: "new workspace"}
-	result.Server = install.ServerChange{
-		Change:    install.Added{},
-		Product:   resolved.Server.Product,
-		Minecraft: resolved.Server.Minecraft,
-		Version:   resolved.Server.CoreVersion,
-	}
-	result.TotalPackages = len(resolved.Packages)
-	result.PublishedManifest = true
-	result.PublishedLock = publishedLock
-	if replaced != nil {
-		if count := declaredPackageCount(replaced); count > 0 {
+		result = &CreateResult{
+			Workspace:        w.Root,
+			NonEmpty:         target.NonEmpty,
+			ReplacedManifest: target.ManifestExists || manifest != nil,
+			Manifest:         document,
+			Lock:             resolved,
+		}
+		if resolution != nil {
+			result.Result = *resolution
+		}
+		result.Schema = install.ResultSchema
+		result.Outcome = install.Resolved{Reason: "new workspace"}
+		result.Server = install.ServerChange{
+			Change:    install.Added{},
+			Product:   resolved.Server.Product,
+			Minecraft: resolved.Server.Minecraft,
+			Version:   resolved.Server.CoreVersion,
+		}
+		result.TotalPackages = len(resolved.Packages)
+		result.PublishedManifest = true
+		result.PublishedLock = publishedLock
+		if manifest != nil {
+			if count := declaredPackageCount(manifest); count > 0 {
+				result.Warnings = append(result.Warnings, fmt.Sprintf(
+					"replaced an existing manifest that declared %s",
+					packageCountLabel(count),
+				))
+			}
+		}
+		duplicates, err := s.registerWorkspace(w.Root)
+		if err != nil {
+			result.finalizeWarnings()
+			return &CreateRegistrationError{
+				Workspace: w.Root,
+				Err:       fmt.Errorf("register server: %w", err),
+			}
+		}
+		for _, duplicate := range duplicates {
 			result.Warnings = append(result.Warnings, fmt.Sprintf(
-				"replaced an existing manifest that declared %s",
-				packageCountLabel(count),
+				"server name %q is already used by %s; --server cannot choose between them",
+				duplicate.Name,
+				duplicate.Path,
 			))
 		}
-	}
-	duplicates, err := s.registerWorkspace(root)
-	if err != nil {
-		result.finalizeWarnings()
-		return result, &CreateRegistrationError{
-			Workspace: root,
-			Err:       fmt.Errorf("register server: %w", err),
+		if !opts.Install {
+			result.finalizeWarnings()
+			return nil
 		}
-	}
-	for _, duplicate := range duplicates {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"server name %q is already used by %s; --server cannot choose between them",
-			duplicate.Name,
-			duplicate.Path,
-		))
-	}
-	if opts.Install {
 		// Installation acquires the workspace writer lock itself.
-		if err := releaseWriter(); err != nil {
-			return result, err
+		if err := w.release(); err != nil {
+			return err
 		}
 		installMode := opts.InstallOptions
 		installMode.Basis.Manifest = document
@@ -324,9 +299,9 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 			installMode.Acquisition.Materialize = opts.Materialize
 		}
 		if err := pinWorkspaceDocuments(&installMode.Basis, document, resolved); err != nil {
-			return result, err
+			return err
 		}
-		installed, installErr := s.install.Sync(ctx, root, installMode)
+		installed, installErr := s.install.Sync(ctx, w.Root, installMode)
 		if installed != nil {
 			result.Files = installed.Files
 			result.Fetch.Cached += installed.Fetch.Cached
@@ -345,11 +320,15 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 				result.Installed = true
 			}
 			result.finalizeWarnings()
-			return result, &CreateInstallError{Workspace: root, Err: installErr}
+			return &CreateInstallError{Workspace: w.Root, Err: installErr}
 		}
 		result.Installed = true
+		result.finalizeWarnings()
+		return nil
+	})
+	if err != nil {
+		return result, err
 	}
-	result.finalizeWarnings()
 	return result, nil
 }
 
@@ -447,22 +426,4 @@ func packageCountLabel(count int) string {
 		return "1 package"
 	}
 	return fmt.Sprintf("%d packages", count)
-}
-
-// createAbsolute expands a leading home marker before resolving a creation
-// path. The interactive form cannot rely on a shell to do it.
-func createAbsolute(path string) (string, error) {
-	path = strings.TrimSpace(path)
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if path == "~" {
-			path = home
-		} else {
-			path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
-		}
-	}
-	return filepath.Abs(path)
 }

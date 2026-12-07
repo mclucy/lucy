@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 )
@@ -31,8 +30,8 @@ type DeinitResult struct {
 // interrupted installation or file transaction is recovered before state is
 // removed, and the writer lock keeps another Lucy process from writing while
 // the state disappears.
-func (s *Service) Deinitialize(root string) (result *DeinitResult, resultErr error) {
-	root, err := filepath.Abs(root)
+func (s *Service) Deinitialize(root string) (*DeinitResult, error) {
+	root, err := absoluteRoot(root)
 	if err != nil {
 		return nil, err
 	}
@@ -43,67 +42,63 @@ func (s *Service) Deinitialize(root string) (result *DeinitResult, resultErr err
 	if len(present) == 0 {
 		return nil, fmt.Errorf("no lucy workspace found in %s", root)
 	}
-
-	writer, err := workspacewrite.Lock(root, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	if err := filetrack.RecoverLocked(root, s.logger); err != nil {
-		return nil, err
-	}
-
-	// Recovery can publish declarations that an interrupted transaction
-	// restored, so observe the workspace again before removing anything.
-	present, err = presentWorkspacePaths(root)
-	if err != nil {
-		return nil, err
-	}
-	result = &DeinitResult{}
-	displaced, err := keepDisplacedFiles(root)
-	if err != nil {
-		return result, err
-	}
-	result.Displaced = displaced
-	for _, name := range []string{
-		document.ManifestFilename,
-		document.LockFilename,
-	} {
-		if !slices.Contains(present, name) {
-			continue
+	var result *DeinitResult
+	err = s.withWorkspace(root, func(w *workspaceSession) error {
+		// Recovery can publish declarations that an interrupted transaction
+		// restored, so observe the workspace again before removing anything.
+		present, err := presentWorkspacePaths(w.Root)
+		if err != nil {
+			return err
 		}
-		if err := os.Remove(filepath.Join(root, name)); err != nil {
-			return result, err
+		result = &DeinitResult{}
+		displaced, err := keepDisplacedFiles(w.Root)
+		if err != nil {
+			return err
 		}
-		result.Removed = append(result.Removed, name)
-		s.logger.Debug("workspace state removed", "path", name)
-	}
-	if s.registry == nil {
-		result.Warnings = append(
-			result.Warnings,
-			errors.New(
-				"the server list is unavailable; an entry for this directory may remain",
-			),
-		)
-	} else if err := s.registry.Unregister(root); err != nil {
-		result.Warnings = append(result.Warnings, fmt.Errorf(
-			"could not remove this directory from the server list: %w",
-			err,
-		))
-	}
-
-	detached, err := detachWorkspaceState(root)
+		result.Displaced = displaced
+		for _, name := range []string{
+			document.ManifestFilename,
+			document.LockFilename,
+		} {
+			if !slices.Contains(present, name) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(w.Root, name)); err != nil {
+				return err
+			}
+			result.Removed = append(result.Removed, name)
+			s.logger.Debug("workspace state removed", "path", name)
+		}
+		if s.registry == nil {
+			result.Warnings = append(
+				result.Warnings,
+				errors.New(
+					"the server list is unavailable; an entry for this directory may remain",
+				),
+			)
+		} else if err := s.registry.Unregister(w.Root); err != nil {
+			result.Warnings = append(result.Warnings, fmt.Errorf(
+				"could not remove this directory from the server list: %w",
+				err,
+			))
+		}
+		detached, err := detachWorkspaceState(w.Root)
+		if err != nil {
+			return err
+		}
+		if err := w.release(); err != nil {
+			return err
+		}
+		if err := removeDetachedState(w.Root, detached); err != nil {
+			return err
+		}
+		result.Removed = append(result.Removed, fsutil.WorkspaceMarker)
+		s.logger.Info("workspace deinitialized", "root", w.Root, "removed", len(result.Removed))
+		return nil
+	})
 	if err != nil {
 		return result, err
 	}
-	if err := writer.Close(); err != nil {
-		return result, err
-	}
-	if err := removeDetachedState(root, detached); err != nil {
-		return result, err
-	}
-	result.Removed = append(result.Removed, fsutil.WorkspaceMarker)
-	s.logger.Info("workspace deinitialized", "root", root, "removed", len(result.Removed))
 	return result, nil
 }
 

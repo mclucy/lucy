@@ -4,15 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 
-	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/resolve"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream/routing"
@@ -62,14 +58,39 @@ func (s *Service) Downgrade(
 	default:
 		return nil, fmt.Errorf("downgrade cannot accept a graph with runtime problems")
 	}
-	absolute, err := filepath.Abs(root)
+	root, err := absoluteRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	root = absolute
-	d, old, err := commandDocuments(root, s.logger)
+	lease, err := s.install.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
+	resultErr = s.withWorkspace(root, func(w *workspaceSession) error {
+		var downgradeErr error
+		result, downgradeErr = s.downgradeWorkspace(ctx, w, args, ecosystem, opts, steps)
+		return downgradeErr
+	})
+	return result, resultErr
+}
+
+// downgradeWorkspace plans one downgrade of an opened workspace, then applies
+// it after releasing the planning lock.
+func (s *Service) downgradeWorkspace(
+	ctx context.Context,
+	w *workspaceSession,
+	args []string,
+	ecosystem catalog.Ecosystem,
+	opts DowngradeOptions,
+	steps int,
+) (*install.Result, error) {
+	d, old, err := w.documents()
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, fmt.Errorf("lucy.yaml is required; run lucy init first")
 	}
 	if old == nil {
 		return nil, fmt.Errorf("lucy-lock.yaml is required; run lucy install first")
@@ -81,36 +102,8 @@ func (s *Service) Downgrade(
 	if old.ManifestFingerprint != baseManifest {
 		return nil, fmt.Errorf("manifest changed since the lock; run lucy install first")
 	}
-	baseLock, err := old.Fingerprint()
+	baseDocuments, err := w.pin()
 	if err != nil {
-		return nil, err
-	}
-	lease, err := artifactstore.AcquireOperation()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
-	writer, err := workspacewrite.Lock(root, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	if err := filetrack.RecoverLocked(root, s.logger); err != nil {
-		return nil, err
-	}
-	// Recovery may have replaced documents, so capture their exact state now:
-	// this is the base the plan answers, and ApplyPlan may write nothing else.
-	baseDocuments, err := install.CaptureWorkspaceDocuments(root)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyRecoveredBase(
-		baseDocuments,
-		baseManifest,
-		d.Name,
-		baseLock,
-		"downgrade",
-	); err != nil {
 		return nil, err
 	}
 	targets, err := s.selectDowngradeTargets(ctx, d, old, args, ecosystem, steps)
@@ -205,16 +198,15 @@ func (s *Service) Downgrade(
 	if err := resolved.Validate(); err != nil {
 		return nil, err
 	}
-	publishManifest := true
 	preview := install.Preview{
 		Base:            baseDocuments,
 		Manifest:        nextManifest,
 		Previous:        old,
 		Resolved:        resolved,
-		PublishManifest: publishManifest,
+		PublishManifest: true,
 		PublishLock:     true,
 	}
-	result, err = s.install.Sync(ctx, root, preview)
+	result, err := s.install.Sync(ctx, w.Root, preview)
 	if err != nil {
 		return nil, err
 	}
@@ -225,10 +217,10 @@ func (s *Service) Downgrade(
 	preview.Facts = result
 	// The commit takes the writer lock itself and rechecks the fingerprints
 	// this decision recorded, so the planning lock must be released first.
-	if err := writer.Close(); err != nil {
+	if err := w.release(); err != nil {
 		return nil, err
 	}
-	return s.install.Sync(ctx, root, install.Apply{
+	return s.install.Sync(ctx, w.Root, install.Apply{
 		Preview:     preview,
 		Acquisition: opts.Install.Acquisition,
 	})

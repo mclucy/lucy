@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -491,10 +492,27 @@ func resolveInvocationPath(base, path string) string {
 	if path == "" {
 		return filepath.Clean(base)
 	}
+	path = expandUserPath(path)
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(base, path)
+}
+
+// expandUserPath resolves a leading home marker. Interactive forms cannot rely
+// on a shell to do it.
+func expandUserPath(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~/"))
 }
 
 func displayCreateLocation(path, base string) string {
