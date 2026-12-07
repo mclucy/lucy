@@ -138,10 +138,22 @@ func checkMCDR(ctx context.Context, root string, d *document.Lock, python *Pytho
 		value = strings.TrimSpace(tail)
 	}
 	found := version.Version(value)
-	if _, err := version.ParseVersion(found, version.DialectMCDR); err != nil {
+	foundVersion, err := version.ParseVersion(found, version.DialectMCDR)
+	if err != nil {
 		return probeError(fmt.Errorf("interpret mcdreforged --version output: %w", err))
 	}
-	if found != pinned {
+	pinnedVersion, err := version.ParseVersion(pinned, version.DialectMCDR)
+	if err != nil {
+		return fmt.Errorf(
+			"the lock pins an unusable MCDReforged version %q: %w",
+			pinned,
+			err,
+		)
+	}
+	// The same release can be spelled differently in the lock and by the
+	// executable, so compare identities instead of strings.
+	if order, comparable := version.Compare(foundVersion, pinnedVersion); !comparable ||
+		order != 0 {
 		return &MCDRVersionMismatchError{
 			Path:          path,
 			FoundVersion:  found,
