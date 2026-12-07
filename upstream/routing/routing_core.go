@@ -193,6 +193,9 @@ func (r *Router) trustMavenChecksum(
 	if len(sum) != 64 {
 		return fmt.Errorf("malformed checksum for %s", a.Filename)
 	}
+	if a.Hashes == nil {
+		a.Hashes = map[string]string{}
+	}
 	a.Hashes["sha256"] = sum
 	r.logger.Debug(
 		"routing: trusted checksum adopted",
