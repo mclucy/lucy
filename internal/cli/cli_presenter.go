@@ -51,10 +51,9 @@ func (o *Output) Document(render func(io.Writer, style.Terminal) error) error {
 	return render(o.human, o.inv.Stdout)
 }
 
-func (o *Output) writeJSON(w io.Writer, value any) error {
-	var options []json.Options
+func (o *Output) writeJSON(w io.Writer, value any, options ...json.Options) error {
 	if o.json != JSONCompact {
-		options = []json.Options{jsontext.Multiline(true), jsontext.WithIndent("  ")}
+		options = append(options, jsontext.Multiline(true), jsontext.WithIndent("  "))
 	}
 	data, err := json.Marshal(value, options...)
 	if err != nil {

@@ -249,8 +249,11 @@ func (r *Runner) configurePresentation(cmd *cobra.Command) {
 
 func (r *Runner) configureServices(cmd *cobra.Command) error {
 	paths, pathErr := (app.Paths{}).Resolve()
+	r.dependencies.RegistryError = pathErr
 	if pathErr != nil {
-		if !toleratesUnreadableSettings(cmd) {
+		usesServer := cmd.Name() != "__complete" && cmd.Name() != "__completeNoDesc" &&
+			cmd.Root().PersistentFlags().Changed(cli.FlagServer)
+		if usesServer || !toleratesUnreadableSettings(cmd) {
 			return pathErr
 		}
 		r.invocation.Logger.Warn(pathErr)
@@ -320,7 +323,6 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 	r.dependencies.Files = machine.Files
 	r.dependencies.Operations = machine.Operations
 	r.dependencies.Registry = machine.Registry
-	r.dependencies.RegistryError = nil
 	r.dependencies.JavaHost = machine.JavaHost
 	return nil
 }
@@ -506,23 +508,10 @@ func (r *Runner) renderError(w io.Writer, styles fang.Styles, err error) {
 		r.selectedJSON = mode
 		return
 	}
-	var detail *report.Detail
-	if errors.As(err, &detail) && detail != nil {
-		report.RenderDetail(w, detail, r.invocation.Theme)
-		r.writeLogPath(w)
-		return
-	}
-	if cli.IsFrameworkUsageError(err) {
+	output := cli.NewOperationOutput(command, r.invocation)
+	output.WriteHumanError(w, err, r.invocation.Logger.FilePath(), func() {
 		fang.DefaultErrorHandler(w, styles, err)
-		// The framework names the rejected flag but never what this command
-		// accepts, which is the fact the caller needs to retry.
-		if hint := cli.UsageHint(command, err); hint != "" {
-			fmt.Fprintf(w, "  %s %s\n", r.invocation.Theme.Note("hint:"), hint)
-		}
-		return
-	}
-	report.New(w, r.invocation.Theme).Error(err)
-	r.writeLogPath(w)
+	})
 }
 
 func (r *Runner) writeLogPath(w io.Writer) {
@@ -536,6 +525,8 @@ func (r *Runner) Close() error {
 	var serviceErr error
 	if r.app != nil {
 		serviceErr = r.app.Close()
+	} else if r.dependencies.Network != nil {
+		serviceErr = r.dependencies.Network.Close()
 	}
 	if r.ownsHTTPClient {
 		r.httpClient.CloseIdleConnections()
@@ -585,6 +576,8 @@ type panicError struct {
 func (e *panicError) Error() string {
 	return fmt.Sprintf("internal error: %v", e.value)
 }
+
+func (*panicError) CommandPanicked() {}
 
 // Execute runs the invocation. Per-run state is reset first, so a runner
 // always starts from a clean parse result and output buffer.

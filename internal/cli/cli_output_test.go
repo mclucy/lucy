@@ -128,15 +128,12 @@ func TestWriteErrorUsesStderr(t *testing.T) {
 
 			// Unmarshal rejects trailing data, so this also proves stderr
 			// carries exactly one document.
-			var document ErrorDocument
+			var document FailureFields
 			if err := json.Unmarshal(stderr.Bytes(), &document); err != nil {
 				t.Fatalf("stderr is not one error document: %v (raw %q)", err, stderr.String())
 			}
 			if document.Schema != ErrorSchema {
 				t.Fatalf("schema = %d, want %d", document.Schema, ErrorSchema)
-			}
-			if document.Kind != ErrorKind {
-				t.Fatalf("kind = %q, want %q", document.Kind, ErrorKind)
 			}
 			if document.Code != CodeCommandFailed {
 				t.Fatalf("code = %q, want %q", document.Code, CodeCommandFailed)

@@ -247,21 +247,15 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 	submission, enqueueErr := client.RecordEvent(ctx, event)
 	r.logTelemetrySubmission("event", submission, enqueueErr)
 	if reportKind != "" {
-		body := cli.ReportBody{
+		failure := cli.NewFailure(command, commandErr, "", code)
+		body := cli.EncodeFailure(failure, cli.ReportProjection{
 			Command: command.CommandPath(),
-			Code:    code,
-			Facts:   cli.FailureFacts(commandErr),
-		}
-		if commandErr != nil {
-			body.Message = commandErr.Error()
-		}
-		if panicFailure, ok := errors.AsType[*panicError](commandErr); ok && panicFailure != nil {
-			body.Stack = telemetryPanicFunctions(panicFailure.stack)
-		}
+			Message: commandErr.Error(),
+		})
 		reportSubmission, reportErr := client.SubmitReport(ctx, telemetry.Report{
 			Kind:         reportKind,
 			InvocationID: id,
-			Body:         body.Encode(),
+			Body:         body,
 		})
 		r.logTelemetrySubmission("report", reportSubmission, reportErr)
 	}

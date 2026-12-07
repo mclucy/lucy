@@ -19,24 +19,6 @@ func cliTestResolveFailure(project string) *resolve.Failure {
 	}
 }
 
-func cliTestFailureEntries(t *testing.T, facts map[string]any) []map[string]any {
-	t.Helper()
-	if facts == nil {
-		t.Fatal("facts = nil, want failure entries")
-	}
-	raw, ok := facts["failures"]
-	if !ok {
-		t.Fatal("facts hold no failures key")
-	}
-	entries, ok := raw.([]map[string]any)
-	if !ok {
-		t.Fatalf("failures = %T, want []map[string]any", raw)
-	}
-	return entries
-}
-
-// FailureFacts walks joined errors because errors.As stops at the first
-// match, so every child failure must reach the fact document.
 func TestFailureFactsKeepsJoinedFailures(t *testing.T) {
 	t.Parallel()
 
@@ -70,7 +52,7 @@ func TestFailureFactsKeepsJoinedFailures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			entries := cliTestFailureEntries(t, FailureFacts(test.err))
+			entries := collectFacts(test.err).Failures
 			if len(entries) != len(test.projects) {
 				t.Fatalf(
 					"failure entries = %d, want %d",
@@ -78,25 +60,11 @@ func TestFailureFactsKeepsJoinedFailures(t *testing.T) {
 				)
 			}
 			for index, project := range test.projects {
-				if got := entries[index]["project"]; got != project {
+				if got := entries[index].Project; got != project {
 					t.Fatalf("entry %d project = %v, want %q", index, got, project)
 				}
-				occurrences, counted := entries[index]["occurrences"].(int)
-				want := test.occurrences[index]
-				if want == 0 {
-					if counted {
-						t.Fatalf(
-							"entry %d occurrences = %d, want absent",
-							index, occurrences,
-						)
-					}
-					continue
-				}
-				if !counted || occurrences != want {
-					t.Fatalf(
-						"entry %d occurrences = %v, want %d",
-						index, entries[index]["occurrences"], want,
-					)
+				if got, want := entries[index].Occurrences, test.occurrences[index]; got != want {
+					t.Fatalf("entry %d occurrences = %d, want %d", index, got, want)
 				}
 			}
 		})
@@ -135,21 +103,8 @@ func TestFailureFactsKeepsSearchLimitAttempts(t *testing.T) {
 				&resolve.SearchLimitError{Attempts: test.first},
 				&resolve.SearchLimitError{Attempts: test.second},
 			)
-			facts := FailureFacts(err)
-			if facts == nil {
-				t.Fatal("facts = nil, want search limit facts")
-			}
-			raw, ok := facts["search_limit"]
-			if !ok {
-				t.Fatal("facts hold no search_limit key")
-			}
-			limit, ok := raw.(map[string]any)
-			if !ok {
-				t.Fatalf("search_limit = %T, want map[string]any", raw)
-			}
-			attempts, ok := limit["attempts"].(int)
-			if !ok || attempts != test.want {
-				t.Fatalf("attempts = %v, want %d", limit["attempts"], test.want)
+			if got := collectFacts(err).SearchLimit.Attempts; got != test.want {
+				t.Fatalf("attempts = %d, want %d", got, test.want)
 			}
 		})
 	}
@@ -162,7 +117,7 @@ func TestFailureFactsIgnoresUntypedErrors(t *testing.T) {
 		errors.New("first cause"),
 		fmt.Errorf("second cause: %w", errors.New("root")),
 	)
-	if facts := FailureFacts(err); facts != nil {
-		t.Fatalf("facts = %v, want nil", facts)
+	if facts := collectFacts(err); facts.Chain != nil || facts.Failures != nil || facts.SearchLimit.Attempts != 0 {
+		t.Fatalf("facts = %+v, want no evidence", facts)
 	}
 }
