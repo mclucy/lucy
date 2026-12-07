@@ -278,9 +278,20 @@ def version_ok(dist, requirement):
         return False
 
 
+def fragment_values(fragment):
+    # pip copies the fragment text literally, so a "+" in a subdirectory name
+    # stays a "+" and is not form-decoded into a space.
+    values = {}
+    for item in fragment.split("&"):
+        name, separator, value = item.partition("=")
+        if separator and name not in values:
+            values[name] = value
+    return values
+
+
 def requirement_origin(requirement):
     parsed = urllib.parse.urlsplit(requirement.url)
-    fragment = urllib.parse.parse_qs(parsed.fragment)
+    fragment = fragment_values(parsed.fragment)
     path = parsed.path
     vcs = "+" in parsed.scheme
     revision = None
@@ -316,7 +327,7 @@ def origin_matches(dist, requirement):
         return False
     if recorded.get("url") != url:
         return False
-    if recorded.get("subdirectory") != (fragment.get("subdirectory") or [None])[0]:
+    if recorded.get("subdirectory") != fragment.get("subdirectory"):
         return False
     if vcs:
         info = recorded.get("vcs_info") or {}
@@ -326,10 +337,9 @@ def origin_matches(dist, requirement):
             info.get("requested_revision"),
         )
     hashes = recorded_hashes(recorded.get("archive_info") or {})
-    for algorithm, values in fragment.items():
-        if algorithm in ("md5", "sha1", "sha224", "sha256", "sha384", "sha512"):
-            if hashes.get(algorithm) != values[0]:
-                return False
+    for algorithm in ("md5", "sha1", "sha224", "sha256", "sha384", "sha512"):
+        if algorithm in fragment and hashes.get(algorithm) != fragment[algorithm]:
+            return False
     return True
 
 
