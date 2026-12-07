@@ -4,15 +4,12 @@ package javainstall
 
 import "os"
 
-// interruptCommand kills process because the platform does not deliver
-// interrupts to another process. Run still waits for the direct process to
-// exit.
+// interruptCommand kills because the platform delivers no interrupt.
 func interruptCommand(process *os.Process) error {
 	return process.Kill()
 }
 
-// commandExitUnconfirmed reports false because this platform describes
-// process termination with exit codes instead of signals.
+// commandExitUnconfirmed is always false without signals.
 func commandExitUnconfirmed(*os.ProcessState, bool) bool {
 	return false
 }

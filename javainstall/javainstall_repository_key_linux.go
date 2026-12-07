@@ -17,8 +17,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 )
 
-// repositoryKeyMaxBytes is the largest key file Lucy accepts. A vendor key is
-// a few kilobytes.
+// repositoryKeyMaxBytes is the largest key file Lucy accepts.
 const repositoryKeyMaxBytes = 1 << 20
 
 func addRepositoryKey(
@@ -39,8 +38,7 @@ func addRepositoryKey(
 	return writeRootFile(ctx, key.Path, data, host, input, out)
 }
 
-// fetchRepositoryKey downloads and verifies the pinned key. A key URL must
-// use HTTPS, because the pin protects only the key that arrives.
+// fetchRepositoryKey downloads and verifies the pinned key over HTTPS.
 func fetchRepositoryKey(
 	ctx context.Context,
 	key *RepositoryKey,
@@ -86,8 +84,7 @@ func fetchRepositoryKey(
 	return entity, nil
 }
 
-// verifyRepositoryKey returns the key whose primary fingerprint matches pin.
-// The comparison ignores case and whitespace.
+// verifyRepositoryKey ignores fingerprint case and whitespace.
 func verifyRepositoryKey(data []byte, pin string) (*openpgp.Entity, error) {
 	keys, err := repositoryKeys(data)
 	if err != nil {

@@ -3,6 +3,7 @@ package javainstall
 import (
 	"archive/tar"
 	"archive/zip"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -28,28 +29,21 @@ const (
 	foojayPackagesURL = "https://api.foojay.io/disco/v3.0/packages"
 	foojayIDURL       = "https://api.foojay.io/disco/v3.0/ids/"
 
-	// The package metadata only changes with releases, so a short TTL keeps
-	// the latest build current without a network read on every plan.
+	// The metadata only changes with releases, so a short TTL keeps the latest
+	// build current without a network read on every plan.
 	foojayCacheTTL = 12 * time.Hour
 )
 
 type download struct {
-	url          string
-	filename     string
-	checksum     string
-	archive      string
-	size         int64
-	javaVersion  string
-	distribution java.Distribution
-	destination  string
+	url, filename, checksum, archive, destination string
+	size                                          int64
 }
 
 type foojayPackages struct {
 	Result []foojayPackage `json:"result"`
 }
 
-// foojayPackage is one package of the package list and of the detailed
-// /ids response. The detailed response carries the download URI and checksum.
+// foojayPackage is one package of the list and of the detailed /ids response.
 type foojayPackage struct {
 	ID                string `json:"id"`
 	ArchiveType       string `json:"archive_type"`
@@ -65,7 +59,7 @@ type foojayPackage struct {
 }
 
 // anyDistributionOrder lists the distributions that a request for any
-// distribution tries in turn. foojay has no Temurin build for some old majors
+// distribution tries in turn; foojay has no Temurin build for some old majors
 // and platforms, such as Java 8 on Apple silicon.
 var anyDistributionOrder = []java.Distribution{
 	java.DistributionTemurin,
@@ -74,7 +68,7 @@ var anyDistributionOrder = []java.Distribution{
 	java.DistributionLiberica,
 }
 
-func (h *Host) downloadPlan(ctx context.Context, req Request) (*Managed, error) {
+func (h *Host) downloadPlan(ctx context.Context, req Request) (*Plan, error) {
 	architecture, ok := downloadArchitecture(h.goarch)
 	if !ok {
 		return nil, nil
@@ -91,171 +85,136 @@ func (h *Host) downloadPlan(ctx context.Context, req Request) (*Managed, error) 
 }
 
 // downloadPlanFor finds a verifiable download of the first preferred
-// distribution that has one. A runtime without the compiler is enough to run a
-// server, so it asks for a JRE before the JDK of the same distribution. One
-// package listing covers every preferred distribution for a package type, so
-// trying the next distribution does not repeat the read. The package types keep
-// separate listings because dropping the type filter reorders archive
-// candidates within a distribution.
+// distribution that has one, asking for a JRE before the JDK. Each package type
+// is listed once per distribution set; dropping the type filter would reorder
+// archive candidates.
 func (h *Host) downloadPlanFor(
 	ctx context.Context,
 	major int,
 	distributions []java.Distribution,
-	architecture string,
-	operatingSystem string,
-) (*Managed, error) {
+	architecture, operatingSystem string,
+) (*Plan, error) {
 	listings := make(map[string][]foojayPackage, 2)
 	for _, distribution := range distributions {
 		for _, packageType := range []string{"jre", "jdk"} {
 			packages, listed := listings[packageType]
 			if !listed {
 				var err error
-				packages, err = h.fetchDownloadPackages(
-					ctx,
-					major,
-					distributions,
-					architecture,
-					operatingSystem,
-					packageType,
-				)
+				packages, err = h.fetchDownloadPackages(ctx, major, distributions, architecture, operatingSystem, packageType)
 				if err != nil {
 					return nil, err
 				}
 				listings[packageType] = packages
 			}
-			for _, pkg := range packages {
-				if pkg.ID == "" ||
-					!strings.EqualFold(pkg.PackageType, packageType) ||
-					!strings.EqualFold(pkg.Distribution, string(distribution)) {
-					continue
-				}
-				build, err := h.fetchDownloadBuild(ctx, pkg.ID)
-				if err != nil {
-					h.logger.Debug(
-						"java download package unavailable",
-						"id", pkg.ID,
-						"reason", err,
-					)
-					continue
-				}
-				if build.Checksum == "" && build.ChecksumURI != "" {
-					build.Checksum, err = h.fetchChecksumFile(ctx, build.ChecksumURI)
-					if err != nil {
-						h.logger.Debug(
-							"java download checksum unavailable",
-							"id", pkg.ID,
-							"reason", err,
-						)
-						continue
-					}
-				}
-				download, ok := newDownload(pkg, build, distribution, major)
-				if !ok {
-					continue
-				}
-				root, err := h.managedRoot()
-				if err != nil {
-					return nil, fmt.Errorf("find the Java runtime directory: %w", err)
-				}
-				return &Managed{
-					Package:      download.filename,
+			found := h.pickDownload(ctx, packages, packageType, distribution, major)
+			if found == nil {
+				continue
+			}
+			root, err := h.managedRoot()
+			if err != nil {
+				return nil, fmt.Errorf("find the Java runtime directory: %w", err)
+			}
+			return &Plan{
+				summary: PlanSummary{
+					Method:       MethodDownload,
+					Package:      found.filename,
 					Distribution: distribution,
 					Major:        major,
-					root:         root,
-					download:     download,
-				}, nil
-			}
+				},
+				download:     found,
+				downloadRoot: root,
+			}, nil
 		}
 	}
 	return nil, nil
 }
 
-// newDownload combines the package list entry with the detailed build entry.
-// It reports false when the build cannot be verified or downloaded.
+func (h *Host) pickDownload(
+	ctx context.Context,
+	packages []foojayPackage,
+	packageType string,
+	distribution java.Distribution,
+	major int,
+) *download {
+	for _, pkg := range packages {
+		if pkg.ID == "" ||
+			!strings.EqualFold(pkg.PackageType, packageType) ||
+			!strings.EqualFold(pkg.Distribution, string(distribution)) {
+			continue
+		}
+		build, err := h.fetchDownloadBuild(ctx, pkg.ID)
+		if err != nil {
+			h.logger.Debug("java download package unavailable", "id", pkg.ID, "reason", err)
+			continue
+		}
+		if build.Checksum == "" && build.ChecksumURI != "" {
+			build.Checksum, err = h.fetchChecksumFile(ctx, build.ChecksumURI)
+			if err != nil {
+				h.logger.Debug("java download checksum unavailable", "id", pkg.ID, "reason", err)
+				continue
+			}
+		}
+		if found, ok := newDownload(pkg, build, distribution, major); ok {
+			return found
+		}
+	}
+	return nil
+}
+
 func newDownload(
 	pkg foojayPackage,
 	build foojayPackage,
 	distribution java.Distribution,
 	major int,
 ) (*download, bool) {
-	checksumType := strings.ToLower(strings.TrimSpace(build.ChecksumType))
-	if checksumType == "" {
-		checksumType = strings.ToLower(strings.TrimSpace(pkg.ChecksumType))
-	}
-	if checksumType != "sha256" {
+	checksumType := strings.ToLower(firstNonEmpty(build.ChecksumType, pkg.ChecksumType))
+	checksum := strings.ToLower(firstNonEmpty(build.Checksum, pkg.Checksum))
+	address := firstNonEmpty(build.DirectDownloadURI, pkg.DirectDownloadURI)
+	filename := firstNonEmpty(build.Filename, pkg.Filename)
+	if checksumType != "sha256" || checksum == "" || address == "" || filename == "" {
 		return nil, false
 	}
-	checksum := strings.TrimSpace(build.Checksum)
-	if checksum == "" {
-		checksum = strings.TrimSpace(pkg.Checksum)
-	}
-	if checksum == "" {
-		return nil, false
-	}
-	address := strings.TrimSpace(build.DirectDownloadURI)
-	if address == "" {
-		address = strings.TrimSpace(pkg.DirectDownloadURI)
-	}
-	if address == "" {
-		return nil, false
-	}
-	filename := build.Filename
-	if filename == "" {
-		filename = pkg.Filename
-	}
-	if filename == "" {
-		return nil, false
-	}
-	archive := pkg.ArchiveType
-	if archive == "" {
-		archive = downloadArchiveType(filename)
-	}
+	archive := cmp.Or(pkg.ArchiveType, downloadArchiveType(filename))
 	if archive != "tar.gz" && archive != "zip" {
 		return nil, false
 	}
-	version := pkg.JavaVersion
-	if version == "" {
-		version = build.JavaVersion
-	}
-	if version == "" {
-		version = strconv.Itoa(major)
-	}
+	version := firstNonEmpty(pkg.JavaVersion, build.JavaVersion, strconv.Itoa(major))
 	return &download{
-		url:          address,
-		filename:     filename,
-		checksum:     strings.ToLower(checksum),
-		archive:      archive,
-		size:         pkg.Size,
-		javaVersion:  version,
-		distribution: distribution,
-		destination:  downloadDirectoryName(distribution, version),
+		url: address, filename: filename, checksum: checksum, archive: archive,
+		size: pkg.Size, destination: downloadDirectoryName(distribution, version),
 	}, true
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (h *Host) fetchDownloadPackages(
 	ctx context.Context,
 	major int,
 	distributions []java.Distribution,
-	architecture string,
-	operatingSystem string,
-	packageType string,
+	architecture, operatingSystem, packageType string,
 ) ([]foojayPackage, error) {
-	query := url.Values{}
-	query.Set("version", strconv.Itoa(major))
+	query := url.Values{
+		"version":               {strconv.Itoa(major)},
+		"architecture":          {architecture},
+		"operating_system":      {operatingSystem},
+		"lib_c_type":            {downloadLibC(operatingSystem == "linux" && h.usesMusl(), operatingSystem)},
+		"archive_type":          {"tar.gz", "zip"},
+		"package_type":          {packageType},
+		"release_status":        {"ga"},
+		"latest":                {"available"},
+		"javafx_bundled":        {"false"},
+		"directly_downloadable": {"true"},
+	}
 	for _, distribution := range distributions {
 		query.Add("distribution", string(distribution))
 	}
-	query.Set("architecture", architecture)
-	query.Set("operating_system", operatingSystem)
-	musl := operatingSystem == "linux" && h.usesMusl()
-	query.Set("lib_c_type", downloadLibC(musl, operatingSystem))
-	query.Add("archive_type", "tar.gz")
-	query.Add("archive_type", "zip")
-	query.Set("package_type", packageType)
-	query.Set("release_status", "ga")
-	query.Set("latest", "available")
-	query.Set("javafx_bundled", "false")
-	query.Set("directly_downloadable", "true")
 	return h.fetchFoojay(ctx, foojayPackagesURL+"?"+query.Encode())
 }
 
@@ -270,10 +229,7 @@ func (h *Host) fetchDownloadBuild(ctx context.Context, id string) (foojayPackage
 	return builds[0], nil
 }
 
-func (h *Host) fetchFoojay(
-	ctx context.Context,
-	address string,
-) ([]foojayPackage, error) {
+func (h *Host) fetchFoojay(ctx context.Context, address string) ([]foojayPackage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -289,9 +245,9 @@ func (h *Host) fetchFoojay(
 }
 
 // fetchChecksumFile reads the sha256 digest from a checksum file that a
-// vendor publishes next to its archive. The file is "<digest>" or
-// "<digest>  <filename>". The digest then comes from the same origin as the
-// archive, so it detects a damaged download but not a replaced release.
+// vendor publishes next to its archive. The digest then comes from the same
+// origin as the archive, so it detects a damaged download but not a replaced
+// release.
 func (h *Host) fetchChecksumFile(ctx context.Context, address string) (string, error) {
 	if !strings.HasPrefix(address, "https://") {
 		return "", fmt.Errorf("checksum file %s is not served over HTTPS", address)
@@ -307,8 +263,7 @@ func (h *Host) fetchChecksumFile(ctx context.Context, address string) (string, e
 	if len(fields) == 0 {
 		return "", fmt.Errorf("checksum file %s is empty", address)
 	}
-	digest, err := hex.DecodeString(fields[0])
-	if err != nil || len(digest) != sha256.Size {
+	if digest, err := hex.DecodeString(fields[0]); err != nil || len(digest) != sha256.Size {
 		return "", fmt.Errorf("checksum file %s has no sha256 digest", address)
 	}
 	return strings.ToLower(fields[0]), nil
@@ -338,83 +293,46 @@ func downloadOperatingSystem(goos string) (string, bool) {
 	}
 }
 
-// downloadLibC returns the libc that the download must match. Windows has no
-// libc, but the API still expects a value.
 func downloadLibC(musl bool, operatingSystem string) string {
 	switch operatingSystem {
 	case "macos":
 		return "libc"
 	case "windows":
 		return "c_std_lib"
-	default:
-		if musl {
-			return "musl"
-		}
-		return "glibc"
 	}
+	if musl {
+		return "musl"
+	}
+	return "glibc"
 }
 
 func downloadArchiveType(filename string) string {
 	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
-		return "tar.gz"
-	case strings.HasSuffix(lower, ".zip"):
+	if strings.HasSuffix(lower, ".zip") {
 		return "zip"
-	default:
-		return ""
 	}
+	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+		return "tar.gz"
+	}
+	return ""
 }
 
-func downloadDirectoryName(
-	distribution java.Distribution,
-	version string,
-) string {
-	name := string(distribution) + "-" + version
-	var builder strings.Builder
-	for _, character := range name {
-		switch {
-		case character >= 'a' && character <= 'z',
-			character >= 'A' && character <= 'Z',
-			character >= '0' && character <= '9',
-			character == '.',
-			character == '-',
-			character == '_',
-			character == '+':
-			builder.WriteRune(character)
-		default:
-			builder.WriteRune('-')
+func downloadDirectoryName(distribution java.Distribution, version string) string {
+	name := strings.Map(func(r rune) rune {
+		if strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_+", r) {
+			return r
 		}
-	}
-	result := strings.Trim(builder.String(), ".-")
-	if result == "" {
+		return '-'
+	}, string(distribution)+"-"+version)
+	if name = strings.Trim(name, ".-"); name == "" {
 		return "java"
 	}
-	return result
+	return name
 }
 
-func (d *download) describe(root string) []string {
-	directory := d.destination
-	if root != "" {
-		directory = filepath.Join(root, d.destination)
-	}
-	return []string{
-		"download " + d.url,
-		"verify sha256 " + d.checksum,
-		"extract into " + directory,
-	}
-}
-
-// runDownload downloads, verifies, and extracts the archive under the root
-// captured by the plan. A directory that already exists is a finished
-// installation. A lock serializes concurrent callers of one root.
-func runDownload(
-	ctx context.Context,
-	host *Host,
-	d *download,
-	root string,
-	out io.Writer,
-) error {
+// runDownload downloads, verifies, and extracts under root; an existing
+// directory is a finished installation and a lock serializes one root.
+func runDownload(ctx context.Context, host *Host, d *download, root string, out io.Writer) error {
 	if d == nil || d.url == "" || d.checksum == "" {
 		return errors.New("incomplete java download")
 	}
@@ -439,20 +357,13 @@ func runDownload(
 		downloadProgress(out, "Already installed %s", target)
 		return nil
 	}
-
 	archive, err := os.CreateTemp(root, ".lucy-java-download-*")
 	if err != nil {
 		return err
 	}
 	archivePath := archive.Name()
 	defer os.Remove(archivePath)
-
-	downloadProgress(
-		out,
-		"Downloading %s (%s)",
-		d.filename,
-		downloadSize(d.size),
-	)
+	downloadProgress(out, "Downloading %s (%s)", d.filename, downloadSize(d.size))
 	if err := fetchDownloadArchive(ctx, host, d, archive); err != nil {
 		archive.Close()
 		return err
@@ -460,22 +371,19 @@ func runDownload(
 	if err := archive.Close(); err != nil {
 		return err
 	}
-
 	work, err := os.MkdirTemp(root, ".lucy-java-extract-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
-
 	downloadProgress(out, "Extracting %s", d.filename)
 	if err := extractDownloadArchive(archivePath, d.archive, work); err != nil {
 		return fmt.Errorf("extract %s: %w", d.filename, err)
 	}
 	source := work
-	if entry, ok := downloadSingleDirectory(work); ok {
-		source = entry
+	if entries, err := os.ReadDir(work); err == nil && len(entries) == 1 && entries[0].IsDir() {
+		source = filepath.Join(work, entries[0].Name())
 	}
-
 	if installed, err := downloadTargetExists(target); err != nil {
 		return err
 	} else if installed {
@@ -509,8 +417,7 @@ func lockRuntimeDirectory(ctx context.Context, root string) (*fsutil.FileLock, e
 	}
 }
 
-// downloadTargetExists reports whether path is an installed runtime. A file
-// at path blocks the installation instead of counting as installed.
+// downloadTargetExists rejects a file at path instead of counting it installed.
 func downloadTargetExists(path string) (bool, error) {
 	info, err := os.Stat(path)
 	switch {
@@ -525,26 +432,15 @@ func downloadTargetExists(path string) (bool, error) {
 	}
 }
 
-// fetchDownloadArchive streams the archive into dst and verifies the sha256
-// checksum while the bytes arrive. A mismatch leaves dst incomplete.
-// The request uses the invocation's configured HTTP client and context.
-func fetchDownloadArchive(
-	ctx context.Context,
-	host *Host,
-	d *download,
-	dst io.Writer,
-) error {
+// fetchDownloadArchive verifies the sha256 checksum as the bytes arrive.
+func fetchDownloadArchive(ctx context.Context, host *Host, d *download, dst io.Writer) error {
 	response, err := host.request(ctx, d.url)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", d.filename, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf(
-			"download %s: server responded %s",
-			d.filename,
-			response.Status,
-		)
+		return fmt.Errorf("download %s: server responded %s", d.filename, response.Status)
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(dst, hash), response.Body); err != nil {
@@ -552,19 +448,13 @@ func fetchDownloadArchive(
 	}
 	actual := hex.EncodeToString(hash.Sum(nil))
 	if !strings.EqualFold(actual, d.checksum) {
-		return fmt.Errorf(
-			"checksum of %s is %s, want %s",
-			d.filename,
-			actual,
-			d.checksum,
-		)
+		return fmt.Errorf("checksum of %s is %s, want %s", d.filename, actual, d.checksum)
 	}
 	return nil
 }
 
-// extractDownloadArchive unpacks the archive into dir. Every file operation
-// goes through a root, so an entry cannot reach outside dir, also not through
-// a symbolic link that an earlier entry created.
+// extractDownloadArchive unpacks through a root, so no entry can reach outside
+// dir, also not through a symbolic link that an earlier entry created.
 func extractDownloadArchive(archivePath, archiveType, dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -605,39 +495,25 @@ func extractDownloadTarGz(archivePath string, root *os.Root) error {
 		if err != nil {
 			return err
 		}
-		if err := extractDownloadTarEntry(reader, header, root); err != nil {
-			return err
-		}
-	}
-}
-
-func extractDownloadTarEntry(reader io.Reader, header *tar.Header, root *os.Root) error {
-	name, err := downloadEntryName(header.Name)
-	if err != nil {
-		return err
-	}
-	switch header.Typeflag {
-	case tar.TypeDir:
-		return root.MkdirAll(name, 0o755)
-	case tar.TypeReg:
-		return writeDownloadFile(root, name, reader, header.FileInfo().Mode())
-	case tar.TypeSymlink:
-		return writeDownloadSymlink(root, name, header.Linkname)
-	case tar.TypeLink:
-		target, err := downloadEntryName(header.Linkname)
+		name, err := downloadEntryName(header.Name)
 		if err != nil {
 			return err
 		}
-		if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		switch header.Typeflag {
+		case tar.TypeDir:
+			err = root.MkdirAll(name, 0o755)
+		case tar.TypeReg:
+			err = writeDownloadFile(root, name, reader, header.FileInfo().Mode())
+		case tar.TypeSymlink:
+			err = writeDownloadSymlink(root, name, header.Linkname)
+		case tar.TypeLink:
+			err = writeDownloadHardlink(root, name, header.Linkname)
+		default:
+			err = fmt.Errorf("archive entry %q has unsupported type %d", header.Name, header.Typeflag)
+		}
+		if err != nil {
 			return err
 		}
-		return root.Link(target, name)
-	default:
-		return fmt.Errorf(
-			"archive entry %q has unsupported type %d",
-			header.Name,
-			header.Typeflag,
-		)
 	}
 }
 
@@ -648,18 +524,18 @@ func extractDownloadZip(archivePath string, root *os.Root) error {
 	}
 	defer archive.Close()
 	for _, entry := range archive.File {
-		if err := extractDownloadZipEntry(entry, root); err != nil {
+		name, err := downloadEntryName(entry.Name)
+		if err != nil {
+			return err
+		}
+		if err := extractDownloadZipEntry(entry, name, root); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func extractDownloadZipEntry(entry *zip.File, root *os.Root) error {
-	name, err := downloadEntryName(entry.Name)
-	if err != nil {
-		return err
-	}
+func extractDownloadZipEntry(entry *zip.File, name string, root *os.Root) error {
 	mode := entry.Mode()
 	if mode&os.ModeSymlink != 0 {
 		reader, err := entry.Open()
@@ -667,12 +543,11 @@ func extractDownloadZipEntry(entry *zip.File, root *os.Root) error {
 			return err
 		}
 		target, readErr := io.ReadAll(io.LimitReader(reader, 4096))
-		closeErr := reader.Close()
+		if closeErr := reader.Close(); readErr == nil {
+			readErr = closeErr
+		}
 		if readErr != nil {
 			return readErr
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 		return writeDownloadSymlink(root, name, string(target))
 	}
@@ -686,8 +561,7 @@ func extractDownloadZipEntry(entry *zip.File, root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	writeErr := writeDownloadFile(root, name, reader, mode)
-	return errors.Join(writeErr, reader.Close())
+	return errors.Join(writeDownloadFile(root, name, reader, mode), reader.Close())
 }
 
 func writeDownloadFile(root *os.Root, name string, reader io.Reader, mode os.FileMode) error {
@@ -698,11 +572,7 @@ func writeDownloadFile(root *os.Root, name string, reader io.Reader, mode os.Fil
 	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
-	file, err := root.OpenFile(
-		name,
-		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-		permissions,
-	)
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, permissions)
 	if err != nil {
 		return err
 	}
@@ -710,6 +580,17 @@ func writeDownloadFile(root *os.Root, name string, reader io.Reader, mode os.Fil
 		return errors.Join(err, file.Close())
 	}
 	return file.Close()
+}
+
+func writeDownloadHardlink(root *os.Root, name, target string) error {
+	target, err := downloadEntryName(target)
+	if err != nil {
+		return err
+	}
+	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return err
+	}
+	return root.Link(target, name)
 }
 
 // writeDownloadSymlink creates a link whose target stays inside the extraction
@@ -722,10 +603,7 @@ func writeDownloadSymlink(root *os.Root, name, target string) error {
 		return fmt.Errorf("archive symlink %q has an absolute target", name)
 	}
 	if !downloadContained(filepath.Join(filepath.Dir(name), local)) {
-		return fmt.Errorf(
-			"archive symlink %q points outside the extraction directory",
-			name,
-		)
+		return fmt.Errorf("archive symlink %q points outside the extraction directory", name)
 	}
 	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
@@ -739,26 +617,21 @@ func writeDownloadSymlink(root *os.Root, name, target string) error {
 // link needs in order to escape.
 func verifyDownloadLinks(root *os.Root) error {
 	return fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || entry.Type()&fs.ModeSymlink == 0 {
 			return err
-		}
-		if entry.Type()&fs.ModeSymlink == 0 {
-			return nil
 		}
 		if _, err := root.Stat(filepath.FromSlash(name)); err != nil &&
 			!errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf(
 				"archive symlink %q does not resolve inside the extraction directory: %w",
-				name,
-				err,
+				name, err,
 			)
 		}
 		return nil
 	})
 }
 
-// downloadEntryName turns an archive name into a path relative to the
-// extraction root. It rejects absolute names and names that leave the root.
+// downloadEntryName rejects absolute names and names that leave the root.
 func downloadEntryName(name string) (string, error) {
 	converted := filepath.FromSlash(name)
 	if filepath.IsAbs(converted) || filepath.VolumeName(converted) != "" {
@@ -766,30 +639,13 @@ func downloadEntryName(name string) (string, error) {
 	}
 	cleaned := filepath.Clean(converted)
 	if !downloadContained(cleaned) {
-		return "", fmt.Errorf(
-			"archive entry %q escapes the extraction directory",
-			name,
-		)
+		return "", fmt.Errorf("archive entry %q escapes the extraction directory", name)
 	}
 	return cleaned, nil
 }
 
-// downloadContained reports whether a cleaned relative path stays inside its
-// root.
 func downloadContained(relative string) bool {
-	return relative != ".." &&
-		!strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
-func downloadSingleDirectory(dir string) (string, bool) {
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 {
-		return "", false
-	}
-	if !entries[0].IsDir() {
-		return "", false
-	}
-	return filepath.Join(dir, entries[0].Name()), true
+	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func downloadProgress(out io.Writer, format string, args ...any) {
@@ -800,15 +656,11 @@ func downloadProgress(out io.Writer, format string, args ...any) {
 }
 
 func downloadSize(size int64) string {
-	const (
-		kilobyte = 1 << 10
-		megabyte = 1 << 20
-	)
 	switch {
-	case size >= megabyte:
-		return fmt.Sprintf("%.0f MB", float64(size)/megabyte)
-	case size >= kilobyte:
-		return fmt.Sprintf("%.0f KB", float64(size)/kilobyte)
+	case size >= 1<<20:
+		return fmt.Sprintf("%.0f MB", float64(size)/(1<<20))
+	case size >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(size)/(1<<10))
 	case size > 0:
 		return fmt.Sprintf("%d bytes", size)
 	default:
