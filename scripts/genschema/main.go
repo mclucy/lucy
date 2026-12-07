@@ -23,6 +23,7 @@ import (
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli"
+	"github.com/mclucy/lucy/internal/cli/info"
 	"github.com/mclucy/lucy/internal/union"
 )
 
@@ -45,7 +46,7 @@ func generate(dir string, check bool) error {
 			return err
 		}
 	}
-	tables := cli.SchemaUnions()
+	tables := append(cli.SchemaUnions(), info.ResultUnions()...)
 	names := make(map[string]struct{}, len(types))
 	for _, path := range slices.Sorted(maps.Keys(types)) {
 		name := cli.SchemaFilename(path)

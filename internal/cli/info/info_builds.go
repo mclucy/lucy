@@ -38,10 +38,10 @@ func infoBuildsFromUpstream(builds []upstream.Build) []infoBuild {
 	converted := make([]infoBuild, 0, len(builds))
 	for _, build := range builds {
 		converted = append(converted, infoBuild{
-			Version:      infoCleanLine(build.Version),
+			Version:      infoClean(build.Version, infoTextLine),
 			GameVersions: infoCleanList(build.GameVersions),
 			Loaders:      infoCleanList(build.Loaders),
-			Channel:      infoCleanLine(build.Channel),
+			Channel:      infoClean(build.Channel, infoTextLine),
 			Published:    build.Published,
 		})
 	}
@@ -51,7 +51,7 @@ func infoBuildsFromUpstream(builds []upstream.Build) []infoBuild {
 func infoCleanList(values []string) []string {
 	cleaned := make([]string, 0, len(values))
 	for _, value := range values {
-		if value = infoCleanLine(value); value != "" {
+		if value = infoClean(value, infoTextLine); value != "" {
 			cleaned = append(cleaned, value)
 		}
 	}

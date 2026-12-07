@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDocument",
   "$defs": {
     "github.com.mclucy.lucy.internal.cli.info.infoAuthor": {
       "properties": {
@@ -54,112 +55,346 @@
       ]
     },
     "github.com.mclucy.lucy.internal.cli.info.infoDependency": {
-      "properties": {
-        "ref": {
-          "type": "string"
+      "oneOf": [
+        {
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "required"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "ref",
+            "kind"
+          ]
         },
-        "constraint": {
-          "type": "string"
+        {
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "optional"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "ref",
+            "kind"
+          ]
         },
-        "distribution": {
-          "type": "string"
+        {
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "bundled"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "ref",
+            "required",
+            "kind"
+          ]
         },
-        "required": {
-          "type": "boolean"
+        {
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "server"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "ref",
+            "required",
+            "kind"
+          ]
         },
-        "relationship": {
-          "type": "string"
+        {
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string"
+            },
+            "delivery": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "conflict"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "ref",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "constraint": {
+              "type": "string"
+            },
+            "delivery": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "incompatible"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "ref",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
         }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "ref",
-        "distribution",
-        "required"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.cli.info.infoDocument": {
+      "oneOf": [
+        {
+          "properties": {
+            "schema": {
+              "type": "integer"
+            },
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoEntry"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "project"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "entries",
+            "warnings",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "integer"
+            },
+            "file": {
+              "type": "string"
+            },
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoEntry"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "artifact"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "file",
+            "entries",
+            "warnings",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "github.com.mclucy.lucy.internal.cli.info.infoEntry": {
-      "properties": {
-        "title": {
-          "type": "string"
-        },
-        "summary": {
-          "type": "string"
-        },
-        "ref": {
-          "type": "string"
-        },
-        "installed": {
-          "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoInstalled"
-        },
-        "needs": {
-          "items": {
-            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+      "oneOf": [
+        {
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "license": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "authors": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoAuthor"
+              },
+              "type": "array"
+            },
+            "links": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoLink"
+              },
+              "type": "array"
+            },
+            "installed": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoInstalled"
+            },
+            "builds": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoBuild"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "project"
+            }
           },
-          "type": "array"
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "title",
+            "summary",
+            "ref",
+            "license",
+            "description",
+            "authors",
+            "links",
+            "builds",
+            "kind"
+          ]
         },
-        "optional": {
-          "items": {
-            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+        {
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "license": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "authors": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoAuthor"
+              },
+              "type": "array"
+            },
+            "links": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoLink"
+              },
+              "type": "array"
+            },
+            "identity": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoIdentity"
+            },
+            "upstream": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoUpstream"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+              },
+              "type": "array"
+            },
+            "optional": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+              },
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "artifact"
+            }
           },
-          "type": "array"
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "title",
+            "summary",
+            "ref",
+            "license",
+            "description",
+            "authors",
+            "links",
+            "identity",
+            "needs",
+            "optional",
+            "dependencies",
+            "kind"
+          ]
         },
-        "links": {
-          "items": {
-            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoLink"
-          },
-          "type": "array"
-        },
-        "description": {
-          "type": "string"
-        },
-        "authors": {
-          "items": {
-            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoAuthor"
-          },
-          "type": "array"
-        },
-        "license": {
-          "type": "string"
-        },
-        "identity": {
-          "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoIdentity"
-        },
-        "upstream": {
-          "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoUpstream"
-        },
-        "dependencies": {
-          "items": {
-            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoDependency"
-          },
-          "type": "array"
-        },
-        "dependencies_known": {
-          "type": "boolean"
-        },
-        "builds": {
-          "items": {
-            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoBuild"
-          },
-          "type": "array"
+        {
+          "type": "null"
         }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "title",
-        "summary",
-        "ref",
-        "needs",
-        "optional",
-        "links",
-        "description",
-        "authors",
-        "license",
-        "dependencies",
-        "dependencies_known",
-        "builds"
       ]
     },
     "github.com.mclucy.lucy.internal.cli.info.infoIdentity": {
@@ -207,23 +442,170 @@
       ]
     },
     "github.com.mclucy.lucy.internal.cli.info.infoLink": {
-      "properties": {
-        "label": {
-          "type": "string"
+      "oneOf": [
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "homepage"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
         },
-        "kind": {
-          "type": "string"
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "source"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
         },
-        "url": {
-          "type": "string"
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "issues"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "wiki"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "download"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "forum"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "funding"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "other"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "label",
+            "url",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
         }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "label",
-        "kind",
-        "url"
       ]
     },
     "github.com.mclucy.lucy.internal.cli.info.infoUpstream": {
@@ -243,36 +625,5 @@
       ]
     }
   },
-  "properties": {
-    "schema": {
-      "type": "integer"
-    },
-    "kind": {
-      "type": "string"
-    },
-    "file": {
-      "type": "string"
-    },
-    "entries": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.info.infoEntry"
-      },
-      "type": "array"
-    },
-    "warnings": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    }
-  },
-  "additionalProperties": false,
-  "type": "object",
-  "required": [
-    "schema",
-    "kind",
-    "entries",
-    "warnings"
-  ],
   "title": "lucy info JSON result"
 }

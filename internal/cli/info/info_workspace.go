@@ -125,7 +125,7 @@ func infoInstalledAt(
 	return &infoInstalled{
 		Ref:     infoInstalledRef(installed, lockedPackage, request),
 		Version: versionText,
-		Path:    infoCleanPath(style.DisplayPath(root, installed.Path)),
+		Path:    infoClean(style.DisplayPath(root, installed.Path), infoTextPath),
 	}
 }
 
