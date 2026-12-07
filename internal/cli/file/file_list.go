@@ -11,10 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newListCmd(
-	contracts *cli.JSONContracts,
-	inv *cli.Invocation,
-) *cobra.Command {
+func newListCmd(contracts *cli.JSONContracts, inv *cli.Invocation) *cobra.Command {
 	return (cli.Command[fileListDocument]{
 		Cobra: &cobra.Command{
 			Use:     "list",
@@ -24,10 +21,7 @@ func newListCmd(
 			Args:    cobra.NoArgs,
 		},
 		Sink: cli.Query,
-		Run: func(_ *cobra.Command, out *cli.Output, _ []string) (
-			fileListDocument,
-			error,
-		) {
+		Run: func(_ *cobra.Command, out *cli.Output, _ []string) (fileListDocument, error) {
 			return actionFileList(out, inv)
 		},
 		Text: renderFileList,
@@ -67,12 +61,7 @@ func actionFileList(
 	}, nil
 }
 
-func renderFileList(
-	_ *cobra.Command,
-	out *cli.Output,
-	_ []string,
-	document fileListDocument,
-) error {
+func renderFileList(_ *cobra.Command, out *cli.Output, _ []string, document fileListDocument) error {
 	return out.Document(func(writer io.Writer, _ style.Terminal) error {
 		if len(document.Statuses) == 0 {
 			fmt.Fprintln(writer, "No tracked files.")

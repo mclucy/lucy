@@ -136,14 +136,10 @@ func NewCommand(
 		},
 	}
 	cli.MarkHelpOnly(fileCmd)
+	for _, spec := range fileRuns {
+		fileCmd.AddCommand(newFileRunCommand(contracts, inv, apps, spec))
+	}
 	fileCmd.AddCommand(
-		newTrackCmd(contracts, inv, apps),
-		newUntrackCmd(contracts, inv, apps),
-		newUpdateCmd(contracts, inv, apps),
-		newRecoverCmd(contracts, inv, apps),
-		newRevertCmd(contracts, inv, apps),
-		newLockCmd(contracts, inv, apps),
-		newUnlockCmd(contracts, inv, apps),
 		newListCmd(contracts, inv),
 		newHistoryCmd(contracts, inv),
 	)
