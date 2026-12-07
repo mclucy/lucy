@@ -20,11 +20,12 @@ type MCDRNotFoundError struct {
 }
 
 func (e *MCDRNotFoundError) Error() string {
+	pinned := mcdrShellWord("mcdreforged==" + string(e.PinnedVersion))
 	return fmt.Sprintf(
 		"the lock requires MCDReforged %s, but mcdreforged was not found on PATH; "+
-			"run `pipx install mcdreforged==%s` or `pip install --user mcdreforged==%s`, "+
+			"run `pipx install %s` or `pip install --user %s`, "+
 			"put the directory that contains mcdreforged on PATH, and rerun `lucy install`",
-		e.PinnedVersion, e.PinnedVersion, e.PinnedVersion,
+		e.PinnedVersion, pinned, pinned,
 	)
 }
 
@@ -36,11 +37,12 @@ type MCDRVersionMismatchError struct {
 }
 
 func (e *MCDRVersionMismatchError) Error() string {
+	pinned := mcdrShellWord("mcdreforged==" + string(e.PinnedVersion))
 	return fmt.Sprintf(
 		"mcdreforged at %s is version %s, but the lock pins %s; run "+
-			"`pipx install --force mcdreforged==%s` and rerun `lucy install`, "+
+			"`pipx install --force %s` and rerun `lucy install`, "+
 			"or set `mcdr.version` to %s in `lucy.yaml` and run `lucy install` to update the lock",
-		e.Path, e.FoundVersion, e.PinnedVersion, e.PinnedVersion, e.FoundVersion,
+		e.Path, e.FoundVersion, e.PinnedVersion, pinned, e.FoundVersion,
 	)
 }
 
@@ -93,10 +95,11 @@ type MCDRProbeError struct {
 }
 
 func (e *MCDRProbeError) Error() string {
+	pinned := mcdrShellWord("mcdreforged==" + string(e.PinnedVersion))
 	return fmt.Sprintf(
 		"cannot check MCDReforged at %s: %v; reinstall it with "+
-			"`pipx install --force mcdreforged==%s` and rerun `lucy install`",
-		e.Path, e.Err, e.PinnedVersion,
+			"`pipx install --force %s` and rerun `lucy install`",
+		e.Path, e.Err, pinned,
 	)
 }
 
