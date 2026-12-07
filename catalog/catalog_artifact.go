@@ -38,7 +38,6 @@ type DescriptorModule struct {
 	// such a requirement instead of reporting it missing.
 	ClientOnly     []string               `yaml:"client_only,omitempty" json:"client_only,omitempty"`
 	ClientSideOnly bool                   `yaml:"client_side_only,omitempty" json:"client_side_only,omitzero"`
-	FoliaSupported bool                   `yaml:"folia_supported,omitempty" json:"folia_supported,omitzero"`
 	APIVersion     string                 `yaml:"api_version,omitempty" json:"api_version,omitempty"`
 	Dependencies   []DescriptorDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 }
