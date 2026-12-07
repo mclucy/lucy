@@ -86,8 +86,7 @@ func (r *Result) ObserveOwnership(workspaceRoot string) {
 			}
 			if observed.err != nil {
 				file.Ownership = OwnershipUnreadable
-				r.Diagnostics = append(r.Diagnostics, Finding{
-					Kind:     FindingOwnershipError,
+				r.Diagnostics = append(r.Diagnostics, OwnershipError{
 					Path:     file.Path,
 					Identity: installation.Identity,
 					Cause:    observed.err,
@@ -99,8 +98,7 @@ func (r *Result) ObserveOwnership(workspaceRoot string) {
 				continue
 			}
 			file.Ownership = OwnershipModified
-			r.Diagnostics = append(r.Diagnostics, Finding{
-				Kind:     FindingModifiedFile,
+			r.Diagnostics = append(r.Diagnostics, ModifiedFile{
 				Path:     file.Path,
 				Identity: installation.Identity,
 			})
@@ -168,11 +166,7 @@ func (r *Result) appendReceiptError(path string, err error) {
 	if r == nil {
 		return
 	}
-	r.Diagnostics = append(r.Diagnostics, Finding{
-		Kind:  FindingReceiptError,
-		Path:  path,
-		Cause: err,
-	})
+	r.Diagnostics = append(r.Diagnostics, ReceiptError{Path: path, Cause: err})
 }
 
 func (r *Result) clearOwnershipDiagnostics() {
@@ -181,9 +175,18 @@ func (r *Result) clearOwnershipDiagnostics() {
 	}
 	kept := r.Diagnostics[:0]
 	for _, finding := range r.Diagnostics {
-		switch finding.Kind {
-		case FindingReceiptError, FindingOwnershipError, FindingModifiedFile:
+		switch finding.(type) {
+		case ReceiptError, OwnershipError, ModifiedFile:
 			continue
+		case UnreadableFile,
+			ConflictingIdentities,
+			InvalidIdentity,
+			UnknownArtifact,
+			UnmanagedInstallation,
+			AutomaticSelection,
+			AmbiguousInstallations,
+			UnmatchedInstallations,
+			MissingDeclaredInstallation:
 		}
 		kept = append(kept, finding)
 	}

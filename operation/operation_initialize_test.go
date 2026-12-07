@@ -413,13 +413,14 @@ func TestInitializeRequiresSelectionForCompetingRuntimes(t *testing.T) {
 	if !errors.As(err, &selectionErr) {
 		t.Fatalf("Initialize error = %v, want *discovery.SelectionError", err)
 	}
-	if selectionErr.State != discovery.SelectionAmbiguous {
-		t.Fatalf("selection state = %q, want ambiguous", selectionErr.State)
+	ambiguous, ok := selectionErr.Outcome.(discovery.AmbiguousSelection)
+	if !ok {
+		t.Fatalf("selection outcome = %T, want ambiguous", selectionErr.Outcome)
 	}
-	if len(selectionErr.Installations) != 2 {
+	if len(ambiguous.Matches) != 2 {
 		t.Fatalf(
 			"ambiguous candidates = %d, want 2",
-			len(selectionErr.Installations),
+			len(ambiguous.Matches),
 		)
 	}
 	if result == nil || result.Document != nil {
@@ -454,7 +455,7 @@ func TestInitializeRequiresSelectionForCompetingRuntimes(t *testing.T) {
 		)
 	}
 
-	observed := workspace.Observe(root, discovery.Request{Policy: discovery.PolicyPreferModified})
+	observed := workspace.Observe(t.Context(), root, discovery.InferredRequest{Policy: discovery.PolicyPreferModified}, nil)
 	selection := observed.Runtime()
 	if selection == nil {
 		t.Fatalf("observation lost the declared runtime: %v", observed.SelectionError())
@@ -501,10 +502,10 @@ func TestInitializeRefusesMissingDeclaredInstallation(t *testing.T) {
 	if !errors.As(err, &selectionErr) {
 		t.Fatalf("Initialize error = %v, want *discovery.SelectionError", err)
 	}
-	if selectionErr.State != discovery.SelectionMissingDeclared {
+	if _, ok := selectionErr.Outcome.(discovery.MissingDeclaredSelection); !ok {
 		t.Fatalf(
-			"selection state = %q, want missing_declared",
-			selectionErr.State,
+			"selection outcome = %T, want missing_declared",
+			selectionErr.Outcome,
 		)
 	}
 	if got := readFileBytes(t, manifestPath); string(got) != string(manifestBytes) {
@@ -517,7 +518,7 @@ func TestInitializeRefusesMissingDeclaredInstallation(t *testing.T) {
 		t.Fatalf("refused initialization changed the receipt:\n%s", got)
 	}
 
-	observed := workspace.Observe(root, discovery.Request{Policy: discovery.PolicyPreferModified})
+	observed := workspace.Observe(t.Context(), root, discovery.InferredRequest{Policy: discovery.PolicyPreferModified}, nil)
 	if observed.Runtime() != nil {
 		t.Fatalf("observation adopted a runtime for a missing declaration")
 	}
@@ -561,7 +562,7 @@ func TestInitializeKeepsDeclarationForUnmanagedSurvivor(t *testing.T) {
 			manifest.Server.Core.ProductVersion,
 		)
 	}
-	observed := workspace.Observe(root, discovery.Request{Policy: discovery.PolicyPreferModified})
+	observed := workspace.Observe(t.Context(), root, discovery.InferredRequest{Policy: discovery.PolicyPreferModified}, nil)
 	selection := observed.Runtime()
 	if selection == nil {
 		t.Fatalf("observation lost the surviving runtime: %v", observed.SelectionError())
@@ -595,8 +596,8 @@ func TestInitializeRejectsUnmatchedExpectation(t *testing.T) {
 	if !errors.As(err, &selectionErr) {
 		t.Fatalf("Initialize error = %v, want *discovery.SelectionError", err)
 	}
-	if selectionErr.State != discovery.SelectionUnmatched {
-		t.Fatalf("selection state = %q, want unmatched", selectionErr.State)
+	if _, ok := selectionErr.Outcome.(discovery.UnmatchedSelection); !ok {
+		t.Fatalf("selection outcome = %T, want unmatched", selectionErr.Outcome)
 	}
 	if _, err := os.Stat(filepath.Join(root, documentpkg.ManifestFilename)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refused initialization wrote a manifest: %v", err)

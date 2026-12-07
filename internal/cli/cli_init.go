@@ -208,25 +208,28 @@ func initializationFailure(err error, result *operation.InitResult) error {
 	}
 	detail := &report.Detail{Cause: err}
 	var commands []string
-	switch selectionErr.State {
-	case discovery.SelectionAmbiguous:
+	if selectionErr.Outcome == nil {
+		return err
+	}
+	switch outcome := selectionErr.Outcome.(type) {
+	case discovery.AmbiguousSelection:
 		detail.Title = "several server runtimes share this directory"
-		commands = installationCommands(selectionErr.Installations)
-	case discovery.SelectionUnmatched:
+		commands = installationCommands(outcome.Matches)
+	case discovery.UnmatchedSelection:
 		detail.Title = "no installed server matches the requested filters"
-		detail.Lines = observedInstallationLines(selectionErr.Installations)
-	case discovery.SelectionMissingDeclared:
+		detail.Lines = observedInstallationLines(outcome.Observed)
+	case discovery.MissingDeclaredSelection:
 		detail.Title = "the declared server installation is missing"
-	case discovery.SelectionInvalid:
+	case discovery.InvalidSelection:
 		detail.Title = "no launchable server installation was found"
-	default:
+	case discovery.NoSelection, discovery.Selected:
 		return err
 	}
 	detail.Lines = append(detail.Lines, commands...)
 	detail.Lines = append(detail.Lines, unreadable...)
 	if len(commands) > 0 {
 		detail.Hint = "Run one of these commands to select the server to initialize."
-	} else if selectionErr.State == discovery.SelectionUnmatched {
+	} else if _, unmatched := selectionErr.Outcome.(discovery.UnmatchedSelection); unmatched {
 		detail.Hint = "Omit --core, --core-version, and --minecraft to choose interactively, or pass values that match an installed server."
 	}
 	return detail

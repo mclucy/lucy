@@ -20,18 +20,18 @@ func TestPaperDiscoveryDetectsRuntime(t *testing.T) {
 	)
 	copyProbeFixture(t, paperJar, filepath.Join(workDir, "paper.jar"))
 
-	observed := Observe(workDir, discovery.Request{})
+	observed := Observe(t.Context(), workDir, discovery.InferredRequest{}, nil)
 	server := observed.Runtime()
 	if server == nil {
 		t.Fatal("expected a selected runtime for paper fixture")
 	}
 
-	primary := server.Installation.Identity.Primary
+	primary := server.Installation.Identity.PrimaryRef()
 	if got := primary.Name.String(); got != "paper" {
 		t.Fatalf(
 			"expected Paper primary core, got %q (%+v)",
 			got,
-			server.Installation.Identity.Components,
+			server.Installation.Identity.Components(),
 		)
 	}
 }
@@ -57,12 +57,12 @@ func TestPaperDiscoveryRejectsContradictions(t *testing.T) {
 		filepath.Join(workDir, "contradiction.jar"),
 	)
 
-	observed := Observe(workDir, discovery.Request{})
+	observed := Observe(t.Context(), workDir, discovery.InferredRequest{}, nil)
 
 	// The paper-family recognizer must decline the jar rather than guess a
 	// lineage; whatever identity survives must not be a paper fork.
 	if server := observed.Runtime(); server != nil {
-		got := server.Installation.Identity.Primary.Name.String()
+		got := server.Installation.Identity.PrimaryRef().Name.String()
 		if got == "paper" || got == "paper-fork" {
 			t.Fatalf(
 				"expected contradiction to avoid paper runtime identity, got %q",

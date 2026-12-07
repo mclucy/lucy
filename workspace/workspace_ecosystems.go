@@ -61,7 +61,7 @@ func ProductServedEcosystems(
 // selectionServedEcosystems derives offers from the selected installation
 // identity only; installed packages never contribute.
 func selectionServedEcosystems(
-	selection *discovery.Selection,
+	selection *discovery.Selected,
 ) []ServedEcosystem {
 	if selection == nil || !selection.IsValid() || selection.Installation == nil {
 		return nil
@@ -69,9 +69,9 @@ func selectionServedEcosystems(
 
 	identity := selection.Installation.Identity
 	return productServedEcosystems(
-		identity.Primary.Name.String(),
-		identity.Primary,
-		identity.Components,
+		identity.PrimaryRef().Name.String(),
+		identity.PrimaryRef(),
+		identity.Components(),
 	)
 }
 

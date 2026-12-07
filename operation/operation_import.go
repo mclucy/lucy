@@ -400,6 +400,7 @@ func (s *Service) importSource(
 		// publication, so the stage was never registered.
 		stageRegistered = false
 		result, err = publishUninitializedImport(
+			ctx,
 			stage,
 			target,
 			name,
@@ -419,7 +420,12 @@ func (s *Service) importSource(
 	manifest := initResult.Document
 	lock := initResult.Lock
 
-	observed := workspace.ObserveWithAnalyses(stage, discovery.Request{}, analyses)
+	observed := workspace.Observe(
+		ctx,
+		stage,
+		discovery.InferredRequest{},
+		analyses,
+	)
 	unmanaged, err := unmanagedImportFiles(stage, observed)
 	if err != nil {
 		return nil, err
@@ -470,7 +476,7 @@ func (s *Service) importSource(
 			),
 			loaderWarnings...,
 		),
-		Discovery: initResult.Discovery.RebasePaths(stage, target),
+		Discovery: rebaseDiscovery(initResult.Discovery, stage, target),
 	}
 	if lock != nil {
 		result.ManagedPackages = len(lock.Packages)
@@ -527,6 +533,7 @@ func (s *Service) importSource(
 // is set up. The stage is private and unpublished, so no writer lock is
 // required.
 func publishUninitializedImport(
+	ctx context.Context,
 	stage, target, name, source string,
 	layout importpack.Source,
 	materialized *importpack.Result,
@@ -534,7 +541,12 @@ func publishUninitializedImport(
 	initResult *InitResult,
 	analyses *artifact.Analyses,
 ) (*ImportResult, error) {
-	observed := workspace.ObserveWithAnalyses(stage, discovery.Request{}, analyses)
+	observed := workspace.Observe(
+		ctx,
+		stage,
+		discovery.InferredRequest{},
+		analyses,
+	)
 	unmanaged, err := unmanagedImportFilePaths(stage, observed)
 	if err != nil {
 		return nil, err
@@ -561,7 +573,7 @@ func publishUninitializedImport(
 		Warnings:      append(loaderWarnings, errImportNotInitialized),
 	}
 	if initResult != nil {
-		result.Discovery = initResult.Discovery.RebasePaths(stage, target)
+		result.Discovery = rebaseDiscovery(initResult.Discovery, stage, target)
 	}
 	result.WarningMessages = warningStrings(result.Warnings)
 	return result, nil
@@ -1744,4 +1756,158 @@ func importOperatorCount(file string) (int, error) {
 		return 0, err
 	}
 	return len(ops), nil
+}
+
+// rebaseDiscovery repoints every absolute path under from to to. A caller that
+// observes a staged tree and then publishes it at another path reports the
+// published paths instead of the staging paths.
+func rebaseDiscovery(
+	result discovery.Result,
+	from, to string,
+) discovery.Result {
+	from, to = filepath.Clean(from), filepath.Clean(to)
+	if from == to || from == "." || !filepath.IsAbs(from) {
+		return result
+	}
+	rebase := func(value string) string {
+		if value == "" {
+			return ""
+		}
+		relative, err := filepath.Rel(from, value)
+		if err != nil || relative == ".." ||
+			strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return value
+		}
+		return filepath.Join(to, relative)
+	}
+	selected := -1
+	if selection, ok := result.Selection.(discovery.Selected); ok &&
+		selection.Installation != nil {
+		for index := range result.Installations {
+			if &result.Installations[index] == selection.Installation {
+				selected = index
+				break
+			}
+		}
+	}
+
+	installations := make([]discovery.Installation, len(result.Installations))
+	for index := range result.Installations {
+		installations[index] = rebaseInstallation(
+			result.Installations[index],
+			rebase,
+		)
+	}
+	result.Installations = installations
+	diagnostics := make([]discovery.Finding, len(result.Diagnostics))
+	for index := range result.Diagnostics {
+		diagnostics[index] = rebaseFinding(result.Diagnostics[index], rebase)
+	}
+	result.Diagnostics = diagnostics
+	switch selection := result.Selection.(type) {
+	case nil, discovery.NoSelection:
+	case discovery.Selected:
+		switch {
+		case selected >= 0:
+			selection.Installation = &result.Installations[selected]
+		case selection.Installation != nil:
+			installation := rebaseInstallation(
+				*selection.Installation,
+				rebase,
+			)
+			selection.Installation = &installation
+		}
+		result.Selection = selection
+	case discovery.AmbiguousSelection:
+		selection.Matches = rebaseInstallations(selection.Matches, rebase)
+		result.Selection = selection
+	case discovery.UnmatchedSelection:
+		selection.Observed = rebaseInstallations(selection.Observed, rebase)
+		result.Selection = selection
+	case discovery.MissingDeclaredSelection:
+		selection.Installed = rebaseInstallations(selection.Installed, rebase)
+		result.Selection = selection
+	case discovery.InvalidSelection:
+		selection.Candidates = rebaseInstallations(
+			selection.Candidates,
+			rebase,
+		)
+		result.Selection = selection
+	}
+	return result
+}
+
+func rebaseInstallations(
+	installations []discovery.Installation,
+	rebase func(string) string,
+) []discovery.Installation {
+	out := make([]discovery.Installation, len(installations))
+	for index := range installations {
+		out[index] = rebaseInstallation(installations[index], rebase)
+	}
+	return out
+}
+
+func rebaseInstallation(
+	installation discovery.Installation,
+	rebase func(string) string,
+) discovery.Installation {
+	installation.CorePath = rebase(installation.CorePath)
+	if installation.Files != nil {
+		files := make([]discovery.File, len(installation.Files))
+		for index := range installation.Files {
+			files[index] = installation.Files[index]
+			files[index].Path = rebase(files[index].Path)
+		}
+		installation.Files = files
+	}
+	return installation
+}
+
+func rebaseFinding(
+	finding discovery.Finding,
+	rebase func(string) string,
+) discovery.Finding {
+	switch typed := finding.(type) {
+	case discovery.UnreadableFile:
+		typed.Path = rebase(typed.Path)
+		return typed
+	case discovery.ConflictingIdentities:
+		typed.Path = rebase(typed.Path)
+		typed.Paths = rebasePaths(typed.Paths, rebase)
+		return typed
+	case discovery.InvalidIdentity:
+		typed.Path = rebase(typed.Path)
+		return typed
+	case discovery.UnknownArtifact:
+		typed.Path = rebase(typed.Path)
+		return typed
+	case discovery.ReceiptError:
+		typed.Path = rebase(typed.Path)
+		return typed
+	case discovery.OwnershipError:
+		typed.Path = rebase(typed.Path)
+		return typed
+	case discovery.ModifiedFile:
+		typed.Path = rebase(typed.Path)
+		return typed
+	case discovery.UnmanagedInstallation,
+		discovery.AutomaticSelection,
+		discovery.AmbiguousInstallations,
+		discovery.UnmatchedInstallations,
+		discovery.MissingDeclaredInstallation:
+		return finding
+	}
+	return finding
+}
+
+func rebasePaths(paths []string, rebase func(string) string) []string {
+	if paths == nil {
+		return nil
+	}
+	out := make([]string, len(paths))
+	for index := range paths {
+		out[index] = rebase(paths[index])
+	}
+	return out
 }

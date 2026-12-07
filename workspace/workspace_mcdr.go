@@ -9,11 +9,8 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// WrapperInfo describes non-jar wrappers around a server directory.
-type WrapperInfo struct {
-	MCDR *MCDREnv `json:"mcdr,omitempty"`
-}
-
+// MCDREnv describes an MCDR wrapper around a server directory. A nil value
+// means the anchor is not MCDR-managed.
 type MCDREnv struct {
 	Version version.Version `json:"version"`
 	Config  *MCDRConfig     `json:"config,omitempty"`

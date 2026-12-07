@@ -1,11 +1,9 @@
 package discovery
 
 import (
-	"encoding/json/v2"
 	"path/filepath"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -64,7 +62,7 @@ func fabricMetaLauncherInstallation(
 	if err != nil {
 		return Installation{}, false
 	}
-	mainClass, ok := readArchiveManifestMainClass(archive)
+	mainClass, ok := readArchiveManifestValue(archive, "main-class")
 	if !ok || mainClass != fabricMetaLauncherMainClass {
 		return Installation{}, false
 	}
@@ -74,7 +72,7 @@ func fabricMetaLauncherInstallation(
 	}
 
 	installation := NewInstallation(
-		fabricIdentity(loaderVersion, gameVersion),
+		NewFabricIdentity(loaderVersion, gameVersion),
 		file.Path(),
 	)
 
@@ -110,7 +108,8 @@ func fabricShimInstallation(s *scan, file *artifact) (Installation, bool) {
 		return Installation{}, false
 	}
 	properties, ok, err := readArchiveEntry(archive, fabricLaunchPropertiesPath)
-	if err != nil || !ok || !fabricLauncherPropertiesAreServer(properties) {
+	if err != nil || !ok ||
+		!fabricLauncherPropertiesAreServer(parseProperties(properties)) {
 		return Installation{}, false
 	}
 
@@ -118,10 +117,12 @@ func fabricShimInstallation(s *scan, file *artifact) (Installation, bool) {
 	if loaderVersion == versionpkg.Unknown {
 		loaderVersion = parseFabricLauncherBundledLoaderVersion(archive)
 	}
-	launcherProperties := []byte(nil)
+	var launcherProperties map[string]string
 	propertiesFile, hasProperties := s.Sibling(file, fabricLauncherPropertiesPath)
 	if hasProperties && !propertiesFile.IsDirectory() {
-		launcherProperties, _ = propertiesFile.Read()
+		if data, err := propertiesFile.Read(); err == nil {
+			launcherProperties = parseProperties(data)
+		}
 	}
 	if gameVersion == versionpkg.Unknown {
 		gameVersion = parseFabricLauncherSidecarGameVersion(s, file)
@@ -142,7 +143,7 @@ func fabricShimInstallation(s *scan, file *artifact) (Installation, bool) {
 	}
 
 	installation := NewInstallation(
-		fabricIdentity(loaderVersion, gameVersion),
+		NewFabricIdentity(loaderVersion, gameVersion),
 		file.Path(),
 	)
 	if hasServerJar {
@@ -184,7 +185,7 @@ func fabricGeneratedLauncherInstallations(s *scan) []Installation {
 			continue
 		}
 		installation := NewInstallation(
-			fabricIdentity(loaderVersion, gameVersion),
+			NewFabricIdentity(loaderVersion, gameVersion),
 			file.Path(),
 		)
 		addLocalClassPathFiles(s, &installation, file, classPath)
@@ -229,23 +230,11 @@ func fabricServerPayloadMatches(
 	if err != nil || !ok {
 		return false
 	}
-	version, guarded, err := mojangVersionFromJSON(data)
-	if err != nil || guarded {
+	spec, err := readVersionJSON(data)
+	if err != nil || spec.installer {
 		return false
 	}
-	if version == gameVersion {
-		return true
-	}
-
-	var metadata struct {
-		Name          string `json:"name"`
-		ReleaseTarget string `json:"release_target"`
-	}
-	if err := json.Unmarshal(data, &metadata); err != nil {
-		return false
-	}
-	return versionpkg.Version(strings.TrimSpace(metadata.Name)) == gameVersion ||
-		versionpkg.Version(strings.TrimSpace(metadata.ReleaseTarget)) == gameVersion
+	return spec.version() == gameVersion
 }
 
 // fabricLaunchJarIdentity validates a generated Fabric launch jar from its
@@ -265,7 +254,8 @@ func fabricLaunchJarIdentity(file *artifact) (
 		return versionpkg.Unknown, versionpkg.Unknown, nil, false
 	}
 	properties, found, err := readArchiveEntry(archive, fabricLaunchPropertiesPath)
-	if err != nil || !found || !fabricLauncherPropertiesAreServer(properties) {
+	if err != nil || !found ||
+		!fabricLauncherPropertiesAreServer(parseProperties(properties)) {
 		return versionpkg.Unknown, versionpkg.Unknown, nil, false
 	}
 	return loaderVersion, gameVersion, classPath, true
@@ -352,31 +342,6 @@ func addLocalClassPathFiles(
 		if file, ok := s.File(path); ok && !file.IsDirectory() {
 			installation.AddFile(file.Path(), RoleLibrary)
 		}
-	}
-}
-
-func fabricIdentity(
-	loaderVersion versionpkg.Version,
-	gameVersion versionpkg.Version,
-) Identity {
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemFabric,
-			Name:      "fabric",
-			Version:   loaderVersion,
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemFabric,
-				Name:      "fabric-loader",
-				Version:   loaderVersion,
-			},
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      "minecraft",
-				Version:   gameVersion,
-			},
-		},
 	}
 }
 

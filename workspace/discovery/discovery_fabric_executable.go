@@ -2,7 +2,6 @@ package discovery
 
 import (
 	"archive/zip"
-	"bufio"
 	"encoding/json/v2"
 	"path/filepath"
 	"strings"
@@ -36,52 +35,27 @@ func parseFabricInstallProperties(zipReader *zip.Reader) (
 	gameVersion versionpkg.Version,
 	ok bool,
 ) {
-	loaderVersion = versionpkg.Unknown
-	gameVersion = versionpkg.Unknown
-	for _, f := range zipReader.File {
-		if f.Name != fabricInstallPropertiesPath {
-			continue
-		}
-		r, err := f.Open()
-		if err != nil {
-			continue
-		}
-
-		scanner := bufio.NewScanner(r)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if after, found := strings.CutPrefix(
-				line,
-				"fabric-loader-version=",
-			); found {
-				loaderVersion = versionpkg.Version(strings.TrimSpace(after))
-			} else if after, found := strings.CutPrefix(
-				line,
-				"game-version=",
-			); found {
-				gameVersion = versionpkg.Version(strings.TrimSpace(after))
-			}
-		}
-		scanErr := scanner.Err()
-		_ = r.Close()
-		if scanErr == nil && loaderVersion != versionpkg.Unknown &&
-			gameVersion != versionpkg.Unknown {
-			return loaderVersion, gameVersion, true
-		}
+	data, found, err := readArchiveEntry(zipReader, fabricInstallPropertiesPath)
+	if err != nil || !found {
+		return versionpkg.Unknown, versionpkg.Unknown, false
 	}
-
-	return loaderVersion, gameVersion, false
+	properties := parseProperties(data)
+	loaderVersion = versionpkg.Version(
+		strings.TrimSpace(properties["fabric-loader-version"]),
+	)
+	gameVersion = versionpkg.Version(
+		strings.TrimSpace(properties["game-version"]),
+	)
+	if loaderVersion == versionpkg.Unknown || gameVersion == versionpkg.Unknown {
+		return versionpkg.Unknown, versionpkg.Unknown, false
+	}
+	return loaderVersion, gameVersion, true
 }
 
-func fabricLauncherPropertiesAreServer(data []byte) bool {
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if after, found := strings.CutPrefix(line, "launch.mainClass="); found {
-			return after == fabricModernKnotServer || after == fabricLegacyKnotServer
-		}
-	}
-
-	return false
+func fabricLauncherPropertiesAreServer(properties map[string]string) bool {
+	mainClass := properties["launch.mainClass"]
+	return mainClass == fabricModernKnotServer ||
+		mainClass == fabricLegacyKnotServer
 }
 
 // parseFabricLauncherManifest returns the loader and game versions named by
@@ -95,7 +69,7 @@ func parseFabricLauncherManifest(zipReader *zip.Reader) (
 ) {
 	loaderVersion = versionpkg.Unknown
 	gameVersion = versionpkg.Unknown
-	classPath = parseArchiveClassPath(zipReader)
+	classPath = archiveClassPath(zipReader)
 	for _, entry := range classPath {
 		if parsed, found := fabricClassPathVersion(entry, "fabric-loader"); found {
 			loaderVersion = parsed
@@ -122,54 +96,6 @@ func fabricClassPathVersion(classPath, artifact string) (versionpkg.Version, boo
 		return versionpkg.Version(candidate), true
 	}
 	return versionpkg.Unknown, false
-}
-
-// readArchiveManifestMainClass returns the Main-Class attribute of a jar
-// manifest, unfolding its continuation lines first.
-func readArchiveManifestMainClass(zipReader *zip.Reader) (string, bool) {
-	data, ok, err := readArchiveEntry(zipReader, "META-INF/MANIFEST.MF")
-	if err != nil || !ok {
-		return "", false
-	}
-	for _, line := range unfoldManifestLines(data) {
-		if value, found := strings.CutPrefix(line, "Main-Class: "); found {
-			return strings.TrimSpace(value), true
-		}
-	}
-	return "", false
-}
-
-// parseArchiveClassPath returns the entries of the first Class-Path
-// attribute in a jar manifest.
-func parseArchiveClassPath(zipReader *zip.Reader) []string {
-	data, ok, err := readArchiveEntry(zipReader, "META-INF/MANIFEST.MF")
-	if err != nil || !ok {
-		return nil
-	}
-	for _, line := range unfoldManifestLines(data) {
-		value, found := strings.CutPrefix(line, "Class-Path: ")
-		if !found {
-			continue
-		}
-		return strings.Fields(value)
-	}
-	return nil
-}
-
-// unfoldManifestLines joins the continuation lines of a JAR manifest. A
-// continuation line starts with a single space that is not part of the value.
-func unfoldManifestLines(data []byte) []string {
-	raw := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	lines := make([]string, 0, len(raw))
-	for _, line := range raw {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, " ") && len(lines) > 0 {
-			lines[len(lines)-1] += line[1:]
-			continue
-		}
-		lines = append(lines, line)
-	}
-	return lines
 }
 
 func parseFabricLauncherBundledLoaderVersion(zipReader *zip.Reader) versionpkg.Version {
@@ -201,22 +127,11 @@ func parseFabricLauncherSidecarGameVersion(
 	if err != nil {
 		return versionpkg.Unknown
 	}
-
-	var metadata struct {
-		Name          string `json:"name"`
-		ReleaseTarget string `json:"release_target"`
-	}
-	if err := json.Unmarshal(data, &metadata); err != nil {
+	spec, err := readVersionJSON(data)
+	if err != nil {
 		return versionpkg.Unknown
 	}
-	if strings.TrimSpace(metadata.Name) != "" {
-		return versionpkg.Version(metadata.Name)
-	}
-	if strings.TrimSpace(metadata.ReleaseTarget) != "" {
-		return versionpkg.Version(metadata.ReleaseTarget)
-	}
-
-	return versionpkg.Unknown
+	return spec.gameVersion()
 }
 
 // parseServerJarGameVersion reads the game version from the version.json of a
@@ -233,30 +148,11 @@ func parseServerJarGameVersion(file *artifact) versionpkg.Version {
 	if err != nil || !ok {
 		return versionpkg.Unknown
 	}
-	version, guarded, err := mojangVersionFromJSON(data)
-	if err != nil || guarded {
+	spec, err := readVersionJSON(data)
+	if err != nil || spec.installer {
 		return versionpkg.Unknown
 	}
-	if isMinecraftReleaseVersion(string(version)) {
-		return version
-	}
-
-	var metadata struct {
-		Name          string `json:"name"`
-		ReleaseTarget string `json:"release_target"`
-	}
-	if err := json.Unmarshal(data, &metadata); err != nil {
-		return versionpkg.Unknown
-	}
-	for _, candidate := range []string{
-		strings.TrimSpace(metadata.Name),
-		strings.TrimSpace(metadata.ReleaseTarget),
-	} {
-		if isMinecraftReleaseVersion(candidate) {
-			return versionpkg.Version(candidate)
-		}
-	}
-	return versionpkg.Unknown
+	return spec.version()
 }
 
 // fabricLauncherServerJarPath returns the server jar that the launch shim at
@@ -265,38 +161,14 @@ func parseServerJarGameVersion(file *artifact) versionpkg.Version {
 // server.jar when the file or the entry is missing.
 func fabricLauncherServerJarPath(
 	primaryPath string,
-	properties []byte,
+	properties map[string]string,
 ) string {
 	name := minecraftServerJarName
-	if value := propertiesValue(properties, fabricServerJarProperty); value != "" {
+	if value := properties[fabricServerJarProperty]; value != "" {
 		name = value
 	}
 	if filepath.IsAbs(name) {
 		return filepath.Clean(name)
 	}
 	return filepath.Join(filepath.Dir(primaryPath), name)
-}
-
-// propertiesValue returns the value of key in a Java properties payload, or
-// "" when the key is absent.
-func propertiesValue(data []byte, key string) string {
-	var value string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
-			continue
-		}
-
-		separator := strings.IndexAny(line, "=:\t ")
-		if separator < 0 {
-			continue
-		}
-		propertyKey := strings.TrimSpace(line[:separator])
-		if propertyKey != key {
-			continue
-		}
-		propertyValue := strings.TrimLeft(line[separator:], "=:\t ")
-		value = strings.TrimSpace(propertyValue)
-	}
-	return value
 }

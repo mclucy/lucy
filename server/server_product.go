@@ -38,6 +38,10 @@ const (
 	ProductBungeeCord       Product = "bungeecord"
 	ProductVelocity         Product = "velocity"
 	ProductWaterfall        Product = "waterfall"
+	ProductReaper           Product = "reaper"
+	ProductLeaf             Product = "leaf"
+	ProductDivine           Product = "divine"
+	ProductPufferfish       Product = "pufferfish"
 )
 
 func (p Product) String() string {
@@ -148,12 +152,21 @@ type productDefinition struct {
 	CoreVersionExample        string
 	SupportsStableCoreVersion bool
 	InstallerVersionArgument  string
+	// Preference ranks an observed runtime whose primary spelling maps to
+	// this product. Lower tiers, then lower orders, win.
+	Preference *preferenceRank
+}
+
+type preferenceRank struct {
+	Tier  int
+	Order int
 }
 
 // Canonical names and aliases match with or without the native ecosystem.
 // QualifiedAliases require it, so "forge" can identify SpongeForge only in Sponge.
 var productDefinitions = map[Product]productDefinition{
 	ProductMinecraft: {
+		Preference:              &preferenceRank{Tier: 4, Order: 0},
 		Title:                   "Minecraft",
 		Ecosystem:               catalog.EcosystemMinecraft,
 		Aliases:                 []catalog.Name{"mc", "vanilla"},
@@ -161,8 +174,9 @@ var productDefinitions = map[Product]productDefinition{
 		TracksMinecraftChannels: true,
 	},
 	ProductFabric: {
-		Title:     "Fabric",
-		Ecosystem: catalog.EcosystemFabric,
+		Preference: &preferenceRank{Tier: 1, Order: 2},
+		Title:      "Fabric",
+		Ecosystem:  catalog.EcosystemFabric,
 		Loader: loaderDefinition{
 			Component: "fabric-loader",
 			Spellings: []catalog.Name{"fabric", "fabricloader"},
@@ -173,8 +187,9 @@ var productDefinitions = map[Product]productDefinition{
 		CoreVersionExample:      "0.16.9",
 	},
 	ProductQuilt: {
-		Title:     "Quilt",
-		Ecosystem: catalog.EcosystemQuilt,
+		Preference: &preferenceRank{Tier: 1, Order: 3},
+		Title:      "Quilt",
+		Ecosystem:  catalog.EcosystemQuilt,
 		Loader: loaderDefinition{
 			Component: "quilt-loader",
 			Spellings: []catalog.Name{"quilt", "quiltloader"},
@@ -185,6 +200,7 @@ var productDefinitions = map[Product]productDefinition{
 		CoreVersionExample:      "0.27.1",
 	},
 	ProductForge: {
+		Preference:               &preferenceRank{Tier: 1, Order: 1},
 		Title:                    "Forge",
 		Ecosystem:                catalog.EcosystemForge,
 		Loader:                   loaderDefinition{Component: "forge"},
@@ -193,6 +209,7 @@ var productDefinitions = map[Product]productDefinition{
 		InstallerVersionArgument: "--fml.forgeVersion",
 	},
 	ProductNeoForge: {
+		Preference:               &preferenceRank{Tier: 1, Order: 0},
 		Title:                    "NeoForge",
 		Ecosystem:                catalog.EcosystemNeoForge,
 		Loader:                   loaderDefinition{Component: "neoforge"},
@@ -206,15 +223,18 @@ var productDefinitions = map[Product]productDefinition{
 		Aliases:   []catalog.Name{"mcdr"},
 	},
 	ProductCraftBukkit: {
-		Title:     "CraftBukkit",
-		Ecosystem: catalog.EcosystemBukkit,
-		Aliases:   []catalog.Name{"bukkit"},
+		Preference: &preferenceRank{Tier: 3, Order: 2},
+		Title:      "CraftBukkit",
+		Ecosystem:  catalog.EcosystemBukkit,
+		Aliases:    []catalog.Name{"bukkit"},
 	},
 	ProductSpigot: {
-		Title:     "Spigot",
-		Ecosystem: catalog.EcosystemBukkit,
+		Preference: &preferenceRank{Tier: 3, Order: 1},
+		Title:      "Spigot",
+		Ecosystem:  catalog.EcosystemBukkit,
 	},
 	ProductPaper: {
+		Preference:                &preferenceRank{Tier: 3, Order: 0},
 		Title:                     "Paper",
 		Ecosystem:                 catalog.EcosystemPaper,
 		SupportsCreate:            true,
@@ -222,52 +242,95 @@ var productDefinitions = map[Product]productDefinition{
 		SupportsStableCoreVersion: true,
 	},
 	ProductPurpur: {
+		Preference:         &preferenceRank{Tier: 2, Order: 4},
 		Title:              "Purpur",
 		Ecosystem:          catalog.EcosystemPaper,
 		SupportsCreate:     true,
 		CoreVersionExample: "latest",
 	},
 	ProductFolia: {
-		Title:     "Folia",
-		Ecosystem: catalog.EcosystemPaper,
+		Preference: &preferenceRank{Tier: 2, Order: 5},
+		Title:      "Folia",
+		Ecosystem:  catalog.EcosystemPaper,
 	},
 	ProductLeaves: {
-		Title:     "Leaves",
-		Ecosystem: catalog.EcosystemPaper,
+		Preference: &preferenceRank{Tier: 2, Order: 6},
+		Title:      "Leaves",
+		Ecosystem:  catalog.EcosystemPaper,
 	},
-	ProductArclight:         {Title: "Arclight"},
-	ProductArclightForge:    {Title: "Arclight Forge"},
-	ProductArclightNeoForge: {Title: "Arclight NeoForge"},
-	ProductArclightFabric:   {Title: "Arclight Fabric"},
-	ProductCatServer:        {Title: "CatServer"},
-	ProductYouer:            {Title: "Youer"},
+	ProductArclight: {
+		Title:      "Arclight",
+		Preference: &preferenceRank{Tier: 0, Order: 1},
+	},
+	ProductArclightForge: {
+		Title:      "Arclight Forge",
+		Preference: &preferenceRank{Tier: 0, Order: 1},
+	},
+	ProductArclightNeoForge: {
+		Title:      "Arclight NeoForge",
+		Preference: &preferenceRank{Tier: 0, Order: 1},
+	},
+	ProductArclightFabric: {
+		Title:      "Arclight Fabric",
+		Preference: &preferenceRank{Tier: 0, Order: 1},
+	},
+	ProductCatServer: {
+		Title:      "CatServer",
+		Preference: &preferenceRank{Tier: 0, Order: 2},
+	},
+	ProductYouer: {
+		Title:      "Youer",
+		Preference: &preferenceRank{Tier: 0, Order: 0},
+	},
+	ProductReaper: {
+		Title:      "Reaper",
+		Preference: &preferenceRank{Tier: 2, Order: 0},
+	},
+	ProductLeaf: {
+		Title:      "Leaf",
+		Preference: &preferenceRank{Tier: 2, Order: 1},
+	},
+	ProductDivine: {
+		Title:      "Divine",
+		Preference: &preferenceRank{Tier: 2, Order: 2},
+	},
+	ProductPufferfish: {
+		Title:      "Pufferfish",
+		Preference: &preferenceRank{Tier: 2, Order: 3},
+	},
 	ProductSpongeVanilla: {
+		Preference:       &preferenceRank{Tier: 3, Order: 3},
 		Title:            "SpongeVanilla",
 		Ecosystem:        catalog.EcosystemSponge,
 		Aliases:          []catalog.Name{"sponge"},
 		QualifiedAliases: []catalog.Name{"vanilla", "minecraft", "mc"},
 	},
 	ProductSpongeForge: {
+		Preference:       &preferenceRank{Tier: 0, Order: 4},
 		Title:            "SpongeForge",
 		Ecosystem:        catalog.EcosystemSponge,
 		QualifiedAliases: []catalog.Name{"forge"},
 	},
 	ProductSpongeNeo: {
+		Preference:       &preferenceRank{Tier: 0, Order: 3},
 		Title:            "SpongeNeo",
 		Ecosystem:        catalog.EcosystemSponge,
 		QualifiedAliases: []catalog.Name{"neo", "neoforge"},
 	},
 	ProductBungeeCord: {
-		Title:     "BungeeCord",
-		Ecosystem: catalog.EcosystemBungeeCord,
+		Preference: &preferenceRank{Tier: 5, Order: 0},
+		Title:      "BungeeCord",
+		Ecosystem:  catalog.EcosystemBungeeCord,
 	},
 	ProductVelocity: {
-		Title:     "Velocity",
-		Ecosystem: catalog.EcosystemVelocity,
+		Preference: &preferenceRank{Tier: 5, Order: 0},
+		Title:      "Velocity",
+		Ecosystem:  catalog.EcosystemVelocity,
 	},
 	ProductWaterfall: {
-		Title:     "Waterfall",
-		Ecosystem: catalog.EcosystemBungeeCord,
+		Preference: &preferenceRank{Tier: 5, Order: 0},
+		Title:      "Waterfall",
+		Ecosystem:  catalog.EcosystemBungeeCord,
 	},
 }
 
@@ -291,6 +354,31 @@ func NormalizeProduct(request catalog.VersionedRef) (Match, bool) {
 		}
 	}
 	return Match{}, false
+}
+
+// PreferenceRank returns the observation preference rank of a product or
+// loader spelling. Lower tiers, then lower orders, win. A spelling that names
+// no ranked product returns false.
+func PreferenceRank(spelling string) (tier, order int, ok bool) {
+	product, known := ParseProduct(spelling)
+	if !known {
+		name := catalog.Name(strings.ToLower(strings.TrimSpace(spelling)))
+		for candidate, definition := range productDefinitions {
+			if !definition.Loader.recognizes(name) {
+				continue
+			}
+			product, known = candidate, true
+			break
+		}
+	}
+	if !known {
+		return 0, 0, false
+	}
+	definition, exists := productDefinitions[product]
+	if !exists || definition.Preference == nil {
+		return 0, 0, false
+	}
+	return definition.Preference.Tier, definition.Preference.Order, true
 }
 
 // ParseProduct resolves a product spelling without an ecosystem

@@ -16,7 +16,7 @@ func TestObserveIgnoresJarNamedDirectory(t *testing.T) {
 		t.Fatalf("create jar-named directory: %v", err)
 	}
 
-	observed := Observe(root, discovery.Request{})
+	observed := Observe(t.Context(), root, discovery.InferredRequest{}, nil)
 	if observed.Runtime() != nil {
 		t.Fatalf("observation selected %#v, want no runtime", observed.Runtime())
 	}

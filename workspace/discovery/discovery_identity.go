@@ -1,8 +1,6 @@
 package discovery
 
 import (
-	"errors"
-	"fmt"
 	"iter"
 	"path/filepath"
 	"slices"
@@ -44,112 +42,184 @@ type File struct {
 	Ownership Ownership
 }
 
-// Identity is the observed runtime identity of an installation. Primary is a
-// value; Components carry the additional runtime components that detectors
-// proved. Normalize canonicalizes both in place before any comparison.
+// Identity is the observed runtime identity of an installation. Build it
+// through a constructor; the zero value is invalid. The primary runtime names
+// the executable product, Minecraft is its game version, and the loader
+// components carry the additional runtimes that detectors proved.
 type Identity struct {
-	Primary    catalog.VersionedRef
-	Components []catalog.VersionedRef
+	primary   catalog.VersionedRef
+	minecraft versionpkg.Version
+	loaders   []catalog.VersionedRef
 }
 
-// Normalize canonicalizes names and ecosystems, removes exact duplicates, and
-// upgrades an unknown component version to a concrete one when both occur for
-// the same base identity. Conflicting concrete versions for one base identity
-// are kept and reported as an error so the caller can emit a typed diagnostic;
-// they are never silently erased.
-func (i *Identity) Normalize() error {
-	if i == nil {
-		return errors.New("discovery: nil identity")
+// NewVanillaIdentity is an unmodified Minecraft server core.
+func NewVanillaIdentity(minecraft versionpkg.Version) Identity {
+	return Identity{
+		primary: catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemMinecraft,
+			Name:      "minecraft",
+			Version:   normalizedVersion(minecraft),
+		},
+		minecraft: normalizedVersion(minecraft),
 	}
+}
 
-	var problems []error
-	primary, ok := canonicalPrimary(i.Primary)
-	if !ok {
-		problems = append(problems, fmt.Errorf(
-			"invalid primary runtime %q",
-			i.Primary.StringQualified(),
-		))
-	} else {
-		i.Primary = primary
+// NewPaperIdentity is a CraftBukkit-derived server. Fork is the normalized
+// lineage spelling; Build is the core build number.
+func NewPaperIdentity(
+	fork string,
+	minecraft versionpkg.Version,
+	build versionpkg.Version,
+) Identity {
+	fork = strings.ToLower(strings.TrimSpace(fork))
+	return Identity{
+		primary: catalog.VersionedRef{
+			Ecosystem: paperForkEcosystem(fork),
+			Name:      catalog.Name(fork),
+			Version:   normalizedVersion(build),
+		},
+		minecraft: normalizedVersion(minecraft),
 	}
-	primaryKey := ""
-	if ok {
-		primaryKey = componentKey(i.Primary)
-	}
+}
 
-	components := make([]catalog.VersionedRef, 0, len(i.Components))
-	indexes := make(map[string]int, len(i.Components))
-	seen := make(map[string]bool, len(i.Components))
-	for _, raw := range i.Components {
-		component, ok := canonicalComponent(raw)
-		if !ok {
-			problems = append(problems, fmt.Errorf(
-				"invalid runtime component %q",
-				raw.StringQualified(),
-			))
-			continue
-		}
-		if primaryKey != "" && componentKey(component) == primaryKey &&
-			!concreteVersion(i.Primary.Version) &&
-			concreteVersion(component.Version) {
-			// The component carries exact evidence for the same base
-			// identity; project it onto the primary value.
-			i.Primary.Version = component.Version
-		}
-		key := componentKey(component)
-		full := key + "@" + component.Version.String()
-		if seen[full] {
-			continue
-		}
-		seen[full] = true
+// NewFabricIdentity is a Fabric loader runtime.
+func NewFabricIdentity(loader, minecraft versionpkg.Version) Identity {
+	return newLoaderIdentity(server.ProductFabric, loader, minecraft)
+}
 
-		index, exists := indexes[key]
-		if !exists {
-			indexes[key] = len(components)
-			components = append(components, component)
-			continue
-		}
-		existing := components[index]
-		switch {
-		case existing.Version == component.Version:
-			continue
-		case !concreteVersion(existing.Version) && concreteVersion(component.Version):
-			components[index] = component
-		case concreteVersion(existing.Version) && !concreteVersion(component.Version):
-			continue
-		default:
-			// Both versions are concrete and different. Keep both so the
-			// contradiction remains observable.
-			components = append(components, component)
-		}
-	}
+// NewQuiltIdentity is a Quilt loader runtime.
+func NewQuiltIdentity(loader, minecraft versionpkg.Version) Identity {
+	return newLoaderIdentity(server.ProductQuilt, loader, minecraft)
+}
 
-	slices.SortFunc(components, compareComponent)
-	i.Components = components
-	if ok && i.Primary.Ecosystem == catalog.EcosystemMinecraft {
-		i.Components = ensureMinecraftComponent(i.Components, i.Primary)
+// NewForgeIdentity is a Forge loader runtime.
+func NewForgeIdentity(loader, minecraft versionpkg.Version) Identity {
+	return newLoaderIdentity(server.ProductForge, loader, minecraft)
+}
+
+// NewNeoForgeIdentity is a NeoForge loader runtime.
+func NewNeoForgeIdentity(loader, minecraft versionpkg.Version) Identity {
+	return newLoaderIdentity(server.ProductNeoForge, loader, minecraft)
+}
+
+// NewHybridIdentity is a server that embeds one or more loaders. Loaders
+// carries the non-Minecraft loader components observed in its metadata.
+func NewHybridIdentity(
+	product string,
+	version versionpkg.Version,
+	minecraft versionpkg.Version,
+	loaders ...catalog.VersionedRef,
+) Identity {
+	product = strings.ToLower(strings.TrimSpace(product))
+	ecosystem := catalog.EcosystemUnspecified
+	if parsed, ok := server.ParseProduct(product); ok {
+		ecosystem = parsed.Ecosystem()
 	}
-	if err := i.contradiction(); err != nil {
-		problems = append(problems, err)
+	return Identity{
+		primary: catalog.VersionedRef{
+			Ecosystem: ecosystem,
+			Name:      catalog.Name(product),
+			Version:   normalizedVersion(version),
+		},
+		minecraft: normalizedVersion(minecraft),
+		loaders:   canonicalLoaders(loaders),
 	}
-	return errors.Join(problems...)
+}
+
+// NewProxyIdentity is a network proxy.
+func NewProxyIdentity(product string, version versionpkg.Version) Identity {
+	product = strings.ToLower(strings.TrimSpace(product))
+	ecosystem := catalog.EcosystemUnspecified
+	if parsed, ok := server.ParseProduct(product); ok {
+		ecosystem = parsed.Ecosystem()
+	}
+	return Identity{
+		primary: catalog.VersionedRef{
+			Ecosystem: ecosystem,
+			Name:      catalog.Name(product),
+			Version:   normalizedVersion(version),
+		},
+	}
+}
+
+// NewCoreIdentity is a server core observed by product name only, such as
+// Geyser standalone.
+func NewCoreIdentity(product string, version versionpkg.Version) Identity {
+	product = strings.ToLower(strings.TrimSpace(product))
+	ecosystem := catalog.EcosystemUnspecified
+	if parsed, ok := server.ParseProduct(product); ok {
+		ecosystem = parsed.Ecosystem()
+	}
+	return Identity{
+		primary: catalog.VersionedRef{
+			Ecosystem: ecosystem,
+			Name:      catalog.Name(product),
+			Version:   normalizedVersion(version),
+		},
+	}
+}
+
+func newLoaderIdentity(
+	product server.Product,
+	loader versionpkg.Version,
+	minecraft versionpkg.Version,
+) Identity {
+	identity := Identity{
+		primary: catalog.VersionedRef{
+			Ecosystem: product.Ecosystem(),
+			Name:      catalog.Name(product),
+			Version:   normalizedVersion(loader),
+		},
+		minecraft: normalizedVersion(minecraft),
+	}
+	if component := product.LoaderComponent(); component != "" {
+		identity.loaders = canonicalLoaders([]catalog.VersionedRef{{
+			Ecosystem: product.Ecosystem(),
+			Name:      component,
+			Version:   identity.primary.Version,
+		}})
+	}
+	return identity
+}
+
+// PrimaryRef returns the executable primary runtime.
+func (i Identity) PrimaryRef() catalog.VersionedRef {
+	return i.primary
+}
+
+// Components returns the Minecraft component followed by the loader
+// components. Configuration sidecars do not create components.
+func (i Identity) Components() []catalog.VersionedRef {
+	components := make([]catalog.VersionedRef, 0, 1+len(i.loaders))
+	if i.minecraft != "" {
+		components = append(components, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemMinecraft,
+			Name:      "minecraft",
+			Version:   i.minecraft,
+		})
+	}
+	return append(components, i.loaders...)
 }
 
 // IsValid reports whether the identity has a canonical primary and only
-// canonical, non-contradictory components. Unknown versions remain valid.
+// canonical, non-contradictory loaders. Unknown versions remain valid.
 func (i Identity) IsValid() bool {
-	primary, ok := canonicalPrimary(i.Primary)
-	if !ok || primary != i.Primary {
+	if !canonicalRef(i.primary) {
 		return false
 	}
-	if i.contradiction() != nil {
-		return false
-	}
-	for _, component := range i.Components {
-		canonical, ok := canonicalComponent(component)
-		if !ok || canonical != component {
+	seen := map[string]versionpkg.Version{componentKey(i.primary): i.primary.Version}
+	for _, loader := range i.loaders {
+		if !canonicalRef(loader) {
 			return false
 		}
+		key := componentKey(loader)
+		if previous, known := seen[key]; known &&
+			concreteVersion(previous) &&
+			concreteVersion(loader.Version) &&
+			previous != loader.Version {
+			return false
+		}
+		seen[key] = loader.Version
 	}
 	return true
 }
@@ -157,33 +227,28 @@ func (i Identity) IsValid() bool {
 // IsConcrete reports whether every version the identity carries is an exact
 // observed version. Only concrete identities may prove equality for merging.
 func (i Identity) IsConcrete() bool {
-	if !i.IsValid() || !concreteVersion(i.Primary.Version) {
+	if !i.IsValid() || !concreteVersion(i.primary.Version) {
 		return false
 	}
-	for _, component := range i.Components {
-		if redundantPrimaryComponent(i.Primary, component) {
-			continue
-		}
-		if !concreteVersion(component.Version) {
+	if i.minecraft != "" && !concreteVersion(i.minecraft) {
+		return false
+	}
+	for _, loader := range i.loaders {
+		if !concreteVersion(loader.Version) {
 			return false
 		}
 	}
 	return true
 }
 
-// Equal compares the canonical complete structure of two identities. A
-// component that merely repeats the primary identity adds no structure and is
-// ignored.
+// Equal compares the canonical complete structure of two identities.
 func (i Identity) Equal(other Identity) bool {
 	return identityKey(i) == identityKey(other)
 }
 
 // Product returns the executable server product named by the primary runtime.
 func (i Identity) Product() server.Product {
-	if i.Primary.Name == "" {
-		return server.ProductUnknown
-	}
-	match, ok := server.NormalizeProduct(i.Primary)
+	match, ok := server.NormalizeProduct(i.primary)
 	if !ok {
 		return server.ProductUnknown
 	}
@@ -191,28 +256,80 @@ func (i Identity) Product() server.Product {
 }
 
 // MinecraftVersion returns the concrete Minecraft version carried by the
-// identity, or version.Unknown when no single concrete version is known.
+// identity, or version.Unknown when no concrete version is known.
 func (i Identity) MinecraftVersion() versionpkg.Version {
-	if i.contradictsKey(componentKey(catalog.VersionedRef{
-		Ecosystem: catalog.EcosystemMinecraft,
-		Name:      "minecraft",
-	})) {
-		return versionpkg.Unknown
+	if concreteVersion(i.minecraft) {
+		return i.minecraft
 	}
-	for _, component := range i.Components {
-		if component.Ecosystem != catalog.EcosystemMinecraft ||
-			component.Name != "minecraft" {
-			continue
-		}
-		if concreteVersion(component.Version) {
-			return component.Version
-		}
-	}
-	if i.Primary.Ecosystem == catalog.EcosystemMinecraft &&
-		concreteVersion(i.Primary.Version) {
-		return i.Primary.Version
+	if i.primary.Ecosystem == catalog.EcosystemMinecraft &&
+		concreteVersion(i.primary.Version) {
+		return i.primary.Version
 	}
 	return versionpkg.Unknown
+}
+
+// RuntimeComponents returns every runtime component with an observed version:
+// the primary loader component, the loader components, and Minecraft.
+func (i Identity) RuntimeComponents() []catalog.VersionedRef {
+	components := i.Components()
+	if i.primary.Name == "minecraft" {
+		components = ensureRuntimeComponent(components, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemMinecraft,
+			Name:      "minecraft",
+			Version:   i.primary.Version,
+		})
+	} else if product, ok := server.ParseProduct(i.primary.Name.String()); ok {
+		if component := product.LoaderComponent(); component != "" {
+			components = ensureRuntimeComponent(components, catalog.VersionedRef{
+				Ecosystem: product.Ecosystem(),
+				Name:      component,
+				Version:   i.primary.Version,
+			})
+		}
+	}
+	if !hasRuntimeComponent(
+		components,
+		catalog.EcosystemMinecraft,
+		"minecraft",
+	) {
+		components = ensureRuntimeComponent(components, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemMinecraft,
+			Name:      "minecraft",
+			Version:   i.MinecraftVersion(),
+		})
+	}
+	return components
+}
+
+func ensureRuntimeComponent(
+	components []catalog.VersionedRef,
+	component catalog.VersionedRef,
+) []catalog.VersionedRef {
+	if component.Version == "" || component.Version == versionpkg.Unknown {
+		return components
+	}
+	if hasRuntimeComponent(
+		components,
+		component.Ecosystem,
+		component.Name.String(),
+	) {
+		return components
+	}
+	return append(components, component)
+}
+
+func hasRuntimeComponent(
+	components []catalog.VersionedRef,
+	ecosystem catalog.Ecosystem,
+	name string,
+) bool {
+	for _, component := range components {
+		if component.Ecosystem == ecosystem &&
+			component.Name == catalog.Name(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Ecosystem reports the mod-loader ecosystem of the identity. It falls back to
@@ -221,155 +338,93 @@ func (i Identity) Ecosystem() catalog.Ecosystem {
 	if !i.IsValid() {
 		return catalog.EcosystemUnspecified
 	}
-	ecosystem := server.LoaderEcosystem(i.Primary.Name.String())
+	ecosystem := server.LoaderEcosystem(i.primary.Name.String())
 	if ecosystem != catalog.EcosystemUnspecified &&
-		(i.Primary.Ecosystem == ecosystem ||
-			i.Primary.Ecosystem == catalog.EcosystemUnspecified) {
+		(i.primary.Ecosystem == ecosystem ||
+			i.primary.Ecosystem == catalog.EcosystemUnspecified) {
 		return ecosystem
 	}
-	for _, component := range i.Components {
+	for _, loader := range i.loaders {
 		if _, ok := server.LoaderComponentName(
-			component.Ecosystem,
-			component.Name.String(),
+			loader.Ecosystem,
+			loader.Name.String(),
 		); ok {
-			return component.Ecosystem
+			return loader.Ecosystem
 		}
 	}
 	return catalog.EcosystemMinecraft
 }
 
-func (i Identity) canonical() Identity {
-	copied := Identity{
-		Primary:    i.Primary,
-		Components: slices.Clone(i.Components),
+func paperForkEcosystem(fork string) catalog.Ecosystem {
+	switch fork {
+	case "bukkit", "craftbukkit":
+		return catalog.EcosystemBukkit
+	case "youer":
+		return catalog.EcosystemUnspecified
+	default:
+		return catalog.EcosystemPaper
 	}
-	_ = copied.Normalize()
-	return copied
 }
 
-func (i Identity) contradiction() error {
-	versions := make(map[string]map[versionpkg.Version]struct{})
-	record := func(ref catalog.VersionedRef) {
-		if !concreteVersion(ref.Version) {
-			return
-		}
-		key := componentKey(ref)
-		if versions[key] == nil {
-			versions[key] = make(map[versionpkg.Version]struct{})
-		}
-		versions[key][ref.Version] = struct{}{}
+func canonicalRef(ref catalog.VersionedRef) bool {
+	if ref.Name == "" || !ref.Ecosystem.Valid() {
+		return false
 	}
-	if primary, ok := canonicalPrimary(i.Primary); ok {
-		record(primary)
-	}
-	for _, component := range i.Components {
-		record(component)
-	}
-	var problems []error
-	keys := make([]string, 0, len(versions))
-	for key := range versions {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	for _, key := range keys {
-		found := versions[key]
-		if len(found) <= 1 {
+	return concreteVersion(ref.Version) || ref.Version == versionpkg.Unknown
+}
+
+func canonicalLoaders(
+	loaders []catalog.VersionedRef,
+) []catalog.VersionedRef {
+	out := make([]catalog.VersionedRef, 0, len(loaders))
+	indexes := make(map[string]int, len(loaders))
+	for _, raw := range loaders {
+		loader, ok := canonicalLoader(raw)
+		if !ok {
 			continue
 		}
-		concrete := make([]versionpkg.Version, 0, len(found))
-		for value := range found {
-			concrete = append(concrete, value)
+		key := componentKey(loader)
+		if index, exists := indexes[key]; exists {
+			if !concreteVersion(out[index].Version) &&
+				concreteVersion(loader.Version) {
+				out[index] = loader
+			}
+			continue
 		}
-		slices.Sort(concrete)
-		problems = append(problems, fmt.Errorf(
-			"conflicting concrete versions for %s: %s",
-			key,
-			strings.Join(versionStrings(concrete), " and "),
-		))
+		indexes[key] = len(out)
+		out = append(out, loader)
 	}
-	return errors.Join(problems...)
+	slices.SortFunc(out, compareComponent)
+	return out
 }
 
-func (i Identity) contradictsKey(key string) bool {
-	versions := make(map[versionpkg.Version]struct{})
-	if primary, ok := canonicalPrimary(i.Primary); ok &&
-		componentKey(primary) == key &&
-		concreteVersion(primary.Version) {
-		versions[primary.Version] = struct{}{}
+func canonicalLoader(ref catalog.VersionedRef) (catalog.VersionedRef, bool) {
+	name := catalog.Name(strings.ToLower(strings.TrimSpace(ref.Name.String())))
+	ref.Version = normalizedVersion(ref.Version)
+	if name == "" {
+		return catalog.VersionedRef{}, false
 	}
-	for _, component := range i.Components {
-		if componentKey(component) == key && concreteVersion(component.Version) {
-			versions[component.Version] = struct{}{}
-		}
+	if ref.Ecosystem == catalog.EcosystemMinecraft && name == "minecraft" {
+		return catalog.VersionedRef{}, false
 	}
-	return len(versions) > 1
-}
-
-func canonicalPrimary(ref catalog.VersionedRef) (catalog.VersionedRef, bool) {
-	name := strings.ToLower(strings.TrimSpace(ref.Name.String()))
-	if ref.Version == "" {
-		ref.Version = versionpkg.Unknown
-	}
-	if name == "" || !ref.Ecosystem.Valid() ||
-		(!concreteVersion(ref.Version) && ref.Version != versionpkg.Unknown) {
+	loader, ok := server.LoaderComponentName(ref.Ecosystem, name.String())
+	if !ok {
 		return catalog.VersionedRef{}, false
 	}
 	ref.Provider = catalog.ProviderUnspecified
-	ref.Name = catalog.Name(name)
+	ref.Name = loader
 	return ref, true
 }
 
-func canonicalComponent(ref catalog.VersionedRef) (catalog.VersionedRef, bool) {
-	name := strings.ToLower(strings.TrimSpace(ref.Name.String()))
-	if ref.Version == "" {
-		ref.Version = versionpkg.Unknown
+func normalizedVersion(value versionpkg.Version) versionpkg.Version {
+	if concreteVersion(value) || value == versionpkg.Unknown {
+		return value
 	}
-	if name == "" || (!concreteVersion(ref.Version) && ref.Version != versionpkg.Unknown) {
-		return catalog.VersionedRef{}, false
-	}
-	component := catalog.Name(name)
-	switch {
-	case ref.Ecosystem == catalog.EcosystemMinecraft && name == "minecraft":
-		// The game is not a loader component.
-	case ref.Ecosystem == catalog.EcosystemFabric && name == "fabric-api":
-		// Fabric API is a mod that every Fabric runtime carries.
-	default:
-		loader, ok := server.LoaderComponentName(ref.Ecosystem, name)
-		if !ok {
-			return catalog.VersionedRef{}, false
-		}
-		component = loader
-	}
-	ref.Provider = catalog.ProviderUnspecified
-	ref.Name = component
-	return ref, true
+	return versionpkg.Unknown
 }
 
 func componentKey(ref catalog.VersionedRef) string {
 	return ref.Ecosystem.String() + "/" + ref.Name.String()
-}
-
-func ensureMinecraftComponent(
-	components []catalog.VersionedRef,
-	primary catalog.VersionedRef,
-) []catalog.VersionedRef {
-	for index := range components {
-		if components[index].Ecosystem != catalog.EcosystemMinecraft ||
-			components[index].Name != "minecraft" {
-			continue
-		}
-		if !concreteVersion(components[index].Version) &&
-			concreteVersion(primary.Version) {
-			components[index].Version = primary.Version
-			slices.SortFunc(components, compareComponent)
-		}
-		return components
-	}
-	return append(components, catalog.VersionedRef{
-		Ecosystem: catalog.EcosystemMinecraft,
-		Name:      "minecraft",
-		Version:   primary.Version,
-	})
 }
 
 func compareComponent(left, right catalog.VersionedRef) int {
@@ -380,14 +435,6 @@ func compareComponent(left, right catalog.VersionedRef) int {
 		return result
 	}
 	return strings.Compare(left.Version.String(), right.Version.String())
-}
-
-func versionStrings(versions []versionpkg.Version) []string {
-	out := make([]string, 0, len(versions))
-	for _, value := range versions {
-		out = append(out, value.String())
-	}
-	return out
 }
 
 func concreteVersion(value versionpkg.Version) bool {
@@ -411,8 +458,7 @@ type Installation struct {
 	Files    []File
 }
 
-// NewInstallation creates an unmanaged entry-point installation. Central
-// reconciliation normalizes the identity.
+// NewInstallation creates an unmanaged entry-point installation.
 func NewInstallation(identity Identity, entryPoint string) Installation {
 	installation := Installation{Identity: identity}
 	if entryPoint != "" {
@@ -519,15 +565,24 @@ func strongerOwnership(left, right Ownership) Ownership {
 
 // identityKey is the stable canonical key used for ordering and grouping.
 func identityKey(identity Identity) string {
-	canonical := identity.canonical()
-	primaryKey := componentKey(canonical.Primary)
-	parts := make([]string, 0, 1+len(canonical.Components))
-	parts = append(parts, primaryKey+"@"+canonical.Primary.Version.String())
-	for _, component := range canonical.Components {
-		if redundantPrimaryComponent(canonical.Primary, component) {
+	parts := make([]string, 0, 2+len(identity.loaders))
+	parts = append(
+		parts,
+		componentKey(identity.primary)+"@"+identity.primary.Version.String(),
+	)
+	if identity.minecraft != "" &&
+		(identity.primary.Ecosystem != catalog.EcosystemMinecraft ||
+			identity.primary.Name != "minecraft") {
+		parts = append(
+			parts,
+			"minecraft/minecraft@"+identity.minecraft.String(),
+		)
+	}
+	for _, loader := range identity.loaders {
+		if redundantPrimaryComponent(identity.primary, loader) {
 			continue
 		}
-		parts = append(parts, componentKey(component)+"@"+component.Version.String())
+		parts = append(parts, componentKey(loader)+"@"+loader.Version.String())
 	}
 	return strings.Join(parts, "|")
 }

@@ -9,19 +9,6 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-// SelectionState distinguishes the explicit outcomes of a selection request.
-type SelectionState string
-
-const (
-	SelectionUnknown         SelectionState = ""
-	SelectionNone            SelectionState = "none"
-	SelectionSelected        SelectionState = "selected"
-	SelectionAmbiguous       SelectionState = "ambiguous"
-	SelectionMissingDeclared SelectionState = "missing_declared"
-	SelectionUnmatched       SelectionState = "unmatched"
-	SelectionInvalid         SelectionState = "invalid"
-)
-
 // SelectionSource records why an installation was selected.
 type SelectionSource string
 
@@ -46,50 +33,96 @@ const (
 	PolicyPreferModified SelectionPolicy = "prefer_modified"
 )
 
-// Declaration is the applicable persisted installation identity.
-type Declaration struct {
-	Product     server.Product
-	Minecraft   versionpkg.Version
-	CoreVersion versionpkg.Version
-}
-
 // Expectation narrows candidate installations by identity. Empty fields match
-// any value; a concrete version must equal an observed concrete version.
-// Expectation is an invocation filter, not a persisted declaration.
+// any value; a concrete version must equal an observed concrete version. It
+// describes both an invocation filter and the persisted declaration.
 type Expectation struct {
 	Product     server.Product
 	Minecraft   versionpkg.Version
 	CoreVersion versionpkg.Version
 }
 
-// Request is one selection attempt. Installation selects a result member
-// directly. Expectation narrows the candidates and takes precedence over the
-// persisted declaration because it describes this invocation. Policy
-// PreferModified is opted into only by live status.
-type Request struct {
+// Request is one selection attempt.
+//
+//sumtype:decl
+type Request interface{ isRequest() }
+
+// InstallationRequest selects an observed installation directly.
+type InstallationRequest struct {
 	Installation *Installation
-	Expectation  *Expectation
-	Declared     *Declaration
-	Policy       SelectionPolicy
 }
 
-// Selection is the read-only result of a selection attempt. It references the
-// chosen installation; member roles remain discovery evidence.
-type Selection struct {
-	State        SelectionState
+// ExpectationRequest narrows the candidates by this invocation's filters.
+type ExpectationRequest struct {
+	Expectation Expectation
+}
+
+// DeclarationRequest selects by the persisted declaration.
+type DeclarationRequest struct {
+	Expectation Expectation
+}
+
+// InferredRequest selects the only launchable installation, a coverage
+// leader, or the preferred candidate under its policy.
+type InferredRequest struct {
+	Policy SelectionPolicy
+}
+
+func (InstallationRequest) isRequest() {}
+func (ExpectationRequest) isRequest()  {}
+func (DeclarationRequest) isRequest()  {}
+func (InferredRequest) isRequest()     {}
+
+// SelectionOutcome is the closed result of a selection request.
+//
+//sumtype:decl
+type SelectionOutcome interface{ isSelectionOutcome() }
+
+// NoSelection reports that the directory holds no server installation.
+type NoSelection struct{}
+
+// Selected names the chosen installation and the reason for the choice.
+type Selected struct {
+	Installation *Installation
 	Source       SelectionSource
-	Installation *Installation
 }
 
-// IsValid reports whether the selection names a launchable installation with a
-// usable identity.
-func (s Selection) IsValid() bool {
-	return s.State == SelectionSelected &&
-		launchableInstallation(s.Installation)
+// AmbiguousSelection reports several equally valid installations.
+type AmbiguousSelection struct {
+	Matches []Installation
+}
+
+// UnmatchedSelection reports that no installation matched an invocation
+// filter. Observed lists every observed installation.
+type UnmatchedSelection struct {
+	Observed []Installation
+}
+
+// MissingDeclaredSelection reports that the persisted declaration names no
+// installed runtime. Installed lists the launchable installations.
+type MissingDeclaredSelection struct {
+	Installed []Installation
+}
+
+// InvalidSelection reports that no observed installation is launchable.
+type InvalidSelection struct {
+	Candidates []Installation
+}
+
+func (NoSelection) isSelectionOutcome()              {}
+func (Selected) isSelectionOutcome()                 {}
+func (AmbiguousSelection) isSelectionOutcome()       {}
+func (UnmatchedSelection) isSelectionOutcome()       {}
+func (MissingDeclaredSelection) isSelectionOutcome() {}
+func (InvalidSelection) isSelectionOutcome()         {}
+
+// IsValid reports whether the selection names a launchable installation.
+func (s Selected) IsValid() bool {
+	return launchableInstallation(s.Installation)
 }
 
 // Product returns the selected installation product.
-func (s Selection) Product() server.Product {
+func (s Selected) Product() server.Product {
 	if !s.IsValid() {
 		return server.ProductUnknown
 	}
@@ -97,7 +130,7 @@ func (s Selection) Product() server.Product {
 }
 
 // MinecraftVersion returns the selected installation Minecraft version.
-func (s Selection) MinecraftVersion() versionpkg.Version {
+func (s Selected) MinecraftVersion() versionpkg.Version {
 	if !s.IsValid() {
 		return versionpkg.Unknown
 	}
@@ -105,7 +138,7 @@ func (s Selection) MinecraftVersion() versionpkg.Version {
 }
 
 // Ecosystem returns the selected installation loader ecosystem.
-func (s Selection) Ecosystem() catalog.Ecosystem {
+func (s Selected) Ecosystem() catalog.Ecosystem {
 	if !s.IsValid() {
 		return catalog.EcosystemUnspecified
 	}
@@ -116,21 +149,25 @@ func (s Selection) Ecosystem() catalog.Ecosystem {
 // It never writes files. Every non-selected outcome returns *SelectionError.
 func (r *Result) Select(request Request) error {
 	if r == nil {
-		return &SelectionError{State: SelectionNone}
+		return &SelectionError{Outcome: NoSelection{}}
 	}
-	r.Selection = Selection{State: SelectionNone}
+	if request == nil {
+		request = InferredRequest{}
+	}
+	r.Selection = NoSelection{}
 	selectable := r.selectableInstallations()
 
-	switch {
-	case request.Installation != nil:
-		return r.selectDirect(request.Installation, selectable)
-	case request.Expectation != nil:
-		return r.selectExpectation(request.Expectation, selectable)
-	case request.Declared != nil:
-		return r.selectDeclared(request.Declared, selectable)
-	default:
-		return r.selectInferred(request.Policy, selectable)
+	switch typed := request.(type) {
+	case InstallationRequest:
+		return r.selectDirect(typed.Installation, selectable)
+	case ExpectationRequest:
+		return r.selectExpectation(&typed.Expectation, selectable)
+	case DeclarationRequest:
+		return r.selectDeclared(&typed.Expectation, selectable)
+	case InferredRequest:
+		return r.selectInferred(typed.Policy, selectable)
 	}
+	return nil
 }
 
 // selectDirect applies a caller's direct installation choice. The installation
@@ -145,10 +182,13 @@ func (r *Result) selectDirect(
 			return nil
 		}
 	}
-	r.Selection.State = SelectionInvalid
+	r.Selection = InvalidSelection{
+		Candidates: copyInstallations(r.Installations),
+	}
 	return &SelectionError{
-		State:         SelectionInvalid,
-		Installations: copyInstallations(r.Installations),
+		Outcome: InvalidSelection{
+			Candidates: copyInstallations(r.Installations),
+		},
 	}
 }
 
@@ -164,22 +204,22 @@ func (r *Result) selectExpectation(
 		r.selectCandidate(matches[0], SourceExplicit)
 		return nil
 	case 0:
-		r.Selection.State = SelectionUnmatched
-		return &SelectionError{
-			State:         SelectionUnmatched,
-			Installations: copyInstallations(r.Installations),
+		outcome := UnmatchedSelection{
+			Observed: copyInstallations(r.Installations),
 		}
+		r.Selection = outcome
+		return &SelectionError{Outcome: outcome}
 	default:
-		r.Selection.State = SelectionAmbiguous
-		return &SelectionError{
-			State:         SelectionAmbiguous,
-			Installations: cloneInstallations(matches),
+		outcome := AmbiguousSelection{
+			Matches: cloneInstallations(matches),
 		}
+		r.Selection = outcome
+		return &SelectionError{Outcome: outcome}
 	}
 }
 
 func (r *Result) selectDeclared(
-	declaration *Declaration,
+	declaration *Expectation,
 	selectable []*Installation,
 ) error {
 	matches := installationsMatchingDeclaration(selectable, declaration)
@@ -188,17 +228,17 @@ func (r *Result) selectDeclared(
 		r.selectCandidate(matches[0], SourceDeclared)
 		return nil
 	case 0:
-	default:
-		r.Selection.State = SelectionAmbiguous
-		return &SelectionError{
-			State:         SelectionAmbiguous,
-			Installations: cloneInstallations(matches),
+		outcome := MissingDeclaredSelection{
+			Installed: cloneInstallations(selectable),
 		}
-	}
-	r.Selection.State = SelectionMissingDeclared
-	return &SelectionError{
-		State:         SelectionMissingDeclared,
-		Installations: cloneInstallations(selectable),
+		r.Selection = outcome
+		return &SelectionError{Outcome: outcome}
+	default:
+		outcome := AmbiguousSelection{
+			Matches: cloneInstallations(matches),
+		}
+		r.Selection = outcome
+		return &SelectionError{Outcome: outcome}
 	}
 }
 
@@ -209,14 +249,14 @@ func (r *Result) selectInferred(
 	switch len(selectable) {
 	case 0:
 		if len(r.Installations) > 0 {
-			r.Selection.State = SelectionInvalid
-			return &SelectionError{
-				State:         SelectionInvalid,
-				Installations: copyInstallations(r.Installations),
+			outcome := InvalidSelection{
+				Candidates: copyInstallations(r.Installations),
 			}
+			r.Selection = outcome
+			return &SelectionError{Outcome: outcome}
 		}
-		r.Selection.State = SelectionNone
-		return &SelectionError{State: SelectionNone}
+		r.Selection = NoSelection{}
+		return &SelectionError{Outcome: NoSelection{}}
 	case 1:
 		r.selectCandidate(selectable[0], SourceInferred)
 		return nil
@@ -232,11 +272,9 @@ func (r *Result) selectInferred(
 			}
 		}
 	}
-	r.Selection.State = SelectionAmbiguous
-	return &SelectionError{
-		State:         SelectionAmbiguous,
-		Installations: cloneInstallations(selectable),
-	}
+	outcome := AmbiguousSelection{Matches: cloneInstallations(selectable)}
+	r.Selection = outcome
+	return &SelectionError{Outcome: outcome}
 }
 
 // coverageLeader returns the only candidate whose member coverage is strictly
@@ -287,9 +325,10 @@ func (r *Result) selectCandidate(
 	installation *Installation,
 	source SelectionSource,
 ) {
-	r.Selection.State = SelectionSelected
-	r.Selection.Source = source
-	r.Selection.Installation = installation
+	r.Selection = Selected{
+		Installation: installation,
+		Source:       source,
+	}
 }
 
 func (r *Result) selectableInstallations() []*Installation {
@@ -321,34 +360,12 @@ func launchableInstallation(installation *Installation) bool {
 // requires one matching installation.
 func installationsMatchingDeclaration(
 	installations []*Installation,
-	declaration *Declaration,
+	declaration *Expectation,
 ) []*Installation {
 	if declaration == nil || declaration.Product == server.ProductUnknown {
 		return nil
 	}
-	matches := make([]*Installation, 0, len(installations))
-	for _, installation := range installations {
-		if !installation.Identity.IsValid() {
-			continue
-		}
-		if !installationMatchesProduct(installation, declaration.Product) {
-			continue
-		}
-		if concreteVersion(declaration.Minecraft) {
-			observed := installation.Identity.MinecraftVersion()
-			if concreteVersion(observed) && observed != declaration.Minecraft {
-				continue
-			}
-		}
-		if concreteVersion(declaration.CoreVersion) {
-			observed := installation.Identity.Primary.Version
-			if concreteVersion(observed) && observed != declaration.CoreVersion {
-				continue
-			}
-		}
-		matches = append(matches, installation)
-	}
-	return matches
+	return installationsMatchingExpectation(installations, declaration)
 }
 
 // installationMatchesProduct matches the catalogued product first. Products
@@ -365,7 +382,7 @@ func installationMatchesProduct(
 		return true
 	}
 	return strings.EqualFold(
-		installation.Identity.Primary.Name.String(),
+		installation.Identity.PrimaryRef().Name.String(),
 		string(product),
 	)
 }
@@ -396,7 +413,7 @@ func installationsMatchingExpectation(
 			}
 		}
 		if concreteVersion(expectation.CoreVersion) {
-			observed := installation.Identity.Primary.Version
+			observed := installation.Identity.PrimaryRef().Version
 			if concreteVersion(observed) && observed != expectation.CoreVersion {
 				continue
 			}

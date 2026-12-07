@@ -50,25 +50,10 @@ func writeObservationFile(t *testing.T, path string, data []byte) {
 }
 
 func fabricObservationIdentity(minecraft, loader string) discovery.Identity {
-	return discovery.Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemFabric,
-			Name:      catalog.Name("fabric"),
-			Version:   versionpkg.Version(loader),
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemFabric,
-				Name:      catalog.Name("fabric-loader"),
-				Version:   versionpkg.Version(loader),
-			},
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      catalog.Name("minecraft"),
-				Version:   versionpkg.Version(minecraft),
-			},
-		},
-	}
+	return discovery.NewFabricIdentity(
+		versionpkg.Version(loader),
+		versionpkg.Version(minecraft),
+	)
 }
 
 // Package observation follows the selected runtime's package directories and
@@ -94,7 +79,7 @@ func TestObserveReportsPackagesOfSelectedRuntime(t *testing.T) {
 	writeObservationFile(t, unreadablePath, []byte("not a zip archive"))
 	writeObservationFile(t, filepath.Join(modsDir, "readme.txt"), []byte("ignored"))
 
-	observed := Observe(root, discovery.Request{})
+	observed := Observe(t.Context(), root, discovery.InferredRequest{}, nil)
 	selection := observed.Runtime()
 	if selection == nil {
 		t.Fatalf(
@@ -152,7 +137,7 @@ func TestObserveSelectsDescriptorOfSelectedRuntime(t *testing.T) {
 		},
 	)
 
-	observed := Observe(root, discovery.Request{})
+	observed := Observe(t.Context(), root, discovery.InferredRequest{}, nil)
 	if observed.Runtime() == nil {
 		t.Fatalf("no runtime selected: %v", observed.SelectionError())
 	}
@@ -178,10 +163,9 @@ func TestObserveSelectsDescriptorOfSelectedRuntime(t *testing.T) {
 }
 
 // packageTestSelection builds a selected runtime with launch evidence.
-func packageTestSelection(identity discovery.Identity) *discovery.Selection {
+func packageTestSelection(identity discovery.Identity) *discovery.Selected {
 	installation := discovery.NewInstallation(identity, "/server.jar")
-	return &discovery.Selection{
-		State:        discovery.SelectionSelected,
+	return &discovery.Selected{
 		Installation: &installation,
 	}
 }
@@ -195,7 +179,7 @@ func TestPackageSearchPathsFollowSelectedRuntime(t *testing.T) {
 	root := t.TempDir()
 	tests := []struct {
 		name      string
-		selection *discovery.Selection
+		selection *discovery.Selected
 		want      []string
 	}{
 		{
@@ -205,24 +189,18 @@ func TestPackageSearchPathsFollowSelectedRuntime(t *testing.T) {
 		},
 		{
 			name: "paper runtime observes plugins",
-			selection: packageTestSelection(discovery.Identity{
-				Primary: catalog.VersionedRef{
-					Ecosystem: catalog.EcosystemPaper,
-					Name:      catalog.Name("paper"),
-					Version:   versionpkg.Version("130"),
-				},
-			}),
+			selection: packageTestSelection(discovery.NewPaperIdentity(
+				"paper",
+				"",
+				versionpkg.Version("130"),
+			)),
 			want: []string{filepath.Join(root, "plugins")},
 		},
 		{
 			name: "vanilla runtime observes no content directory",
-			selection: packageTestSelection(discovery.Identity{
-				Primary: catalog.VersionedRef{
-					Ecosystem: catalog.EcosystemMinecraft,
-					Name:      catalog.Name("minecraft"),
-					Version:   versionpkg.Version("1.21.1"),
-				},
-			}),
+			selection: packageTestSelection(discovery.NewVanillaIdentity(
+				versionpkg.Version("1.21.1"),
+			)),
 		},
 		{
 			name: "unselected runtime observes no content directory",

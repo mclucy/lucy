@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -54,7 +53,7 @@ func quiltLauncherInstallation(s *scan, file *artifact) (Installation, bool) {
 	if err != nil {
 		return Installation{}, false
 	}
-	mainClass, ok := readArchiveManifestMainClass(archive)
+	mainClass, ok := readArchiveManifestValue(archive, "main-class")
 	if !ok || mainClass != quiltLauncherMainClass {
 		return Installation{}, false
 	}
@@ -68,7 +67,7 @@ func quiltLauncherInstallation(s *scan, file *artifact) (Installation, bool) {
 	}
 
 	installation := NewInstallation(
-		quiltIdentity(loaderVersion, gameVersion),
+		NewQuiltIdentity(loaderVersion, gameVersion),
 		file.Path(),
 	)
 	addLocalClassPathFiles(s, &installation, file, classPath)
@@ -89,7 +88,7 @@ func quiltLaunchPropertiesMatch(archive *zip.Reader) bool {
 	if !found {
 		return true
 	}
-	return propertiesValue(data, "launch.mainClass") == quiltKnotServerMainClass
+	return parseProperties(data)["launch.mainClass"] == quiltKnotServerMainClass
 }
 
 // parseQuiltLauncherManifest returns the loader and game versions named by the
@@ -101,7 +100,7 @@ func parseQuiltLauncherManifest(zipReader *zip.Reader) (
 	classPath []string,
 ) {
 	loaderVersion = versionpkg.Unknown
-	classPath = parseArchiveClassPath(zipReader)
+	classPath = archiveClassPath(zipReader)
 
 	hashedGameVersion := versionpkg.Unknown
 	intermediaryGameVersion := versionpkg.Unknown
@@ -243,36 +242,11 @@ func quiltLauncherServerJarPath(
 	properties []byte,
 ) string {
 	name := minecraftServerJarName
-	if value := propertiesValue(properties, quiltServerJarProperty); value != "" {
+	if value := parseProperties(properties)[quiltServerJarProperty]; value != "" {
 		name = value
 	}
 	if filepath.IsAbs(name) {
 		return filepath.Clean(name)
 	}
 	return filepath.Join(filepath.Dir(launcherPath), name)
-}
-
-func quiltIdentity(
-	loaderVersion versionpkg.Version,
-	gameVersion versionpkg.Version,
-) Identity {
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemQuilt,
-			Name:      "quilt",
-			Version:   loaderVersion,
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemQuilt,
-				Name:      "quilt-loader",
-				Version:   loaderVersion,
-			},
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      "minecraft",
-				Version:   gameVersion,
-			},
-		},
-	}
 }

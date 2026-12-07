@@ -312,15 +312,16 @@ func telemetryFailureCode(err error) string {
 		return ""
 	}
 	if selection, ok := errors.AsType[*discovery.SelectionError](err); ok && selection != nil {
-		switch selection.State {
-		case discovery.SelectionAmbiguous:
+		switch selection.Outcome.(type) {
+		case discovery.AmbiguousSelection:
 			return "workspace.selection_ambiguous"
-		case discovery.SelectionUnmatched:
+		case discovery.UnmatchedSelection:
 			return "workspace.selection_unmatched"
-		case discovery.SelectionMissingDeclared:
+		case discovery.MissingDeclaredSelection:
 			return "workspace.missing_declared"
-		case discovery.SelectionInvalid, discovery.SelectionNone:
+		case discovery.InvalidSelection, discovery.NoSelection:
 			return "workspace.no_launchable_server"
+		case discovery.Selected:
 		}
 	}
 	if errors.Is(err, fsutil.ErrLocked) {

@@ -167,7 +167,7 @@ func actionProjectInfo(
 	}
 
 	warnings := infoProviderWarnings(result.providerErrors)
-	observed := infoObserveWorkspace(root)
+	observed := infoObserveWorkspace(ctx, root)
 	lock := infoReadLock(root)
 
 	builds, buildWarnings, err := infoProjectBuilds(ctx, router, result.info.Ref)

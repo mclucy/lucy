@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -53,10 +52,7 @@ func discoverNeoForge(s *scan) ([]Installation, []Finding) {
 // libraries/net/neoforged/neoforge/<version>/ directory.
 func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 	loaderVersion := versionpkg.Version(filepath.Base(versionDir))
-	tupleGameVersion, _, ok := parseModLoaderVersionTuple(
-		versionDir,
-		catalog.EcosystemNeoForge,
-	)
+	tupleGameVersion, _, ok := neoforgeVersionTuple(versionDir)
 	if !ok {
 		return Installation{}, false
 	}
@@ -124,30 +120,33 @@ func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 		verifyNeoForgeServerArtifact(server, loaderVersion)
 	universalRunnable := universalValid && artifactHasLaunchMainClass(universal)
 
-	entries := make([]*artifact, 0, 2)
+	var layout LaunchLayout = noLaunch{}
 	switch {
 	case (unixArgsValid || winArgsValid) &&
 		(universalValid || serverReadable || patchedReadable):
 		// The generated argument sidecar is the Java launch target for an
 		// installed NeoForge server.
-		if unixArgsValid {
-			entries = append(entries, unixArgs)
-		}
-		if winArgsValid {
-			entries = append(entries, winArgs)
-		}
+		layout = generatedArgsLaunch{args: forgeLaunchArgs(
+			unixArgs,
+			winArgs,
+			unixArgsValid,
+			winArgsValid,
+		)}
 	case serverRunnable:
-		entries = append(entries, server)
+		layout = runnableServerLaunch{server: server}
 	case universalRunnable:
 		// A universal jar is bootable only when it declares its own launch
 		// entry class; otherwise it is a runtime library.
-		entries = append(entries, universal)
-	default:
+		layout = universalLegacyLaunch{universal: universal}
+	}
+
+	entries := launchEntryPoints(layout)
+	if len(entries) == 0 {
 		return Installation{}, false
 	}
 
 	installation := NewInstallation(
-		neoForgeIdentity(gameVersion, loaderVersion),
+		NewNeoForgeIdentity(loaderVersion, gameVersion),
 		entries[0].Path(),
 	)
 	for _, entry := range entries[1:] {
@@ -225,7 +224,7 @@ func verifyNeoForgeServerArtifact(
 		neoForgeVersionPropertiesPath,
 	); err == nil && ok {
 		recorded := versionpkg.Version(
-			propertiesValue(data, "neoforge_version"),
+			parseProperties(data)["neoforge_version"],
 		)
 		return recorded == loaderVersion
 	}
@@ -237,7 +236,8 @@ func verifyNeoForgeServerArtifact(
 			return versionpkg.Version(modVersion) == loaderVersion
 		}
 	}
-	return archiveManifestContains(archive, "FML-System-Mods: neoforge")
+	manifest, ok := readArchiveManifest(archive)
+	return ok && manifestDeclaresSystemMod(manifest, "neoforge")
 }
 
 // neoForgeUniversalEvidence validates a NeoForge universal jar and returns
@@ -258,15 +258,12 @@ func neoForgeUniversalEvidence(
 		archive,
 		neoForgeVersionPropertiesPath,
 	); err == nil && ok {
-		recordedLoader := versionpkg.Version(
-			propertiesValue(data, "neoforge_version"),
-		)
+		properties := parseProperties(data)
+		recordedLoader := versionpkg.Version(properties["neoforge_version"])
 		if recordedLoader != loaderVersion {
 			return versionpkg.Unknown, false
 		}
-		gameVersion := versionpkg.Version(
-			propertiesValue(data, "minecraft_version"),
-		)
+		gameVersion := versionpkg.Version(properties["minecraft_version"])
 		if hasConcreteVersion(gameVersion) &&
 			isMinecraftReleaseVersion(string(gameVersion)) {
 			return gameVersion, true
@@ -286,8 +283,7 @@ func neoForgeUniversalEvidence(
 		}
 	}
 
-	ok, err := verifyNeoForgeUniversalManifest(archive, loaderVersion)
-	if err != nil || !ok {
+	if !verifyNeoForgeUniversalManifest(archive, loaderVersion) {
 		return versionpkg.Unknown, false
 	}
 	return versionpkg.Unknown, true
@@ -309,8 +305,12 @@ func neoForgeServerEvidence(
 	if err != nil || !ok {
 		return versionpkg.Unknown, true
 	}
-	gameVersion, guarded, err := mojangVersionFromJSON(data)
-	if err != nil || guarded || !hasConcreteVersion(gameVersion) ||
+	spec, err := readVersionJSON(data)
+	if err != nil || spec.installer {
+		return versionpkg.Unknown, true
+	}
+	gameVersion := spec.version()
+	if !hasConcreteVersion(gameVersion) ||
 		!isMinecraftReleaseVersion(string(gameVersion)) {
 		return versionpkg.Unknown, true
 	}
@@ -447,42 +447,20 @@ func parseTomlModVersion(data []byte, modID string) (string, bool) {
 func verifyNeoForgeUniversalManifest(
 	reader *zip.Reader,
 	loaderVersion versionpkg.Version,
-) (bool, error) {
-	manifest, ok, err := readArchiveEntry(reader, "META-INF/MANIFEST.MF")
-	if err != nil || !ok {
-		return false, err
+) bool {
+	manifest, ok := readArchiveManifest(reader)
+	if !ok {
+		return false
 	}
-
-	if strings.Contains(string(manifest), "FML-System-Mods: neoforge") {
-		return true, nil
+	if manifestDeclaresSystemMod(manifest, "neoforge") {
+		return true
 	}
-
 	classpathEntry := "libraries/net/neoforged/neoforge/" +
 		string(loaderVersion) + "/"
-	return strings.Contains(string(manifest), classpathEntry), nil
-}
-
-func neoForgeIdentity(
-	gameVersion versionpkg.Version,
-	loaderVersion versionpkg.Version,
-) Identity {
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemNeoForge,
-			Name:      "neoforge",
-			Version:   loaderVersion,
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemNeoForge,
-				Name:      "neoforge",
-				Version:   loaderVersion,
-			},
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      "minecraft",
-				Version:   gameVersion,
-			},
-		},
+	for _, section := range manifest {
+		if strings.Contains(section["class-path"], classpathEntry) {
+			return true
+		}
 	}
+	return false
 }

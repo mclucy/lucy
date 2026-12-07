@@ -17,6 +17,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 
@@ -34,8 +35,8 @@ type Workspace struct {
 	// ServerDir is the server directory that the observation describes.
 	// If MCDR manages the anchor, then ServerDir is the MCDR working
 	// directory.
-	ServerDir string      `json:"root"`
-	Wrappers  WrapperInfo `json:"wrappers"`
+	ServerDir string   `json:"root"`
+	Wrappers  *MCDREnv `json:"wrappers"`
 
 	// Warnings records the recoverable problems seen while observing the
 	// directory, such as MCDR version-detection failures. It stays out of
@@ -61,7 +62,7 @@ type Workspace struct {
 
 	// declared is the applicable declaration derived from the manifest and
 	// lock, if any. Later selections keep its authority.
-	declared *discovery.Declaration
+	declared *discovery.Expectation
 
 	// selectionErr records why the current selection is not valid. A nil
 	// error means the observation selected a runtime.
@@ -69,37 +70,25 @@ type Workspace struct {
 }
 
 // Observe builds one observation of root. The request carries an explicit
-// entry point and the selection policy. Observe derives the applicable
-// declaration from the local manifest and lock itself, discovers
-// installations, verifies receipt ownership, selects a runtime, and then
-// observes the package directories of the selected runtime.
+// entry point or selection policy; analyses optionally reuses package evidence
+// from an enclosing operation. Observe derives the applicable declaration from
+// the local manifest and lock itself, discovers installations, verifies receipt
+// ownership, selects a runtime, and then observes the package directories of
+// the selected runtime.
 //
 // Selection happens before package observation so package directories always
 // belong to the runtime that the observation reports.
-func Observe(root string, request discovery.Request) *Workspace {
-	return ObserveWithAnalyses(root, request, nil)
-}
-
-// ObserveWithAnalyses reuses package evidence from an enclosing operation.
-func ObserveWithAnalyses(root string, request discovery.Request, analyses *artifact.Analyses) *Workspace {
-	ws := ObserveRuntime(root, request)
-	ws.analyses = analyses
-	ws.observePackages()
-	return ws
-}
-
-// PackageAnalysis returns local evidence for a path in this observation.
-func (ws *Workspace) PackageAnalysis(path string) *artifact.Analysis {
-	return ws.analyses.File(path)
-}
-
-// ObserveRuntime observes the runtime without opening the package files.
-func ObserveRuntime(root string, request discovery.Request) *Workspace {
+func Observe(
+	ctx context.Context,
+	root string,
+	request discovery.Request,
+	analyses *artifact.Analyses,
+) *Workspace {
 	anchor, err := filepath.Abs(root)
 	if err != nil {
 		return &Workspace{}
 	}
-	wrappers, warnings := detectWrappers(anchor)
+	wrappers, warnings := detectWrappers(ctx, anchor)
 	declaration, locked := applicableDeclaration(anchor)
 
 	ws := &Workspace{
@@ -107,17 +96,43 @@ func ObserveRuntime(root string, request discovery.Request) *Workspace {
 		Wrappers:  wrappers,
 		Warnings:  warnings,
 		declared:  declaration,
+		analyses:  analyses,
 	}
 	if locked != nil {
-		ws.ServerDir = filepath.Join(anchor, filepath.FromSlash(locked.Server.Directory))
+		ws.ServerDir = filepath.Join(
+			anchor,
+			filepath.FromSlash(locked.Server.Directory),
+		)
 	}
 	ws.Discovery = discovery.Discover(ws.ServerDir)
 	ws.Discovery.ObserveOwnership(anchor)
 
-	request.Declared = declaration
-	ws.selectionErr = ws.Discovery.Select(request)
-
+	ws.selectionErr = ws.Discovery.Select(withDeclaration(request, declaration))
+	ws.observePackages()
 	return ws
+}
+
+// withDeclaration applies the persisted declaration when the caller asked for
+// inference. An explicit installation or invocation filter keeps precedence.
+func withDeclaration(
+	request discovery.Request,
+	declaration *discovery.Expectation,
+) discovery.Request {
+	if request == nil {
+		request = discovery.InferredRequest{}
+	}
+	if declaration == nil {
+		return request
+	}
+	if _, inferred := request.(discovery.InferredRequest); inferred {
+		return discovery.DeclarationRequest{Expectation: *declaration}
+	}
+	return request
+}
+
+// PackageAnalysis returns local evidence for a path in this observation.
+func (ws *Workspace) PackageAnalysis(path string) *artifact.Analysis {
+	return ws.analyses.File(path)
 }
 
 // Select changes the runtime selection of this observation and replaces the
@@ -129,10 +144,9 @@ func (ws *Workspace) Select(request discovery.Request) error {
 	if ws == nil {
 		return errors.New("workspace: no observation")
 	}
-	if request.Declared == nil {
-		request.Declared = ws.declared
-	}
-	ws.selectionErr = ws.Discovery.Select(request)
+	ws.selectionErr = ws.Discovery.Select(
+		withDeclaration(request, ws.declared),
+	)
 	ws.observePackages()
 	return ws.selectionErr
 }
@@ -172,7 +186,7 @@ func (ws *Workspace) observePackages() {
 // Package-only intent changes do not invalidate runtime authority.
 func applicableDeclaration(
 	root string,
-) (*discovery.Declaration, *document.Lock) {
+) (*discovery.Expectation, *document.Lock) {
 	declared, err := document.ManifestFile(root).Read()
 	if err != nil {
 		return nil, nil
@@ -188,7 +202,7 @@ func applicableDeclaration(
 			declared.Server.Core.ProductVersion != locked.Server.CoreVersion) {
 		return nil, nil
 	}
-	return &discovery.Declaration{
+	return &discovery.Expectation{
 		Product:     locked.Server.Product,
 		Minecraft:   locked.Server.Minecraft,
 		CoreVersion: locked.Server.CoreVersion,
@@ -198,9 +212,9 @@ func applicableDeclaration(
 // resolveServerDir returns the directory that holds the server. Only MCDR
 // moves the server away from the anchor. MCDR uses its configured working
 // directory.
-func resolveServerDir(anchor string, wrappers WrapperInfo) string {
-	if wrappers.MCDR != nil {
-		return wrappers.MCDR.Config.workingDirectory(anchor)
+func resolveServerDir(anchor string, wrappers *MCDREnv) string {
+	if wrappers != nil {
+		return wrappers.Config.workingDirectory(anchor)
 	}
 	return anchor
 }
@@ -215,16 +229,16 @@ func concreteRuntimeVersion(version versionpkg.Version) bool {
 	}
 }
 
-func mcdrPluginDirs(wrappers WrapperInfo) []string {
-	if wrappers.MCDR == nil {
+func mcdrPluginDirs(wrappers *MCDREnv) []string {
+	if wrappers == nil || wrappers.Config == nil {
 		return nil
 	}
-	return wrappers.MCDR.Config.PluginDirectories
+	return wrappers.Config.PluginDirectories
 }
 
 // Runtime returns the selected runtime, or nil when the observation did not
 // settle on one. Every non-nil result satisfies IsValid.
-func (ws *Workspace) Runtime() *discovery.Selection {
+func (ws *Workspace) Runtime() *discovery.Selected {
 	if ws == nil {
 		return nil
 	}

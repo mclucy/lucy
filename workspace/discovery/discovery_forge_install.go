@@ -90,7 +90,7 @@ func artifactHasLaunchMainClass(file *artifact) bool {
 	if err != nil {
 		return false
 	}
-	mainClass, ok := readArchiveManifestMainClass(archive)
+	mainClass, ok := readArchiveManifestValue(archive, "main-class")
 	return ok && strings.TrimSpace(mainClass) != ""
 }
 
@@ -99,26 +99,47 @@ func artifactHasLaunchMainClass(file *artifact) bool {
 // they identify themselves through Tweak-Class, a Forge main class, or FML
 // classes.
 func forgeProductContent(zipReader *zip.Reader) bool {
-	switch {
-	case archiveManifestContains(zipReader, "FML-System-Mods: forge"):
-		return true
-	case archiveManifestContains(zipReader, "Tweak-Class: net.minecraftforge."):
-		return true
-	case archiveManifestContains(zipReader, "Main-Class: net.minecraftforge."):
-		return true
-	case archiveContains(
+	manifest, ok := readArchiveManifest(zipReader)
+	if ok {
+		if manifestDeclaresSystemMod(manifest, "forge") {
+			return true
+		}
+		if strings.HasPrefix(
+			manifestValue(manifest, "tweak-class"),
+			"net.minecraftforge.",
+		) {
+			return true
+		}
+		if strings.HasPrefix(
+			manifestValue(manifest, "main-class"),
+			"net.minecraftforge.",
+		) {
+			return true
+		}
+	}
+	return archiveContains(
 		zipReader,
 		"net/minecraftforge/fml/relauncher/ServerLaunchWrapper.class",
-	):
-		return true
-	case archiveContains(
+	) || archiveContains(
 		zipReader,
 		"net/minecraftforge/fml/common/launcher/FMLTweaker.class",
-	):
-		return true
-	default:
-		return false
+	)
+}
+
+// manifestDeclaresSystemMod reports whether the manifest's FML-System-Mods
+// attribute lists the given system mod id.
+func manifestDeclaresSystemMod(
+	manifest []map[string]string,
+	id string,
+) bool {
+	for _, field := range strings.Fields(
+		manifestValue(manifest, "fml-system-mods"),
+	) {
+		if field == id {
+			return true
+		}
 	}
+	return false
 }
 
 // verifyForgeUniversalArtifact validates a universal jar by the Forge and
@@ -186,29 +207,12 @@ func installerArtifact(zipReader *zip.Reader) bool {
 	if archiveContains(zipReader, "install_profile.json") {
 		return true
 	}
-	data, ok, err := readArchiveEntry(zipReader, "version.json")
+	data, ok, err := readArchiveEntry(zipReader, mojangVersionJSONEntry)
 	if err != nil || !ok {
 		return false
 	}
-	_, guarded, err := mojangVersionFromJSON(data)
-	return err == nil && guarded
-}
-
-// archiveContains reports whether a ZIP archive has an entry with this exact
-// name.
-func archiveContains(zipReader *zip.Reader, name string) bool {
-	for _, entry := range zipReader.File {
-		if entry.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-// archiveManifestContains reports whether the jar manifest contains needle.
-func archiveManifestContains(zipReader *zip.Reader, needle string) bool {
-	data, ok, err := readArchiveEntry(zipReader, "META-INF/MANIFEST.MF")
-	return err == nil && ok && strings.Contains(string(data), needle)
+	spec, err := readVersionJSON(data)
+	return err == nil && spec.installer
 }
 
 // verifyForgeShimArtifact requires the two bootstrap descriptors that make a
@@ -218,15 +222,6 @@ func verifyForgeShimArtifact(file *artifact) bool {
 	if err != nil {
 		return false
 	}
-	hasProperties := false
-	hasList := false
-	for _, entry := range archive.File {
-		switch entry.Name {
-		case "bootstrap-shim.properties":
-			hasProperties = true
-		case "bootstrap-shim.list":
-			hasList = true
-		}
-	}
-	return hasProperties && hasList
+	return archiveContains(archive, "bootstrap-shim.properties") &&
+		archiveContains(archive, "bootstrap-shim.list")
 }
