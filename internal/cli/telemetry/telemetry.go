@@ -38,11 +38,7 @@ func (s *State) client() (*telem.Client, error) {
 
 // NewCommand builds the telemetry command that controls collection and shows
 // local statistics.
-func NewCommand(
-	contracts *cli.JSONContracts,
-	inv *cli.Invocation,
-	state *State,
-) *cobra.Command {
+func NewCommand(contracts *cli.JSONContracts, inv *cli.Invocation, state *State) *cobra.Command {
 	status := (cli.Command[*telem.Stats]{
 		Cobra: &cobra.Command{
 			Use:   "telemetry",
@@ -56,12 +52,8 @@ func NewCommand(
 		Text: renderStats,
 	}).Register(contracts, inv)
 	status.AddCommand((cli.Command[*telem.Stats]{
-		Cobra: &cobra.Command{
-			Use:   "stats",
-			Short: "Show local telemetry upload statistics",
-			Args:  cobra.NoArgs,
-		},
-		Sink: cli.Query,
+		Cobra: &cobra.Command{Use: "stats", Short: "Show local telemetry upload statistics", Args: cobra.NoArgs},
+		Sink:  cli.Query,
 		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*telem.Stats, error) {
 			return actionStats(cmd, state)
 		},
@@ -74,12 +66,8 @@ func NewCommand(
 		status.AddCommand(registerControl(contracts, inv, state, setting))
 	}
 	status.AddCommand((cli.Command[*result]{
-		Cobra: &cobra.Command{
-			Use:   "reset-id",
-			Short: "Reset the client ID and local statistics",
-			Args:  cobra.NoArgs,
-		},
-		Sink: cli.Query,
+		Cobra: &cobra.Command{Use: "reset-id", Short: "Reset the client ID and local statistics", Args: cobra.NoArgs},
+		Sink:  cli.Query,
 		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*result, error) {
 			return resetIdentity(cmd, state)
 		},
@@ -135,19 +123,10 @@ type toggle struct {
 	state  resultState
 }
 
-func registerControl(
-	contracts *cli.JSONContracts,
-	inv *cli.Invocation,
-	state *State,
-	setting toggle,
-) *cobra.Command {
+func registerControl(contracts *cli.JSONContracts, inv *cli.Invocation, state *State, setting toggle) *cobra.Command {
 	return (cli.Command[*result]{
-		Cobra: &cobra.Command{
-			Use:   setting.name,
-			Short: "Turn telemetry " + setting.name,
-			Args:  cobra.NoArgs,
-		},
-		Sink: cli.Query,
+		Cobra: &cobra.Command{Use: setting.name, Short: "Turn telemetry " + setting.name, Args: cobra.NoArgs},
+		Sink:  cli.Query,
 		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*result, error) {
 			return setEnabled(cmd, state, setting)
 		},
@@ -178,11 +157,7 @@ func setEnabled(cmd *cobra.Command, state *State, setting toggle) (*result, erro
 			message = "The saved preference is on, but telemetry remains off due to the environment."
 		}
 	}
-	return &result{
-		Action:  setting.action,
-		State:   actionState,
-		Message: message,
-	}, nil
+	return &result{Action: setting.action, State: actionState, Message: message}, nil
 }
 
 func resetIdentity(cmd *cobra.Command, state *State) (*result, error) {
@@ -200,12 +175,7 @@ func resetIdentity(cmd *cobra.Command, state *State) (*result, error) {
 	}, nil
 }
 
-func renderResult(
-	_ *cobra.Command,
-	output *cli.Output,
-	_ []string,
-	value *result,
-) error {
+func renderResult(_ *cobra.Command, output *cli.Output, _ []string, value *result) error {
 	_, err := fmt.Fprintln(output.Human(), value.Message)
 	return err
 }
