@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mclucy/lucy/cas"
 )
 
 // A server directory named like the displacement index must not block the
@@ -20,28 +22,31 @@ func TestCleanupCommittedInstallKeepsPayloadBesideIndexName(t *testing.T) {
 
 	content := []byte("original")
 	sum := sha256.Sum256(content)
-	digest := hex.EncodeToString(sum[:])
+	hexDigest := hex.EncodeToString(sum[:])
+	digest, err := cas.ParseDigest("sha256:" + hexDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	backup := ".lucy/rollback-1"
 	if err := os.MkdirAll(filepath.Join(root, backup), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, backup, digest), content, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, backup, hexDigest), content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := &InstallImage{SHA256: digest, Mode: 0o644}
-	journal := &InstallJournal{
-		Backup:    backup,
+	journal := &Journal{
+		Storage:   Directory{Path: backup},
 		Committed: true,
-		Entries: []InstallJournalEntry{{
+		Entries: []JournalEntry{{
 			Path:     "index.yaml/server.jar",
-			Before:   before,
-			After:    &InstallImage{SHA256: hex.EncodeToString(make([]byte, sha256.Size)), Mode: 0o644},
+			Before:   Present{Digest: digest, Mode: 0o644},
+			Effect:   Replace{After: Present{Digest: cas.Digest{}, Mode: 0o644}},
 			Displace: true,
 		}},
 	}
 
-	if err := CleanupCommittedInstall(files, journal); err != nil {
-		t.Fatalf("CleanupCommittedInstall() error = %v", err)
+	if err := CleanupCommittedJournal(files, journal); err != nil {
+		t.Fatalf("CleanupCommittedJournal() error = %v", err)
 	}
 
 	directory := filepath.Join(root, DisplacedRoot, "1")

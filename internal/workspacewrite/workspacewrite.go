@@ -1,27 +1,28 @@
-// Package workspacewrite coordinates recoverable filesystem writes without runtime ownership policy.
+// Package workspacewrite coordinates recoverable filesystem writes without
+// runtime ownership policy.
 package workspacewrite
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/log"
-	"go.yaml.in/yaml/v4"
 )
 
 const (
-	InstallJournalName = ".lucy/commit.yaml"
+	// JournalName names the transaction journal that install and file tracking
+	// share.
+	JournalName = ".lucy/commit.yaml"
 
 	// LockFileName names the writer lock inside the workspace state directory.
 	LockFileName = "writer.lock"
@@ -41,24 +42,50 @@ const (
 	DisplacedFilesName = "files"
 )
 
-// InstallImage describes one content state of a path. A nil image means the
-// path is absent.
+// Image describes the content state of one path.
+//
+//sumtype:decl
+type Image interface{ isImage() }
+
+// Absent means the path holds no entry.
+type Absent struct{}
+
+// Present names one file content and permission state.
+type Present struct {
+	Digest cas.Digest
+	Mode   uint32
+}
+
+func (Absent) isImage()  {}
+func (Present) isImage() {}
+
+// Effect describes what a commit publishes at one path.
+//
+//sumtype:decl
+type Effect interface{ isEffect() }
+
+// Replace publishes After at the path.
+type Replace struct{ After Present }
+
+// Remove prunes the path.
+type Remove struct{}
+
+// Append adds Data after the before image contents.
+type Append struct{ Data string }
+
+// Keep publishes nothing; it records that the path must still hold Before.
+type Keep struct{}
+
+func (Replace) isEffect() {}
+func (Remove) isEffect()  {}
+func (Append) isEffect()  {}
+func (Keep) isEffect()    {}
+
+// InstallImage describes one content state of a path as install code observes
+// and plans it. Journals use the typed Image union.
 type InstallImage struct {
 	SHA256 string `yaml:"sha256"`
 	Mode   uint32 `yaml:"mode"`
-}
-
-// InstallJournalEntry records the before and after content and permission
-// state of one path that a commit may touch. A nil Before marks a path the
-// commit creates; a nil After marks a path the commit prunes. Content hashes
-// and modes identify whether recovery may reverse the transition; Mode also
-// supplies the permissions to restore. Displace keeps the Before content under
-// DisplacedRoot once the commit point passes; it requires a Before image.
-type InstallJournalEntry struct {
-	Path     string        `yaml:"path"`
-	Before   *InstallImage `yaml:"before,omitempty"`
-	After    *InstallImage `yaml:"after,omitempty"`
-	Displace bool          `yaml:"displace,omitempty"`
 }
 
 // DisplacedFile records one file kept under DisplacedRoot. Path is the
@@ -73,16 +100,6 @@ type DisplacedFile struct {
 // DisplacedIndex lists the files one installation displaced.
 type DisplacedIndex struct {
 	Files []DisplacedFile `yaml:"files"`
-}
-
-// InstallJournal is the installation rollback record. Backup is relative to
-// the workspace root, so moving the workspace keeps it valid. Committed marks
-// the commit point. Recovery preserves displaced files and removes the rollback
-// data without changing installed files.
-type InstallJournal struct {
-	Backup    string                `yaml:"backup"`
-	Committed bool                  `yaml:"committed,omitempty"`
-	Entries   []InstallJournalEntry `yaml:"entries"`
 }
 
 // RecoveryCleanupError reports a cleanup failure after the commit point.
@@ -174,387 +191,172 @@ func RemoveRoot(root *os.Root, relative string) error {
 	return root.Remove(garbage)
 }
 
-// InactivityCheck reports an error when a server still runs at a workspace
-// location. Recovery supplies one to ReplayInstallJournal so replay cannot
-// mutate state without proving inactivity first.
-type InactivityCheck func(root, during string) error
-
-// ReplayInstallJournal rewrites the state recorded by a previously detected
-// installation journal. The caller must hold the workspace writer lock, and
-// guard is mandatory: replay fails closed on a nil guard and checks inactivity
-// after journal existence and before any mutation.
-// workspaceguard.RecoverInstall is the supported entry point.
-func ReplayInstallJournal(
-	root string,
-	journal *InstallJournal,
-	logger *log.Logger,
-	guard InactivityCheck,
-) (resultErr error) {
-	if journal == nil {
-		return errors.New("installation recovery requires a journal")
+// ImageOf converts an install planning image into the journal image union.
+func ImageOf(image *InstallImage) (Image, error) {
+	if image == nil {
+		return Absent{}, nil
 	}
-	if guard == nil {
-		return errors.New("installation recovery requires an inactivity guard")
-	}
-	if err := guard(root, "recovering an interrupted installation"); err != nil {
-		return err
-	}
-	files, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
-	journalPath := filepath.Join(root, InstallJournalName)
-	if journal.Committed {
-		logger.Info(
-			"finishing cleanup of a committed installation transaction",
-			"path", journalPath,
-		)
-		if err := CleanupCommittedInstall(files, journal); err != nil {
-			return err
-		}
-		logger.Info(
-			"installation transaction cleanup completed",
-			"root", root,
-			"journal", journalPath,
-		)
-		return nil
-	}
-	backup, err := installJournalBackup(root, journal.Backup)
-	if err != nil {
-		return err
-	}
-	if err := validateInstallJournal(root, journal); err != nil {
-		return err
-	}
-	logger.Info(
-		"recovering an interrupted installation transaction",
-		"path", journalPath,
-		"paths", len(journal.Entries),
-	)
-	plan := make([]InstallJournalEntry, 0, len(journal.Entries))
-	refused := make([]string, 0)
-	for _, entry := range journal.Entries {
-		current, err := ObserveInstallImage(files, filepath.FromSlash(entry.Path))
-		if err != nil {
-			return err
-		}
-		switch classifyInstallEntry(current, entry.Before, entry.After) {
-		case installEntryUnapplied:
-			continue
-		case installEntryApplied:
-			if err := checkInstallPreImage(files, backup, entry); err != nil {
-				return err
-			}
-			plan = append(plan, entry)
-		default:
-			refused = append(refused, entry.Path)
-		}
-	}
-	if len(refused) > 0 {
-		return fmt.Errorf(
-			"installation recovery refused paths edited after the interruption in %s; keep the journal and resolve these edits: %s",
-			journalPath, strings.Join(refused, ", "),
-		)
-	}
-	for _, entry := range plan {
-		if err := restoreInstallEntry(files, backup, entry); err != nil {
-			return err
-		}
-	}
-	if err := files.RemoveAll(backup); err != nil {
-		return err
-	}
-	if err := RemoveRoot(files, InstallJournalName); err != nil {
-		return err
-	}
-	logger.Info(
-		"installation transaction recovered",
-		"root", root,
-		"journal", journalPath,
-	)
-	return nil
-}
-
-// InstallJournalCommitted reports whether a pending installation journal
-// reached its commit point. It is a read-only query for a committing caller
-// whose committed-marker publication reported an error after the atomic
-// replacement may already have happened.
-func InstallJournalCommitted(root string) (bool, error) {
-	journal, err := ReadInstallJournal(root)
-	if err != nil {
-		return false, err
-	}
-	return journal != nil && journal.Committed, nil
-}
-
-// ReadInstallJournal strictly decodes the pending installation journal. A nil
-// journal with a nil error means the workspace has no interrupted installation.
-// The caller must hold the workspace writer lock before using it as recovery
-// input.
-func ReadInstallJournal(root string) (*InstallJournal, error) {
-	if err := SafePath(root, InstallJournalName); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(filepath.Join(root, InstallJournalName))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	digest, err := digestFromHex(image.SHA256)
 	if err != nil {
 		return nil, err
 	}
-	var journal InstallJournal
-	loader, err := yaml.NewLoader(bytes.NewReader(raw), yaml.WithKnownFields())
-	if err != nil {
-		return nil, fmt.Errorf("decode installation journal: %w", err)
-	}
-	if err := loader.Load(&journal); err != nil {
-		return nil, fmt.Errorf("decode installation journal: %w", err)
-	}
-	var extra any
-	if err := loader.Load(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("installation journal must contain one YAML document")
-		}
-		return nil, fmt.Errorf("decode installation journal tail: %w", err)
-	}
-	return &journal, nil
+	return Present{Digest: digest, Mode: image.Mode}, nil
 }
 
-// installJournalBackup returns the workspace-relative rollback directory.
-// Journals never carry an absolute path or an alias outside .lucy.
-func installJournalBackup(root, backup string) (string, error) {
-	relative := filepath.Clean(filepath.FromSlash(backup))
-	if !filepath.IsLocal(relative) ||
-		filepath.ToSlash(relative) != backup ||
-		filepath.Dir(relative) != ".lucy" ||
-		!strings.HasPrefix(filepath.Base(relative), "rollback-") {
-		return "", fmt.Errorf("invalid installation rollback directory")
-	}
-	if err := SafePath(root, relative); err != nil {
-		return "", err
-	}
-	return relative, nil
-}
-
-func validateInstallJournal(root string, journal *InstallJournal) error {
-	folded := map[string][]string{}
-	for _, entry := range journal.Entries {
-		if journal.Committed && !entry.Displace {
-			continue
-		}
-		if entry.Path == "" || entry.Path == "." || !filepath.IsLocal(filepath.FromSlash(entry.Path)) {
-			return fmt.Errorf("invalid installation journal path %q", entry.Path)
-		}
-		if filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry.Path))) != entry.Path {
-			return fmt.Errorf("installation journal path %q is not canonical", entry.Path)
-		}
-		if entry.Path == InstallJournalName ||
-			(strings.EqualFold(entry.Path, InstallJournalName) &&
-				InstallPathsAlias(root, InstallJournalName, entry.Path)) {
-			return fmt.Errorf("installation journal cannot record itself")
-		}
-		key := strings.ToLower(entry.Path)
-		for _, prior := range folded[key] {
-			if InstallPathsAlias(root, prior, entry.Path) {
-				return fmt.Errorf(
-					"installation journal paths %q and %q alias the same filesystem entry",
-					prior, entry.Path,
-				)
-			}
-		}
-		folded[key] = append(folded[key], entry.Path)
-		if entry.Displace && entry.Before == nil {
-			return fmt.Errorf("installation journal path %q has no before image to displace", entry.Path)
-		}
-		if entry.Before == nil && entry.After == nil {
-			return fmt.Errorf(
-				"installation journal path %q has neither before nor after image",
-				entry.Path,
-			)
-		}
-		for _, image := range []*InstallImage{entry.Before, entry.After} {
-			if image == nil {
-				continue
-			}
-			if err := validateInstallImage(image); err != nil {
-				return fmt.Errorf(
-					"invalid installation journal image for %s: %w",
-					entry.Path, err,
-				)
-			}
-		}
-		if !journal.Committed {
-			if err := SafePath(root, filepath.FromSlash(entry.Path)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func validateInstallImage(image *InstallImage) error {
-	if len(image.SHA256) != sha256.Size*2 {
-		return fmt.Errorf("sha256 must be %d hex characters", sha256.Size*2)
-	}
-	if _, err := hex.DecodeString(image.SHA256); err != nil {
-		return fmt.Errorf("sha256 is not hex: %w", err)
-	}
-	if image.Mode&^uint32(0o777) != 0 {
-		return fmt.Errorf("mode %#o has non-permission bits", image.Mode)
-	}
-	return nil
-}
-
-// CleanupCommittedInstall preserves displaced files before removing the
-// rollback backup and its journal. The caller must hold the workspace writer
-// lock and must have published the committed journal.
-func CleanupCommittedInstall(files *os.Root, journal *InstallJournal) error {
-	if !journal.Committed {
-		return errors.New("installation cleanup requires a committed journal")
-	}
-	if err := cleanupCommittedInstall(files, journal); err != nil {
-		return &RecoveryCleanupError{Err: fmt.Errorf("installation committed; %w", err)}
-	}
-	return nil
-}
-
-func cleanupCommittedInstall(files *os.Root, journal *InstallJournal) error {
-	backup, err := installJournalBackup(files.Name(), journal.Backup)
-	if err != nil {
-		return err
-	}
-	if err := validateInstallJournal(files.Name(), journal); err != nil {
-		return err
-	}
-	if err := preserveDisplacedInstallFiles(files, backup, journal.Entries); err != nil {
-		return fmt.Errorf("preserve displaced files: %w", err)
-	}
-	if err := files.RemoveAll(backup); err != nil {
-		return fmt.Errorf("remove rollback backup %s: %w", backup, err)
-	}
-	if err := RemoveRoot(files, InstallJournalName); err != nil {
-		return fmt.Errorf("remove transaction journal: %w", err)
-	}
-	return nil
-}
-
-func preserveDisplacedInstallFiles(files *os.Root, backup string, entries []InstallJournalEntry) error {
-	index := DisplacedIndex{}
-	var directory string
-	for _, entry := range entries {
-		if !entry.Displace {
-			continue
-		}
-		if directory == "" {
-			id := strings.TrimPrefix(filepath.Base(backup), "rollback-")
-			if id == "." || !filepath.IsLocal(id) {
-				return fmt.Errorf("invalid displacement directory name %q", id)
-			}
-			directory = filepath.Join(DisplacedRoot, id)
-		}
-		target := filepath.Join(directory, DisplacedFilesName, filepath.FromSlash(entry.Path))
-		if err := preserveDisplacedInstallFile(files, backup, target, entry); err != nil {
-			return fmt.Errorf("displace %s: %w", entry.Path, err)
-		}
-		index.Files = append(index.Files, DisplacedFile{
-			Path:   entry.Path,
-			SHA256: entry.Before.SHA256,
-			Mode:   entry.Before.Mode,
-		})
-	}
-	if len(index.Files) == 0 {
+// InstallImageOf converts a journal image into the install planning form. It
+// returns nil for an absent path.
+func InstallImageOf(image Image) *InstallImage {
+	switch value := image.(type) {
+	case Absent:
 		return nil
-	}
-	raw, err := yaml.Dump(index)
-	if err != nil {
-		return fmt.Errorf("encode displacement index: %w", err)
-	}
-	target := filepath.Join(directory, DisplacedIndexName)
-	if err := fsutil.WriteRoot(
-		files,
-		target,
-		bytes.NewReader(raw),
-		fsutil.WriteOptions{Mode: 0o600, Replace: true},
-	); err != nil {
-		return fmt.Errorf("write displacement index: %w", err)
+	case Present:
+		return &InstallImage{SHA256: value.Digest.Hex(), Mode: value.Mode}
 	}
 	return nil
 }
 
-func preserveDisplacedInstallFile(
+// ImageDigest reports the content digest of a present image.
+func ImageDigest(image Image) (cas.Digest, bool) {
+	switch value := image.(type) {
+	case Absent:
+		return cas.Digest{}, false
+	case Present:
+		return value.Digest, true
+	}
+	return cas.Digest{}, false
+}
+
+// ImagesEqual reports whether two journal images match exactly.
+func ImagesEqual(left, right Image) bool {
+	return ImagesMatch(left, right, true)
+}
+
+// ImagesMatch reports whether current matches expected. When compareMode is
+// false only content is compared; recovery uses that because some filesystems
+// cannot represent the requested mode, so their own committed bytes must not
+// be classified as an external edit.
+func ImagesMatch(current, expected Image, compareMode bool) bool {
+	currentPresent, currentOK := current.(Present)
+	expectedPresent, expectedOK := expected.(Present)
+	if !currentOK || !expectedOK {
+		return currentOK == expectedOK
+	}
+	if currentPresent.Digest != expectedPresent.Digest {
+		return false
+	}
+	return !compareMode || currentPresent.Mode == expectedPresent.Mode
+}
+
+// InstallImagesEqual reports whether two recorded states match exactly,
+// including permission mode. Commit planning uses it to decide whether a
+// publication would change anything.
+func InstallImagesEqual(left, right *InstallImage) bool {
+	return InstallImagesMatch(left, right, true)
+}
+
+// InstallImagesMatch reports whether current matches expected. When
+// compareMode is false only content is compared; recovery uses that because
+// some filesystems cannot represent the requested mode, so their own committed
+// bytes must not be classified as an external edit. Planning that requires an
+// exact answer uses InstallImagesEqual.
+func InstallImagesMatch(
+	current, expected *InstallImage,
+	compareMode bool,
+) bool {
+	if current == nil || expected == nil {
+		return current == nil && expected == nil
+	}
+	if current.SHA256 != expected.SHA256 {
+		return false
+	}
+	return !compareMode || current.Mode == expected.Mode
+}
+
+// ObserveImage observes the content digest and effective permission mode of
+// relative beneath files. An Absent image means the path is missing. A present
+// non-regular path is an error because workspace images describe files.
+func ObserveImage(
 	files *os.Root,
-	backup, target string,
-	entry InstallJournalEntry,
-) error {
-	if err := SafePath(files.Name(), target); err != nil {
-		return err
-	}
-	current, err := ObserveInstallImage(files, target)
+	relative string,
+	memo *fileidentity.Memo,
+) (Image, error) {
+	observation, err := memo.ObserveRoot(files, relative, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if current != nil {
-		if current.SHA256 != entry.Before.SHA256 {
-			return fmt.Errorf("displaced file %s does not match its before image", target)
-		}
-		return nil
+	if !observation.Exists {
+		return Absent{}, nil
 	}
-	if err := checkInstallPreImage(files, backup, entry); err != nil {
-		return err
+	if !observation.Regular {
+		return nil, fmt.Errorf("path %s is not a regular file", relative)
 	}
-	source, err := files.Open(filepath.Join(backup, entry.Before.SHA256))
+	digest, err := digestFromHex(observation.Hashes["sha256"])
 	if err != nil {
-		return err
+		return nil, err
 	}
-	hasher := sha256.New()
-	check := func() error {
-		if hex.EncodeToString(hasher.Sum(nil)) != entry.Before.SHA256 {
-			return fmt.Errorf("installation pre-image %s is incomplete", entry.Before.SHA256)
-		}
-		return nil
-	}
-	// Keep shared pre-images until every displaced file and the index exist.
-	copyErr := fsutil.WriteRoot(
-		files,
-		target,
-		io.TeeReader(source, hasher),
-		fsutil.WriteOptions{
-			Mode:  os.FileMode(entry.Before.Mode),
-			Check: check,
-		},
-	)
-	return errors.Join(copyErr, source.Close())
+	return Present{
+		Digest: digest,
+		Mode:   EffectiveInstallMode(observation.Mode.Perm()),
+	}, nil
 }
 
-// installEntryState describes how far a commit got with one journal path.
-type installEntryState int
+// ObserveInstallImage observes the content hash and effective permission mode
+// of relative beneath files. A nil image with a nil error means the path is
+// absent. A present non-regular path is an error because installation images
+// describe files.
+func ObserveInstallImage(files *os.Root, relative string) (*InstallImage, error) {
+	return ObserveInstallImageCached(files, relative, nil)
+}
 
-const (
-	// installEntryUnapplied means the path still holds its before image, so
-	// recovery leaves it alone.
-	installEntryUnapplied installEntryState = iota
-	// installEntryApplied means the path holds its after image, so recovery
-	// reverses the transition using the complete before image.
-	installEntryApplied
-	// installEntryModified means the path holds neither image, so something
-	// edited it after the interruption. Recovery must not destroy that edit.
-	installEntryModified
-)
+// ObserveInstallImageCached observes relative through memo, so a file whose
+// stat identity the memo already proved is not read again.
+func ObserveInstallImageCached(
+	files *os.Root,
+	relative string,
+	memo *fileidentity.Memo,
+) (*InstallImage, error) {
+	image, err := ObserveImage(files, relative, memo)
+	if err != nil {
+		return nil, err
+	}
+	return InstallImageOf(image), nil
+}
 
-func classifyInstallEntry(current, before, after *InstallImage) installEntryState {
-	// Modes distinguish states only when content is equal. If content differs,
-	// some filesystems cannot represent the requested mode, so requiring a mode
-	// match would misclassify their own committed bytes as an external edit.
-	compareMode := before != nil && after != nil &&
-		before.SHA256 == after.SHA256
-	if InstallImagesMatch(current, before, compareMode) {
-		return installEntryUnapplied
+// InstallBytesImage describes the content and effective permission mode that
+// publishing data at mode produces.
+func InstallBytesImage(data []byte, mode os.FileMode) *InstallImage {
+	sum := sha256.Sum256(data)
+	return &InstallImage{
+		SHA256: hex.EncodeToString(sum[:]),
+		Mode:   EffectiveInstallMode(mode),
 	}
-	if InstallImagesMatch(current, after, compareMode) {
-		return installEntryApplied
+}
+
+// EffectiveInstallMode reports the permission bits the platform exposes after
+// a chmod to mode. Windows represents regular files as writable (0666) or
+// read-only (0444); Unix preserves the requested bits.
+func EffectiveInstallMode(mode os.FileMode) uint32 {
+	if runtime.GOOS == "windows" {
+		if mode&0o200 != 0 {
+			return 0o666
+		}
+		return 0o444
 	}
-	return installEntryModified
+	return uint32(mode.Perm())
+}
+
+func digestFromHex(text string) (cas.Digest, error) {
+	var digest cas.Digest
+	if len(text) != hex.EncodedLen(len(digest)) {
+		return digest, fmt.Errorf(
+			"sha256 must be %d hex characters",
+			hex.EncodedLen(len(digest)),
+		)
+	}
+	if _, err := hex.Decode(digest[:], []byte(text)); err != nil {
+		return digest, fmt.Errorf("sha256 is not hex: %w", err)
+	}
+	return digest, nil
 }
 
 // InstallPathsAlias reports whether two workspace-relative paths would resolve
@@ -701,170 +503,4 @@ func flipNameCase(name string) string {
 		}
 	}
 	return ""
-}
-
-// InstallImagesEqual reports whether two recorded states match exactly,
-// including permission mode. Commit planning uses it to decide whether a
-// publication would change anything.
-func InstallImagesEqual(left, right *InstallImage) bool {
-	return InstallImagesMatch(left, right, true)
-}
-
-// InstallImagesMatch reports whether current matches expected. When
-// compareMode is false only content is compared; recovery uses that because
-// some filesystems cannot represent the requested mode, so their own committed
-// bytes must not be classified as an external edit. Planning that requires an
-// exact answer uses InstallImagesEqual.
-func InstallImagesMatch(
-	current, expected *InstallImage,
-	compareMode bool,
-) bool {
-	if current == nil || expected == nil {
-		return current == nil && expected == nil
-	}
-	if current.SHA256 != expected.SHA256 {
-		return false
-	}
-	return !compareMode || current.Mode == expected.Mode
-}
-
-// ObserveInstallImage observes the content hash and effective permission mode
-// of relative beneath files. A nil image with a nil error means the path is
-// absent. A present non-regular path is an error because installation images
-// describe files.
-func ObserveInstallImage(files *os.Root, relative string) (*InstallImage, error) {
-	return ObserveInstallImageCached(files, relative, nil)
-}
-
-// ObserveInstallImageCached observes relative through memo, so a file whose
-// stat identity the memo already proved is not read again.
-func ObserveInstallImageCached(
-	files *os.Root,
-	relative string,
-	memo *fileidentity.Memo,
-) (*InstallImage, error) {
-	observation, err := memo.ObserveRoot(files, relative, nil)
-	if err != nil {
-		return nil, err
-	}
-	if !observation.Exists {
-		return nil, nil
-	}
-	if !observation.Regular {
-		return nil, fmt.Errorf(
-			"installation path %s is not a regular file",
-			relative,
-		)
-	}
-	return &InstallImage{
-		SHA256: observation.Hashes["sha256"],
-		Mode:   EffectiveInstallMode(observation.Mode.Perm()),
-	}, nil
-}
-
-// InstallBytesImage describes the content and effective permission mode that
-// publishing data at mode produces.
-func InstallBytesImage(data []byte, mode os.FileMode) *InstallImage {
-	sum := sha256.Sum256(data)
-	return &InstallImage{
-		SHA256: hex.EncodeToString(sum[:]),
-		Mode:   EffectiveInstallMode(mode),
-	}
-}
-
-// EffectiveInstallMode reports the permission bits the platform exposes after
-// a chmod to mode. Windows represents regular files as writable (0666) or
-// read-only (0444); Unix preserves the requested bits.
-func EffectiveInstallMode(mode os.FileMode) uint32 {
-	if runtime.GOOS == "windows" {
-		if mode&0o200 != 0 {
-			return 0o666
-		}
-		return 0o444
-	}
-	return uint32(mode.Perm())
-}
-
-func checkInstallPreImage(
-	files *os.Root,
-	backup string,
-	entry InstallJournalEntry,
-) error {
-	if entry.Before == nil {
-		return nil
-	}
-	info, err := files.Lstat(filepath.Join(backup, entry.Before.SHA256))
-	if err != nil {
-		return fmt.Errorf(
-			"installation pre-image %s for %s is unavailable: %w",
-			entry.Before.SHA256, entry.Path, err,
-		)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf(
-			"installation pre-image %s for %s is not a regular file",
-			entry.Before.SHA256, entry.Path,
-		)
-	}
-	return nil
-}
-
-func restoreInstallEntry(
-	files *os.Root,
-	backup string,
-	entry InstallJournalEntry,
-) (resultErr error) {
-	relative := filepath.FromSlash(entry.Path)
-	if entry.Before == nil {
-		current, err := ObserveInstallImage(files, relative)
-		if err != nil {
-			return err
-		}
-		if classifyInstallEntry(current, entry.Before, entry.After) != installEntryApplied {
-			return fmt.Errorf(
-				"file %s changed during installation recovery; keep the journal and resolve the edit",
-				entry.Path,
-			)
-		}
-		return RemoveRoot(files, relative)
-	}
-	source, err := files.Open(filepath.Join(backup, entry.Before.SHA256))
-	if err != nil {
-		return fmt.Errorf("open installation pre-image %s: %w", entry.Path, err)
-	}
-	hasher := sha256.New()
-	check := func() error {
-		if actual := hex.EncodeToString(hasher.Sum(nil)); actual != entry.Before.SHA256 {
-			return fmt.Errorf(
-				"installation pre-image %s for %s is incomplete",
-				entry.Before.SHA256, entry.Path,
-			)
-		}
-		current, err := ObserveInstallImage(files, relative)
-		if err != nil {
-			return err
-		}
-		if classifyInstallEntry(current, entry.Before, entry.After) != installEntryApplied {
-			return fmt.Errorf(
-				"file %s changed during installation recovery; keep the journal and resolve the edit",
-				entry.Path,
-			)
-		}
-		return nil
-	}
-	copyErr := fsutil.WriteRoot(
-		files,
-		relative,
-		io.TeeReader(source, hasher),
-		fsutil.WriteOptions{
-			Mode:    os.FileMode(entry.Before.Mode),
-			Replace: true,
-			Check:   check,
-		},
-	)
-	closeErr := source.Close()
-	if copyErr != nil || closeErr != nil {
-		return errors.Join(copyErr, closeErr)
-	}
-	return nil
 }
