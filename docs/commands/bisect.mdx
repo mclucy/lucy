@@ -3,7 +3,7 @@ title: "lucy bisect"
 description: "Find a package that breaks the server with binary search"
 ---
 
-Use `lucy bisect` to narrow down an enabled package that breaks your server. Stop the server before changing packages.
+Use `lucy bisect` to narrow down an enabled package that breaks your server. Stop the server before changing packages. A session reads the package graph from `lucy-lock.yaml`, so run `lucy install` or `lucy init` first when the workspace has no valid lock.
 
 1. Run `lucy bisect start` to select the first group of packages.
 2. Start the server and check whether the problem occurs. Stop the server, then run `lucy bisect bad` if the problem occurred, or `lucy bisect good` if the check passed.

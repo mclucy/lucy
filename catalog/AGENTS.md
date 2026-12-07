@@ -19,4 +19,4 @@ Package `catalog` defines the domain model for package identities, artifacts, co
 - Exercised through consumer suites across dependent packages:
   - Archive reading and descriptor parsing (`artifact`)
   - Manifest and lock document serialization (`document`)
-  - Resolution and graph ordering (`resolve`, `internal/depgraph`)
+  - Resolution and graph ordering (`resolve`, `depgraph`)
