@@ -434,6 +434,9 @@ func phaseText(info install.PhaseInfo) string {
 		if info.Total == 0 {
 			return ""
 		}
+		if info.Count == 0 {
+			return fmt.Sprintf("%s 0 of %d %ss", prose.verb, info.Total, prose.noun)
+		}
 	}
 	switch prose.style {
 	case countNone:
