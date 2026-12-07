@@ -49,25 +49,70 @@ func (e *MCDRVersionMismatchError) Error() string {
 // MCDRPythonPackagesError reports plugin requirements absent from MCDR's Python.
 type MCDRPythonPackagesError struct {
 	Interpreter string
-	Packages    []string
+	// Args carries the interpreter arguments the probe used, so the repair
+	// command checks the same environment.
+	Args []string
+	// Packages lists requirements that are missing or unsatisfied.
+	Packages []string
+	// Invalid lists requirements the probe could not parse. They have no
+	// install command because an option-shaped value must not reach pip.
+	Invalid []string
 }
 
 func (e *MCDRPythonPackagesError) Error() string {
+	var message strings.Builder
+	if len(e.Invalid) > 0 {
+		fmt.Fprintf(
+			&message,
+			"MCDReforged's Python at %s cannot verify requirements declared by "+
+				"locked plugins: %s; fix the plugin's requirements and rerun `lucy install`",
+			e.Interpreter,
+			strings.Join(e.Invalid, ", "),
+		)
+	}
+	if len(e.Packages) > 0 {
+		if message.Len() > 0 {
+			message.WriteString("; ")
+		}
+		fmt.Fprintf(
+			&message,
+			"MCDReforged's Python at %s is missing packages required by locked "+
+				"plugins: %s; run `%s` and rerun `lucy install`; if pip is "+
+				"unavailable, run `%s`",
+			e.Interpreter,
+			strings.Join(e.Packages, ", "),
+			e.pipCommand(),
+			e.uvCommand(),
+		)
+	}
+	return message.String()
+}
+
+func (e *MCDRPythonPackagesError) pipCommand() string {
 	var command strings.Builder
 	if runtime.GOOS == "windows" {
 		command.WriteString("& ")
 	}
 	command.WriteString(mcdrShellWord(e.Interpreter))
-	command.WriteString(" -m pip install")
+	for _, arg := range e.Args {
+		command.WriteByte(' ')
+		command.WriteString(mcdrShellWord(arg))
+	}
+	// The separator keeps an unexpected requirement from becoming an option.
+	command.WriteString(" -m pip install --")
 	for _, pkg := range e.Packages {
 		command.WriteByte(' ')
 		command.WriteString(mcdrShellWord(pkg))
 	}
-	return fmt.Sprintf(
-		"MCDReforged's Python at %s is missing packages required by locked plugins: %s; "+
-			"run `%s` and rerun `lucy install`",
-		e.Interpreter, strings.Join(e.Packages, ", "), command.String(),
-	)
+	return command.String()
+}
+
+func (e *MCDRPythonPackagesError) uvCommand() string {
+	command := "uv pip install --python " + mcdrShellWord(e.Interpreter)
+	for _, pkg := range e.Packages {
+		command += " " + mcdrShellWord(pkg)
+	}
+	return command
 }
 
 func mcdrShellWord(value string) string {
@@ -176,14 +221,19 @@ func checkMCDR(ctx context.Context, root string, d *document.Lock, python *Pytho
 	if err != nil {
 		return probeError(fmt.Errorf("check plugin packages with Python at %s: %w", interpreter.path, err))
 	}
-	var missing []string
-	if err := json.Unmarshal(out, &missing); err != nil {
+	var probe struct {
+		Missing []string `json:"missing"`
+		Invalid []string `json:"invalid"`
+	}
+	if err := json.Unmarshal(out, &probe); err != nil {
 		return probeError(fmt.Errorf("read plugin package results from Python at %s: %w", interpreter.path, err))
 	}
-	if len(missing) > 0 {
+	if len(probe.Missing) > 0 || len(probe.Invalid) > 0 {
 		return &MCDRPythonPackagesError{
 			Interpreter: interpreter.path,
-			Packages:    missing,
+			Args:        interpreter.args,
+			Packages:    probe.Missing,
+			Invalid:     probe.Invalid,
 		}
 	}
 	return nil
@@ -211,45 +261,86 @@ except ModuleNotFoundError:
         Requirement = None
 
 
-def installed_version(name):
+def installed(name):
     try:
-        return distribution(name).version
+        return distribution(name)
     except PackageNotFoundError:
         return None
 
 
-def satisfies(spec):
-    requirement = None
-    if Requirement is not None:
-        requirement = Requirement(spec)
-        if requirement.marker is not None and not requirement.marker.evaluate():
-            return True
-        name = requirement.name
-    else:
+def version_ok(dist, requirement):
+    if not requirement.specifier:
+        return True
+    try:
+        return requirement.specifier.contains(Version(dist.version))
+    except Exception:
+        return False
+
+
+def origin_matches(dist, requirement):
+    if not requirement.url:
+        return True
+    try:
+        raw = dist.read_text("direct_url.json")
+        if raw is None:
+            return False
+        return json.loads(raw).get("url") == requirement.url
+    except Exception:
+        return False
+
+
+def available(requirement):
+    dist = installed(requirement.name)
+    return dist is not None and version_ok(dist, requirement) and origin_matches(dist, requirement)
+
+
+def extras_match(dist, requirement):
+    if not requirement.extras:
+        return True
+    for raw in dist.requires or ():
+        try:
+            dependency = Requirement(raw)
+        except Exception:
+            return False
+        if dependency.marker is None:
+            continue
+        selected = any(
+            dependency.marker.evaluate({"extra": extra})
+            for extra in requirement.extras
+        )
+        if selected and not available(dependency):
+            return False
+    return True
+
+
+def classify(spec):
+    if Requirement is None:
         match = re.match(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", spec)
         if match is None:
-            return False
-        name = match.group()
-    if name.lower() == "mcdreforged":
-        return True
-    installed = installed_version(name)
-    if installed is None:
-        return False
-    if requirement is None or not requirement.specifier:
-        return True
-    return requirement.specifier.contains(Version(installed))
+            return "invalid"
+        return "satisfied" if installed(match.group()) is not None else "missing"
+    try:
+        requirement = Requirement(spec)
+    except Exception:
+        # An unparsable requirement cannot prove that the package is installed.
+        return "invalid"
+    if requirement.marker is not None and not requirement.marker.evaluate():
+        return "satisfied"
+    dist = installed(requirement.name)
+    if dist is None or not version_ok(dist, requirement):
+        return "missing"
+    if not origin_matches(dist, requirement) or not extras_match(dist, requirement):
+        return "missing"
+    return "satisfied"
 
 
-missing = []
+result = {"missing": [], "invalid": []}
 for spec in sys.argv[1:]:
     spec = spec.partition(" #")[0].rstrip()
     if not spec:
         continue
-    try:
-        if not satisfies(spec):
-            missing.append(spec)
-    except Exception:
-        # An unparsable requirement cannot prove that the package is installed.
-        missing.append(spec)
-print(json.dumps(missing))
+    state = classify(spec)
+    if state != "satisfied":
+        result[state].append(spec)
+print(json.dumps(result))
 `
