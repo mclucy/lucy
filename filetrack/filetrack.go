@@ -281,13 +281,14 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	return result, nil
 }
 
-// requestValue replaces a pointer request with its value so every dispatch
-// sees the same concrete type.
+// requestValue replaces a pointer request with its value and unwraps the
+// request fields that hold a pointer form, so every dispatch sees the same
+// concrete types.
 func requestValue(request Request) Request {
 	switch value := request.(type) {
 	case *TrackRequest:
 		if value != nil {
-			return *value
+			return withValues(*value)
 		}
 	case *UntrackRequest:
 		if value != nil {
@@ -295,15 +296,15 @@ func requestValue(request Request) Request {
 		}
 	case *UpdateRequest:
 		if value != nil {
-			return *value
+			return withValues(*value)
 		}
 	case *RecoverRequest:
 		if value != nil {
-			return *value
+			return withValues(*value)
 		}
 	case *RevertRequest:
 		if value != nil {
-			return *value
+			return withValues(*value)
 		}
 	case *LockRequest:
 		if value != nil {
@@ -315,7 +316,90 @@ func requestValue(request Request) Request {
 		}
 	default:
 	}
+	return withValues(request)
+}
+
+// withValues unwraps the optional fields that a caller may pass as pointers.
+// A nil pointer names the absent field, which each dispatch already handles.
+func withValues(request Request) Request {
+	switch value := request.(type) {
+	case TrackRequest:
+		value.Policy = policyValue(value.Policy)
+		return value
+	case UpdateRequest:
+		value.Selection = selectionValue(value.Selection)
+		return value
+	case RecoverRequest:
+		value.Selection = selectionValue(value.Selection)
+		return value
+	case RevertRequest:
+		value.Target = targetValue(value.Target)
+		return value
+	}
 	return request
+}
+
+func policyValue(policy TrackPolicy) TrackPolicy {
+	switch value := policy.(type) {
+	case *TrackObserved:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *TrackPresence:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *TrackImmutable:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *TrackRecoverable:
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return policy
+}
+
+func selectionValue(selection Selection) Selection {
+	switch value := selection.(type) {
+	case *All:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *Paths:
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return selection
+}
+
+func targetValue(target RevertTarget) RevertTarget {
+	switch value := target.(type) {
+	case *Previous:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *Revision:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *RevertHash:
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return target
 }
 
 // expandRequest resolves the request selection against the workspace and
