@@ -201,21 +201,22 @@ func (v versionJSON) gameVersion() version.Version {
 	return version.Unknown
 }
 
-// minecraftVersion returns the Minecraft version the spec names. A clean
-// release id wins, because a legacy id can append a build hash; when the spec
-// names no release, a snapshot or prerelease id is the fallback.
+// minecraftVersion returns the Minecraft version the spec names. An exact id
+// or name wins because release_target only names the release a snapshot
+// targets. A clean release from any field covers legacy ids that append a
+// build hash.
 func (v versionJSON) minecraftVersion() version.Version {
+	for _, candidate := range [...]version.Version{v.ID, v.Name} {
+		if isMinecraftReleaseVersion(string(candidate)) ||
+			isMinecraftPrereleaseVersion(candidate) {
+			return candidate
+		}
+	}
 	if release := v.gameVersion(); release != version.Unknown {
 		return release
 	}
-	for _, candidate := range [...]version.Version{
-		v.ID,
-		v.Name,
-		v.ReleaseTarget,
-	} {
-		if isMinecraftPrereleaseVersion(candidate) {
-			return candidate
-		}
+	if isMinecraftPrereleaseVersion(v.ReleaseTarget) {
+		return v.ReleaseTarget
 	}
 	return version.Unknown
 }
