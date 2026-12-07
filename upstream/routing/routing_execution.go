@@ -140,13 +140,20 @@ func (r *Router) ResolveArtifactByHash(
 }
 
 // ResolveArtifactsByHash resolves canonical upstream releases for artifacts in
-// input order. Provider failures stay attached to the artifact they affected,
-// including failures from lookups that ran before a later one resolved it.
+// input order. Only a release that names its project counts as a match. A
+// resolved artifact carries no provider errors; a failed artifact lists the
+// attempts that did not finish.
 func (r *Router) ResolveArtifactsByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
 ) []upstream.Lookup {
-	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups())
+	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups(), namedRelease)
+}
+
+// namedRelease accepts a matched release only when it names its project, which
+// identification and adoption require.
+func namedRelease(release upstream.Release) bool {
+	return release.Ref.Name != ""
 }
 
 func joinProviderErrors(providerErrors []upstream.ProviderError) error {

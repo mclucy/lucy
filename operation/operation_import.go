@@ -1536,7 +1536,7 @@ func (s *Service) importReleaseOutcomes(
 	for i, filePath := range paths {
 		fingerprints[i] = analyses.File(filePath)
 	}
-	found := upstream.LookupArtifacts(ctx, fingerprints, lookups)
+	found := upstream.LookupArtifacts(ctx, fingerprints, lookups, nil)
 	for i := 0; i < len(outcomes) && i < len(found); i++ {
 		outcomes[i] = found[i]
 		for _, providerErr := range lookupFailures(found[i]) {

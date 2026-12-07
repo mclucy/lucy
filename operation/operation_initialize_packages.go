@@ -316,7 +316,7 @@ func (a *packageAdopter) lookupReleases(
 	if len(fingerprints) == 0 {
 		return outcomes
 	}
-	found := upstream.LookupArtifacts(ctx, fingerprints, a.lookups)
+	found := upstream.LookupArtifacts(ctx, fingerprints, a.lookups, nil)
 	for j, position := range positions {
 		outcomes[position] = found[j]
 	}
