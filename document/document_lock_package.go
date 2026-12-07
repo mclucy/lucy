@@ -144,7 +144,24 @@ func (b Binding) MarshalJSONTo(enc *jsontext.Encoder) error {
 }
 
 func (b *Binding) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	return packageBindings.Unmarshal(dec, &b.selection)
+	var selection PackageBinding
+	if err := packageBindings.Unmarshal(dec, &selection); err != nil {
+		return err
+	}
+	switch bound := selection.(type) {
+	case Ambient:
+	case Direct:
+		if len(bound.Requirements) == 0 {
+			return fmt.Errorf("invalid %q package binding", "direct")
+		}
+	case Dependency:
+		if len(bound.Of) == 0 ||
+			(bound.Demand != DependencyDormant && bound.Demand != DependencyRequired) {
+			return fmt.Errorf("invalid %q package binding", "dependency")
+		}
+	}
+	b.selection = selection
+	return nil
 }
 
 type bindingYAML struct {
