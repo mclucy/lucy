@@ -14,6 +14,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -79,8 +80,7 @@ func (m *Memo) ObserveRoot(files *os.Root, rel string, algorithms []string) (Obs
 	if err != nil {
 		return Observation{}, err
 	}
-	key := files.Name() + "\x00" + rel
-	return m.observe(key, rel, info, files.Open, algorithms)
+	return m.observe(files.Name()+"\x00"+rel, rel, info, files.Open, algorithms)
 }
 
 // ObserveRootInfo observes rel through files using an info the caller already
@@ -92,8 +92,7 @@ func (m *Memo) ObserveRootInfo(
 	algorithms []string,
 ) (Observation, error) {
 	rel = filepath.FromSlash(rel)
-	key := files.Name() + "\x00" + rel
-	return m.observe(key, rel, info, files.Open, algorithms)
+	return m.observe(files.Name()+"\x00"+rel, rel, info, files.Open, algorithms)
 }
 
 // ObservePath observes an absolute path.
@@ -184,18 +183,23 @@ func (m *Memo) store(key string, identity Identity, hashes map[string]string) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.files[key] = memoFile{
-		identity: identity,
-		hashes:   cloneHashes(hashes),
-	}
+	m.files[key] = memoFile{identity: identity, hashes: maps.Clone(hashes)}
 }
 
-func cloneHashes(hashes map[string]string) map[string]string {
-	clone := make(map[string]string, len(hashes))
-	for algorithm, digest := range hashes {
-		clone[algorithm] = digest
+// NewHash returns a hasher for a supported artifact digest algorithm.
+func NewHash(algorithm string) (hash.Hash, error) {
+	switch algorithm {
+	case "sha256":
+		return sha256.New(), nil
+	case "sha1":
+		return sha1.New(), nil
+	case "sha512":
+		return sha512.New(), nil
+	case "md5":
+		return md5.New(), nil
+	default:
+		return nil, fmt.Errorf("unsupported artifact digest %s", algorithm)
 	}
-	return clone
 }
 
 // digestAttempts bounds how often digestFile rereads a file that changes
@@ -219,22 +223,6 @@ type digestResult struct {
 // the read can never pair an old digest with the identity of new content. A
 // file that keeps changing returns the digest of the last read without an
 // identity.
-// NewHash returns a hasher for a supported artifact digest algorithm.
-func NewHash(algorithm string) (hash.Hash, error) {
-	switch algorithm {
-	case "sha256":
-		return sha256.New(), nil
-	case "sha1":
-		return sha1.New(), nil
-	case "sha512":
-		return sha512.New(), nil
-	case "md5":
-		return md5.New(), nil
-	default:
-		return nil, fmt.Errorf("unsupported artifact digest %s", algorithm)
-	}
-}
-
 func digestFile(file *os.File, algorithms []string) (digestResult, error) {
 	factories := map[string]func() hash.Hash{"sha256": sha256.New}
 	for _, algorithm := range algorithms {
@@ -267,11 +255,7 @@ func digestFile(file *os.File, algorithms []string) (digestResult, error) {
 		if err != nil {
 			return digestResult{}, err
 		}
-		result = digestResult{
-			hashes: hashes,
-			mode:   after.Mode(),
-			size:   after.Size(),
-		}
+		result = digestResult{hashes: hashes, mode: after.Mode(), size: after.Size()}
 		first, firstOK := identityFromInfo(before)
 		last, lastOK := identityFromInfo(after)
 		if !firstOK || !lastOK {
