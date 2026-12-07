@@ -87,9 +87,10 @@ func checkMergedYAMLFields(
 		}
 		done[node] = true
 		return nil
-	default:
+	case yaml.DocumentNode, yaml.ScalarNode, yaml.AliasNode, yaml.StreamNode:
 		return errors.New("YAML merge requires a mapping or a sequence of mappings")
 	}
+	return errors.New("YAML merge requires a mapping or a sequence of mappings")
 }
 
 // MergeYAML writes value into existing and preserves existing comments.
