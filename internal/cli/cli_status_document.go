@@ -410,8 +410,8 @@ func statusMCDRObserved(
 	if mcdr.Version != "" && mcdr.Version != versionpkg.Unknown.String() {
 		return mcdr
 	}
-	lock, err := documentpkg.LockFile(root).Read()
-	if err != nil || lock.MCDR == nil {
+	lock := observed.ApplicableLock()
+	if lock == nil || lock.MCDR == nil {
 		return mcdr
 	}
 	return statusMCDR{
