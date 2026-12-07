@@ -57,7 +57,9 @@ func renderStatus(
 	output.WriteString(facts.Render(bodyWidth, theme))
 	for _, group := range statusViewPackageGroups(document.packages()) {
 		output.WriteByte('\n')
-		fmt.Fprintf(&output, "\n%s %s\n", group.title, theme.Muted(fmt.Sprintf("(%d)", len(group.packages))))
+		heading := group.title + " " +
+			theme.Muted(fmt.Sprintf("(%d)", len(group.packages)))
+		fmt.Fprintf(&output, "\n%s\n", lipgloss.Wrap(heading, bodyWidth, ""))
 		if long {
 			for _, line := range statusViewPackageRows(document.Root, group.packages, bodyWidth) {
 				output.WriteString(line)
