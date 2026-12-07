@@ -50,6 +50,32 @@ type JournalEntry struct {
 	Displace bool
 }
 
+type journalYAML struct {
+	Storage   storageYAML `yaml:"storage"`
+	Committed bool        `yaml:"committed,omitempty"`
+	Entries   []entryYAML `yaml:"entries"`
+}
+
+type storageYAML struct {
+	Directory string `yaml:"directory,omitempty"`
+	Objects   string `yaml:"objects,omitempty"`
+}
+
+type entryYAML struct {
+	Path     string     `yaml:"path"`
+	Before   *imageYAML `yaml:"before,omitempty"`
+	After    *imageYAML `yaml:"after,omitempty"`
+	Remove   bool       `yaml:"remove,omitempty"`
+	Append   string     `yaml:"append,omitempty"`
+	Keep     bool       `yaml:"keep,omitempty"`
+	Displace bool       `yaml:"displace,omitempty"`
+}
+
+type imageYAML struct {
+	SHA256 string `yaml:"sha256"`
+	Mode   uint32 `yaml:"mode"`
+}
+
 func journalWire(journal Journal) (journalYAML, error) {
 	wire := journalYAML{
 		Committed: journal.Committed,
@@ -67,34 +93,23 @@ func journalWire(journal Journal) (journalYAML, error) {
 	for _, entry := range journal.Entries {
 		converted := entryYAML{Path: entry.Path, Displace: entry.Displace}
 		var err error
-		converted.Before, err = imageWire(entry.Before)
-		if err != nil {
+		if converted.Before, err = imageWire(entry.Before); err != nil {
 			return journalYAML{}, err
 		}
-		effects := 0
 		switch effect := entry.Effect.(type) {
 		case Replace:
-			effects++
-			after, wireErr := imageWire(effect.After)
-			if wireErr != nil {
-				return journalYAML{}, wireErr
-			}
-			converted.After = after
+			converted.After, err = imageWire(effect.After)
 		case Remove:
-			effects++
 			converted.Remove = true
 		case Append:
-			effects++
 			converted.Append = effect.Data
 		case Keep:
-			effects++
 			converted.Keep = true
+		default:
+			return journalYAML{}, fmt.Errorf("workspace journal entry %s requires exactly one effect", entry.Path)
 		}
-		if effects != 1 {
-			return journalYAML{}, fmt.Errorf(
-				"workspace journal entry %s requires exactly one effect",
-				entry.Path,
-			)
+		if err != nil {
+			return journalYAML{}, err
 		}
 		wire.Entries = append(wire.Entries, converted)
 	}
@@ -140,10 +155,7 @@ func entryFromWire(wire entryYAML) (JournalEntry, error) {
 		}
 		present, ok := after.(Present)
 		if !ok {
-			return JournalEntry{}, fmt.Errorf(
-				"workspace journal entry %s has an absent after image",
-				wire.Path,
-			)
+			return JournalEntry{}, fmt.Errorf("workspace journal entry %s has an absent after image", wire.Path)
 		}
 		entry.Effect = Replace{After: present}
 	}
@@ -160,20 +172,17 @@ func entryFromWire(wire entryYAML) (JournalEntry, error) {
 		entry.Effect = Keep{}
 	}
 	if effects != 1 {
-		return JournalEntry{}, fmt.Errorf(
-			"workspace journal entry %s requires exactly one effect",
-			wire.Path,
-		)
+		return JournalEntry{}, fmt.Errorf("workspace journal entry %s requires exactly one effect", wire.Path)
 	}
 	return entry, nil
 }
 
 func imageWire(image Image) (*imageYAML, error) {
-	switch value := image.(type) {
-	case Absent:
+	if present, ok := image.(Present); ok {
+		return &imageYAML{SHA256: present.Digest.Hex(), Mode: present.Mode}, nil
+	}
+	if _, ok := image.(Absent); ok {
 		return nil, nil
-	case Present:
-		return &imageYAML{SHA256: value.Digest.Hex(), Mode: value.Mode}, nil
 	}
 	return nil, fmt.Errorf("workspace journal has an unknown image")
 }
@@ -187,32 +196,6 @@ func imageFromWire(wire *imageYAML) (Image, error) {
 		return nil, err
 	}
 	return Present{Digest: digest, Mode: wire.Mode}, nil
-}
-
-type journalYAML struct {
-	Storage   storageYAML `yaml:"storage"`
-	Committed bool        `yaml:"committed,omitempty"`
-	Entries   []entryYAML `yaml:"entries"`
-}
-
-type storageYAML struct {
-	Directory string `yaml:"directory,omitempty"`
-	Objects   string `yaml:"objects,omitempty"`
-}
-
-type entryYAML struct {
-	Path     string     `yaml:"path"`
-	Before   *imageYAML `yaml:"before,omitempty"`
-	After    *imageYAML `yaml:"after,omitempty"`
-	Remove   bool       `yaml:"remove,omitempty"`
-	Append   string     `yaml:"append,omitempty"`
-	Keep     bool       `yaml:"keep,omitempty"`
-	Displace bool       `yaml:"displace,omitempty"`
-}
-
-type imageYAML struct {
-	SHA256 string `yaml:"sha256"`
-	Mode   uint32 `yaml:"mode"`
 }
 
 // ReadJournal strictly decodes the pending transaction journal. A nil journal
@@ -238,10 +221,10 @@ func ReadJournal(root string) (*Journal, error) {
 		return nil, fmt.Errorf("decode workspace journal: %w", err)
 	}
 	var extra any
-	if err := loader.Load(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("workspace journal must contain one YAML document")
-		}
+	switch err := loader.Load(&extra); {
+	case err == nil:
+		return nil, fmt.Errorf("workspace journal must contain one YAML document")
+	case !errors.Is(err, io.EOF):
 		return nil, fmt.Errorf("decode workspace journal tail: %w", err)
 	}
 	return journalFromWire(wire)
@@ -287,11 +270,7 @@ func PublishJournal(root string, journal *Journal) (resultErr error) {
 // The caller must hold the workspace writer lock and must have proved that no
 // server runs in the workspace. workspaceguard.RecoverInstall is the supported
 // entry point.
-func ReplayJournal(
-	root string,
-	journal *Journal,
-	logger *log.Logger,
-) (resultErr error) {
+func ReplayJournal(root string, journal *Journal, logger *log.Logger) (resultErr error) {
 	if journal == nil {
 		return errors.New("workspace recovery requires a journal")
 	}
@@ -307,18 +286,11 @@ func ReplayJournal(
 	defer func() { resultErr = errors.Join(resultErr, backup.Close()) }()
 	journalPath := filepath.Join(root, JournalName)
 	if journal.Committed {
-		logger.Info(
-			"finishing cleanup of a committed workspace transaction",
-			"path", journalPath,
-		)
+		logger.Info("finishing cleanup of a committed workspace transaction", "path", journalPath)
 		if err := cleanupCommittedJournal(files, backup, journal); err != nil {
 			return err
 		}
-		logger.Info(
-			"workspace transaction cleanup completed",
-			"root", root,
-			"journal", journalPath,
-		)
+		logger.Info("workspace transaction cleanup completed", "root", root, "journal", journalPath)
 		return nil
 	}
 	if err := validateJournal(root, journal); err != nil {
@@ -330,7 +302,7 @@ func ReplayJournal(
 		"paths", len(journal.Entries),
 	)
 	plan := make([]JournalEntry, 0, len(journal.Entries))
-	refused := make([]string, 0)
+	var refused []string
 	for _, entry := range journal.Entries {
 		current, err := ObserveImage(files, entry.Path, nil)
 		if err != nil {
@@ -371,11 +343,7 @@ func ReplayJournal(
 	if err := RemoveRoot(files, JournalName); err != nil {
 		return err
 	}
-	logger.Info(
-		"workspace transaction recovered",
-		"root", root,
-		"journal", journalPath,
-	)
+	logger.Info("workspace transaction recovered", "root", root, "journal", journalPath)
 	return nil
 }
 
@@ -397,11 +365,7 @@ func CleanupCommittedJournal(files *os.Root, journal *Journal) error {
 	return nil
 }
 
-func cleanupCommittedJournal(
-	files *os.Root,
-	backup *journalBackup,
-	journal *Journal,
-) error {
+func cleanupCommittedJournal(files *os.Root, backup *journalBackup, journal *Journal) error {
 	if err := validateJournal(files.Name(), journal); err != nil {
 		return err
 	}
@@ -444,48 +408,30 @@ func classifyJournalEntry(current, before, after Image) journalEntryState {
 
 // afterImage reports the image the effect publishes. Append derives it from
 // the before contents and its data.
-func (entry JournalEntry) afterImage(
-	files *os.Root,
-	backup *journalBackup,
-) (Image, error) {
+func (entry JournalEntry) afterImage(files *os.Root, backup *journalBackup) (Image, error) {
 	switch effect := entry.Effect.(type) {
 	case Replace:
 		return effect.After, nil
 	case Remove:
 		return Absent{}, nil
 	case Append:
-		return appendImage(files, backup, entry.Before, effect.Data)
+		return AppendImage(entry.Before, effect.Data, func(digest cas.Digest) (io.ReadCloser, error) {
+			return backup.Open(files, digest)
+		})
 	case Keep:
 		return entry.Before, nil
 	}
 	return nil, fmt.Errorf("workspace journal entry %s has no effect", entry.Path)
 }
 
-func appendImage(
-	files *os.Root,
-	backup *journalBackup,
-	before Image,
-	data string,
-) (Image, error) {
-	return AppendImage(before, data, func(digest cas.Digest) (io.ReadCloser, error) {
-		return backup.Open(files, digest)
-	})
-}
-
 // AppendImage reports the image data appended to before produces. open must
 // supply the before contents of a present image.
-func AppendImage(
-	before Image,
-	data string,
-	open func(cas.Digest) (io.ReadCloser, error),
-) (Present, error) {
+func AppendImage(before Image, data string, open func(cas.Digest) (io.ReadCloser, error)) (Present, error) {
 	hasher := sha256.New()
 	mode := EffectiveInstallMode(0o600)
-	switch value := before.(type) {
-	case Absent:
-	case Present:
-		mode = value.Mode
-		reader, err := open(value.Digest)
+	if present, ok := before.(Present); ok {
+		mode = present.Mode
+		reader, err := open(present.Digest)
 		if err != nil {
 			return Present{}, err
 		}
@@ -514,13 +460,37 @@ func checkPreImage(files *os.Root, backup *journalBackup, entry JournalEntry) er
 	return fmt.Errorf("workspace journal entry %s has an unknown before image", entry.Path)
 }
 
-func restoreJournalEntry(
+// copyVerified copies source to target and fails unless the copied bytes hash
+// to digest. check, when set, runs after the hash matches and may refuse the
+// path state. A replace caller overwrites an existing target.
+func copyVerified(
 	files *os.Root,
-	backup *journalBackup,
-	entry JournalEntry,
+	target string,
+	source io.Reader,
+	mode uint32,
+	digest cas.Digest,
+	replace bool,
+	check func() error,
 ) (resultErr error) {
-	switch before := entry.Before.(type) {
-	case Absent:
+	hasher := sha256.New()
+	copyErr := fsutil.WriteRoot(files, target, io.TeeReader(source, hasher), fsutil.WriteOptions{
+		Mode:    os.FileMode(mode),
+		Replace: replace,
+		Check: func() error {
+			if hex.EncodeToString(hasher.Sum(nil)) != digest.Hex() {
+				return fmt.Errorf("workspace pre-image %s is incomplete", digest)
+			}
+			if check != nil {
+				return check()
+			}
+			return nil
+		},
+	})
+	return copyErr
+}
+
+func restoreJournalEntry(files *os.Root, backup *journalBackup, entry JournalEntry) error {
+	confirmApplied := func() error {
 		current, err := ObserveImage(files, entry.Path, nil)
 		if err != nil {
 			return err
@@ -535,60 +505,26 @@ func restoreJournalEntry(
 				entry.Path,
 			)
 		}
+		return nil
+	}
+	switch before := entry.Before.(type) {
+	case Absent:
+		if err := confirmApplied(); err != nil {
+			return err
+		}
 		return RemoveRoot(files, entry.Path)
 	case Present:
 		source, err := backup.Open(files, before.Digest)
 		if err != nil {
 			return err
 		}
-		hasher := sha256.New()
-		check := func() error {
-			if actual := hex.EncodeToString(hasher.Sum(nil)); actual != before.Digest.Hex() {
-				return fmt.Errorf(
-					"workspace pre-image %s for %s is incomplete",
-					before.Digest, entry.Path,
-				)
-			}
-			current, err := ObserveImage(files, entry.Path, nil)
-			if err != nil {
-				return err
-			}
-			after, err := entry.afterImage(files, backup)
-			if err != nil {
-				return err
-			}
-			if classifyJournalEntry(current, entry.Before, after) != journalEntryApplied {
-				return fmt.Errorf(
-					"file %s changed during workspace recovery; keep the journal and resolve the edit",
-					entry.Path,
-				)
-			}
-			return nil
-		}
-		copyErr := fsutil.WriteRoot(
-			files,
-			entry.Path,
-			io.TeeReader(source, hasher),
-			fsutil.WriteOptions{
-				Mode:    os.FileMode(before.Mode),
-				Replace: true,
-				Check:   check,
-			},
-		)
-		closeErr := source.Close()
-		if copyErr != nil || closeErr != nil {
-			return errors.Join(copyErr, closeErr)
-		}
-		return nil
+		copyErr := copyVerified(files, entry.Path, source, before.Mode, before.Digest, true, confirmApplied)
+		return errors.Join(copyErr, source.Close())
 	}
 	return fmt.Errorf("workspace journal entry %s has an unknown before image", entry.Path)
 }
 
-func preserveDisplacedEntries(
-	files *os.Root,
-	backup *journalBackup,
-	entries []JournalEntry,
-) error {
+func preserveDisplacedEntries(files *os.Root, backup *journalBackup, entries []JournalEntry) error {
 	index := DisplacedIndex{}
 	var directory string
 	for _, entry := range entries {
@@ -606,11 +542,7 @@ func preserveDisplacedEntries(
 			}
 			directory = filepath.Join(DisplacedRoot, id)
 		}
-		target := filepath.Join(
-			directory,
-			DisplacedFilesName,
-			filepath.FromSlash(entry.Path),
-		)
+		target := filepath.Join(directory, DisplacedFilesName, filepath.FromSlash(entry.Path))
 		if err := preserveDisplacedEntry(files, backup, target, entry); err != nil {
 			return fmt.Errorf("displace %s: %w", entry.Path, err)
 		}
@@ -628,23 +560,15 @@ func preserveDisplacedEntries(
 		return fmt.Errorf("encode displacement index: %w", err)
 	}
 	target := filepath.Join(directory, DisplacedIndexName)
-	if err := fsutil.WriteRoot(
-		files,
-		target,
-		bytes.NewReader(raw),
-		fsutil.WriteOptions{Mode: 0o600, Replace: true},
-	); err != nil {
+	if err := fsutil.WriteRoot(files, target, bytes.NewReader(raw), fsutil.WriteOptions{
+		Mode: 0o600, Replace: true,
+	}); err != nil {
 		return fmt.Errorf("write displacement index: %w", err)
 	}
 	return nil
 }
 
-func preserveDisplacedEntry(
-	files *os.Root,
-	backup *journalBackup,
-	target string,
-	entry JournalEntry,
-) error {
+func preserveDisplacedEntry(files *os.Root, backup *journalBackup, target string, entry JournalEntry) error {
 	before, ok := entry.Before.(Present)
 	if !ok {
 		return fmt.Errorf("displaced file %s has no before image", entry.Path)
@@ -671,26 +595,8 @@ func preserveDisplacedEntry(
 	if err != nil {
 		return err
 	}
-	hasher := sha256.New()
-	check := func() error {
-		if hex.EncodeToString(hasher.Sum(nil)) != before.Digest.Hex() {
-			return fmt.Errorf(
-				"workspace pre-image %s is incomplete",
-				before.Digest,
-			)
-		}
-		return nil
-	}
 	// Keep shared pre-images until every displaced file and the index exist.
-	copyErr := fsutil.WriteRoot(
-		files,
-		target,
-		io.TeeReader(source, hasher),
-		fsutil.WriteOptions{
-			Mode:  os.FileMode(before.Mode),
-			Check: check,
-		},
-	)
+	copyErr := copyVerified(files, target, source, before.Mode, before.Digest, false, nil)
 	return errors.Join(copyErr, source.Close())
 }
 
@@ -724,53 +630,32 @@ func validateJournal(root string, journal *Journal) error {
 		folded[key] = append(folded[key], entry.Path)
 		before, beforePresent := entry.Before.(Present)
 		if beforePresent && before.Mode&^uint32(0o777) != 0 {
-			return fmt.Errorf(
-				"invalid workspace journal image for %s",
-				entry.Path,
-			)
+			return fmt.Errorf("invalid workspace journal image for %s", entry.Path)
 		}
 		switch effect := entry.Effect.(type) {
 		case Replace:
 			if effect.After.Mode&^uint32(0o777) != 0 {
-				return fmt.Errorf(
-					"invalid workspace journal image for %s",
-					entry.Path,
-				)
+				return fmt.Errorf("invalid workspace journal image for %s", entry.Path)
 			}
 		case Remove:
 			if !beforePresent {
-				return fmt.Errorf(
-					"workspace journal path %q has nothing to remove",
-					entry.Path,
-				)
+				return fmt.Errorf("workspace journal path %q has nothing to remove", entry.Path)
 			}
 		case Append:
 			if effect.Data == "" {
-				return fmt.Errorf(
-					"workspace journal path %q has empty append data",
-					entry.Path,
-				)
+				return fmt.Errorf("workspace journal path %q has empty append data", entry.Path)
 			}
 		case Keep:
 		}
 		if entry.Displace {
 			if _, ok := journal.Storage.(Directory); !ok {
-				return fmt.Errorf(
-					"workspace journal path %q cannot displace without a rollback directory",
-					entry.Path,
-				)
+				return fmt.Errorf("workspace journal path %q cannot displace without a rollback directory", entry.Path)
 			}
 			if !beforePresent {
-				return fmt.Errorf(
-					"workspace journal path %q has no before image to displace",
-					entry.Path,
-				)
+				return fmt.Errorf("workspace journal path %q has no before image to displace", entry.Path)
 			}
 			if _, appendEffect := entry.Effect.(Append); appendEffect {
-				return fmt.Errorf(
-					"workspace journal path %q cannot displace appended contents",
-					entry.Path,
-				)
+				return fmt.Errorf("workspace journal path %q cannot displace appended contents", entry.Path)
 			}
 		}
 		if !journal.Committed {
@@ -805,8 +690,7 @@ func openJournalBackup(files *os.Root, storage Storage) (*journalBackup, error) 
 		backup.directory = relative
 	case Objects:
 		relative := filepath.Clean(filepath.FromSlash(value.Root))
-		if !filepath.IsLocal(relative) ||
-			filepath.ToSlash(relative) != value.Root {
+		if !filepath.IsLocal(relative) || filepath.ToSlash(relative) != value.Root {
 			return nil, fmt.Errorf("invalid workspace object store")
 		}
 		if err := SafePath(files.Name(), relative); err != nil {
@@ -824,43 +708,29 @@ func openJournalBackup(files *os.Root, storage Storage) (*journalBackup, error) 
 	return backup, nil
 }
 
-func (b *journalBackup) Open(
-	files *os.Root,
-	digest cas.Digest,
-) (io.ReadCloser, error) {
+func (b *journalBackup) Open(files *os.Root, digest cas.Digest) (io.ReadCloser, error) {
 	if b.store != nil {
 		return b.store.Open(digest)
 	}
 	return files.Open(filepath.Join(b.directory, digest.Hex()))
 }
 
-func (b *journalBackup) Check(
-	files *os.Root,
-	digest cas.Digest,
-	path string,
-) error {
+func (b *journalBackup) Check(files *os.Root, digest cas.Digest, path string) error {
+	var err error
 	if b.store != nil {
-		reader, err := b.store.Open(digest)
-		if err != nil {
-			return fmt.Errorf(
-				"workspace pre-image %s for %s is unavailable: %w",
-				digest, path, err,
-			)
+		var reader io.ReadCloser
+		if reader, err = b.store.Open(digest); err == nil {
+			return reader.Close()
 		}
-		return reader.Close()
+	} else {
+		var info os.FileInfo
+		info, err = files.Lstat(filepath.Join(b.directory, digest.Hex()))
+		if err == nil && !info.Mode().IsRegular() {
+			return fmt.Errorf("workspace pre-image %s for %s is not a regular file", digest, path)
+		}
 	}
-	info, err := files.Lstat(filepath.Join(b.directory, digest.Hex()))
 	if err != nil {
-		return fmt.Errorf(
-			"workspace pre-image %s for %s is unavailable: %w",
-			digest, path, err,
-		)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf(
-			"workspace pre-image %s for %s is not a regular file",
-			digest, path,
-		)
+		return fmt.Errorf("workspace pre-image %s for %s is unavailable: %w", digest, path, err)
 	}
 	return nil
 }
