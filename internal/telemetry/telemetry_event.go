@@ -85,8 +85,36 @@ func validateOutcome(outcome Outcome) error {
 		if !value.Reason.valid() {
 			return fmt.Errorf("%w: unknown cancel reason", ErrInvalidEvent)
 		}
+	default:
+		return fmt.Errorf("%w: unsupported outcome %T", ErrInvalidEvent, outcome)
 	}
 	return nil
+}
+
+// outcomeValue normalizes a non-nil outcome pointer to the value its payload
+// encodes, so validation and encoding read the same evidence. A typed nil is
+// not an outcome.
+func outcomeValue(outcome Outcome) (Outcome, error) {
+	switch value := outcome.(type) {
+	case nil:
+		return nil, fmt.Errorf("%w: missing outcome", ErrInvalidEvent)
+	case *Success:
+		if value == nil {
+			return nil, fmt.Errorf("%w: missing outcome", ErrInvalidEvent)
+		}
+		return *value, nil
+	case *Failure:
+		if value == nil {
+			return nil, fmt.Errorf("%w: missing outcome", ErrInvalidEvent)
+		}
+		return *value, nil
+	case *Canceled:
+		if value == nil {
+			return nil, fmt.Errorf("%w: missing outcome", ErrInvalidEvent)
+		}
+		return *value, nil
+	}
+	return outcome, nil
 }
 
 func (reason CancelReason) valid() bool {
@@ -109,6 +137,10 @@ func (c *Client) prepareEvent(event Event, now time.Time) (preparedEvent, error)
 	if err := validateOutcome(event.Outcome); err != nil {
 		return preparedEvent{}, err
 	}
+	outcome, err := outcomeValue(event.Outcome)
+	if err != nil {
+		return preparedEvent{}, err
+	}
 	occurredAt := event.OccurredAt
 	if occurredAt.IsZero() {
 		occurredAt = now
@@ -116,7 +148,7 @@ func (c *Client) prepareEvent(event Event, now time.Time) (preparedEvent, error)
 	return preparedEvent{
 		invocationID: invocationID,
 		operation:    operation,
-		outcome:      event.Outcome,
+		outcome:      outcome,
 		occurredAt:   occurredAt.UTC(),
 	}, nil
 }
