@@ -340,6 +340,7 @@ func paperLegacyProducts(
 			confirmed = confirmed || patchMatch
 		case paperEvidenceIdentity:
 			confirmed = confirmed || titleMatch || mainClassMatch
+		case paperEvidenceHint:
 		}
 	}
 	return mostDerivedPaperProducts(products), confirmed
