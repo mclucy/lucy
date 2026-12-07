@@ -249,13 +249,31 @@ func (s *Service) PlanUpgrade(
 	return plan, nil
 }
 
-// ApplyUpgrade applies a planned upgrade through the install transaction.
+// ApplyUpgrade applies a planned upgrade through the install transaction. The
+// configured runtime can change after planning, so the proposed lock is
+// checked again before the transaction commits.
 func (s *Service) ApplyUpgrade(
 	ctx context.Context,
 	root string,
 	plan *install.Plan,
 	opts install.Options,
 ) (*install.Result, error) {
+	if plan == nil || plan.Resolved == nil {
+		return nil, fmt.Errorf("installation plan is required")
+	}
+	check, err := s.install.CheckJava(ctx, root, plan.Resolved)
+	if err != nil {
+		return nil, err
+	}
+	if !check.Satisfied() {
+		if len(check.Problems) > 0 {
+			return nil, fmt.Errorf(
+				"Java runtime does not satisfy the upgrade: %s",
+				strings.Join(check.Problems, "; "),
+			)
+		}
+		return nil, fmt.Errorf("Java %d is required; run lucy install --java", check.Target)
+	}
 	return s.install.ApplyPlan(ctx, root, plan, opts)
 }
 
