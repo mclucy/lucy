@@ -63,12 +63,9 @@ func (o Output) WorkspacePath(directory string) string {
 	return filepath.ToSlash(filepath.Join(directory, filepath.FromSlash(o.ServerPath)))
 }
 
-// validateContract checks the locked server's bootstrap method, locked inputs, and declared outputs.
-// It detects and rejects:
-// - Unsupported bootstrap methods.
-// - Collisions between locked inputs or with generated outputs, such as a loader library.
-// - Overlaps where an exact input or output conflicts with a scope zone.
-// - Overlaps between scopes with conflicting zones.
+// validateContract resolves the declared outputs of a locked server and rejects
+// a locked input that collides with a generated output or with a scope of
+// another zone.
 func validateContract(locked document.LockedServer) (map[string]OutputSpec, []OutputSpec, error) {
 	contract, err := methodContractFor(locked.Bootstrap)
 	if err != nil {
@@ -78,29 +75,20 @@ func validateContract(locked document.LockedServer) (map[string]OutputSpec, []Ou
 	if err != nil {
 		return nil, nil, err
 	}
-	for i := range scopes {
-		sc := filepath.ToSlash(filepath.Clean(scopes[i].Scope))
-		if !strings.HasSuffix(sc, "/") {
-			sc += "/"
-		}
-		scopes[i].Scope = sc
-	}
-
 	placed, err := inputPaths(locked)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	exact := make(map[string]OutputSpec, len(generated)+len(placed))
-	for i := range generated {
-		gen := &generated[i]
+	for _, gen := range generated {
 		gen.Path = filepath.ToSlash(filepath.Clean(gen.Path))
-		exact[gen.Path] = *gen
+		exact[gen.Path] = gen
 	}
 
 	inputZone := contract.inputZone
 	if inputZone == nil {
-		inputZone = func(string) OutputZone { return ZoneManaged }
+		inputZone = managedInput
 	}
 	for _, clean := range placed {
 		zone := inputZone(clean)
@@ -112,7 +100,6 @@ func validateContract(locked document.LockedServer) (map[string]OutputSpec, []Ou
 				clean, zone, gen.Zone,
 			)
 		}
-
 		for _, sc := range scopes {
 			if strings.HasPrefix(clean, sc.Scope) && zone != sc.Zone {
 				return nil, nil, fmt.Errorf(
@@ -121,38 +108,28 @@ func validateContract(locked document.LockedServer) (map[string]OutputSpec, []Ou
 				)
 			}
 		}
-
-		exact[clean] = OutputSpec{
-			Path: clean,
-			Zone: zone,
-		}
+		exact[clean] = OutputSpec{Path: clean, Zone: zone}
 	}
-
-	for _, gen := range generated {
-		for _, sc := range scopes {
-			if strings.HasPrefix(gen.Path, sc.Scope) && gen.Zone != sc.Zone {
-				return nil, nil, fmt.Errorf(
-					"generated output %q (%s) conflicts with bootstrap scope %q (%s)",
-					gen.Path, gen.Zone, sc.Scope, sc.Zone,
-				)
-			}
-		}
-	}
-
-	for i := range scopes {
-		for j := i + 1; j < len(scopes); j++ {
-			s1 := scopes[i]
-			s2 := scopes[j]
-			if strings.HasPrefix(s1.Scope, s2.Scope) || strings.HasPrefix(s2.Scope, s1.Scope) {
-				if s1.Zone != s2.Zone {
-					return nil, nil, fmt.Errorf(
-						"conflicting overlapping bootstrap scopes: %q (%s) vs %q (%s)",
-						s1.Scope, s1.Zone, s2.Scope, s2.Zone,
-					)
-				}
-			}
-		}
-	}
-
 	return exact, scopes, nil
+}
+
+// resolveOutputs returns the declared exact outputs, the optional exact outputs,
+// and the scopes of a locked server.
+func resolveOutputs(locked document.LockedServer) (
+	exact, optional map[string]OutputSpec,
+	scopes []OutputSpec,
+	err error,
+) {
+	exact, scopes, err = validateContract(locked)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	contract, err := methodContractFor(locked.Bootstrap)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if contract.optional != nil {
+		optional = contract.optional(locked)
+	}
+	return exact, optional, scopes, nil
 }

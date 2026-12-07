@@ -41,12 +41,6 @@ func (c Comparison) Complete() bool {
 	return len(c.Differing) == 0 && len(c.OtherPermissions) == 0 && len(c.Missing) == 0
 }
 
-// Compare digests each entry's path below dir. It refuses a path that leaves
-// dir or traverses a symlink, so a hostile tree cannot redirect the read.
-func Compare(dir string, entries []bootstrap.Output) (Comparison, error) {
-	return CompareCached(dir, entries, nil)
-}
-
 type entryState int
 
 const (
@@ -56,12 +50,17 @@ const (
 	entryMatching
 )
 
-// compareResult is one entry's outcome. Observations are kept so a caller can
-// record the evidence without a second walk.
-type compareResult struct {
-	entry bootstrap.Output
-	state entryState
-	err   error
+func (c *Comparison) add(entry bootstrap.Output, state entryState) {
+	switch state {
+	case entryMissing:
+		c.Missing = append(c.Missing, entry)
+	case entryDiffering:
+		c.Differing = append(c.Differing, entry)
+	case entryOtherPermissions:
+		c.OtherPermissions = append(c.OtherPermissions, entry)
+	case entryMatching:
+		c.Matching = append(c.Matching, entry)
+	}
 }
 
 // CompareCached digests each entry's path below dir, reusing a digest the memo
@@ -78,14 +77,15 @@ func CompareCached(
 	}
 	defer root.Close()
 
-	results := make([]compareResult, len(entries))
-	workers := min(len(entries), 4)
-	if workers < 1 {
-		workers = 1
+	type result struct {
+		entry bootstrap.Output
+		state entryState
+		err   error
 	}
+	results := make([]result, len(entries))
 	var next atomic.Int64
 	var group sync.WaitGroup
-	for range workers {
+	for range min(len(entries), 4) {
 		group.Go(func() {
 			for {
 				index := int(next.Add(1)) - 1
@@ -99,7 +99,7 @@ func CompareCached(
 					}
 					return observation.Hashes["sha256"], nil
 				})
-				results[index] = compareResult{entry: observed, state: state, err: err}
+				results[index] = result{entry: observed, state: state, err: err}
 			}
 		})
 	}
@@ -110,16 +110,7 @@ func CompareCached(
 		if result.err != nil {
 			return Comparison{}, result.err
 		}
-		switch result.state {
-		case entryMissing:
-			comparison.Missing = append(comparison.Missing, result.entry)
-		case entryDiffering:
-			comparison.Differing = append(comparison.Differing, result.entry)
-		case entryOtherPermissions:
-			comparison.OtherPermissions = append(comparison.OtherPermissions, result.entry)
-		case entryMatching:
-			comparison.Matching = append(comparison.Matching, result.entry)
-		}
+		comparison.add(result.entry, result.state)
 	}
 	return comparison, nil
 }
@@ -181,16 +172,7 @@ func VerifyRestored(dir string, entries []bootstrap.Output) (Comparison, error) 
 		if err != nil {
 			return Comparison{}, err
 		}
-		switch state {
-		case entryMissing:
-			comparison.Missing = append(comparison.Missing, observed)
-		case entryDiffering:
-			comparison.Differing = append(comparison.Differing, observed)
-		case entryOtherPermissions:
-			comparison.OtherPermissions = append(comparison.OtherPermissions, observed)
-		case entryMatching:
-			comparison.Matching = append(comparison.Matching, observed)
-		}
+		comparison.add(observed, state)
 	}
 	return comparison, nil
 }

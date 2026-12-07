@@ -25,37 +25,22 @@ import (
 // beyond its declaration. A file outside every declared output or a missing
 // exact output is a method defect and fails the build.
 func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, error) {
-	exact, scopes, err := validateContract(locked)
+	exact, optional, scopes, err := resolveOutputs(locked)
 	if err != nil {
 		return nil, fmt.Errorf("invalid bootstrap output contract: %w", err)
-	}
-	contract, err := methodContractFor(locked.Bootstrap)
-	if err != nil {
-		return nil, fmt.Errorf("invalid bootstrap output contract: %w", err)
-	}
-	var optional map[string]OutputSpec
-	if contract.optional != nil {
-		optional = contract.optional(locked)
 	}
 	serverRoot, err := stagedServerRoot(stageRoot, locked.Directory)
 	if err != nil {
 		return nil, err
 	}
 
-	outputs := make([]Output, 0, len(exact))
-	produced := make(map[string]bool, len(exact))
-	type stagedFile struct {
-		path string
-		rel  string
-		spec OutputSpec
-		mode uint32
-	}
 	var files []stagedFile
+	produced := make(map[string]bool, len(exact))
 	err = filepath.WalkDir(serverRoot, func(p string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
+		switch {
+		case walkErr != nil:
 			return walkErr
-		}
-		if p == serverRoot {
+		case p == serverRoot || entry.IsDir():
 			return nil
 		}
 		rel, err := filepath.Rel(serverRoot, p)
@@ -63,9 +48,6 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 			return err
 		}
 		rel = filepath.ToSlash(filepath.Clean(rel))
-		if entry.IsDir() {
-			return nil
-		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("bootstrap method %s wrote symlink %s", locked.Bootstrap, rel)
 		}
@@ -81,58 +63,69 @@ func StagedImage(stageRoot string, locked document.LockedServer) ([]Output, erro
 			return err
 		}
 		produced[rel] = true
-		files = append(files, stagedFile{
-			path: p,
-			rel:  rel,
-			spec: spec,
-			mode: uint32(info.Mode().Perm()),
-		})
+		files = append(files, stagedFile{path: p, rel: rel, spec: spec, mode: uint32(info.Mode().Perm())})
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	digests, err := digestFiles(files)
+	if err != nil {
+		return nil, err
+	}
+	outputs := make([]Output, len(files))
+	for i, file := range files {
+		outputs[i] = Output{
+			ServerPath: file.rel,
+			SHA256:     digests[i].Hex(),
+			Mode:       file.mode,
+			Zone:       file.spec.Zone,
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(exact)) {
+		if spec := exact[rel]; spec.Zone == ZoneManaged && !produced[rel] {
+			return nil, fmt.Errorf("bootstrap method %s did not produce %s", locked.Bootstrap, rel)
+		}
+	}
+	slices.SortFunc(outputs, func(a, b Output) int {
+		return strings.Compare(a.ServerPath, b.ServerPath)
+	})
+	return outputs, nil
+}
+
+// stagedFile is one walked file before its digest is known.
+type stagedFile struct {
+	path string
+	rel  string
+	spec OutputSpec
+	mode uint32
+}
+
+// digestFiles hashes staged files on a bounded pool. The first error in walk
+// order fails the image.
+func digestFiles(files []stagedFile) ([]cas.Digest, error) {
 	digests := make([]cas.Digest, len(files))
-	digestErrs := make([]error, len(files))
-	workers := min(len(files), 4)
+	errs := make([]error, len(files))
 	var next atomic.Int64
 	var group sync.WaitGroup
-	for range workers {
+	for range min(len(files), 4) {
 		group.Go(func() {
 			for {
 				index := int(next.Add(1)) - 1
 				if index >= len(files) {
 					return
 				}
-				digests[index], digestErrs[index] = cas.DigestFile(files[index].path)
+				digests[index], errs[index] = cas.DigestFile(files[index].path)
 			}
 		})
 	}
 	group.Wait()
-	for _, err := range digestErrs {
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
 	}
-	for i, file := range files {
-		outputs = append(outputs, Output{
-			ServerPath: file.rel,
-			SHA256:     digests[i].Hex(),
-			Mode:       file.mode,
-			Zone:       file.spec.Zone,
-		})
-	}
-	for _, rel := range slices.Sorted(maps.Keys(exact)) {
-		spec := exact[rel]
-		if spec.Zone != ZoneManaged || produced[rel] {
-			continue
-		}
-		return nil, fmt.Errorf("bootstrap method %s did not produce %s", locked.Bootstrap, rel)
-	}
-	slices.SortFunc(outputs, func(a, b Output) int {
-		return strings.Compare(a.ServerPath, b.ServerPath)
-	})
-	return outputs, nil
+	return digests, nil
 }
 
 // scopeOutput returns the declaration of the longest scope that bounds rel.
@@ -179,17 +172,9 @@ func stagedServerRoot(stage, directory string) (string, error) {
 // the server-relative path rel. The second result is false for a path the
 // method does not write.
 func ClassifyOutput(locked document.LockedServer, rel string) (OutputSpec, bool, error) {
-	exact, scopes, err := validateContract(locked)
+	exact, optional, scopes, err := resolveOutputs(locked)
 	if err != nil {
 		return OutputSpec{}, false, fmt.Errorf("invalid bootstrap output contract: %w", err)
-	}
-	contract, err := methodContractFor(locked.Bootstrap)
-	if err != nil {
-		return OutputSpec{}, false, fmt.Errorf("invalid bootstrap output contract: %w", err)
-	}
-	var optional map[string]OutputSpec
-	if contract.optional != nil {
-		optional = contract.optional(locked)
 	}
 	spec, declared := classifyOutput(rel, exact, optional, scopes)
 	return spec, declared, nil

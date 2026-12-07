@@ -11,10 +11,71 @@ import (
 	"github.com/mclucy/lucy/linkmode"
 )
 
+const (
+	// fabricLauncherMainClass is the entry point of the Fabric launcher JAR.
+	fabricLauncherMainClass = "net.fabricmc.loader.impl.launch.server.FabricServerLauncher"
+	// fabricKnotMainClass is the server main class the launcher starts.
+	fabricKnotMainClass = "net.fabricmc.loader.impl.launch.knot.KnotServer"
+	// quiltLauncherMainClass is the entry point of the generated Quilt launcher JAR.
+	quiltLauncherMainClass = "org.quiltmc.loader.impl.launch.server.QuiltServerLauncher"
+	// quiltKnotMainClass is the server main class the launcher runs through its
+	// embedded launch properties.
+	quiltKnotMainClass = "org.quiltmc.loader.impl.launch.knot.KnotServer"
+)
+
+// loaderLayout names the launcher files of one loader method.
+type loaderLayout struct {
+	loaderPath       func(string) (string, error)
+	launcherJar      string
+	launcherProperty string
+	// embeddedProperty is the manifest-listed entry that selects the main class.
+	embeddedProperty string
+	mainClass        string
+	knotClass        string
+	// scripts adds the run.sh and run.bat launch scripts.
+	scripts bool
+}
+
+var (
+	fabricLayout = loaderLayout{
+		loaderPath:       fabricLoaderPath,
+		launcherJar:      "fabric-server-launch.jar",
+		launcherProperty: "fabric-server-launcher.properties",
+		embeddedProperty: "fabric-server-launch.properties",
+		mainClass:        fabricLauncherMainClass,
+		knotClass:        fabricKnotMainClass,
+		scripts:          true,
+	}
+	quiltLayout = loaderLayout{
+		loaderPath:       quiltLoaderPath,
+		launcherJar:      "quilt-server-launch.jar",
+		launcherProperty: "quilt-server-launcher.properties",
+		embeddedProperty: "quilt-server-launch.properties",
+		mainClass:        quiltLauncherMainClass,
+		knotClass:        quiltKnotMainClass,
+	}
+)
+
 // prepareFabric places the Fabric loader on the classpath and generates the
 // launch scripts and shim JAR that start it.
 func prepareFabric(root string, server document.LockedServer, corePath string, link linkmode.Mode) error {
-	loaderPath, err := fabricLoaderPath(server.CoreVersion.String())
+	return prepareLoader(root, server, corePath, link, fabricLayout)
+}
+
+// prepareQuilt places the Quilt loader on the launcher classpath and generates
+// the launcher JAR and the properties that select the vanilla server JAR.
+func prepareQuilt(root string, server document.LockedServer, corePath string, link linkmode.Mode) error {
+	return prepareLoader(root, server, corePath, link, quiltLayout)
+}
+
+func prepareLoader(
+	root string,
+	server document.LockedServer,
+	corePath string,
+	link linkmode.Mode,
+	layout loaderLayout,
+) error {
+	loaderPath, err := layout.loaderPath(server.CoreVersion.String())
 	if err != nil {
 		return err
 	}
@@ -26,37 +87,37 @@ func prepareFabric(root string, server document.LockedServer, corePath string, l
 		return err
 	}
 	classpath := loaderClasspath(loaderPath, placed)
-	unix := strings.Join(classpath, ":")
-	windows := strings.Join(classpath, ";")
-	if err := os.WriteFile(filepath.Join(root, "run.sh"), []byte("#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec java -cp '"+unix+"' "+fabricLauncherMainClass+" nogui \"$@\"\n"), 0o755); err != nil {
-		return err
+	if layout.scripts {
+		unix := strings.Join(classpath, ":")
+		windows := strings.Join(classpath, ";")
+		if err := os.WriteFile(
+			filepath.Join(root, "run.sh"),
+			[]byte("#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec java -cp '"+unix+"' "+layout.mainClass+" nogui \"$@\"\n"),
+			0o755,
+		); err != nil {
+			return err
+		}
+		if err := os.WriteFile(
+			filepath.Join(root, "run.bat"),
+			[]byte("@echo off\r\ncd /d %~dp0\r\njava -cp \""+windows+"\" "+layout.mainClass+" nogui %*\r\n"),
+			0o644,
+		); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "run.bat"), []byte("@echo off\r\ncd /d %~dp0\r\njava -cp \""+windows+"\" "+fabricLauncherMainClass+" nogui %*\r\n"), 0o644); err != nil {
-		return err
-	}
-	if err := writeFabricShimJar(filepath.Join(root, "fabric-server-launch.jar"), classpath); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(root, "fabric-server-launcher.properties"), []byte("serverJar=server.jar\n"), 0o644); err != nil {
-		return err
-	}
-	return nil
-}
-
-const (
-	// fabricLauncherMainClass is the entry point of the Fabric launcher JAR.
-	fabricLauncherMainClass = "net.fabricmc.loader.impl.launch.server.FabricServerLauncher"
-	// fabricKnotMainClass is the server main class the launcher starts.
-	fabricKnotMainClass = "net.fabricmc.loader.impl.launch.knot.KnotServer"
-)
-
-func writeFabricShimJar(path string, classpath []string) error {
-	return writeLauncherShimJar(
-		path,
-		"fabric-server-launch.properties",
-		fabricLauncherMainClass,
-		fabricKnotMainClass,
+	if err := writeLauncherShimJar(
+		filepath.Join(root, layout.launcherJar),
+		layout.embeddedProperty,
+		layout.mainClass,
+		layout.knotClass,
 		classpath,
+	); err != nil {
+		return err
+	}
+	return os.WriteFile(
+		filepath.Join(root, layout.launcherProperty),
+		[]byte("serverJar=server.jar\n"),
+		0o644,
 	)
 }
 

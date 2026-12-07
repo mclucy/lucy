@@ -23,7 +23,16 @@ import (
 
 // prepareForgeInstaller runs the processors of a Forge or NeoForge installer
 // profile and materializes the server launch scripts they generate.
-func prepareForgeInstaller(ctx context.Context, root string, server document.LockedServer, corePath string, z *zip.Reader, java string, output io.Writer, progress Progress) error {
+func prepareForgeInstaller(
+	ctx context.Context,
+	root string,
+	server document.LockedServer,
+	corePath string,
+	z *zip.Reader,
+	java string,
+	output io.Writer,
+	progress Progress,
+) error {
 	profile, err := readForgeProfile(z)
 	if err != nil {
 		return err
@@ -41,9 +50,7 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 		if !strings.HasPrefix(value.Server, "/") {
 			continue
 		}
-		if err := extractLockedEntry(
-			z, strings.TrimPrefix(value.Server, "/"), vars[key],
-		); err != nil {
+		if err := extractLockedEntry(z, strings.TrimPrefix(value.Server, "/"), vars[key]); err != nil {
 			return err
 		}
 	}
@@ -61,81 +68,24 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 		progress.started("processors", serverProcessors)
 	}
 	for _, proc := range profile.Processors {
-		if len(proc.Sides) > 0 {
-			if !serverSideProcessor(proc.Sides) {
-				continue
-			}
+		if !serverSideProcessor(proc.Sides) {
+			continue
 		}
 		args := make([]string, len(proc.Args))
 		for i, arg := range proc.Args {
-			args[i], err = expand(arg)
-			if err != nil {
+			if args[i], err = expand(arg); err != nil {
 				return err
 			}
 		}
-		mappingTask := false
-		var mappingOutput string
-		for i, arg := range args {
-			if arg == "DOWNLOAD_MOJMAPS" {
-				mappingTask = true
-			}
-			if arg == "--output" && i+1 < len(args) {
-				mappingOutput = args[i+1]
-			}
-		}
-		if mappingTask {
-			if mappingOutput == "" {
-				return fmt.Errorf("mojang mappings processor has no output")
-			}
-			relative, err := filepath.Rel(root, mappingOutput)
-			if err != nil || !filepath.IsLocal(relative) {
-				return fmt.Errorf("installer mapping output %q escapes staging", mappingOutput)
-			}
-			if err := workspacewrite.SafePath(root, relative); err != nil {
-				return err
-			}
-			if err := fsutil.Materialize(
-				filepath.Join(root, "server-mappings.txt"),
-				mappingOutput,
-				0o644,
-				linkmode.Clone,
-			); err != nil {
-				return err
-			}
+		if done, err := runMojangMappings(root, args); err != nil {
+			return err
+		} else if done {
 			processed++
 			progress.progressed("processors", processed, serverProcessors)
 			continue
 		}
-		p, err := safeForgeMavenPath(proc.Jar)
-		if err != nil {
+		if err := runForgeProcessor(ctx, root, proc, args, java, output); err != nil {
 			return err
-		}
-		processorJar := filepath.Join(root, "libraries", p)
-		main, err := jarMain(processorJar)
-		if err != nil {
-			return err
-		}
-		classpath := []string{processorJar}
-		for _, coordinate := range proc.Classpath {
-			p, err := safeForgeMavenPath(coordinate)
-			if err != nil {
-				return err
-			}
-			classpath = append(classpath, filepath.Join(root, "libraries", p))
-		}
-		commandArgs := []string{
-			"-cp",
-			strings.Join(classpath, string(os.PathListSeparator)),
-			main,
-		}
-		commandArgs = append(commandArgs, args...)
-		if err := requireJava(java, "installer processor "+proc.Jar); err != nil {
-			return err
-		}
-		cmd := exec.CommandContext(ctx, java, commandArgs...)
-		cmd.Dir = root
-		if err := runLockedProcess(cmd, output); err != nil {
-			return fmt.Errorf("installer processor %s: %w", proc.Jar, err)
 		}
 		for name, expected := range proc.Outputs {
 			destination, err := expand(name)
@@ -153,13 +103,91 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 		processed++
 		progress.progressed("processors", processed, serverProcessors)
 	}
-	// Profile extraction processors generate the native server launch scripts.
+	return writeForgeLaunchScripts(root, server)
+}
+
+// runMojangMappings materializes the mappings file a DOWNLOAD_MOJMAPS processor
+// produces instead of executing it. It reports whether args named that task.
+func runMojangMappings(root string, args []string) (bool, error) {
+	mappingOutput := ""
+	downloadMappings := false
+	for i, arg := range args {
+		if arg == "DOWNLOAD_MOJMAPS" {
+			downloadMappings = true
+		}
+		if arg == "--output" && i+1 < len(args) {
+			mappingOutput = args[i+1]
+		}
+	}
+	if !downloadMappings {
+		return false, nil
+	}
+	if mappingOutput == "" {
+		return false, fmt.Errorf("mojang mappings processor has no output")
+	}
+	relative, err := filepath.Rel(root, mappingOutput)
+	if err != nil || !filepath.IsLocal(relative) {
+		return false, fmt.Errorf("installer mapping output %q escapes staging", mappingOutput)
+	}
+	if err := workspacewrite.SafePath(root, relative); err != nil {
+		return false, err
+	}
+	return true, fsutil.Materialize(
+		filepath.Join(root, "server-mappings.txt"),
+		mappingOutput,
+		0o644,
+		linkmode.Clone,
+	)
+}
+
+func runForgeProcessor(
+	ctx context.Context,
+	root string,
+	proc forgeProcessor,
+	args []string,
+	java string,
+	output io.Writer,
+) error {
+	p, err := safeForgeMavenPath(proc.Jar)
+	if err != nil {
+		return err
+	}
+	processorJar := filepath.Join(root, "libraries", p)
+	main, err := jarMain(processorJar)
+	if err != nil {
+		return err
+	}
+	classpath := []string{processorJar}
+	for _, coordinate := range proc.Classpath {
+		p, err := safeForgeMavenPath(coordinate)
+		if err != nil {
+			return err
+		}
+		classpath = append(classpath, filepath.Join(root, "libraries", p))
+	}
+	commandArgs := []string{"-cp", strings.Join(classpath, string(os.PathListSeparator)), main}
+	commandArgs = append(commandArgs, args...)
+	if err := requireJava(java, "installer processor "+proc.Jar); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, java, commandArgs...)
+	cmd.Dir = root
+	if err := runLockedProcess(cmd, output); err != nil {
+		return fmt.Errorf("installer processor %s: %w", proc.Jar, err)
+	}
+	return nil
+}
+
+// writeForgeLaunchScripts fills in the launch scripts and arguments file the
+// profile processors generate, keeping any file they already wrote.
+func writeForgeLaunchScripts(root string, server document.LockedServer) error {
 	argsPath := forgeArgsPath(server.Product, server.Minecraft.String(), server.CoreVersion.String())
 	if _, err := os.Stat(filepath.Join(root, "run.sh")); err != nil {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(argsPath))); err != nil {
 			return fmt.Errorf("installer did not generate server launch arguments: %w", err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "run.sh"), []byte("#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec java @user_jvm_args.txt @"+argsPath+" \"$@\"\n"), 0o755); err != nil {
+		script := "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec java @user_jvm_args.txt @" + argsPath + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(root, "run.sh"), []byte(script), 0o755); err != nil {
 			return err
 		}
 	}
@@ -169,7 +197,8 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(winArgsPath))); err != nil {
 			argsForBat = argsPath
 		}
-		if err := os.WriteFile(filepath.Join(root, "run.bat"), []byte("@echo off\r\ncd /d %~dp0\r\njava @user_jvm_args.txt @"+argsForBat+" %*\r\n"), 0o644); err != nil {
+		script := "@echo off\r\ncd /d %~dp0\r\njava @user_jvm_args.txt @" + argsForBat + " %*\r\n"
+		if err := os.WriteFile(filepath.Join(root, "run.bat"), []byte(script), 0o644); err != nil {
 			return err
 		}
 	}
@@ -193,11 +222,7 @@ func extractProfileArtifact(root string, z *zip.Reader, coordinate string) error
 	if err := document.SafeRelativePath(rel); err != nil || !filepath.IsLocal(rel) {
 		return fmt.Errorf("invalid installer profile artifact %q", coordinate)
 	}
-	return extractLockedEntry(
-		z,
-		"maven/"+rel,
-		filepath.Join(root, filepath.Base(rel)),
-	)
+	return extractLockedEntry(z, "maven/"+rel, filepath.Join(root, filepath.Base(rel)))
 }
 
 func safeForgeMavenPath(coordinate string) (string, error) {
@@ -212,11 +237,7 @@ func safeForgeMavenPath(coordinate string) (string, error) {
 }
 
 func readLockedEntry(z *zip.Reader, name string) ([]byte, error) {
-	raw, found, err := fsutil.ReadZipEntry(
-		z,
-		name,
-		fsutil.MaxNestedZipEntryBytes,
-	)
+	raw, found, err := fsutil.ReadZipEntry(z, name, fsutil.MaxNestedZipEntryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -263,10 +284,7 @@ func checkProcessorOutput(filename, expected string) error {
 // serverSideProcessor reports whether a profile processor runs for the server
 // side. A processor that declares no sides runs for both.
 func serverSideProcessor(sides []string) bool {
-	if len(sides) == 0 {
-		return true
-	}
-	return slices.Contains(sides, "server")
+	return len(sides) == 0 || slices.Contains(sides, "server")
 }
 
 // forgeInstallProfile is the subset of a Forge or NeoForge install profile

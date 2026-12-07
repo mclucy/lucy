@@ -25,6 +25,8 @@ type Snapshot struct {
 	Entries []bootstrap.Output `json:"entries"`
 }
 
+var digestAlgorithms = []string{"sha256", "sha512", "sha1", "md5"}
+
 // Key computes the recipe identity of a locked server: H(Lucy build, method,
 // product, Minecraft version, core version, core digest, each input identity
 // and digest in lock order). Input order is part of the recipe because a
@@ -82,25 +84,28 @@ func inputReference(input catalog.Artifact) (string, error) {
 }
 
 func hasDigest(hashes map[string]string) bool {
-	for _, algorithm := range []string{"sha256", "sha512", "sha1", "md5"} {
-		if strings.TrimSpace(hashes[algorithm]) != "" {
-			return true
+	_, ok := digestReference(hashes)
+	return ok
+}
+
+func digestReference(hashes map[string]string) (string, bool) {
+	for _, algorithm := range digestAlgorithms {
+		if value := strings.ToLower(strings.TrimSpace(hashes[algorithm])); value != "" {
+			return algorithm + ":" + value, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // artifactReference names the strongest digest a lock pins for one artifact.
 // SHA-256 is preferred, and a weaker pin still yields a stable identity rather
 // than silently dropping the input from the key.
 func artifactReference(name string, hashes map[string]string) (string, error) {
-	for _, algorithm := range []string{"sha256", "sha512", "sha1", "md5"} {
-		value := strings.ToLower(strings.TrimSpace(hashes[algorithm]))
-		if value != "" {
-			return algorithm + ":" + value, nil
-		}
+	reference, ok := digestReference(hashes)
+	if !ok {
+		return "", fmt.Errorf("%s has no digest to identify the bootstrap recipe", name)
 	}
-	return "", fmt.Errorf("%s has no digest to identify the bootstrap recipe", name)
+	return reference, nil
 }
 
 func writeField(hasher hash.Hash, value string) {
