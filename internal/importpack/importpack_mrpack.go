@@ -13,7 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -81,8 +81,7 @@ func parseMrpackIndex(data []byte) (*mrpackIndex, error) {
 		return nil, newFormatError(
 			RejectionInvalidModpack,
 			"unsupported %s formatVersion %d; lucy reads version 1",
-			modrinthIndexName,
-			index.FormatVersion,
+			modrinthIndexName, index.FormatVersion,
 		)
 	}
 	if index.Game != "minecraft" {
@@ -105,13 +104,13 @@ func mapDependencies(deps map[string]string) (string, server.Product, string, er
 			"dependencies do not name a minecraft version",
 		)
 	}
-	var loaders []string
+	loaders := make([]string, 0, len(deps))
 	for key := range deps {
 		if key != "minecraft" {
 			loaders = append(loaders, key)
 		}
 	}
-	sort.Strings(loaders)
+	slices.Sort(loaders)
 	switch len(loaders) {
 	case 0:
 		return minecraft, server.ProductMinecraft, minecraft, nil
@@ -185,41 +184,39 @@ func normalizeIndexPath(raw string) (string, error) {
 	return rel, nil
 }
 
-// selectDigest prefers sha512 and falls back to sha1. A file without either
-// cannot be verified, so it is rejected.
+// digestAlgorithms lists the index hashes in preference order; a file without
+// one of them cannot be verified, so it is rejected.
+var digestAlgorithms = []struct {
+	name      string
+	algorithm cache.HashAlgorithm
+	length    int
+}{
+	{name: "sha512", algorithm: cache.HashSHA512, length: sha512.Size * 2},
+	{name: "sha1", algorithm: cache.HashSHA1, length: sha1.Size * 2},
+}
+
+// selectDigest prefers sha512 and falls back to sha1.
 func selectDigest(rel string, hashes map[string]string) (cache.HashAlgorithm, string, error) {
-	candidates := []struct {
-		name      string
-		algorithm cache.HashAlgorithm
-		length    int
-	}{
-		{name: "sha512", algorithm: cache.HashSHA512, length: sha512.Size * 2},
-		{name: "sha1", algorithm: cache.HashSHA1, length: sha1.Size * 2},
-	}
-	for _, c := range candidates {
-		digest := strings.ToLower(strings.TrimSpace(hashes[c.name]))
+	for _, candidate := range digestAlgorithms {
+		digest := strings.ToLower(strings.TrimSpace(hashes[candidate.name]))
 		if digest == "" {
 			continue
 		}
-		if len(digest) != c.length {
+		if len(digest) != candidate.length {
 			return cache.HashNone, "", newFormatError(
 				RejectionInvalidModpack,
 				"%s hash for %s has %d hex digits, want %d",
-				c.name,
-				rel,
-				len(digest),
-				c.length,
+				candidate.name, rel, len(digest), candidate.length,
 			)
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
 			return cache.HashNone, "", newFormatError(
 				RejectionInvalidModpack,
 				"%s hash for %s is not hex",
-				c.name,
-				rel,
+				candidate.name, rel,
 			)
 		}
-		return c.algorithm, digest, nil
+		return candidate.algorithm, digest, nil
 	}
 	return cache.HashNone, "", newFormatError(
 		RejectionInvalidModpack,
@@ -235,7 +232,6 @@ func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	table := newPathTable()
 	var skipped []string
 	for _, source := range mrpackOverrideSources {
@@ -254,7 +250,6 @@ func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 			skipped = append(skipped, e.rel)
 		}
 	}
-
 	for _, f := range index.Files {
 		rel, err := normalizeIndexPath(f.Path)
 		if err != nil {
@@ -279,11 +274,8 @@ func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 			return nil, err
 		}
 		it := &item{
-			rel:     rel,
-			mode:    fileMode(false),
-			size:    f.FileSize,
-			layer:   layerBase,
-			ordinal: -1,
+			rel: rel, mode: 0o644, size: f.FileSize,
+			layer: layerBase, ordinal: -1,
 			download: &mrpackFile{
 				urls:      f.Downloads,
 				algorithm: algorithm,
@@ -294,20 +286,19 @@ func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 			return nil, err
 		}
 	}
-
 	lay, err := newLayout(table.items(), skipped)
 	if err != nil {
 		return nil, err
 	}
-	if lay.plan.ServerFiles == 0 {
+	if lay.result.ServerFiles == 0 {
 		return nil, newFormatError(RejectionInvalidModpack, "%s contains no server files", filepath.Base(a.path))
 	}
-	lay.plan.Source = Mrpack{index: index}
-	lay.plan.Name = index.Name
-	lay.plan.VersionID = index.VersionID
-	lay.plan.Minecraft = minecraft
-	lay.plan.Product = product
-	lay.plan.CoreVersion = core
+	lay.result.Source = Mrpack{index: index}
+	lay.result.Name = index.Name
+	lay.result.VersionID = index.VersionID
+	lay.result.Minecraft = minecraft
+	lay.result.Product = product
+	lay.result.CoreVersion = core
 	return lay, nil
 }
 
@@ -345,7 +336,9 @@ func (m *materializer) fetch(ctx context.Context, it *item, index int) error {
 	return fmt.Errorf("download %s: no source produced a verified file: %w", it.rel, errors.Join(failures...))
 }
 
-// downloadFrom fetches url into dir and returns the staged file's path.
+// downloadFrom fetches url into dir and returns the staged file's path. The
+// aggregate budget is charged only on retention, so a failing attempt in
+// flight cannot shrink another attempt's limit.
 func (m *materializer) downloadFrom(
 	ctx context.Context,
 	url string,
@@ -353,10 +346,6 @@ func (m *materializer) downloadFrom(
 	dir string,
 ) (string, error) {
 	digest := it.download
-	name := path.Base(it.rel)
-	// Bound one transfer by the per-file limit and by the bytes left after
-	// files already retained. The aggregate is charged only on retention, so a
-	// failing attempt in flight cannot shrink another attempt's limit.
 	limit := min(maxFileBytes, m.budget.remaining())
 	if limit <= 0 {
 		return "", limitError("extraction exceeds the %d byte limit", maxExtractedBytes)
@@ -365,7 +354,7 @@ func (m *materializer) downloadFrom(
 		Kind:          cache.KindArtifact,
 		ExpectedHash:  digest.digest,
 		HashAlgorithm: digest.algorithm,
-		Filename:      name,
+		Filename:      path.Base(it.rel),
 		FileMode:      0o644,
 		MaxBytes:      limit,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
@@ -423,22 +412,23 @@ func (m *materializer) retainStage(
 }
 
 func verifyDigest(file string, algorithm cache.HashAlgorithm, expected string) error {
-	f, err := os.Open(file)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var h hash.Hash
+	var newHash func() hash.Hash
 	switch algorithm {
 	case cache.HashSHA512:
-		h = sha512.New()
+		newHash = sha512.New
 	case cache.HashSHA1:
-		h = sha1.New()
+		newHash = sha1.New
 	case cache.HashNone, cache.HashSHA256:
 		return fmt.Errorf("unsupported digest algorithm %s", algorithm)
 	default:
 		return fmt.Errorf("unsupported digest algorithm %s", algorithm)
 	}
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := newHash()
 	if _, err := io.Copy(h, f); err != nil {
 		return err
 	}

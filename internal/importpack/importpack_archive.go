@@ -27,7 +27,10 @@ const dirMode fs.FileMode = 0o755
 // container is the physical encoding of a source archive.
 //
 //sumtype:decl
-type container interface{ isContainer() }
+type container interface {
+	isContainer()
+	label() string
+}
 
 // zipContainer reads a zip archive through its central directory.
 type zipContainer struct{ reader *zip.Reader }
@@ -38,16 +41,8 @@ type tarGzipContainer struct{}
 func (zipContainer) isContainer()     {}
 func (tarGzipContainer) isContainer() {}
 
-// containerLabel names a container in user-facing messages.
-func containerLabel(c container) string {
-	switch c.(type) {
-	case zipContainer:
-		return "zip"
-	case tarGzipContainer:
-		return "tar.gz"
-	}
-	return ""
-}
+func (zipContainer) label() string     { return "zip" }
+func (tarGzipContainer) label() string { return "tar.gz" }
 
 // archive is an opened source container whose entries passed the safety and
 // limit checks of scan.
@@ -63,7 +58,7 @@ type archive struct {
 
 // entry is one file or directory of a source. name keeps any wrapper
 // directory; rel is the path relative to the source root once the wrapper is
-// removed. Entries that name only the wrapper itself are dropped.
+// removed.
 type entry struct {
 	ordinal int
 	name    string
@@ -73,15 +68,7 @@ type entry struct {
 	exec    bool
 }
 
-// visited is one container header as read by visit, before wrapper removal.
-type visited struct {
-	name string
-	dir  bool
-	size int64
-	exec bool
-}
-
-type visitFunc func(ordinal int, v visited, body io.Reader) error
+type visitFunc func(entry, io.Reader) error
 
 // serverRootFiles and serverRootDirs mark a directory as a server installation
 // when they appear at the source root.
@@ -106,32 +93,12 @@ var serverRootFiles = map[string]bool{
 
 var serverRootDirs = []string{"mods", "plugins", "config", "libraries"}
 
-func inspect(ctx context.Context, path string) (*Plan, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	a, err := openArchive(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	defer a.file.Close()
-	lay, err := buildLayout(a)
-	if err != nil {
-		return nil, err
-	}
-	plan := lay.plan
-	return &plan, nil
-}
-
 func materialize(
 	ctx context.Context,
 	path, dest string,
 	network *cache.Client,
 	progress Progress,
 ) (*Result, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	a, err := openArchive(ctx, path)
 	if err != nil {
 		return nil, err
@@ -144,8 +111,7 @@ func materialize(
 	if lay.downloads > 0 && network == nil {
 		return nil, fmt.Errorf(
 			"%s needs %d downloads, but no network client was provided",
-			filepath.Base(path),
-			lay.downloads,
+			filepath.Base(path), lay.downloads,
 		)
 	}
 	m, err := newMaterializer(ctx, dest, network, progress)
@@ -156,11 +122,10 @@ func materialize(
 	if err := m.run(a, lay); err != nil {
 		return nil, err
 	}
-	plan := lay.plan
-	plan.Bytes = m.budget.total()
-	result := &Result{Plan: plan, Skipped: lay.skipped}
-	if plan.Overrides > 0 {
-		result.overridePaths = make(map[string]struct{}, plan.Overrides)
+	result := &lay.result
+	result.Bytes = m.budget.total()
+	if result.Overrides > 0 {
+		result.overridePaths = make(map[string]struct{}, result.Overrides)
 		for _, item := range lay.items {
 			if !item.dir && item.layer != layerBase {
 				result.overridePaths[item.rel] = struct{}{}
@@ -170,9 +135,12 @@ func materialize(
 	return result, nil
 }
 
-// openArchive checks the extension, the content signature, and the source size
-// before scanning entries. The caller must close the returned archive's file.
+// openArchive opens path and detects its container from the extension or, when
+// the extension is unknown, from the content signature.
 func openArchive(ctx context.Context, path string) (*archive, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	base := filepath.Base(path)
 	lower := strings.ToLower(base)
 	a := &archive{path: path, budget: maxExtractedBytes}
@@ -184,22 +152,18 @@ func openArchive(ctx context.Context, path string) (*archive, error) {
 		a.container, suffix = zipContainer{}, ".mrpack"
 	case strings.HasSuffix(lower, ".zip"):
 		a.container, suffix = zipContainer{}, ".zip"
-	default:
-		container, err := sniffContainer(path)
-		if err != nil {
-			return nil, err
-		}
-		a.container = container
-		suffix = ""
 	}
-	a.stem = base[:len(base)-len(suffix)]
+	a.stem = strings.TrimSuffix(base, suffix)
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	a.file = file
 	if err := a.open(ctx); err != nil {
-		return nil, errors.Join(err, file.Close())
+		if closeErr := file.Close(); closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
+		return nil, err
 	}
 	return a, nil
 }
@@ -215,21 +179,31 @@ func (a *archive) open(ctx context.Context) error {
 	if info.Size() > MaxSourceBytes {
 		return limitError(
 			"%s is %d bytes, above the %d byte source limit",
-			a.path,
-			info.Size(),
-			MaxSourceBytes,
+			a.path, info.Size(), MaxSourceBytes,
 		)
 	}
 	magic := make([]byte, 4)
 	n, _ := io.ReadFull(a.file, magic)
-	if !a.matchesMagic(magic[:n]) {
-		label := containerLabel(a.container)
+	magic = magic[:n]
+	if a.container == nil {
+		switch {
+		case isZipMagic(magic):
+			a.container = zipContainer{}
+		case isGzipMagic(magic):
+			a.container = tarGzipContainer{}
+		default:
+			return newFormatError(
+				RejectionUnsupportedArchive,
+				"%s is not a zip, mrpack, or tar.gz archive",
+				filepath.Base(a.path),
+			)
+		}
+	} else if !a.matchesMagic(magic) {
+		label := a.container.label()
 		return newFormatError(
 			RejectionUnsupportedArchive,
 			"%s has a %s extension but its contents are not a %s archive",
-			filepath.Base(a.path),
-			label,
-			label,
+			filepath.Base(a.path), label, label,
 		)
 	}
 	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
@@ -238,8 +212,7 @@ func (a *archive) open(ctx context.Context) error {
 	if _, isZip := a.container.(zipContainer); isZip {
 		// The archive reader allocates one structure per entry the central
 		// directory declares, so the entry limit applies before it parses.
-		if entries, ok := zipDirectoryEntries(a.file, info.Size()); ok &&
-			entries > uint64(maxEntries) {
+		if count, ok := zipEntryCount(a.file, info.Size()); ok && count > maxEntries {
 			return limitError("archive has more than %d entries", maxEntries)
 		}
 		reader, err := zip.NewReader(a.file, info.Size())
@@ -251,22 +224,30 @@ func (a *archive) open(ctx context.Context) error {
 	return a.scan(ctx)
 }
 
+func isZipMagic(magic []byte) bool {
+	return bytes.HasPrefix(magic, []byte("PK\x03\x04")) ||
+		bytes.HasPrefix(magic, []byte("PK\x05\x06"))
+}
+
+func isGzipMagic(magic []byte) bool {
+	return bytes.HasPrefix(magic, []byte{0x1f, 0x8b})
+}
+
 func (a *archive) matchesMagic(magic []byte) bool {
 	switch a.container.(type) {
 	case zipContainer:
-		return bytes.HasPrefix(magic, []byte("PK\x03\x04")) ||
-			bytes.HasPrefix(magic, []byte("PK\x05\x06"))
+		return isZipMagic(magic)
 	case tarGzipContainer:
-		return bytes.HasPrefix(magic, []byte{0x1f, 0x8b})
+		return isGzipMagic(magic)
 	}
 	return false
 }
 
-// zipDirectoryEntries reports how many entries a zip central directory
-// declares. The end record holds the count unless the archive is too large for
-// it, in which case the ZIP64 record holds it. A directory this scan cannot
-// read reports false, leaving the archive reader to describe the input.
-func zipDirectoryEntries(file *os.File, size int64) (uint64, bool) {
+// zipEntryCount reports how many entries a zip central directory declares.
+// The end record holds the count unless the archive is too large for it, in
+// which case the ZIP64 record holds it. A directory this scan cannot read
+// reports false, leaving the archive reader to describe the input.
+func zipEntryCount(file *os.File, size int64) (uint64, bool) {
 	const (
 		endRecordSize   = 22
 		maxCommentSize  = 0xffff
@@ -315,21 +296,16 @@ func zipDirectoryEntries(file *os.File, size int64) (uint64, bool) {
 // scan validates every entry name and removes a single wrapper directory.
 func (a *archive) scan(ctx context.Context) error {
 	var raw []entry
-	err := a.visit(ctx, false, func(ordinal int, v visited, _ io.Reader) error {
-		name, err := normalizeEntryName(v.name)
+	err := a.visit(ctx, false, func(e entry, _ io.Reader) error {
+		name, err := normalizeEntryName(e.name)
 		if err != nil {
-			return fmt.Errorf("entry %q: %w", v.name, err)
+			return fmt.Errorf("entry %q: %w", e.name, err)
 		}
 		if name == "" {
 			return nil
 		}
-		raw = append(raw, entry{
-			ordinal: ordinal,
-			name:    name,
-			dir:     v.dir,
-			size:    v.size,
-			exec:    v.exec,
-		})
+		e.name = name
+		raw = append(raw, e)
 		return nil
 	})
 	if err != nil {
@@ -369,7 +345,7 @@ func normalizeEntryName(raw string) (string, error) {
 	if len(raw) >= 2 && isASCIILetter(raw[0]) && raw[1] == ':' {
 		return "", fmt.Errorf("%w: %q is drive-qualified", ErrUnsafeEntry, raw)
 	}
-	var parts []string
+	parts := make([]string, 0, strings.Count(raw, "/")+1)
 	for _, part := range strings.Split(raw, "/") {
 		switch part {
 		case "", ".":
@@ -408,17 +384,16 @@ func wrapperRoot(entries []entry) string {
 	if !nested {
 		return ""
 	}
+	// A lone folder that is itself a server root, such as a mods folder of
+	// jars, keeps its name; stripping it would scatter its files.
 	if serverRootDir(top) && !wrapsServerRoot(entries, top) {
-		// The lone folder is itself a server root, as a mods or plugins folder
-		// of jars is. Stripping it would scatter its files across the root.
 		return ""
 	}
 	return top
 }
 
 // wrapsServerRoot reports whether a lone top-level folder holds a server root
-// at its own top level. A config folder that holds server.properties wraps one;
-// a mods folder of jars does not.
+// at its own top level.
 func wrapsServerRoot(entries []entry, wrapper string) bool {
 	prefix := wrapper + "/"
 	for _, e := range entries {
@@ -434,7 +409,6 @@ func wrapsServerRoot(entries []entry, wrapper string) bool {
 	return false
 }
 
-// serverRootDir reports whether name is a directory that marks a server root.
 func serverRootDir(name string) bool {
 	return slices.Contains(serverRootDirs, name)
 }
@@ -479,43 +453,35 @@ func (a *archive) visitZip(
 		if mode.Type()&^fs.ModeDir != 0 {
 			return fmt.Errorf(
 				"%w: %q has special type %v; links, devices, and FIFOs are rejected",
-				ErrUnsafeEntry,
-				f.Name,
-				mode.Type(),
+				ErrUnsafeEntry, f.Name, mode.Type(),
 			)
 		}
-		v := visited{name: f.Name, dir: dir, exec: mode.Perm()&0o111 != 0}
+		e := entry{ordinal: i, name: f.Name, dir: dir, exec: mode.Perm()&0o111 != 0}
 		if !dir {
 			if f.UncompressedSize64 > uint64(maxFileBytes) {
 				return limitError(
 					"%q is %d bytes, above the %d byte file limit",
-					f.Name,
-					f.UncompressedSize64,
-					maxFileBytes,
+					f.Name, f.UncompressedSize64, maxFileBytes,
 				)
 			}
-			v.size = int64(f.UncompressedSize64)
+			e.size = int64(f.UncompressedSize64)
 		}
 		if !read || dir {
-			if err := fn(i, v, nil); err != nil {
+			if err := fn(e, nil); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := visitZipBody(f, i, v, fn); err != nil {
+		r, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("open %q: %w", f.Name, err)
+		}
+		fnErr := fn(e, r)
+		if err := errors.Join(fnErr, r.Close()); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func visitZipBody(f *zip.File, ordinal int, v visited, fn visitFunc) error {
-	r, err := f.Open()
-	if err != nil {
-		return fmt.Errorf("open %q: %w", f.Name, err)
-	}
-	fnErr := fn(ordinal, v, r)
-	return errors.Join(fnErr, r.Close())
 }
 
 func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
@@ -544,48 +510,38 @@ func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
 		if err != nil {
 			return fmt.Errorf("read tar archive: %w", err)
 		}
-		var v visited
+		e := entry{ordinal: ordinal, name: hdr.Name, exec: hdr.Mode&0o111 != 0}
 		switch hdr.Typeflag {
 		case tar.TypeXGlobalHeader:
 			continue
 		case tar.TypeDir:
-			v.dir = true
+			e.dir = true
 		case tar.TypeReg, '\x00':
 			if hdr.Size < 0 || hdr.Size > maxFileBytes {
 				return limitError(
 					"%q is %d bytes, above the %d byte file limit",
-					hdr.Name,
-					hdr.Size,
-					maxFileBytes,
+					hdr.Name, hdr.Size, maxFileBytes,
 				)
 			}
 			declared += hdr.Size
 			if declared > a.budget {
-				return limitError(
-					"%s declares more than %d extracted bytes",
-					a.path,
-					a.budget,
-				)
+				return limitError("%s declares more than %d extracted bytes", a.path, a.budget)
 			}
-			v.size = hdr.Size
+			e.size = hdr.Size
 		default:
 			return fmt.Errorf(
 				"%w: %q has special type %q; links, devices, and FIFOs are rejected",
-				ErrUnsafeEntry,
-				hdr.Name,
-				hdr.Typeflag,
+				ErrUnsafeEntry, hdr.Name, hdr.Typeflag,
 			)
 		}
 		if ordinal >= maxEntries {
 			return limitError("archive has more than %d entries", maxEntries)
 		}
-		v.name = hdr.Name
-		v.exec = hdr.Mode&0o111 != 0
 		var body io.Reader
-		if read && !v.dir {
+		if read && !e.dir {
 			body = tr
 		}
-		if err := fn(ordinal, v, body); err != nil {
+		if err := fn(e, body); err != nil {
 			return err
 		}
 		ordinal++
@@ -625,8 +581,8 @@ func (a *archive) readEntry(e entry, limit int64) ([]byte, error) {
 }
 
 // extract streams the bodies of the wanted entries to write. Zip entries are
-// independent and run through the bounded file workers in container order; a
-// tar body is one stream and stays serial.
+// independent and run through the bounded file workers; a tar body is one
+// stream and stays serial.
 func (a *archive) extract(
 	ctx context.Context,
 	wanted map[int]*item,
@@ -635,8 +591,8 @@ func (a *archive) extract(
 	switch container := a.container.(type) {
 	case tarGzipContainer:
 		found := 0
-		err := a.visit(ctx, true, func(ordinal int, _ visited, body io.Reader) error {
-			it, ok := wanted[ordinal]
+		err := a.visit(ctx, true, func(e entry, body io.Reader) error {
+			it, ok := wanted[e.ordinal]
 			if !ok {
 				return nil
 			}
@@ -683,18 +639,20 @@ func (a *archive) rootFile(name string) (entry, bool) {
 	return entry{}, false
 }
 
-func (a *archive) hasPrefix(prefix string) bool {
+// contains reports whether any entry is a directory named rel or lies beneath
+// it.
+func (a *archive) contains(rel string) bool {
 	for _, e := range a.entries {
-		if strings.HasPrefix(e.rel, prefix) {
+		if (e.dir && e.rel == rel) || strings.HasPrefix(e.rel, rel+"/") {
 			return true
 		}
 	}
 	return false
 }
 
-func (a *archive) hasRootDir(name string) bool {
+func (a *archive) under(prefix string) bool {
 	for _, e := range a.entries {
-		if (e.dir && e.rel == name) || strings.HasPrefix(e.rel, name+"/") {
+		if strings.HasPrefix(e.rel, prefix) {
 			return true
 		}
 	}
@@ -710,19 +668,29 @@ func (a *archive) hasServerFiles() bool {
 			return true
 		}
 	}
-	for _, dir := range serverRootDirs {
-		if a.hasRootDir(dir) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(serverRootDirs, a.contains)
 }
 
 func (a *archive) hasWorldFiles() bool {
 	if _, ok := a.rootFile("level.dat"); ok {
 		return true
 	}
-	return a.hasRootDir("region") || a.hasRootDir("playerdata")
+	return a.contains("region") || a.contains("playerdata")
+}
+
+// buildLayout detects the source and plans every entry it writes.
+func buildLayout(a *archive) (*layout, error) {
+	source, err := detectSource(a)
+	if err != nil {
+		return nil, err
+	}
+	switch source := source.(type) {
+	case Mrpack:
+		return buildMrpackLayout(a, source.index)
+	case ServerTree:
+		return buildTreeLayout(a)
+	}
+	return nil, fmt.Errorf("%s: unreadable import source %T", a.path, source)
 }
 
 // detectSource reads the entries and metadata that decide the source layout.
@@ -733,8 +701,7 @@ func detectSource(a *archive) (Source, error) {
 			return nil, newFormatError(
 				RejectionInvalidModpack,
 				"%s contains %s, but Modrinth modpacks must be .mrpack (zip) archives",
-				name,
-				modrinthIndexName,
+				name, modrinthIndexName,
 			)
 		}
 		data, err := a.readEntry(entry, maxMetadataBytes)
@@ -750,13 +717,8 @@ func detectSource(a *archive) (Source, error) {
 	if err := a.rejectClientSource(); err != nil {
 		return nil, err
 	}
-	if a.mrpackNamed() {
-		return nil, newFormatError(
-			RejectionInvalidModpack,
-			"%s has no %s at its root",
-			name,
-			modrinthIndexName,
-		)
+	if strings.HasSuffix(strings.ToLower(name), ".mrpack") {
+		return nil, newFormatError(RejectionInvalidModpack, "%s has no %s at its root", name, modrinthIndexName)
 	}
 	if a.hasServerFiles() {
 		return ServerTree{}, nil
@@ -773,12 +735,6 @@ func detectSource(a *archive) (Source, error) {
 		"%s has no recognizable server files at its root; expected a server jar, server.properties, eula.txt, or a mods, plugins, or config folder",
 		name,
 	)
-}
-
-// mrpackNamed reports an .mrpack extension, which requires a Modrinth index
-// even when the contents would otherwise parse as a server tree.
-func (a *archive) mrpackNamed() bool {
-	return strings.HasSuffix(strings.ToLower(filepath.Base(a.path)), ".mrpack")
 }
 
 // rejectClientSource reports client modpacks, launcher instance exports, and
@@ -800,12 +756,11 @@ func (a *archive) rejectClientSource() error {
 			}
 		}
 	}
-	if a.hasPrefix(mrpackOverridesPrefix) {
+	if a.under(mrpackOverridesPrefix) {
 		return newFormatError(
 			RejectionClientPack,
 			"%s has an overrides/ folder and no %s, which marks a client modpack. Export a server pack from the launcher, or archive the server folder itself",
-			name,
-			modrinthIndexName,
+			name, modrinthIndexName,
 		)
 	}
 	for _, marker := range []string{"mmc-pack.json", "instance.cfg"} {
@@ -813,17 +768,14 @@ func (a *archive) rejectClientSource() error {
 			return newFormatError(
 				RejectionLauncherInstance,
 				"%s is a launcher instance export (%s). lucy cannot import instances. Export a server pack from the launcher, or archive the server folder itself",
-				name,
-				marker,
+				name, marker,
 			)
 		}
 	}
-	if a.hasPrefix(mrpackServerOverridesPrefix) || a.hasPrefix(mrpackClientOverridesPrefix) {
+	if a.under(mrpackServerOverridesPrefix) || a.under(mrpackClientOverridesPrefix) {
 		return newFormatError(
 			RejectionInvalidModpack,
-			"%s has modpack override folders but no %s",
-			name,
-			modrinthIndexName,
+			"%s has modpack override folders but no %s", name, modrinthIndexName,
 		)
 	}
 	return nil
@@ -842,20 +794,6 @@ func isCurseForgeManifest(data []byte) bool {
 		(manifest.Overrides != "" && len(manifest.Files) > 0)
 }
 
-func buildLayout(a *archive) (*layout, error) {
-	source, err := detectSource(a)
-	if err != nil {
-		return nil, err
-	}
-	switch source := source.(type) {
-	case Mrpack:
-		return buildMrpackLayout(a, source.index)
-	case ServerTree:
-		return buildTreeLayout(a)
-	}
-	return nil, fmt.Errorf("%s: unreadable import source %T", a.path, source)
-}
-
 // buildTreeLayout plans every entry of a server tree as written as-is.
 func buildTreeLayout(a *archive) (*layout, error) {
 	table := newPathTable()
@@ -868,26 +806,23 @@ func buildTreeLayout(a *archive) (*layout, error) {
 	if err != nil {
 		return nil, err
 	}
-	if lay.plan.ServerFiles == 0 {
+	if lay.result.ServerFiles == 0 {
 		return nil, newFormatError(
-			RejectionUnrecognizedSource,
-			"%s contains no server files",
-			filepath.Base(a.path),
+			RejectionUnrecognizedSource, "%s contains no server files", filepath.Base(a.path),
 		)
 	}
-	lay.plan.Source = ServerTree{}
-	lay.plan.Name = a.stem
+	lay.result.Source = ServerTree{}
+	lay.result.Name = a.stem
 	return lay, nil
 }
 
 func entryItem(e entry, rel string, layer int) *item {
 	it := &item{
-		rel:     rel,
-		dir:     e.dir,
-		mode:    fileMode(e.exec),
-		size:    e.size,
-		layer:   layer,
-		ordinal: e.ordinal,
+		rel: rel, dir: e.dir, size: e.size, layer: layer, ordinal: e.ordinal,
+		mode: 0o644,
+	}
+	if e.exec {
+		it.mode = 0o755
 	}
 	if e.dir {
 		it.mode = dirMode
@@ -895,14 +830,6 @@ func entryItem(e entry, rel string, layer int) *item {
 		it.ordinal = -1
 	}
 	return it
-}
-
-// fileMode keeps only the executable bit of a source file.
-func fileMode(exec bool) fs.FileMode {
-	if exec {
-		return 0o755
-	}
-	return 0o644
 }
 
 // materializer writes a layout beneath dest through an os.Root, so no write can
@@ -928,8 +855,21 @@ func newMaterializer(
 	if err != nil {
 		return nil, err
 	}
-	if err := prepareDestination(abs); err != nil {
+	// Dest is created only when absent; an existing non-empty target would
+	// replace files.
+	info, err := os.Stat(abs)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(abs, dirMode); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("destination %s is not a directory", abs)
+	} else if entries, err := os.ReadDir(abs); err != nil {
+		return nil, err
+	} else if len(entries) > 0 {
+		return nil, fmt.Errorf("destination %s is not empty", abs)
 	}
 	root, err := os.OpenRoot(abs)
 	if err != nil {
@@ -943,29 +883,6 @@ func newMaterializer(
 		progress: progress,
 		budget:   &byteBudget{left: maxExtractedBytes},
 	}, nil
-}
-
-// prepareDestination creates dest when absent and refuses a non-empty target,
-// so that existing files are never replaced.
-func prepareDestination(dest string) error {
-	info, err := os.Stat(dest)
-	if errors.Is(err, fs.ErrNotExist) {
-		return os.MkdirAll(dest, dirMode)
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("destination %s is not a directory", dest)
-	}
-	entries, err := os.ReadDir(dest)
-	if err != nil {
-		return err
-	}
-	if len(entries) > 0 {
-		return fmt.Errorf("destination %s is not empty", dest)
-	}
-	return nil
 }
 
 func (m *materializer) cleanup() {
@@ -988,8 +905,8 @@ func (m *materializer) run(a *archive, lay *layout) error {
 			}
 			continue
 		}
-		// Every parent directory exists before a worker starts, so concurrent
-		// writers never race on Mkdir and each owns one destination path.
+		// Every parent exists before a worker starts, so concurrent writers
+		// never race on Mkdir and each owns one destination path.
 		if err := m.ensureDir(parentRel(it.rel)); err != nil {
 			return err
 		}
@@ -1049,16 +966,13 @@ func (m *materializer) writeFile(ctx context.Context, it *item, body io.Reader) 
 		return err
 	}
 	file, err := m.root.OpenFile(
-		filepath.FromSlash(it.rel),
-		os.O_WRONLY|os.O_CREATE|os.O_EXCL,
-		0o600,
+		filepath.FromSlash(it.rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600,
 	)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", it.rel, err)
 	}
 	_, copyErr := io.Copy(file, newChargedReader(ctx, body, m.budget))
-	chmodErr := file.Chmod(it.mode)
-	if err := errors.Join(copyErr, chmodErr, file.Close()); err != nil {
+	if err := errors.Join(copyErr, file.Chmod(it.mode), file.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", it.rel, err)
 	}
 	return nil
@@ -1074,19 +988,17 @@ func (m *materializer) report(event Event) {
 // before they are renamed into place. It lives inside dest, so the rename never
 // crosses a filesystem.
 func (m *materializer) ensureStage() error {
-	if m.stage != "" {
-		return nil
+	if m.stage == "" {
+		stage, err := os.MkdirTemp(m.dest, ".importpack-stage-")
+		if err != nil {
+			return err
+		}
+		m.stage = stage
 	}
-	stage, err := os.MkdirTemp(m.dest, ".importpack-stage-")
-	if err != nil {
-		return err
-	}
-	m.stage = stage
 	return nil
 }
 
 // byteBudget bounds the bytes the destination retains across all sources.
-// Workers debit it concurrently, so each operation takes the lock.
 type byteBudget struct {
 	mu   sync.Mutex
 	left int64
@@ -1104,9 +1016,8 @@ func (b *byteBudget) spend(n int64) error {
 	return nil
 }
 
-// remaining reports the bytes still available once the files already retained
-// are accounted for. Transfers in flight do not debit the budget, so a failing
-// attempt never shrinks this bound for another attempt.
+// remaining reports the bytes still available. Transfers in flight do not
+// debit the budget, so a failing attempt never shrinks another attempt.
 func (b *byteBudget) remaining() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1149,30 +1060,4 @@ func (c *chargedReader) Read(p []byte) (int, error) {
 	}
 	c.read += n64
 	return n, err
-}
-
-func sniffContainer(path string) (container, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	magic := make([]byte, 4)
-	n, err := io.ReadFull(file, magic)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	magic = magic[:n]
-	switch {
-	case bytes.HasPrefix(magic, []byte("PK\x03\x04")) || bytes.HasPrefix(magic, []byte("PK\x05\x06")):
-		return zipContainer{}, nil
-	case bytes.HasPrefix(magic, []byte{0x1f, 0x8b}):
-		return tarGzipContainer{}, nil
-	default:
-		return nil, newFormatError(
-			RejectionUnsupportedArchive,
-			"%s is not a zip, mrpack, or tar.gz archive",
-			filepath.Base(path),
-		)
-	}
 }
