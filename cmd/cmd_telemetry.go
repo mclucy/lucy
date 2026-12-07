@@ -319,7 +319,8 @@ func telemetryFailureCode(err error) string {
 			return "workspace.selection_unmatched"
 		case discovery.MissingDeclaredSelection:
 			return "workspace.missing_declared"
-		case discovery.InvalidSelection, discovery.NoSelection:
+		case discovery.InvalidSelection, discovery.NoSelection,
+			discovery.UnsupportedSelection:
 			return "workspace.no_launchable_server"
 		case discovery.Selected:
 		}

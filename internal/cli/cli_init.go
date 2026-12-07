@@ -222,6 +222,8 @@ func initializationFailure(err error, result *operation.InitResult) error {
 		detail.Title = "the declared server installation is missing"
 	case discovery.InvalidSelection:
 		detail.Title = "no launchable server installation was found"
+	case discovery.UnsupportedSelection:
+		detail.Title = "the selection request is not supported"
 	case discovery.NoSelection, discovery.Selected:
 		return err
 	}

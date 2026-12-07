@@ -202,7 +202,8 @@ func statusSelectionFailure(observed *workspace.Workspace) error {
 		switch typed.Outcome.(type) {
 		case discovery.NoSelection,
 			discovery.AmbiguousSelection,
-			discovery.MissingDeclaredSelection:
+			discovery.MissingDeclaredSelection,
+			discovery.UnsupportedSelection:
 			return nil
 		case discovery.Selected,
 			discovery.UnmatchedSelection,

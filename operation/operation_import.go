@@ -1805,7 +1805,7 @@ func rebaseDiscovery(
 	}
 	result.Diagnostics = diagnostics
 	switch selection := result.Selection.(type) {
-	case nil, discovery.NoSelection:
+	case nil, discovery.NoSelection, discovery.UnsupportedSelection:
 	case discovery.Selected:
 		switch {
 		case selected >= 0:

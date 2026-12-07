@@ -156,7 +156,7 @@ func (r *Result) SelectionFindings() []Finding {
 		return nil
 	}
 	switch selection := r.Selection.(type) {
-	case NoSelection:
+	case NoSelection, UnsupportedSelection:
 		return nil
 	case Selected:
 		return r.selectedFindings(selection)
