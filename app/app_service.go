@@ -59,11 +59,11 @@ type App struct {
 	httpClient     *http.Client
 	ownsHTTPClient bool
 
-	artifactsOnce sync.Once
-	artifacts     *artifactstore.Store
-	artifactsErr  error
-	closeOnce     sync.Once
-	closeErr      error
+	artifactsMu sync.Mutex
+	artifacts   *artifactstore.Store
+	closed      bool
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 // New assembles one machine scope. It performs no filesystem mutation and no
@@ -127,14 +127,26 @@ func New(options Options) (*App, error) {
 }
 
 // ArtifactStore returns the artifact store shared by every operation. It opens
-// the store on first use and returns the same store afterwards.
+// the store on first use and returns the same store afterwards. A failed open
+// leaves the App usable, so a later call retries; after Close it reports the
+// App as closed.
 func (a *App) ArtifactStore() (*artifactstore.Store, error) {
-	a.artifactsOnce.Do(func() {
-		a.artifacts, a.artifactsErr = artifactstore.OpenAt(
-			filepath.Join(a.Paths.Data, artifactstore.DirectoryName),
-		)
-	})
-	return a.artifacts, a.artifactsErr
+	a.artifactsMu.Lock()
+	defer a.artifactsMu.Unlock()
+	if a.artifacts != nil {
+		return a.artifacts, nil
+	}
+	if a.closed {
+		return nil, errors.New("app is closed")
+	}
+	store, err := artifactstore.OpenAt(
+		filepath.Join(a.Paths.Data, artifactstore.DirectoryName),
+	)
+	if err != nil {
+		return nil, err
+	}
+	a.artifacts = store
+	return store, nil
 }
 
 // Settings opens the workspace-scoped settings that layer over this App's
@@ -151,8 +163,13 @@ func (a *App) Close() error {
 		if a.Network != nil {
 			failures = append(failures, a.Network.Close())
 		}
-		if a.artifacts != nil {
-			failures = append(failures, a.artifacts.Close())
+		a.artifactsMu.Lock()
+		a.closed = true
+		store := a.artifacts
+		a.artifacts = nil
+		a.artifactsMu.Unlock()
+		if store != nil {
+			failures = append(failures, store.Close())
 		}
 		if a.ownsHTTPClient {
 			a.httpClient.CloseIdleConnections()
