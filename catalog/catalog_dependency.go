@@ -47,8 +47,14 @@ func ParseDependencyRole(s string) DependencyRole {
 }
 
 // Constraint carries the selector, so Ref.Version is empty.
+//
+// Role records the relation a descriptor declares and may also record where a
+// dependency is satisfied. Mandatory keeps the requirement strength the
+// descriptor declared, so a recommended dependency that the server provides
+// stays optional.
 type Dependency struct {
 	Ref        VersionedRef   `json:"ref" yaml:"ref"`
 	Constraint version.Expr   `json:"constraint,omitempty" yaml:"constraint,omitempty"`
 	Role       DependencyRole `json:"role" yaml:"role"`
+	Mandatory  bool           `json:"mandatory,omitempty" yaml:"mandatory,omitempty"`
 }

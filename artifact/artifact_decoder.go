@@ -110,6 +110,7 @@ func packageDependenciesFromModule(
 			return nil, err
 		}
 		role := dependency.Role
+		mandatory := role == catalog.DependencyRequired
 		switch role {
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			constraint = constraint.Negate()
@@ -131,6 +132,7 @@ func packageDependenciesFromModule(
 			},
 			Constraint: constraint,
 			Role:       role,
+			Mandatory:  mandatory,
 		})
 	}
 	return dependencies, nil

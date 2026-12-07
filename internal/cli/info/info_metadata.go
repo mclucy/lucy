@@ -305,16 +305,13 @@ func infoArtifactDependencies(
 		constraint := dependency.Constraint
 		relationship := ""
 		distribution := infoDistributionSeparate
-		required := false
+		required := dependency.Mandatory ||
+			dependency.Role == catalog.DependencyRequired
 		switch dependency.Role {
-		case catalog.DependencyRequired:
-			required = true
 		case catalog.DependencyEmbedded:
 			distribution = infoDistributionBundled
-			required = true
 		case catalog.DependencyServerProvided:
 			distribution = infoDistributionServer
-			required = true
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			relationship = string(dependency.Role)
 			constraint = constraint.Negate()

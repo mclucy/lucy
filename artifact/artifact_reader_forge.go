@@ -306,7 +306,9 @@ func forgeDependencies(
 		if !packageView {
 			continue
 		}
+		mandatory := dep.Mandatory
 		if ecosystem == catalog.EcosystemNeoForge {
+			mandatory = dep.Type == "required" || dep.Mandatory
 			if dep.Type == "incompatible" ||
 				isClientOnly ||
 				isLoaderDependencyID(dep.ModID) {
@@ -336,6 +338,7 @@ func forgeDependencies(
 			},
 			Constraint: constraint,
 			Role:       role,
+			Mandatory:  mandatory,
 		})
 	}
 	return moduleDependencies, packageDependencies, nil

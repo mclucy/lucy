@@ -134,6 +134,7 @@ func jarjarEmbeddedDependencies(
 				},
 				Constraint: constraint,
 				Role:       catalog.DependencyEmbedded,
+				Mandatory:  true,
 			},
 		)
 	}
