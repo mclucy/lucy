@@ -48,7 +48,7 @@ func History(root, path string) ([]Event, error) {
 }
 
 func changesFor(event Event, path string) []Change {
-	changes := make([]Change, 0, len(event.Changes))
+	var changes []Change
 	for _, change := range event.Changes {
 		if change.Path == path {
 			changes = append(changes, change)
