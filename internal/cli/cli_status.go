@@ -33,7 +33,7 @@ func NewStatusCommand(
 		Aliases: []string{"s"},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			logo, _ := cmd.Flags().GetString(FlagLogo)
-			if _, ok := style.ParseStatusLogoMode(logo); !ok {
+			if _, ok := style.ParseLogo(logo); !ok {
 				return fmt.Errorf("--logo must be one of none, small, large")
 			}
 			return nil
@@ -72,7 +72,7 @@ func actionStatus(
 ) error {
 	long, _ := cmd.Flags().GetBool(FlagLong)
 	logo, _ := cmd.Flags().GetString(FlagLogo)
-	logoMode, _ := style.ParseStatusLogoMode(logo)
+	logoMode, _ := style.ParseLogo(logo)
 	output := NewQueryOutput(cmd, inv)
 
 	fromLock, _ := cmd.Flags().GetBool(flagStatusFromLockName)
@@ -92,7 +92,7 @@ func actionStatusLive(
 	inv *Invocation,
 	deps *Dependencies,
 	long bool,
-	logoMode style.StatusLogoMode,
+	logoMode style.Logo,
 ) error {
 	ctx, stop := CommandContext(cmd)
 	defer stop()
@@ -150,7 +150,7 @@ func actionStatusFromLock(
 	output *Output,
 	inv *Invocation,
 	long bool,
-	logoMode style.StatusLogoMode,
+	logoMode style.Logo,
 ) error {
 	root := inv.Directory
 	lock, err := documentpkg.LockFile(root).Read()
@@ -224,7 +224,7 @@ func writeStatusDocument(
 	inv *Invocation,
 	document statusDocument,
 	long bool,
-	logoMode style.StatusLogoMode,
+	logoMode style.Logo,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err

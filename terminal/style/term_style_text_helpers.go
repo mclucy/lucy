@@ -13,7 +13,7 @@ func FoldHint(hidden int, theme Theme) string {
 	return theme.Muted(fmt.Sprintf("… %d more, use --long to expand", hidden))
 }
 
-func FoldLinesHint(hidden int, theme Theme) string {
+func foldLinesHint(hidden int, theme Theme) string {
 	return theme.Muted(fmt.Sprintf("… %d more lines, use --long to expand", hidden))
 }
 
@@ -54,7 +54,7 @@ func CenterElide(text string, budget int, theme Theme) string {
 		return text
 	}
 	visible := append([]string{}, lines[:head]...)
-	visible = append(visible, FoldLinesHint(tail-head, theme))
+	visible = append(visible, foldLinesHint(tail-head, theme))
 	visible = append(visible, lines[tail:]...)
 	return strings.Join(visible, "\n")
 }

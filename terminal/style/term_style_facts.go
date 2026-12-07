@@ -1,4 +1,3 @@
-// Package style renders human-facing terminal output: theme, geometry, text fitting, and logos.
 package style
 
 import (
@@ -14,37 +13,72 @@ type Fact struct {
 	Value string
 }
 
-// RenderFacts uses one label column for the entire document.
-func RenderFacts(facts []Fact, width int, theme Theme) string {
-	return RenderFactGroups([][]Fact{facts}, width, theme)
+// FactTable builds one document's facts. Sections are separated by a blank
+// line and share one label column.
+type FactTable struct {
+	sections [][]factRow
 }
 
-// RenderFactGroups separates groups without shifting the shared label column.
-func RenderFactGroups(groups [][]Fact, width int, theme Theme) string {
+type factRow struct {
+	key   string
+	value string
+	fit   func(width int) string
+}
+
+// Section starts a new group of rows.
+func (t *FactTable) Section() {
+	t.sections = append(t.sections, nil)
+}
+
+// Add appends a row with a fixed value.
+func (t *FactTable) Add(key, value string) {
+	t.add(factRow{key: key, value: value})
+}
+
+// AddFitted appends a row whose value is fitted to the value column width.
+func (t *FactTable) AddFitted(key string, value func(width int) string) {
+	t.add(factRow{key: key, fit: value})
+}
+
+func (t *FactTable) add(row factRow) {
+	if len(t.sections) == 0 {
+		t.Section()
+	}
+	last := len(t.sections) - 1
+	t.sections[last] = append(t.sections[last], row)
+}
+
+// Render lays the table out with one label column.
+func (t *FactTable) Render(width int, theme Theme) string {
 	keyWidth := 0
-	for _, group := range groups {
-		for _, fact := range group {
-			keyWidth = max(keyWidth, ansi.StringWidth(fact.Key))
+	for _, section := range t.sections {
+		for _, row := range section {
+			keyWidth = max(keyWidth, ansi.StringWidth(row.key))
 		}
 	}
 	keyWidth = min(keyWidth, max(1, width/3))
 	valueWidth := max(1, width-keyWidth-2)
 	indent := strings.Repeat(" ", keyWidth+2)
+
 	var output strings.Builder
-	for _, group := range groups {
-		if len(group) == 0 {
+	for _, section := range t.sections {
+		if len(section) == 0 {
 			continue
 		}
 		if output.Len() > 0 {
 			output.WriteByte('\n')
 		}
-		for _, fact := range group {
-			key := TruncateMiddle(fact.Key, keyWidth)
-			value := lipgloss.Wrap(fact.Value, valueWidth, "")
-			for i, line := range strings.Split(value, "\n") {
+		for _, row := range section {
+			value := row.value
+			if row.fit != nil {
+				value = row.fit(valueWidth)
+			}
+			key := TruncateMiddle(row.key, keyWidth)
+			for i, line := range strings.Split(lipgloss.Wrap(value, valueWidth, ""), "\n") {
 				prefix := indent
 				if i == 0 {
-					prefix = theme.Key(key) + strings.Repeat(" ", keyWidth-ansi.StringWidth(key)+2)
+					prefix = theme.Key(key) +
+						strings.Repeat(" ", keyWidth-ansi.StringWidth(key)+2)
 				}
 				if output.Len() > 0 {
 					output.WriteByte('\n')
@@ -54,4 +88,14 @@ func RenderFactGroups(groups [][]Fact, width int, theme Theme) string {
 		}
 	}
 	return output.String()
+}
+
+// RenderFacts renders one group of facts.
+func RenderFacts(facts []Fact, width int, theme Theme) string {
+	var table FactTable
+	table.Section()
+	for _, fact := range facts {
+		table.Add(fact.Key, fact.Value)
+	}
+	return table.Render(width, theme)
 }

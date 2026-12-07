@@ -20,15 +20,18 @@ const (
 	// package count stays visible, and the dim tail marker reports the rest.
 	statusViewPackageGridLines = 6
 	statusViewColumnGap        = 2
+	// statusViewLogoGap separates the logo from the facts beside it.
+	statusViewLogoGap = 3
+	// statusViewMinInfoWidth is the narrowest useful facts column.
+	statusViewMinInfoWidth = 40
 )
 
 // renderStatus renders the human status view from the same document that
-// produces JSON. The caller supplies the width; process globals only decide
-// whether the logo may appear at all.
+// produces JSON. The caller supplies the terminal width and capability.
 func renderStatus(
 	document statusDocument,
 	long bool,
-	logoMode style.StatusLogoMode,
+	logo style.Logo,
 	ascii bool,
 	term style.Terminal,
 	theme style.Theme,
@@ -38,32 +41,29 @@ func renderStatus(
 		width = 80
 	}
 
-	logo := resolveStatusViewLogo(document, theme)
-	layout := style.NegotiateStatusLayout(
-		width,
-		logo.largeWidth(),
-		logo.smallWidth(),
-		term.IsTTY,
-		logoMode,
-	)
-	if logo.empty() {
-		layout = style.StatusLayoutParams{
-			Mode:      style.LayoutInfoOnly,
-			InfoWidth: width,
-		}
+	logoView := resolveStatusViewLogo(document, theme)
+	logoLines := statusViewLogoLines(logoView.art(logo, theme))
+	if !term.IsTTY {
+		logoLines = nil
 	}
-	if layout.InfoWidth <= 0 {
-		layout.InfoWidth = width
+	logoWidth := statusViewBlockWidth(logoLines)
+	sideBySide := len(logoLines) > 0 &&
+		width >= logoWidth+statusViewLogoGap+statusViewMinInfoWidth
+	infoWidth := width
+	if sideBySide {
+		infoWidth = width - logoWidth - statusViewLogoGap
 	}
+	infoWidth = max(1, infoWidth-2)
 
-	infoWidth := max(1, layout.InfoWidth-2)
 	packages := statusViewPackageGroups(document.Packages)
-	facts := statusViewFacts(document, packages, long, infoWidth, theme)
-	info := style.RenderFactGroups(facts, infoWidth, theme)
+	facts := statusViewFacts(document, packages, long, theme)
+	info := facts.Render(infoWidth, theme)
 	if long {
+		hasContents := document.Server != nil &&
+			len(document.Server.CompatibleEcosystems) > 0
 		for index, group := range packages {
 			separator := "\n\n"
-			if index == 0 && len(facts) > 1 && len(facts[1]) > 0 {
+			if index == 0 && hasContents {
 				separator = "\n"
 			}
 			info += separator + group.title + " " +
@@ -80,7 +80,7 @@ func renderStatus(
 		info = statusViewName(document.Name, infoWidth, ascii) + "\n\n" + info
 	}
 	info = "  " + strings.ReplaceAll(info, "\n", "\n  ")
-	return statusViewCompose(info, logo, layout, logoMode)
+	return statusViewCompose(info, logoLines, sideBySide, width, logoWidth)
 }
 
 type statusViewPackageGroup struct {
@@ -92,20 +92,10 @@ type statusViewLogo struct {
 	product   serverpkg.Product
 	ecosystem catalog.Ecosystem
 	version   versionpkg.Version
-	large     []string
-	small     []string
 }
 
-func (l statusViewLogo) empty() bool {
-	return len(l.large) == 0 && len(l.small) == 0
-}
-
-func (l statusViewLogo) largeWidth() int {
-	return statusViewBlockWidth(l.large)
-}
-
-func (l statusViewLogo) smallWidth() int {
-	return statusViewBlockWidth(l.small)
+func (l statusViewLogo) art(choice style.Logo, theme style.Theme) string {
+	return choice.Art(l.product, l.ecosystem, l.version, theme)
 }
 
 func statusViewBlockWidth(lines []string) int {
@@ -136,35 +126,26 @@ func resolveStatusViewLogo(
 				ecosystem: statusViewLogoEcosystem(document.Server),
 				version:   versionpkg.Version(document.Server.Minecraft),
 			}
-			if style.GetLogo(
-				logo.product,
-				logo.ecosystem,
-				logo.version,
-				style.LogoSmallPlain,
-			) == "" {
-				fallback := catalog.Ecosystem(
+			if logo.art(style.LogoSmall, theme) == "" {
+				fallback := logo
+				fallback.ecosystem = catalog.Ecosystem(
 					strings.ToLower(document.Server.Product.Ecosystem),
 				)
-				if fallback.Valid() &&
-					fallback != catalog.EcosystemUnspecified &&
-					style.GetLogo(
-						logo.product,
-						fallback,
-						logo.version,
-						style.LogoSmallPlain,
-					) != "" {
-					logo.ecosystem = fallback
+				if fallback.ecosystem.Valid() &&
+					fallback.ecosystem != catalog.EcosystemUnspecified &&
+					fallback.art(style.LogoSmall, theme) != "" {
+					logo.ecosystem = fallback.ecosystem
 				}
 			}
-			return statusViewLogoAssets(logo, theme)
+			return logo
 		}
 	}
 	if document.MCDR != nil {
-		return statusViewLogoAssets(statusViewLogo{
+		return statusViewLogo{
 			product:   serverpkg.ProductMCDReforged,
 			ecosystem: catalog.EcosystemMCDR,
 			version:   versionpkg.Unknown,
-		}, theme)
+		}
 	}
 	return statusViewLogo{}
 }
@@ -195,63 +176,13 @@ func statusViewLogoEcosystem(server *statusServer) catalog.Ecosystem {
 	return fallback
 }
 
-func statusViewLogoAssets(logo statusViewLogo, theme style.Theme) statusViewLogo {
-	if style.GetLogo(
-		logo.product,
-		logo.ecosystem,
-		logo.version,
-		style.LogoSmallPlain,
-	) == "" {
-		return statusViewLogo{}
-	}
-
-	smallVariant := style.LogoSmallPlain
-	largeVariant := style.LogoLargePlain
-	if theme.Colors() {
-		if style.GetLogo(
-			logo.product,
-			logo.ecosystem,
-			logo.version,
-			style.LogoSmallColored,
-		) != "" {
-			smallVariant = style.LogoSmallColored
-		}
-		if style.GetLogo(
-			logo.product,
-			logo.ecosystem,
-			logo.version,
-			style.LogoLargeColored,
-		) != "" {
-			largeVariant = style.LogoLargeColored
-		}
-	}
-
-	logo.small = statusViewLogoLines(style.GetLogo(
-		logo.product,
-		logo.ecosystem,
-		logo.version,
-		smallVariant,
-	))
-	logo.large = statusViewLogoLines(style.GetLogo(
-		logo.product,
-		logo.ecosystem,
-		logo.version,
-		largeVariant,
-	))
-	if len(logo.large) == 0 {
-		logo.large = logo.small
-	}
-	return logo
-}
-
 func statusViewLogoLines(raw string) []string {
 	raw = strings.ReplaceAll(raw, "\r", "")
 	lines := strings.Split(raw, "\n")
-	for len(lines) > 0 && strings.TrimSpace(ansi.Strip(lines[0])) == "" {
+	for len(lines) > 0 && style.BlankLine(lines[0]) {
 		lines = lines[1:]
 	}
-	for len(lines) > 0 &&
-		strings.TrimSpace(ansi.Strip(lines[len(lines)-1])) == "" {
+	for len(lines) > 0 && style.BlankLine(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
 	if len(lines) == 0 {
@@ -270,70 +201,38 @@ func statusViewLogoLines(raw string) []string {
 	return lines
 }
 
-func statusViewVariantLines(logo statusViewLogo, large bool) []string {
-	if large {
-		if len(logo.large) > 0 {
-			return logo.large
-		}
-		return logo.small
-	}
-	if len(logo.small) > 0 {
-		return logo.small
-	}
-	return logo.large
-}
-
 func statusViewCompose(
 	info string,
-	logo statusViewLogo,
-	layout style.StatusLayoutParams,
-	logoMode style.StatusLogoMode,
+	logoLines []string,
+	sideBySide bool,
+	width int,
+	logoWidth int,
 ) string {
 	infoLines := statusViewLines(info)
-
-	switch layout.Mode {
-	case style.LayoutLargeLogoSideBySide:
-		return statusViewJoin(statusViewSideBySide(
-			infoLines,
-			statusViewVariantLines(logo, true),
-			layout,
-		))
-	case style.LayoutSmallLogoSideBySide:
-		return statusViewJoin(statusViewSideBySide(
-			infoLines,
-			statusViewVariantLines(logo, false),
-			layout,
-		))
-	case style.LayoutVertical:
-		logoLines := statusViewVariantLines(
-			logo,
-			logoMode != style.StatusLogoSmall,
-		)
-		lines := make([]string, 0, len(logoLines)+len(infoLines)+1)
-		for _, line := range logoLines {
-			lines = append(lines, statusViewClip(line, layout.InfoWidth))
-		}
-		lines = append(lines, "")
-		lines = append(lines, infoLines...)
-		return statusViewJoin(lines)
-	case style.LayoutClipped:
-		return statusViewJoin(statusViewClipLines(infoLines, layout.InfoWidth))
-	default:
+	if len(logoLines) == 0 {
 		return statusViewJoin(infoLines)
 	}
+	if sideBySide {
+		return statusViewJoin(statusViewSideBySide(infoLines, logoLines, logoWidth))
+	}
+	if width < statusViewMinInfoWidth {
+		return statusViewJoin(statusViewClipLines(infoLines, width))
+	}
+	lines := make([]string, 0, len(logoLines)+len(infoLines)+1)
+	for _, line := range logoLines {
+		lines = append(lines, statusViewClip(line, width))
+	}
+	lines = append(lines, "")
+	lines = append(lines, infoLines...)
+	return statusViewJoin(lines)
 }
 
 func statusViewSideBySide(
 	infoLines []string,
 	logoLines []string,
-	layout style.StatusLayoutParams,
+	logoWidth int,
 ) []string {
-	logoWidth := layout.LogoWidth
-	if logoWidth <= 0 {
-		logoWidth = statusViewBlockWidth(logoLines)
-	}
-	gapWidth := max(layout.GapWidth, 0)
-	gap := strings.Repeat(" ", gapWidth)
+	gap := strings.Repeat(" ", statusViewLogoGap)
 	rows := max(len(infoLines), len(logoLines))
 	lines := make([]string, 0, rows)
 
@@ -352,7 +251,7 @@ func statusViewSideBySide(
 		case right == "":
 			line = left
 		case left == "":
-			line = strings.Repeat(" ", logoWidth+gapWidth) + right
+			line = strings.Repeat(" ", logoWidth+statusViewLogoGap) + right
 		default:
 			padding := max(logoWidth-ansi.StringWidth(left), 0)
 			line = left +
@@ -413,80 +312,43 @@ func statusViewFacts(
 	document statusDocument,
 	packages []statusViewPackageGroup,
 	long bool,
-	width int,
 	theme style.Theme,
-) [][]style.Fact {
-	runtime := []style.Fact{}
-	serverRow := -1
+) style.FactTable {
+	var facts style.FactTable
+	facts.Section()
 	if server := document.Server; server != nil {
 		if server.Minecraft != "" {
-			runtime = append(runtime, style.Fact{Key: "Minecraft", Value: server.Minecraft})
+			facts.Add("Minecraft", server.Minecraft)
 		}
-		serverRow = len(runtime)
-		runtime = append(
-			runtime,
-			style.Fact{Key: "Server"},
-			style.Fact{
-				Key:   "Activity",
-				Value: statusViewActivity(document.Source, server.Activity, theme),
-			},
+		facts.AddFitted("Server", func(width int) string {
+			return statusViewServer(server, width, theme)
+		})
+		facts.Add(
+			"Activity",
+			statusViewActivity(document.Source, server.Activity, theme),
 		)
 	} else {
-		runtime = append(runtime, style.Fact{
-			Key:   "Server",
-			Value: theme.Muted("no server found"),
-		})
+		facts.Add("Server", theme.Muted("no server found"))
 	}
 	if document.MCDR != nil {
-		runtime = append(runtime, statusViewMCDRFact(document.MCDR))
+		facts.Add("MCDR", statusViewMCDRValue(document.MCDR))
 	}
 
-	contents := []style.Fact{}
+	facts.Section()
 	if document.Server != nil && len(document.Server.CompatibleEcosystems) > 0 {
-		contents = append(contents, style.Fact{
-			Key: "Ecosystems",
-			Value: statusViewCompatibility(
-				document.Server.CompatibleEcosystems,
-				theme,
-			),
-		})
-	}
-	packageStart := len(contents)
-	if !long {
-		for _, group := range packages {
-			contents = append(contents, style.Fact{Key: statusViewPackageGroupKey(group)})
-		}
-	}
-	groups := [][]style.Fact{runtime, contents}
-	valueWidth := statusViewValueWidth(groups, width)
-	if serverRow >= 0 {
-		runtime[serverRow].Value = statusViewServer(
-			document.Server,
-			valueWidth,
-			theme,
+		facts.Add(
+			"Ecosystems",
+			statusViewCompatibility(document.Server.CompatibleEcosystems, theme),
 		)
 	}
 	if !long {
-		for i, group := range packages {
-			contents[packageStart+i].Value = statusViewPackageGrid(
-				group.packages,
-				valueWidth,
-				theme,
-			)
+		for _, group := range packages {
+			facts.AddFitted(statusViewPackageGroupKey(group), func(width int) string {
+				return statusViewPackageGrid(group.packages, width, theme)
+			})
 		}
 	}
-	return groups
-}
-
-func statusViewValueWidth(groups [][]style.Fact, width int) int {
-	keyWidth := 0
-	for _, group := range groups {
-		for _, fact := range group {
-			keyWidth = max(keyWidth, ansi.StringWidth(fact.Key))
-		}
-	}
-	keyWidth = min(keyWidth, max(1, width/3))
-	return max(1, width-keyWidth-2)
+	return facts
 }
 
 func statusViewServer(
@@ -752,10 +614,10 @@ func statusViewPackageName(pkg statusPackage) string {
 	return "unknown"
 }
 
-func statusViewMCDRFact(mcdr *statusMCDR) style.Fact {
+func statusViewMCDRValue(mcdr *statusMCDR) string {
 	value := strings.TrimSpace(mcdr.Version)
 	if value == "" {
-		value = "installed"
+		return "installed"
 	}
-	return style.Fact{Key: "MCDR", Value: value}
+	return value
 }

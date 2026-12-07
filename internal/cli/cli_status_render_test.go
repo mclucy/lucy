@@ -11,7 +11,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	serverpkg "github.com/mclucy/lucy/server"
-	terminalstyle "github.com/mclucy/lucy/terminal/style"
+	"github.com/mclucy/lucy/terminal/style"
 	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/spf13/cobra"
 )
@@ -45,7 +45,7 @@ func loadStatusFixture(t *testing.T, name string) statusDocument {
 func renderStatusForTest(
 	document statusDocument,
 	long bool,
-	mode terminalstyle.StatusLogoMode,
+	mode style.Logo,
 	width int,
 	isTerminal bool,
 ) string {
@@ -54,17 +54,17 @@ func renderStatusForTest(
 		long,
 		mode,
 		false,
-		terminalstyle.Terminal{Width: width, Height: 24, IsTTY: isTerminal},
-		terminalstyle.New(false),
+		style.Terminal{Width: width, Height: 24, IsTTY: isTerminal},
+		style.New(false),
 	)
 }
 
 func TestStatusRenderLineWidths(t *testing.T) {
 	document := loadStatusFixture(t, statusPackagesFixture)
-	modes := []terminalstyle.StatusLogoMode{
-		terminalstyle.StatusLogoNone,
-		terminalstyle.StatusLogoSmall,
-		terminalstyle.StatusLogoLarge,
+	modes := []style.Logo{
+		style.LogoNone,
+		style.LogoSmall,
+		style.LogoLarge,
 	}
 
 	for _, long := range []bool{false, true} {
@@ -88,9 +88,9 @@ func TestStatusRenderZeroWidth(t *testing.T) {
 	document := loadStatusFixture(t, statusPackagesFixture)
 
 	for _, long := range []bool{false, true} {
-		want := renderStatusForTest(document, long, terminalstyle.StatusLogoNone, 80, true)
+		want := renderStatusForTest(document, long, style.LogoNone, 80, true)
 		for _, width := range []int{0, -12} {
-			got := renderStatusForTest(document, long, terminalstyle.StatusLogoNone, width, true)
+			got := renderStatusForTest(document, long, style.LogoNone, width, true)
 			if got != want {
 				t.Fatalf(
 					"long=%t width=%d differs from width 80:\n%q\n%q",
@@ -103,8 +103,8 @@ func TestStatusRenderZeroWidth(t *testing.T) {
 
 func TestStatusRenderLongPackages(t *testing.T) {
 	document := loadStatusFixture(t, statusPackagesFixture)
-	short := renderStatusForTest(document, false, terminalstyle.StatusLogoNone, 120, true)
-	long := renderStatusForTest(document, true, terminalstyle.StatusLogoNone, 120, true)
+	short := renderStatusForTest(document, false, style.LogoNone, 120, true)
+	long := renderStatusForTest(document, true, style.LogoNone, 120, true)
 
 	if len(document.Server.PackageDirectories) == 0 {
 		t.Fatal("fixture declares no package directory")
@@ -133,7 +133,7 @@ func TestStatusRenderLongPackages(t *testing.T) {
 
 func TestStatusRenderLogoNone(t *testing.T) {
 	document := loadStatusFixture(t, statusPackagesFixture)
-	rendered := renderStatusForTest(document, false, terminalstyle.StatusLogoNone, 80, true)
+	rendered := renderStatusForTest(document, false, style.LogoNone, 80, true)
 
 	for _, want := range []string{
 		"Minecraft",
@@ -147,9 +147,9 @@ func TestStatusRenderLogoNone(t *testing.T) {
 	}
 
 	plain := ansi.Strip(rendered)
-	for _, variant := range []terminalstyle.LogoVariant{
-		terminalstyle.LogoSmallPlain,
-		terminalstyle.LogoLargePlain,
+	for _, variant := range []style.Logo{
+		style.LogoSmall,
+		style.LogoLarge,
 	} {
 		lines := statusRenderLogoLines(document, variant)
 		if len(lines) == 0 {
@@ -172,11 +172,11 @@ func TestStatusRenderLogoModes(t *testing.T) {
 
 	const width = 60
 
-	small := renderStatusForTest(document, false, terminalstyle.StatusLogoSmall, width, true)
-	large := renderStatusForTest(document, false, terminalstyle.StatusLogoLarge, width, true)
+	small := renderStatusForTest(document, false, style.LogoSmall, width, true)
+	large := renderStatusForTest(document, false, style.LogoLarge, width, true)
 
-	smallArt := statusRenderLogoLines(document, terminalstyle.LogoSmallPlain)
-	largeArt := statusRenderLogoLines(document, terminalstyle.LogoLargePlain)
+	smallArt := statusRenderLogoLines(document, style.LogoSmall)
+	largeArt := statusRenderLogoLines(document, style.LogoLarge)
 	smallOnly := statusExclusiveArt(smallArt, largeArt)
 	largeOnly := statusExclusiveArt(largeArt, smallArt)
 	if len(smallOnly) == 0 || len(largeOnly) == 0 {
@@ -251,7 +251,7 @@ func TestStatusWarningPrecedesFrame(t *testing.T) {
 		inv,
 		document,
 		false,
-		terminalstyle.StatusLogoNone,
+		style.LogoNone,
 	); err != nil {
 		t.Fatalf("write status: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestStatusWarningPrecedesFrame(t *testing.T) {
 }
 
 // statusRenderLogoLines reports the logo art the document selects.
-func statusRenderLogoLines(document statusDocument, variant terminalstyle.LogoVariant) []string {
+func statusRenderLogoLines(document statusDocument, choice style.Logo) []string {
 	if document.Server == nil {
 		return nil
 	}
@@ -279,11 +279,11 @@ func statusRenderLogoLines(document statusDocument, variant terminalstyle.LogoVa
 	if !ok {
 		return nil
 	}
-	raw := terminalstyle.GetLogo(
+	raw := choice.Art(
 		product,
 		statusViewLogoEcosystem(document.Server),
 		versionpkg.Version(document.Server.Minecraft),
-		variant,
+		style.New(false),
 	)
 	return statusViewLogoLines(raw)
 }

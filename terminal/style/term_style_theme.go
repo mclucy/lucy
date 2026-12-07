@@ -1,3 +1,5 @@
+// Package style renders human-facing terminal output: theme, geometry,
+// Markdown, facts, text fitting, and logos.
 package style
 
 import (
