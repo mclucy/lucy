@@ -67,21 +67,6 @@ func requirementEnabled(
 	ecosystem catalog.Ecosystem,
 	reference string,
 ) bool {
-	var packages map[string]document.Requirement
-	switch environment {
-	case server.EnvironmentServer:
-		if doc.Server.Packages == nil {
-			return false
-		}
-		packages = doc.Server.Packages[ecosystem]
-	case server.EnvironmentMCDR:
-		if doc.MCDR == nil {
-			return false
-		}
-		packages = doc.MCDR.Packages
-	case server.EnvironmentUnknown:
-		return false
-	}
-	requirement, ok := packages[reference]
-	return ok && (requirement.State == document.RequirementEnabled)
+	requirement, ok := requirementPackages(doc, environment, ecosystem)[reference]
+	return ok && requirement.State == document.RequirementEnabled
 }
