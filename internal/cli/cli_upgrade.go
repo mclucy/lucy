@@ -81,7 +81,6 @@ func actionUpgrade(
 			}
 			// The preview already rendered the plan's warnings.
 			plan.Result.Warnings = nil
-			plan.Result.WarningMessages = nil
 		}
 	}
 	output.RestartProgress()
