@@ -315,7 +315,7 @@ func infoDependencyNegativeKind(
 	}
 }
 
-var infoDependencyVariants = union.New([]union.Variant[infoDependency]{
+var infoDependencyVariants = union.NonNullable([]union.Variant[infoDependency]{
 	{Kind: "required", Zero: infoDependencyRequired{}},
 	{Kind: "optional", Zero: infoDependencyOptional{}},
 	{Kind: "bundled", Zero: infoDependencyBundled{}},
