@@ -150,6 +150,10 @@ func (c *Client) loadState(now time.Time) (*persistedState, bool, error) {
 		if err := c.purgeQueue(); err != nil {
 			return nil, true, err
 		}
+		// The payload files are gone, so the index that named them must not
+		// outlive them in memory or in the next saved state.
+		state.Queue = nil
+		state.QueueBytes = 0
 	}
 	return &state, true, nil
 }
