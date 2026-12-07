@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/format"
 	"io"
 	"os"
 	"os/exec"
@@ -96,6 +97,9 @@ func run(check bool, output string) error {
 	destination := filepath.Join(root, output)
 	if check {
 		return compare(destination, files)
+	}
+	if err := writableDestination(root, destination); err != nil {
+		return err
 	}
 	if err := write(destination, files); err != nil {
 		return err
@@ -240,7 +244,11 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 			if err != nil {
 				return err
 			}
-			add(destination+"/"+name, generatedGo(content))
+			generated, err := generatedGo(content)
+			if err != nil {
+				return err
+			}
+			add(destination+"/"+name, generated)
 		}
 		return nil
 	}
@@ -249,7 +257,11 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 	if err != nil {
 		return nil, err
 	}
-	add("glamour.go", generatedGo(content))
+	glamourSource, err := generatedGo(content)
+	if err != nil {
+		return nil, err
+	}
+	add("glamour.go", glamourSource)
 	if err := copyGo("ansi", "ansi"); err != nil {
 		return nil, err
 	}
@@ -274,6 +286,12 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 	}
 	add("LICENSE", license)
 
+	copying, err := read(filepath.Join(chromaDirectory, "COPYING"))
+	if err != nil {
+		return nil, err
+	}
+	add("LICENSE-chroma", copying)
+
 	patchDirectory := filepath.Join(root, "scripts", "vendorglamour", "patch")
 	entries, err := os.ReadDir(patchDirectory)
 	if err != nil {
@@ -290,7 +308,11 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 		name := entry.Name()
 		switch {
 		case strings.HasSuffix(name, ".go"):
-			add("ansi/"+name, generatedGo(content))
+			generated, err := generatedGo(content)
+			if err != nil {
+				return nil, err
+			}
+			add("ansi/"+name, generated)
 		case name == "README.md":
 			add("README.md", content)
 		default:
@@ -300,9 +322,10 @@ func buildTree(root, glamourDirectory, chromaDirectory string) (map[string][]byt
 	return files, nil
 }
 
-// generatedGo rewrites the module import and adds the generated-code header.
-// Build directives that point at files this copy does not include are dropped.
-func generatedGo(content []byte) []byte {
+// generatedGo rewrites the module import, adds the generated-code header, and
+// formats the result. Build directives that point at files this copy does not
+// include are dropped.
+func generatedGo(content []byte) ([]byte, error) {
 	content = bytes.ReplaceAll(
 		content,
 		[]byte("charm.land/glamour/v2"),
@@ -321,7 +344,24 @@ func generatedGo(content []byte) []byte {
 	output.WriteString(generatedHeader)
 	output.Write(bytes.TrimRight(kept, "\n"))
 	output.WriteByte('\n')
-	return output.Bytes()
+	formatted, err := format.Source(output.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("format generated Go: %w", err)
+	}
+	return formatted, nil
+}
+
+// writableDestination rejects a destination that contains the repository,
+// because write removes it before regenerating.
+func writableDestination(root, destination string) error {
+	relative, err := filepath.Rel(destination, root)
+	if err != nil {
+		return nil
+	}
+	if relative == "." || !strings.HasPrefix(relative, "..") {
+		return fmt.Errorf("destination %s contains the repository", destination)
+	}
+	return nil
 }
 
 func write(destination string, files map[string][]byte) error {

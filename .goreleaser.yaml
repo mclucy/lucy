@@ -49,6 +49,10 @@ archives:
       - goos: windows
         formats:
           - zip
+    # The binary embeds Chroma's lexer definitions, so its notice ships too.
+    files:
+      - LICENSE
+      - internal/thirdparty/glamour/LICENSE-chroma
 
 checksum:
   name_template: checksums.txt
