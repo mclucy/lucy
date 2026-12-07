@@ -1,7 +1,9 @@
 package filetrack
 
 import (
+	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -113,7 +115,18 @@ func addPendingReferences(
 		switch effect := entry.Effect.(type) {
 		case workspacewrite.Replace:
 			referenced[effect.After.Digest] = struct{}{}
-		case workspacewrite.Remove, workspacewrite.Append, workspacewrite.Keep:
+		case workspacewrite.Append:
+			if entry.Path != historyName {
+				continue
+			}
+			var event Event
+			if err := json.Unmarshal([]byte(effect.Data), &event); err != nil {
+				return fmt.Errorf("decode pending history event: %w", err)
+			}
+			if err := addChangeReferences(referenced, event.Changes); err != nil {
+				return err
+			}
+		case workspacewrite.Remove, workspacewrite.Keep:
 		}
 	}
 	return nil
