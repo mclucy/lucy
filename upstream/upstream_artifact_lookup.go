@@ -68,9 +68,8 @@ type Miss struct{}
 
 func (Miss) isLookup() {}
 
-// Failed reports the provider attempts that did not identify the artifact.
-// When every attempt fails, the artifact has no identification rather than a
-// clean miss.
+// Failed reports the provider attempts that failed. When every attempt fails,
+// the artifact has no identification rather than a clean miss.
 type Failed struct {
 	Errors []ProviderError
 }
