@@ -7,39 +7,23 @@ func discoverVanilla(s *scan) ([]Installation, []Finding) {
 	return discoverProductCandidates(s, inspectVanillaInstallation)
 }
 
-func inspectVanillaInstallation(
-	s *scan,
-	primary *artifact,
-) ([]Installation, error) {
-	launchProperties, err := readProductProperties(
-		s,
-		primary,
-		fabricLaunchPropertiesPath,
-	)
+func inspectVanillaInstallation(p *probe) []Installation {
+	if fabricLauncherPropertiesAreServer(p.properties(fabricLaunchPropertiesPath)) {
+		return nil
+	}
+	data, ok := p.entry(mojangVersionJSONEntry)
+	if !ok {
+		return nil
+	}
+	spec, err := readVersionJSON(data)
 	if err != nil {
-		return nil, err
-	}
-	if fabricLauncherPropertiesAreServer(launchProperties) {
-		return nil, nil
-	}
-
-	versionJSON, ok, err := readProductEntry(
-		s,
-		primary,
-		mojangVersionJSONEntry,
-	)
-	if err != nil || !ok {
-		return nil, err
-	}
-	spec, err := readVersionJSON(versionJSON)
-	if err != nil {
-		return nil, err
+		p.fail(err)
+		return nil
 	}
 	if spec.installer {
-		return nil, nil
+		return nil
 	}
-
-	identity := NewVanillaIdentity(spec.version())
-	installation := NewInstallation(identity, primary.Path())
-	return []Installation{installation}, nil
+	return []Installation{
+		NewInstallation(NewVanillaIdentity(spec.version()), p.primary.Path()),
+	}
 }

@@ -157,6 +157,23 @@ func NewHybridIdentity(
 	minecraft versionpkg.Version,
 	loaders ...catalog.VersionedRef,
 ) Identity {
+	return productIdentity(product, version, minecraft, loaders...)
+}
+
+// NewCoreIdentity is a server core observed by product name only, such as
+// Geyser standalone.
+func NewCoreIdentity(product string, version versionpkg.Version) Identity {
+	return productIdentity(product, version, "")
+}
+
+// productIdentity builds a product-named runtime. The product spelling decides
+// the ecosystem when the server catalog names it.
+func productIdentity(
+	product string,
+	version versionpkg.Version,
+	minecraft versionpkg.Version,
+	loaders ...catalog.VersionedRef,
+) Identity {
 	product = strings.ToLower(strings.TrimSpace(product))
 	ecosystem := catalog.EcosystemUnspecified
 	if parsed, ok := server.ParseProduct(product); ok {
@@ -174,23 +191,6 @@ func NewHybridIdentity(
 		},
 		minecraft: normalizedVersion(minecraft),
 		loaders:   canonicalLoaders(loaders),
-	}
-}
-
-// NewCoreIdentity is a server core observed by product name only, such as
-// Geyser standalone.
-func NewCoreIdentity(product string, version versionpkg.Version) Identity {
-	product = strings.ToLower(strings.TrimSpace(product))
-	ecosystem := catalog.EcosystemUnspecified
-	if parsed, ok := server.ParseProduct(product); ok {
-		ecosystem = parsed.Ecosystem()
-	}
-	return Identity{
-		primary: catalog.VersionedRef{
-			Ecosystem: ecosystem,
-			Name:      catalog.Name(product),
-			Version:   normalizedVersion(version),
-		},
 	}
 }
 
@@ -249,8 +249,7 @@ func (i Identity) IsValid() bool {
 		}
 		key := componentKey(loader)
 		if previous, known := seen[key]; known &&
-			concreteVersion(previous) &&
-			concreteVersion(loader.Version) &&
+			concreteVersion(previous) && concreteVersion(loader.Version) &&
 			previous != loader.Version {
 			return false
 		}
@@ -268,12 +267,9 @@ func (i Identity) IsConcrete() bool {
 	if i.minecraft != "" && !concreteVersion(i.minecraft) {
 		return false
 	}
-	for _, loader := range i.loaders {
-		if !concreteVersion(loader.Version) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(i.loaders, func(loader catalog.VersionedRef) bool {
+		return !concreteVersion(loader.Version)
+	})
 }
 
 // Equal compares the canonical complete structure of two identities.
@@ -316,32 +312,29 @@ func (i Identity) RuntimeComponents() []catalog.VersionedRef {
 	}
 	components = observed
 	if i.primary.Name == "minecraft" {
-		components = ensureRuntimeComponent(components, catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      "minecraft",
-			Version:   i.primary.Version,
-		})
+		components = ensureRuntimeComponent(components, runtimeRef(
+			catalog.EcosystemMinecraft,
+			"minecraft",
+			i.primary.Version,
+		))
 	} else if product, ok := server.ParseProduct(i.primary.Name.String()); ok {
 		if component := product.LoaderComponent(); component != "" {
-			components = ensureRuntimeComponent(components, catalog.VersionedRef{
-				Ecosystem: product.Ecosystem(),
-				Name:      component,
-				Version:   i.primary.Version,
-			})
+			components = ensureRuntimeComponent(components, runtimeRef(
+				product.Ecosystem(),
+				component,
+				i.primary.Version,
+			))
 		}
 	}
-	if !hasRuntimeComponent(
-		components,
+	return ensureRuntimeComponent(components, runtimeRef(
 		catalog.EcosystemMinecraft,
 		"minecraft",
-	) {
-		components = ensureRuntimeComponent(components, catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      "minecraft",
-			Version:   i.MinecraftVersion(),
-		})
-	}
-	return components
+		i.MinecraftVersion(),
+	))
+}
+
+func runtimeRef(ecosystem catalog.Ecosystem, name catalog.Name, version versionpkg.Version) catalog.VersionedRef {
+	return catalog.VersionedRef{Ecosystem: ecosystem, Name: name, Version: version}
 }
 
 func ensureRuntimeComponent(
@@ -351,28 +344,12 @@ func ensureRuntimeComponent(
 	if component.Version == "" || component.Version == versionpkg.Unknown {
 		return components
 	}
-	if hasRuntimeComponent(
-		components,
-		component.Ecosystem,
-		component.Name.String(),
-	) {
-		return components
-	}
-	return append(components, component)
-}
-
-func hasRuntimeComponent(
-	components []catalog.VersionedRef,
-	ecosystem catalog.Ecosystem,
-	name string,
-) bool {
-	for _, component := range components {
-		if component.Ecosystem == ecosystem &&
-			component.Name == catalog.Name(name) {
-			return true
+	for _, present := range components {
+		if present.Ecosystem == component.Ecosystem && present.Name == component.Name {
+			return components
 		}
 	}
-	return false
+	return append(components, component)
 }
 
 // Ecosystem reports the mod-loader ecosystem of the identity. It falls back to
@@ -416,9 +393,7 @@ func canonicalRef(ref catalog.VersionedRef) bool {
 	return concreteVersion(ref.Version) || ref.Version == versionpkg.Unknown
 }
 
-func canonicalLoaders(
-	loaders []catalog.VersionedRef,
-) []catalog.VersionedRef {
+func canonicalLoaders(loaders []catalog.VersionedRef) []catalog.VersionedRef {
 	out := make([]catalog.VersionedRef, 0, len(loaders))
 	seen := make(map[string]bool, len(loaders))
 	concreteKeys := make(map[string]bool, len(loaders))
@@ -460,10 +435,7 @@ func canonicalLoaders(
 func canonicalLoader(ref catalog.VersionedRef) (catalog.VersionedRef, bool) {
 	name := catalog.Name(strings.ToLower(strings.TrimSpace(ref.Name.String())))
 	ref.Version = normalizedVersion(ref.Version)
-	if name == "" {
-		return catalog.VersionedRef{}, false
-	}
-	if ref.Ecosystem == catalog.EcosystemMinecraft && name == "minecraft" {
+	if name == "" || ref.Ecosystem == catalog.EcosystemMinecraft && name == "minecraft" {
 		return catalog.VersionedRef{}, false
 	}
 	loader, ok := server.LoaderComponentName(ref.Ecosystem, name.String())
@@ -497,20 +469,13 @@ func compareComponent(left, right catalog.VersionedRef) int {
 }
 
 func concreteVersion(value versionpkg.Version) bool {
-	switch value {
-	case "", versionpkg.None, versionpkg.Unknown, versionpkg.Any,
-		versionpkg.Stable, versionpkg.Beta:
-		return false
-	default:
-		return true
-	}
+	return value != "" && !value.IsInvalid() && !value.CanInfer()
 }
 
 // Installation is one observed runtime together with every member the
-// recognizer proved belongs to it. All entry points, payloads, libraries, and
-// configuration sidecars live in the single Files collection. CorePath names
-// the server core artifact when the recognizer proved one; it is evidence for
-// identifying the installed build, not a selection target.
+// recognizer proved belongs to it. CorePath names the server core artifact
+// when the recognizer proved one; it is evidence for identifying the installed
+// build, not a selection target.
 type Installation struct {
 	Identity Identity
 	CorePath string
@@ -529,21 +494,16 @@ func NewInstallation(identity Identity, entryPoint string) Installation {
 // SetCore records the server core artifact the recognizer proved. The same
 // file may also be an entry-point member.
 func (i *Installation) SetCore(path string) {
-	if i == nil || path == "" {
-		return
+	if i != nil && path != "" {
+		i.CorePath = filepath.Clean(path)
 	}
-	i.CorePath = filepath.Clean(path)
 }
 
 // AddFile unions a member by path. A dependency member upgrades to an entry
 // point when the same identity explicitly launches it; an existing entry point
 // never downgrades.
 func (i *Installation) AddFile(path string, role FileRole) {
-	i.addFile(File{
-		Path:      path,
-		Role:      role,
-		Ownership: OwnershipUnmanaged,
-	})
+	i.addFile(File{Path: path, Role: role, Ownership: OwnershipUnmanaged})
 }
 
 // EntryPoints iterates the entry-point members of the single Files collection.
@@ -571,18 +531,15 @@ func (i *Installation) addFile(file File) {
 	if file.Ownership == OwnershipUnknown {
 		file.Ownership = OwnershipUnmanaged
 	}
-	for index := range i.Files {
-		existing := &i.Files[index]
-		if existing.Path != file.Path {
-			continue
-		}
-		if file.Role == RoleEntryPoint {
-			existing.Role = RoleEntryPoint
-		}
-		existing.Ownership = strongerOwnership(existing.Ownership, file.Ownership)
+	existing := fileAt(i, file.Path)
+	if existing == nil {
+		i.Files = append(i.Files, file)
 		return
 	}
-	i.Files = append(i.Files, file)
+	if file.Role == RoleEntryPoint {
+		existing.Role = RoleEntryPoint
+	}
+	existing.Ownership = strongerOwnership(existing.Ownership, file.Ownership)
 }
 
 func (i *Installation) removeFile(path string) {
@@ -590,33 +547,29 @@ func (i *Installation) removeFile(path string) {
 		return
 	}
 	path = filepath.Clean(path)
-	files := i.Files[:0]
-	for _, file := range i.Files {
-		if file.Path == path {
-			continue
-		}
-		files = append(files, file)
+	i.Files = slices.DeleteFunc(i.Files, func(file File) bool {
+		return file.Path == path
+	})
+}
+
+// rank orders ownership labels by how much the label reports about the file.
+func (o Ownership) rank() int {
+	switch o {
+	case OwnershipManaged:
+		return 4
+	case OwnershipModified:
+		return 3
+	case OwnershipUnreadable:
+		return 2
+	case OwnershipUnmanaged:
+		return 1
+	case OwnershipUnknown:
 	}
-	clear(i.Files[len(files):])
-	i.Files = files
+	return 0
 }
 
 func strongerOwnership(left, right Ownership) Ownership {
-	rank := func(value Ownership) int {
-		switch value {
-		case OwnershipManaged:
-			return 4
-		case OwnershipModified:
-			return 3
-		case OwnershipUnreadable:
-			return 2
-		case OwnershipUnmanaged:
-			return 1
-		case OwnershipUnknown:
-		}
-		return 0
-	}
-	if rank(left) >= rank(right) {
+	if left.rank() >= right.rank() {
 		return left
 	}
 	return right
@@ -632,16 +585,12 @@ func identityKey(identity Identity) string {
 	if identity.minecraft != "" &&
 		(identity.primary.Ecosystem != catalog.EcosystemMinecraft ||
 			identity.primary.Name != "minecraft") {
-		parts = append(
-			parts,
-			"minecraft/minecraft@"+identity.minecraft.String(),
-		)
+		parts = append(parts, "minecraft/minecraft@"+identity.minecraft.String())
 	}
 	for _, loader := range identity.loaders {
-		if redundantPrimaryComponent(identity.primary, loader) {
-			continue
+		if !redundantPrimaryComponent(identity.primary, loader) {
+			parts = append(parts, componentKey(loader)+"@"+loader.Version.String())
 		}
-		parts = append(parts, componentKey(loader)+"@"+loader.Version.String())
 	}
 	return strings.Join(parts, "|")
 }

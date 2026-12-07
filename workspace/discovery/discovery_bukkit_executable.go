@@ -158,34 +158,14 @@ func discoverBukkit(s *scan) ([]Installation, []Finding) {
 	return discoverProductCandidates(s, inspectBukkitInstallation)
 }
 
-func inspectBukkitInstallation(
-	s *scan,
-	primary *artifact,
-) ([]Installation, error) {
-	manifest, ok, err := readProductManifest(s, primary)
-	if err != nil || !ok {
-		return nil, err
+func inspectBukkitInstallation(p *probe) []Installation {
+	manifest := p.manifest()
+	if !p.has(jarManifestPath) {
+		return nil
 	}
-	metaMainClass, err := readProductText(
-		s,
-		primary,
-		paperMetaMainClassPath,
-	)
-	if err != nil {
-		return nil, err
-	}
-	properties, err := readProductProperties(
-		s,
-		primary,
-		paperPatchPropertiesPath,
-	)
-	if err != nil {
-		return nil, err
-	}
-	libraries, err := readProductLines(s, primary, paperLibrariesListPath)
-	if err != nil {
-		return nil, err
-	}
+	metaMainClass := p.text(paperMetaMainClassPath)
+	properties := p.properties(paperPatchPropertiesPath)
+	libraries := p.lines(paperLibrariesListPath)
 
 	legacyProducts, legacyConfirmed := paperLegacyProducts(
 		manifest,
@@ -193,12 +173,9 @@ func inspectBukkitInstallation(
 		properties,
 	)
 	if !paperBukkitConfirmed(manifest, metaMainClass) && !legacyConfirmed {
-		return nil, nil
+		return nil
 	}
-	products, err := paperProbedProducts(s, primary)
-	if err != nil {
-		return nil, err
-	}
+	products := paperProbedProducts(p)
 	products = append(products, paperCoordinateProducts(libraries)...)
 	products = append(products, legacyProducts...)
 	products = mostDerivedPaperProducts(products)
@@ -213,32 +190,26 @@ func inspectBukkitInstallation(
 		compatibilities = []paperCompatibility{{plugin: paperAPIBukkit}}
 	}
 
-	gameVersion, err := paperGameVersion(s, primary, manifest, properties)
-	if err != nil {
-		return nil, err
-	}
+	gameVersion := paperGameVersion(p, manifest, properties)
 	installations := make([]Installation, 0, len(compatibilities))
 	for _, compatibility := range compatibilities {
 		fork := compatibility.fork()
 		identity := NewPaperIdentity(
 			fork,
 			gameVersion,
-			paperBuildFromFilename(primary.Path(), fork, gameVersion),
+			paperBuildFromFilename(p.primary.Path(), fork, gameVersion),
 		)
-		installation := NewInstallation(identity, primary.Path())
-		installation.SetCore(primary.Path())
+		installation := NewInstallation(identity, p.primary.Path())
+		installation.SetCore(p.primary.Path())
 		installations = append(installations, installation)
 	}
-	return installations, nil
+	return installations
 }
 
 // paperProbedProducts returns the forks a jar proves by markers that predate
 // the API library list. Legacy Paperclip jars carry these sidecars and
 // launcher classes.
-func paperProbedProducts(
-	s *scan,
-	primary *artifact,
-) ([]server.Product, error) {
+func paperProbedProducts(p *probe) []server.Product {
 	var products []server.Product
 	for _, probe := range paperForkProbes {
 		var (
@@ -246,38 +217,24 @@ func paperProbedProducts(
 			err   error
 		)
 		if probe.prefix {
-			found, err = productEntryPrefixExists(s, primary, probe.entry)
+			found, err = productEntryPrefixExists(p.s, p.primary, probe.entry)
 		} else {
-			found, err = productEntryExists(s, primary, probe.entry)
+			found, err = productEntryExists(p.s, p.primary, probe.entry)
 		}
-		if err != nil {
-			return nil, err
-		}
+		p.fail(err)
 		if found {
 			products = append(products, probe.product)
 		}
 	}
 	// The sidecars carry the Leaves build identity rather than a launchable
 	// class, so only their content is evidence.
-	buildInfo, err := readProductText(s, primary, paperBuildInfoPath)
-	if err != nil {
-		return nil, err
-	}
-	if strings.HasPrefix(buildInfo, paperBuildInfoLeavesPrefix) {
+	if strings.HasPrefix(p.text(paperBuildInfoPath), paperBuildInfoLeavesPrefix) {
 		products = append(products, server.ProductLeaves)
 	}
-	leavesclipVersion, err := readProductText(
-		s,
-		primary,
-		paperLeavesclipVersionPath,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if leavesclipVersion != "" {
+	if p.text(paperLeavesclipVersionPath) != "" {
 		products = append(products, server.ProductLeaves)
 	}
-	return products, nil
+	return products
 }
 
 var paperForkProbes = [...]struct {
@@ -302,11 +259,11 @@ var paperForkProbes = [...]struct {
 func paperCoordinateProducts(libraries []string) []server.Product {
 	products := make([]server.Product, 0, len(paperBrandRows))
 	for _, row := range paperBrandRows {
-		for _, coordinate := range row.coordinates {
-			if linesContain(libraries, coordinate+":") {
-				products = append(products, row.product)
-				break
-			}
+		listed := slices.ContainsFunc(row.coordinates, func(coordinate string) bool {
+			return linesContain(libraries, coordinate+":")
+		})
+		if listed {
+			products = append(products, row.product)
 		}
 	}
 	return mostDerivedPaperProducts(products)
@@ -348,19 +305,13 @@ func paperLegacyProducts(
 
 // mostDerivedPaperProducts drops every confirmed product that another
 // confirmed product derives from. Siblings stay separate claims.
-func mostDerivedPaperProducts(
-	products []server.Product,
-) []server.Product {
-	seen := make(map[server.Product]bool, len(products))
+func mostDerivedPaperProducts(products []server.Product) []server.Product {
 	unique := make([]server.Product, 0, len(products))
 	for _, product := range products {
-		if product == server.ProductUnknown || seen[product] {
-			continue
+		if product != server.ProductUnknown && !slices.Contains(unique, product) {
+			unique = append(unique, product)
 		}
-		seen[product] = true
-		unique = append(unique, product)
 	}
-
 	ancestors := make(map[server.Product]bool, len(unique))
 	for _, product := range unique {
 		for parent := paperProductParent(product); parent !=
@@ -368,13 +319,11 @@ func mostDerivedPaperProducts(
 			ancestors[parent] = true
 		}
 	}
-
 	derived := make([]server.Product, 0, len(unique))
 	for _, product := range unique {
-		if ancestors[product] {
-			continue
+		if !ancestors[product] {
+			derived = append(derived, product)
 		}
-		derived = append(derived, product)
 	}
 	slices.SortFunc(derived, func(left, right server.Product) int {
 		return strings.Compare(left.String(), right.String())
@@ -382,100 +331,85 @@ func mostDerivedPaperProducts(
 	return derived
 }
 
-func paperProductParent(product server.Product) server.Product {
+func paperRow(product server.Product) (paperBrandRow, bool) {
 	for _, row := range paperBrandRows {
 		if row.product == product {
-			return row.parent
+			return row, true
 		}
 	}
-	return server.ProductUnknown
+	return paperBrandRow{}, false
+}
+
+func paperProductParent(product server.Product) server.Product {
+	row, ok := paperRow(product)
+	if !ok {
+		return server.ProductUnknown
+	}
+	return row.parent
 }
 
 func paperPluginAPIProduct(product server.Product) paperPluginAPI {
-	for _, row := range paperBrandRows {
-		if row.product == product {
-			return row.pluginAPI
-		}
+	row, ok := paperRow(product)
+	if !ok {
+		return paperAPIPaper
 	}
-	return paperAPIPaper
+	return row.pluginAPI
 }
 
 func paperBukkitConfirmed(
 	manifest []map[string]string,
 	metaMainClass string,
 ) bool {
-	mainClass := manifestMainValue(manifest, "main-class")
-	implementationTitle := manifestMainValue(
-		manifest,
-		"implementation-title",
-	)
-	return mainClass == bukkitManifestMainClass ||
+	return manifestMainValue(manifest, "main-class") == bukkitManifestMainClass ||
 		strings.EqualFold(
-			implementationTitle,
+			manifestMainValue(manifest, "implementation-title"),
 			bukkitImplementationCraftBukkit,
 		) ||
 		metaMainClass == bukkitManifestMainClass
 }
 
-// paperGameVersion reads the Minecraft release from version.json, then the
-// manifest implementation version, then the legacy patch properties.
+// paperGameVersion reads the Minecraft release from version.json, the main
+// manifest, the embedded versions list, or the legacy patch properties.
 func paperGameVersion(
-	s *scan,
-	primary *artifact,
+	p *probe,
 	manifest []map[string]string,
 	properties map[string]string,
-) (version.Version, error) {
-	data, ok, err := readProductEntry(s, primary, mojangVersionJSONEntry)
-	if err != nil {
-		return version.Unknown, err
-	}
-	if ok {
+) version.Version {
+	if data, ok := p.entry(mojangVersionJSONEntry); ok {
 		if spec, err := readVersionJSON(data); err == nil {
-			if gameVersion := spec.gameVersion(); hasConcreteVersion(
-				gameVersion,
-			) {
-				return gameVersion, nil
+			if gameVersion := spec.gameVersion(); concreteVersion(gameVersion) {
+				return gameVersion
 			}
 		}
 	}
-	if gameVersion := minecraftVersionPrefix(
-		manifestMainValue(manifest, "implementation-version"),
-	); hasConcreteVersion(gameVersion) {
-		return gameVersion, nil
+	implementation := manifestMainValue(manifest, "implementation-version")
+	if gameVersion := minecraftVersionPrefix(implementation); concreteVersion(gameVersion) {
+		return gameVersion
 	}
-	if gameVersion, err := paperVersionsListVersion(s, primary); err != nil {
-		return version.Unknown, err
-	} else if hasConcreteVersion(gameVersion) {
-		return gameVersion, nil
+	if gameVersion := paperVersionsListVersion(p); concreteVersion(gameVersion) {
+		return gameVersion
 	}
 	patchVersion := strings.TrimSpace(properties["version"])
 	if isMinecraftReleaseVersion(patchVersion) {
-		return version.Version(patchVersion), nil
+		return version.Version(patchVersion)
 	}
-	return version.Unknown, nil
+	return version.Unknown
 }
 
 // paperVersionsListVersion returns the Minecraft release named by one
 // META-INF/versions.list line, or Unknown.
-func paperVersionsListVersion(
-	s *scan,
-	primary *artifact,
-) (version.Version, error) {
-	lines, err := readProductLines(s, primary, paperVersionsListPath)
-	if err != nil {
-		return version.Unknown, err
-	}
-	for _, line := range lines {
-		fields := strings.Split(line, "\t")
-		if len(fields) < 2 {
+func paperVersionsListVersion(p *probe) version.Version {
+	for _, line := range p.lines(paperVersionsListPath) {
+		_, rest, ok := strings.Cut(line, "\t")
+		if !ok {
 			continue
 		}
-		candidate := strings.TrimSpace(fields[1])
-		if isMinecraftReleaseVersion(candidate) {
-			return version.Version(candidate), nil
+		field, _, _ := strings.Cut(rest, "\t")
+		if candidate := strings.TrimSpace(field); isMinecraftReleaseVersion(candidate) {
+			return version.Version(candidate)
 		}
 	}
-	return version.Unknown, nil
+	return version.Unknown
 }
 
 // paperBuildFromFilename recovers the build number that the paperclip jar
@@ -486,7 +420,7 @@ func paperBuildFromFilename(
 	fork string,
 	gameVersion version.Version,
 ) version.Version {
-	if !hasConcreteVersion(gameVersion) {
+	if !concreteVersion(gameVersion) {
 		return version.Unknown
 	}
 	pattern := regexp.MustCompile(
@@ -501,32 +435,23 @@ func paperBuildFromFilename(
 }
 
 func matchesAnyTitle(actual []string, wanted []string) bool {
-	for _, title := range actual {
-		if title == "" {
-			continue
-		}
-		for _, candidate := range wanted {
-			if strings.EqualFold(title, candidate) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(actual, func(title string) bool {
+		return title != "" && slices.ContainsFunc(wanted, func(candidate string) bool {
+			return strings.EqualFold(title, candidate)
+		})
+	})
 }
 
 func matchesAnyMainClass(mainClasses []string, tokens []string) bool {
-	for _, mainClass := range mainClasses {
+	return slices.ContainsFunc(mainClasses, func(mainClass string) bool {
 		if mainClass == "" {
-			continue
+			return false
 		}
 		lowered := strings.ToLower(mainClass)
-		for _, token := range tokens {
-			if strings.Contains(lowered, token) {
-				return true
-			}
-		}
-	}
-	return false
+		return slices.ContainsFunc(tokens, func(token string) bool {
+			return strings.Contains(lowered, token)
+		})
+	})
 }
 
 func matchesAnyPatch(
@@ -543,10 +468,7 @@ func matchesAnyPatch(
 }
 
 func linesContain(lines []string, want string) bool {
-	for _, line := range lines {
-		if strings.Contains(line, want) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(lines, func(line string) bool {
+		return strings.Contains(line, want)
+	})
 }

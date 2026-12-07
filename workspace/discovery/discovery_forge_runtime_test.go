@@ -495,10 +495,10 @@ func TestFabricLauncherKeepsAbsolutePath(t *testing.T) {
 		"fabric-server-launch.jar",
 	)
 	want := filepath.Join(string(filepath.Separator), "other", "server.jar")
-	if got := fabricLauncherServerJarPath(
+	if got := launcherServerJarPath(
 		primary,
 		parseProperties([]byte("serverJar="+want)),
 	); got != want {
-		t.Fatalf("fabricLauncherServerJarPath() = %q, want %q", got, want)
+		t.Fatalf("launcherServerJarPath() = %q, want %q", got, want)
 	}
 }

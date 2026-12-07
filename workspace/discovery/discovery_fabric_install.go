@@ -130,7 +130,7 @@ func fabricShimInstallation(s *scan, file *artifact) (Installation, bool) {
 	// Installer 1.1+ shims embed no version evidence, so the last resort is
 	// the vanilla jar the shim boots: FabricServerLauncher reads serverJar
 	// from fabric-server-launcher.properties and defaults to server.jar.
-	serverJarPath := fabricLauncherServerJarPath(file.Path(), launcherProperties)
+	serverJarPath := launcherServerJarPath(file.Path(), launcherProperties)
 	serverJar, hasServerJar := s.File(serverJarPath)
 	if hasServerJar && serverJar.IsDirectory() {
 		hasServerJar = false
@@ -270,7 +270,7 @@ func addMatchingMinecraftPayload(
 	installation *Installation,
 	gameVersion versionpkg.Version,
 ) {
-	if s == nil || installation == nil || !hasConcreteVersion(gameVersion) {
+	if s == nil || installation == nil || !concreteVersion(gameVersion) {
 		return
 	}
 	serverJar, ok := s.File(filepath.Join(s.root, minecraftServerJarName))
@@ -291,7 +291,7 @@ func addMinecraftServerLibraryPayload(
 	installation *Installation,
 	gameVersion versionpkg.Version,
 ) {
-	if s == nil || installation == nil || !hasConcreteVersion(gameVersion) {
+	if s == nil || installation == nil || !concreteVersion(gameVersion) {
 		return
 	}
 	version := string(gameVersion)

@@ -21,37 +21,17 @@ func discoverArclight(s *scan) ([]Installation, []Finding) {
 	return discoverProductCandidates(s, inspectArclightInstallation)
 }
 
-// Sources:
-// - https://arclight.izzel.io/
-// - https://deepwiki.com/IzzelAliz/Arclight/1-overview
-func inspectArclightInstallation(
-	s *scan,
-	primary *artifact,
-) ([]Installation, error) {
-	manifest, ok, err := readProductManifest(s, primary)
-	if err != nil || !ok {
-		return nil, err
-	}
+func inspectArclightInstallation(p *probe) []Installation {
+	manifest := p.manifest()
 	if manifestMainValue(manifest, "main-class") !=
 		"io.izzel.arclight.server.Launcher" ||
 		manifestMainValue(manifest, "implementation-title") != "Arclight" {
-		return nil, nil
+		return nil
 	}
 
-	launchProperties, err := readProductProperties(
-		s,
-		primary,
-		"arclight-server-launch.properties",
-	)
-	if err != nil {
-		return nil, err
-	}
-	hasCommonJar, err := productEntryExists(s, primary, "common.jar")
-	if err != nil {
-		return nil, err
-	}
-	if launchProperties == nil && !hasCommonJar {
-		return nil, nil
+	launchProperties := p.properties("arclight-server-launch.properties")
+	if launchProperties == nil && !p.has("common.jar") {
+		return nil
 	}
 
 	implementationVersion := versionpkg.Version(
@@ -64,22 +44,14 @@ func inspectArclightInstallation(
 			"arclight-",
 		)
 	}
-	if !hasConcreteVersion(gameVersion) {
-		gameVersion = arclightGameVersionFromName(primary.Path())
+	if !concreteVersion(gameVersion) {
+		gameVersion = arclightGameVersionFromName(p.primary.Path())
 	}
 
 	loaders := make([]catalog.VersionedRef, 0, 1)
 	if loader, ok := arclightLoaderEcosystem(launchProperties); ok {
 		component := arclightLoaderComponent(loader)
-		installerJSON, found, err := readProductEntry(
-			s,
-			primary,
-			"META-INF/installer.json",
-		)
-		if err != nil {
-			return nil, err
-		}
-		if found {
+		if installerJSON, found := p.entry("META-INF/installer.json"); found {
 			if loaderVersion, ok := parseArclightLoaderVersion(
 				installerJSON,
 				loader,
@@ -90,14 +62,15 @@ func inspectArclightInstallation(
 		loaders = append(loaders, component)
 	}
 
-	identity := NewHybridIdentity(
-		"arclight",
-		implementationVersion,
-		gameVersion,
-		loaders...,
-	)
-	installation := NewInstallation(identity, primary.Path())
-	return []Installation{installation}, nil
+	return []Installation{NewInstallation(
+		NewHybridIdentity(
+			"arclight",
+			implementationVersion,
+			gameVersion,
+			loaders...,
+		),
+		p.primary.Path(),
+	)}
 }
 
 // arclightGameVersionFromName extracts the Minecraft release from an Arclight
@@ -183,7 +156,7 @@ func parseArclightLoaderVersion(
 	}
 
 	loaderVersion := versionpkg.Version(strings.TrimSpace(version))
-	if !hasConcreteVersion(loaderVersion) {
+	if !concreteVersion(loaderVersion) {
 		return versionpkg.Unknown, false
 	}
 	return loaderVersion, true

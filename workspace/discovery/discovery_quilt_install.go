@@ -3,7 +3,6 @@ package discovery
 import (
 	"archive/zip"
 	"path/filepath"
-	"strings"
 
 	versionpkg "github.com/mclucy/lucy/version"
 )
@@ -19,7 +18,6 @@ const (
 	quiltKnotServerMainClass      = "org.quiltmc.loader.impl.launch.knot.KnotServer"
 	quiltLaunchPropertiesPath     = "quilt-server-launch.properties"
 	quiltLauncherPropertiesPath   = "quilt-server-launcher.properties"
-	quiltServerJarProperty        = "serverJar"
 	quiltFirstRunVersionsDir      = "versions"
 	quiltLoaderLibraryGroup       = "org/quiltmc/quilt-loader"
 	quiltHashedLibraryGroup       = "org/quiltmc/hashed"
@@ -105,13 +103,13 @@ func parseQuiltLauncherManifest(zipReader *zip.Reader) (
 	hashedGameVersion := versionpkg.Unknown
 	intermediaryGameVersion := versionpkg.Unknown
 	for _, entry := range classPath {
-		if parsed, found := quiltClassPathVersion(entry, quiltLoaderLibraryGroup); found {
+		if parsed, found := libraryVersion(entry, quiltLoaderLibraryGroup); found {
 			loaderVersion = parsed
 		}
-		if parsed, found := quiltClassPathVersion(entry, quiltHashedLibraryGroup); found {
+		if parsed, found := libraryVersion(entry, quiltHashedLibraryGroup); found {
 			hashedGameVersion = parsed
 		}
-		if parsed, found := quiltClassPathVersion(entry, quiltIntermediaryLibraryGroup); found {
+		if parsed, found := libraryVersion(entry, quiltIntermediaryLibraryGroup); found {
 			intermediaryGameVersion = parsed
 		}
 	}
@@ -121,38 +119,6 @@ func parseQuiltLauncherManifest(zipReader *zip.Reader) (
 		gameVersion = intermediaryGameVersion
 	}
 	return loaderVersion, gameVersion, classPath
-}
-
-// quiltClassPathVersion extracts the version segment after groupPath in a
-// manifest Class-Path entry, for example
-// libraries/org/quiltmc/quilt-loader/0.27.1/quilt-loader-0.27.1.jar.
-func quiltClassPathVersion(
-	classPath string,
-	groupPath string,
-) (versionpkg.Version, bool) {
-	segments := strings.Split(filepath.ToSlash(classPath), "/")
-	group := strings.Split(groupPath, "/")
-	for i := 0; i+len(group)+1 < len(segments); i++ {
-		if segments[i] != "libraries" {
-			continue
-		}
-		matched := true
-		for offset, part := range group {
-			if segments[i+1+offset] != part {
-				matched = false
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		candidate := segments[i+len(group)+1]
-		if candidate == "" || candidate == "." || candidate == ".." {
-			continue
-		}
-		return versionpkg.Version(candidate), true
-	}
-	return versionpkg.Unknown, false
 }
 
 // addQuiltLauncherSidecar claims the properties file the launcher reads for
@@ -182,7 +148,7 @@ func addQuiltServerPayload(
 	if properties, ok := s.Sibling(launcher, quiltLauncherPropertiesPath); ok &&
 		!properties.IsDirectory() {
 		if data, err := properties.Read(); err == nil {
-			serverJarPath = quiltLauncherServerJarPath(launcher.Path(), data)
+			serverJarPath = launcherServerJarPath(launcher.Path(), parseProperties(data))
 		}
 	}
 
@@ -202,7 +168,7 @@ func addQuiltFirstRunPayloads(
 	installation *Installation,
 	gameVersion versionpkg.Version,
 ) {
-	if s == nil || installation == nil || !hasConcreteVersion(gameVersion) {
+	if s == nil || installation == nil || !concreteVersion(gameVersion) {
 		return
 	}
 
@@ -227,26 +193,8 @@ func quiltServerPayloadMatches(
 	file *artifact,
 	gameVersion versionpkg.Version,
 ) bool {
-	if !hasConcreteVersion(gameVersion) {
+	if !concreteVersion(gameVersion) {
 		return false
 	}
 	return parseServerJarGameVersion(file) == gameVersion
-}
-
-// quiltLauncherServerJarPath returns the server jar that the Quilt launch
-// launcher boots. QuiltServerLauncher reads serverJar from
-// quilt-server-launcher.properties beside the launcher and falls back to
-// server.jar when the file or the entry is missing.
-func quiltLauncherServerJarPath(
-	launcherPath string,
-	properties []byte,
-) string {
-	name := minecraftServerJarName
-	if value := parseProperties(properties)[quiltServerJarProperty]; value != "" {
-		name = value
-	}
-	if filepath.IsAbs(name) {
-		return filepath.Clean(name)
-	}
-	return filepath.Join(filepath.Dir(launcherPath), name)
 }

@@ -17,7 +17,7 @@ func loaderArgsLaunchValid(
 	loaderVersion versionpkg.Version,
 	gameVersion versionpkg.Version,
 ) bool {
-	if file == nil || !hasConcreteVersion(gameVersion) {
+	if file == nil || !concreteVersion(gameVersion) {
 		return false
 	}
 	data, err := file.Read()
@@ -25,10 +25,10 @@ func loaderArgsLaunchValid(
 		return false
 	}
 	argsLoader, argsGame := parseLoaderArgs(data)
-	if hasConcreteVersion(argsLoader) && argsLoader != loaderVersion {
+	if concreteVersion(argsLoader) && argsLoader != loaderVersion {
 		return false
 	}
-	if !hasConcreteVersion(argsGame) || argsGame != gameVersion {
+	if !concreteVersion(argsGame) || argsGame != gameVersion {
 		return false
 	}
 	target := strings.ToLower(parseLaunchTarget(data))
@@ -142,12 +142,11 @@ func manifestDeclaresSystemMod(
 	return false
 }
 
-// verifyForgeUniversalArtifact validates a universal jar by the Forge and
-// Minecraft versions recorded in its manifest. The directory name supplies
-// the Minecraft version when the manifest does not repeat it. Legacy
-// universals without implementation versions are accepted only with positive
-// Forge content in the archive.
-func verifyForgeUniversalArtifact(
+// verifyForgeArtifact validates a Forge server or universal jar by the Forge
+// and Minecraft versions recorded in its manifest. A missing manifest game
+// version stays valid. Legacy artifacts without implementation versions are
+// accepted only with positive Forge content in the archive.
+func verifyForgeArtifact(
 	file *artifact,
 	forgeVersion versionpkg.Version,
 	gameVersion versionpkg.Version,
@@ -160,43 +159,14 @@ func verifyForgeUniversalArtifact(
 		return false
 	}
 	manifestForge, manifestGame := parseForgeManifest(archive)
-	if hasConcreteVersion(manifestForge) {
+	if concreteVersion(manifestForge) {
 		if manifestForge != forgeVersion {
 			return false
 		}
-		if !hasConcreteVersion(manifestGame) {
+		if !concreteVersion(manifestGame) {
 			manifestGame = gameVersion
 		}
 		return manifestGame == gameVersion
-	}
-	return forgeProductContent(archive)
-}
-
-// verifyForgeServerArtifact reports whether a server jar is positively a
-// Forge artifact for this layout. A vanilla server jar placed in a
-// Maven-shaped Forge directory must not become a Forge runtime merely because
-// its name and Main-Class are present.
-func verifyForgeServerArtifact(
-	file *artifact,
-	forgeVersion versionpkg.Version,
-	gameVersion versionpkg.Version,
-) bool {
-	archive, err := file.Archive()
-	if err != nil {
-		return false
-	}
-	if installerArtifact(archive) {
-		return false
-	}
-	manifestForge, manifestGame := parseForgeManifest(archive)
-	if hasConcreteVersion(manifestForge) {
-		if manifestForge != forgeVersion {
-			return false
-		}
-		if hasConcreteVersion(manifestGame) && manifestGame != gameVersion {
-			return false
-		}
-		return true
 	}
 	return forgeProductContent(archive)
 }

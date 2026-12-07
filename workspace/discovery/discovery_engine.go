@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -64,8 +65,7 @@ func reconcileInstallations(
 ) ([]Installation, []Finding) {
 	var findings []Finding
 	installations := make([]Installation, 0, len(raw))
-	for index := range raw {
-		installation := raw[index]
+	for _, installation := range raw {
 		if len(installation.Files) == 0 {
 			continue
 		}
@@ -85,7 +85,7 @@ func reconcileInstallations(
 	installations = shadowVanillaClaims(installations)
 	installations = mergeIdenticalInstallations(installations)
 	installations = absorbVanillaPayloads(installations)
-	installations = dropEmptyInstallations(installations)
+	installations = compactInstallations(installations)
 	findings = append(findings, conflictingClaims(installations)...)
 	findings = append(findings, unknownArtifacts(installations, scan)...)
 	sort.Slice(installations, func(i, j int) bool {
@@ -98,50 +98,29 @@ func reconcileInstallations(
 // specific installation claims the same artifact. Other vanilla entry points
 // on the same installation remain observable.
 func shadowVanillaClaims(installations []Installation) []Installation {
-	claims := make(map[string][]int, len(installations))
+	claims := make(map[string][]*Installation, len(installations))
 	for index := range installations {
 		if !installations[index].Identity.IsValid() {
 			continue
 		}
 		for file := range installations[index].EntryPoints() {
-			claims[file.Path] = append(claims[file.Path], index)
+			claims[file.Path] = append(claims[file.Path], &installations[index])
 		}
 	}
-	shadowed := make(map[int]map[string]bool)
-	for path, indexes := range claims {
-		specific := false
-		for _, index := range indexes {
-			identity := installations[index].Identity
-			if !isVanillaIdentity(identity) && identity.IsValid() {
-				specific = true
-				break
-			}
-		}
+	for path, claimants := range claims {
+		specific := slices.ContainsFunc(claimants, func(installation *Installation) bool {
+			return !isVanillaIdentity(installation.Identity)
+		})
 		if !specific {
 			continue
 		}
-		for _, index := range indexes {
-			if !isVanillaIdentity(installations[index].Identity) {
-				continue
+		for _, installation := range claimants {
+			if isVanillaIdentity(installation.Identity) {
+				installation.removeFile(path)
 			}
-			if shadowed[index] == nil {
-				shadowed[index] = make(map[string]bool)
-			}
-			shadowed[index][path] = true
 		}
 	}
-	out := installations[:0]
-	for index := range installations {
-		for path := range shadowed[index] {
-			installations[index].removeFile(path)
-		}
-		if len(installations[index].Files) == 0 {
-			continue
-		}
-		out = append(out, installations[index])
-	}
-	clear(installations[len(out):])
-	return out
+	return compactInstallations(installations)
 }
 
 // mergeIdenticalInstallations unions members and entry points of equal
@@ -149,8 +128,7 @@ func shadowVanillaClaims(installations []Installation) []Installation {
 func mergeIdenticalInstallations(installations []Installation) []Installation {
 	out := make([]Installation, 0, len(installations))
 	indexes := make(map[string]int, len(installations))
-	for index := range installations {
-		candidate := installations[index]
+	for _, candidate := range installations {
 		if candidate.Identity.IsValid() && candidate.Identity.IsConcrete() {
 			key := identityKey(candidate.Identity)
 			if existing, ok := indexes[key]; ok &&
@@ -174,7 +152,7 @@ func mergeIdenticalInstallations(installations []Installation) []Installation {
 // a matching-Minecraft non-vanilla installation as payload, not as a second
 // standalone installation.
 func absorbVanillaPayloads(installations []Installation) []Installation {
-	type reference struct {
+	type target struct {
 		installation int
 		path         string
 	}
@@ -188,9 +166,11 @@ func absorbVanillaPayloads(installations []Installation) []Installation {
 		if !concreteVersion(minecraft) {
 			continue
 		}
+		var targets []target
 		referenced := make(map[string]bool)
-		var references []reference
+		entryPoints := 0
 		for file := range vanilla.EntryPoints() {
+			entryPoints++
 			for installerIndex := range installations {
 				if installerIndex == vanillaIndex {
 					continue
@@ -207,36 +187,24 @@ func absorbVanillaPayloads(installations []Installation) []Installation {
 					!hasFile(installer, file.Path) {
 					continue
 				}
-				references = append(references, reference{
-					installation: installerIndex,
-					path:         file.Path,
-				})
+				targets = append(targets, target{installerIndex, file.Path})
 				referenced[file.Path] = true
 			}
 		}
-		if len(references) == 0 {
+		if len(targets) == 0 {
 			continue
 		}
-		for _, found := range references {
-			member := fileAt(vanilla, found.path)
-			if member == nil {
-				continue
-			}
-			installations[found.installation].addFile(File{
-				Path:      member.Path,
-				Role:      RolePayload,
-				Ownership: member.Ownership,
-			})
-		}
-		allReferenced := true
-		for file := range vanilla.EntryPoints() {
-			if !referenced[file.Path] {
-				allReferenced = false
-				break
+		for _, found := range targets {
+			if member := fileAt(vanilla, found.path); member != nil {
+				installations[found.installation].addFile(File{
+					Path:      member.Path,
+					Role:      RolePayload,
+					Ownership: member.Ownership,
+				})
 			}
 		}
-		if allReferenced {
-			for _, found := range references {
+		if len(referenced) == entryPoints {
+			for _, found := range targets {
 				for _, file := range vanilla.Files {
 					role := file.Role
 					if role == RoleEntryPoint {
@@ -258,10 +226,9 @@ func absorbVanillaPayloads(installations []Installation) []Installation {
 	}
 	out := installations[:0]
 	for index := range installations {
-		if drop[index] {
-			continue
+		if !drop[index] {
+			out = append(out, installations[index])
 		}
-		out = append(out, installations[index])
 	}
 	clear(installations[len(out):])
 	return out
@@ -278,14 +245,8 @@ func conflictingClaims(installations []Installation) []Finding {
 			claims[file.Path] = append(claims[file.Path], installation)
 		}
 	}
-	paths := make([]string, 0, len(claims))
-	for path := range claims {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-
 	findings := make([]Finding, 0)
-	for _, path := range paths {
+	for _, path := range slices.Sorted(maps.Keys(claims)) {
 		found := claims[path]
 		if len(found) <= 1 || sameConcreteIdentity(found) {
 			continue
@@ -315,19 +276,12 @@ func sameConcreteIdentity(installations []*Installation) bool {
 	if !first.IsConcrete() {
 		return false
 	}
-	for _, installation := range installations[1:] {
-		if !installation.Identity.IsConcrete() ||
-			!first.Equal(installation.Identity) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(installations[1:], func(installation *Installation) bool {
+		return !installation.Identity.IsConcrete() || !first.Equal(installation.Identity)
+	})
 }
 
 func unknownArtifacts(installations []Installation, scan *scan) []Finding {
-	if scan == nil {
-		return nil
-	}
 	claimed := make(map[string]bool)
 	for index := range installations {
 		for _, file := range installations[index].Files {
@@ -346,13 +300,14 @@ func unknownArtifacts(installations []Installation, scan *scan) []Finding {
 	return findings
 }
 
-func dropEmptyInstallations(installations []Installation) []Installation {
+// compactInstallations drops installations without members and clears the
+// vacated tail.
+func compactInstallations(installations []Installation) []Installation {
 	out := installations[:0]
 	for index := range installations {
-		if len(installations[index].Files) == 0 {
-			continue
+		if len(installations[index].Files) > 0 {
+			out = append(out, installations[index])
 		}
-		out = append(out, installations[index])
 	}
 	clear(installations[len(out):])
 	return out
@@ -362,7 +317,10 @@ func compareInstallations(left, right Installation) int {
 	if result := compareIdentities(left.Identity, right.Identity); result != 0 {
 		return result
 	}
-	if result := strings.Compare(firstEntryPointPath(&left), firstEntryPointPath(&right)); result != 0 {
+	if result := strings.Compare(
+		firstEntryPointPath(&left),
+		firstEntryPointPath(&right),
+	); result != 0 {
 		return result
 	}
 	return strings.Compare(firstFilePath(left), firstFilePath(right))
@@ -372,20 +330,13 @@ func firstFilePath(installation Installation) string {
 	if len(installation.Files) == 0 {
 		return ""
 	}
-	path := installation.Files[0].Path
-	for _, file := range installation.Files[1:] {
-		if file.Path < path {
-			path = file.Path
-		}
-	}
-	return path
+	return slices.MinFunc(installation.Files, func(left, right File) int {
+		return strings.Compare(left.Path, right.Path)
+	}).Path
 }
 
 func isVanillaIdentity(identity Identity) bool {
-	if !identity.IsValid() {
-		return false
-	}
-	return identity.Product() == server.ProductMinecraft
+	return identity.IsValid() && identity.Product() == server.ProductMinecraft
 }
 
 func hasFile(installation *Installation, path string) bool {

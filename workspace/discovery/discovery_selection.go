@@ -162,7 +162,6 @@ func (r *Result) Select(request Request) error {
 	}
 	r.Selection = NoSelection{}
 	selectable := r.selectableInstallations()
-
 	switch typed := request.(type) {
 	case InstallationRequest:
 		return r.selectDirect(typed.Installation, selectable)
@@ -189,8 +188,7 @@ func (r *Result) Select(request Request) error {
 			return r.selectInferred(typed.Policy, selectable)
 		}
 	}
-	r.Selection = UnsupportedSelection{}
-	return &SelectionError{Outcome: UnsupportedSelection{}}
+	return r.reject(UnsupportedSelection{})
 }
 
 // selectDirect applies a caller's direct installation choice. The installation
@@ -199,70 +197,65 @@ func (r *Result) selectDirect(
 	installation *Installation,
 	selectable []*Installation,
 ) error {
-	for _, candidate := range selectable {
-		if candidate == installation {
-			r.selectCandidate(candidate, SourceExplicit)
-			return nil
-		}
-	}
-	r.Selection = InvalidSelection{
-		Candidates: copyInstallations(r.Installations),
-	}
-	return &SelectionError{
-		Outcome: InvalidSelection{
-			Candidates: copyInstallations(r.Installations),
-		},
-	}
-}
-
-// selectExpectation filters the launchable installations by identity. It never
-// supplies a fact that discovery did not observe.
-func (r *Result) selectExpectation(
-	expectation *Expectation,
-	selectable []*Installation,
-) error {
-	matches := installationsMatchingExpectation(selectable, expectation)
-	switch len(matches) {
-	case 1:
-		r.selectCandidate(matches[0], SourceExplicit)
+	if slices.Contains(selectable, installation) {
+		r.selectCandidate(installation, SourceExplicit)
 		return nil
-	case 0:
-		outcome := UnmatchedSelection{
-			Observed: copyInstallations(r.Installations),
-		}
-		r.Selection = outcome
-		return &SelectionError{Outcome: outcome}
-	default:
-		outcome := AmbiguousSelection{
-			Matches: cloneInstallations(matches),
-		}
-		r.Selection = outcome
-		return &SelectionError{Outcome: outcome}
 	}
+	return r.reject(InvalidSelection{Candidates: slices.Clone(r.Installations)})
 }
 
+func (r *Result) selectExpectation(expectation *Expectation, selectable []*Installation) error {
+	return r.selectMatching(
+		installationsMatchingExpectation(selectable, expectation),
+		SourceExplicit,
+		func() SelectionOutcome {
+			return UnmatchedSelection{Observed: slices.Clone(r.Installations)}
+		},
+	)
+}
+
+// selectDeclared selects by the persisted declaration. A declaration without
+// a product names no installed runtime.
 func (r *Result) selectDeclared(
 	declaration *Expectation,
 	selectable []*Installation,
 ) error {
-	matches := installationsMatchingDeclaration(selectable, declaration)
+	if declaration == nil || declaration.Product == server.ProductUnknown {
+		return r.reject(MissingDeclaredSelection{Installed: cloneInstallations(selectable)})
+	}
+	return r.selectMatching(
+		installationsMatchingExpectation(selectable, declaration),
+		SourceDeclared,
+		func() SelectionOutcome {
+			return MissingDeclaredSelection{
+				Installed: cloneInstallations(selectable),
+			}
+		},
+	)
+}
+
+// selectMatching applies one filter outcome: one match selects, no match
+// reports none, and several matches stay ambiguous.
+func (r *Result) selectMatching(
+	matches []*Installation,
+	source SelectionSource,
+	none func() SelectionOutcome,
+) error {
 	switch len(matches) {
 	case 1:
-		r.selectCandidate(matches[0], SourceDeclared)
+		r.selectCandidate(matches[0], source)
 		return nil
 	case 0:
-		outcome := MissingDeclaredSelection{
-			Installed: cloneInstallations(selectable),
-		}
-		r.Selection = outcome
-		return &SelectionError{Outcome: outcome}
+		return r.reject(none())
 	default:
-		outcome := AmbiguousSelection{
-			Matches: cloneInstallations(matches),
-		}
-		r.Selection = outcome
-		return &SelectionError{Outcome: outcome}
+		return r.reject(AmbiguousSelection{Matches: cloneInstallations(matches)})
 	}
+}
+
+// reject records a failed outcome and returns it as the typed selection error.
+func (r *Result) reject(outcome SelectionOutcome) error {
+	r.Selection = outcome
+	return &SelectionError{Outcome: outcome}
 }
 
 func (r *Result) selectInferred(
@@ -272,32 +265,24 @@ func (r *Result) selectInferred(
 	switch len(selectable) {
 	case 0:
 		if len(r.Installations) > 0 {
-			outcome := InvalidSelection{
-				Candidates: copyInstallations(r.Installations),
-			}
-			r.Selection = outcome
-			return &SelectionError{Outcome: outcome}
+			return r.reject(InvalidSelection{Candidates: slices.Clone(r.Installations)})
 		}
-		r.Selection = NoSelection{}
-		return &SelectionError{Outcome: NoSelection{}}
+		return r.reject(NoSelection{})
 	case 1:
 		r.selectCandidate(selectable[0], SourceInferred)
 		return nil
-	default:
-		if leading := coverageLeader(selectable); leading != nil {
-			r.selectCandidate(leading, SourceCoverage)
+	}
+	if leading := coverageLeader(selectable); leading != nil {
+		r.selectCandidate(leading, SourceCoverage)
+		return nil
+	}
+	if policy == PolicyPreferModified {
+		if preferred := preferredInstallation(selectable); preferred != nil {
+			r.selectCandidate(preferred, SourcePreferred)
 			return nil
 		}
-		if policy == PolicyPreferModified {
-			if preferred := preferredInstallation(selectable); preferred != nil {
-				r.selectCandidate(preferred, SourcePreferred)
-				return nil
-			}
-		}
 	}
-	outcome := AmbiguousSelection{Matches: cloneInstallations(selectable)}
-	r.Selection = outcome
-	return &SelectionError{Outcome: outcome}
+	return r.reject(AmbiguousSelection{Matches: cloneInstallations(selectable)})
 }
 
 // coverageLeader returns the only candidate whose member coverage is strictly
@@ -305,15 +290,11 @@ func (r *Result) selectInferred(
 // the caller keeps the existing preference or ambiguity behavior.
 func coverageLeader(selectable []*Installation) *Installation {
 	var leader *Installation
-	highest := 0
-	tied := false
+	highest, tied := 0, false
 	for _, installation := range selectable {
-		coverage := memberCoverage(installation)
-		switch {
+		switch coverage := memberCoverage(installation); {
 		case coverage > highest:
-			highest = coverage
-			leader = installation
-			tied = false
+			highest, leader, tied = coverage, installation, false
 		case coverage == highest && leader != nil:
 			tied = true
 		}
@@ -325,18 +306,14 @@ func coverageLeader(selectable []*Installation) *Installation {
 }
 
 // memberCoverage counts the members that prove this runtime owns the
-// directory. Entry points, payloads, and libraries are files the recognizer
-// proved belong to the runtime, so the runtime the directory was built around
-// owns the most of them. Configuration sidecars do not show which runtime was
-// installed, and unreadable members prove nothing.
+// directory. Configuration sidecars and unreadable members prove nothing.
 func memberCoverage(installation *Installation) int {
 	if installation == nil {
 		return 0
 	}
 	coverage := 0
 	for _, file := range installation.Files {
-		if file.Role == RoleConfiguration ||
-			file.Ownership == OwnershipUnreadable {
+		if file.Role == RoleConfiguration || file.Ownership == OwnershipUnreadable {
 			continue
 		}
 		coverage++
@@ -344,51 +321,28 @@ func memberCoverage(installation *Installation) int {
 	return coverage
 }
 
-func (r *Result) selectCandidate(
-	installation *Installation,
-	source SelectionSource,
-) {
-	r.Selection = Selected{
-		Installation: installation,
-		Source:       source,
-	}
+func (r *Result) selectCandidate(installation *Installation, source SelectionSource) {
+	r.Selection = Selected{Installation: installation, Source: source}
 }
 
 func (r *Result) selectableInstallations() []*Installation {
 	selectable := make([]*Installation, 0, len(r.Installations))
 	for index := range r.Installations {
-		installation := &r.Installations[index]
-		if !launchableInstallation(installation) {
-			continue
+		if launchableInstallation(&r.Installations[index]) {
+			selectable = append(selectable, &r.Installations[index])
 		}
-		selectable = append(selectable, installation)
 	}
 	return selectable
 }
 
 // launchableInstallation reports whether discovery has layout evidence that the
-// installation can start. Entry-point members prove launchability; they never
-// enter Selection.
+// installation can start. Entry-point members prove launchability.
 func launchableInstallation(installation *Installation) bool {
-	if installation == nil || !installation.Identity.IsValid() ||
-		firstEntryPoint(installation) == nil {
+	if installation == nil || !installation.Identity.IsValid() {
 		return false
 	}
 	entry := chooseEntryPoint(installation)
 	return entry != nil && entry.Ownership != OwnershipUnreadable
-}
-
-// A known version conflict excludes an installation. Missing metadata does not
-// establish a conflict or prove equality between candidates; selection still
-// requires one matching installation.
-func installationsMatchingDeclaration(
-	installations []*Installation,
-	declaration *Expectation,
-) []*Installation {
-	if declaration == nil || declaration.Product == server.ProductUnknown {
-		return nil
-	}
-	return installationsMatchingExpectation(installations, declaration)
 }
 
 // installationMatchesProduct matches the catalogued product first. Products
@@ -401,13 +355,11 @@ func installationMatchesProduct(
 	if installation == nil || product == server.ProductUnknown {
 		return false
 	}
-	if installation.Identity.Product() == product {
-		return true
-	}
-	return strings.EqualFold(
-		installation.Identity.PrimaryRef().Name.String(),
-		string(product),
-	)
+	return installation.Identity.Product() == product ||
+		strings.EqualFold(
+			installation.Identity.PrimaryRef().Name.String(),
+			string(product),
+		)
 }
 
 // installationsMatchingExpectation applies an invocation filter. Empty fields
@@ -422,11 +374,9 @@ func installationsMatchingExpectation(
 	}
 	matches := make([]*Installation, 0, len(installations))
 	for _, installation := range installations {
-		if !installation.Identity.IsValid() {
-			continue
-		}
-		if expectation.Product != server.ProductUnknown &&
-			!installationMatchesProduct(installation, expectation.Product) {
+		if !installation.Identity.IsValid() ||
+			expectation.Product != server.ProductUnknown &&
+				!installationMatchesProduct(installation, expectation.Product) {
 			continue
 		}
 		if concreteVersion(expectation.Minecraft) {
@@ -446,71 +396,53 @@ func installationsMatchingExpectation(
 	return matches
 }
 
+// chooseEntryPoint prefers a receipt-managed entry point, then a locally
+// modified owned entry point, then a readable unmanaged entry point, and
+// finally any remaining unreadable entry point. Filesystem timestamps never
+// participate.
 func firstEntryPoint(installation *Installation) *File {
-	if installation == nil {
-		return nil
-	}
 	for file := range installation.EntryPoints() {
 		return file
 	}
 	return nil
 }
 
-// chooseEntryPoint prefers a receipt-managed entry point, then a locally
-// modified owned entry point, then a readable unmanaged entry point, and
-// finally any remaining unreadable entry point. Filesystem timestamps never participate.
 func chooseEntryPoint(installation *Installation) *File {
 	if installation == nil {
 		return nil
 	}
-	var firstReadable, unreadable, modified, managed *File
+	var best *File
+	bestRank := -1
 	for file := range installation.EntryPoints() {
-		if file.Ownership == OwnershipUnreadable {
-			if unreadable == nil || file.Path < unreadable.Path {
-				unreadable = file
-			}
-			continue
-		}
-		if firstReadable == nil || file.Path < firstReadable.Path {
-			firstReadable = file
-		}
-		if file.Ownership == OwnershipModified &&
-			(modified == nil || file.Path < modified.Path) {
-			modified = file
-		}
-		if file.Ownership == OwnershipManaged &&
-			(managed == nil || file.Path < managed.Path) {
-			managed = file
+		rank := entryPointPreference(file.Ownership)
+		if rank > bestRank || rank == bestRank && file.Path < best.Path {
+			best, bestRank = file, rank
 		}
 	}
-	if managed != nil {
-		return managed
+	return best
+}
+
+// entryPointPreference ranks entry points for launch: a readable entry point
+// outranks an unreadable one, and managed outranks modified.
+func entryPointPreference(ownership Ownership) int {
+	switch ownership {
+	case OwnershipManaged:
+		return 3
+	case OwnershipModified:
+		return 2
+	case OwnershipUnreadable:
+		return 0
+	case OwnershipUnknown, OwnershipUnmanaged:
+		return 1
+	default:
+		return 1
 	}
-	if modified != nil {
-		return modified
-	}
-	if firstReadable != nil {
-		return firstReadable
-	}
-	return unreadable
 }
 
 func entryPointOwnershipRank(installation *Installation) int {
 	best := 0
 	for file := range installation.EntryPoints() {
-		rank := 0
-		switch file.Ownership {
-		case OwnershipManaged:
-			rank = 4
-		case OwnershipModified:
-			rank = 3
-		case OwnershipUnreadable:
-			rank = 2
-		case OwnershipUnmanaged:
-			rank = 1
-		case OwnershipUnknown:
-		}
-		if rank > best {
+		if rank := file.Ownership.rank(); rank > best {
 			best = rank
 		}
 	}
@@ -539,21 +471,17 @@ func preferInstallation(left, right *Installation) int {
 	if leftOrder != rightOrder {
 		return leftOrder - rightOrder
 	}
-	leftRank := entryPointOwnershipRank(left)
-	rightRank := entryPointOwnershipRank(right)
+	leftRank, rightRank := entryPointOwnershipRank(left), entryPointOwnershipRank(right)
 	if leftRank != rightRank {
 		return rightRank - leftRank
 	}
-	if result := strings.Compare(identityKey(left.Identity), identityKey(right.Identity)); result != 0 {
+	if result := compareIdentities(left.Identity, right.Identity); result != 0 {
 		return result
 	}
 	return strings.Compare(firstEntryPointPath(left), firstEntryPointPath(right))
 }
 
 func firstEntryPointPath(installation *Installation) string {
-	if installation == nil {
-		return ""
-	}
 	path := ""
 	for file := range installation.EntryPoints() {
 		if path == "" || file.Path < path {
@@ -566,14 +494,9 @@ func firstEntryPointPath(installation *Installation) string {
 func cloneInstallations(installations []*Installation) []Installation {
 	cloned := make([]Installation, 0, len(installations))
 	for _, installation := range installations {
-		if installation == nil {
-			continue
+		if installation != nil {
+			cloned = append(cloned, *installation)
 		}
-		cloned = append(cloned, *installation)
 	}
 	return cloned
-}
-
-func copyInstallations(installations []Installation) []Installation {
-	return slices.Clone(installations)
 }

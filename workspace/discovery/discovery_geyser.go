@@ -20,45 +20,25 @@ func discoverGeyser(s *scan) ([]Installation, []Finding) {
 	return discoverProductCandidates(s, inspectGeyserInstallation)
 }
 
-// Sources:
-// - https://geysermc.org/wiki/geyser/setup/self/standalone
-// - https://geysermc.org/wiki/geyser/setup/self/proxy-servers
-// - https://geysermc.org/wiki/geyser/faq/
-func inspectGeyserInstallation(
-	s *scan,
-	primary *artifact,
-) ([]Installation, error) {
-	manifest, ok, err := readProductManifest(s, primary)
-	if err != nil || !ok {
-		return nil, err
-	}
+func inspectGeyserInstallation(p *probe) []Installation {
+	manifest := p.manifest()
 	if manifestMainValue(manifest, "main-class") !=
 		"org.geysermc.geyser.platform.standalone.GeyserStandaloneBootstrap" {
-		return nil, nil
+		return nil
 	}
-
-	hasStandaloneBootstrap, err := productEntryExists(
-		s,
-		primary,
-		geyserStandaloneBootstrapClass,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if !hasStandaloneBootstrap {
-		return nil, nil
+	if !p.has(geyserStandaloneBootstrapClass) {
+		return nil
 	}
 
 	version := versionpkg.Version(
 		manifestMainValue(manifest, "implementation-version"),
 	)
-	if !hasConcreteVersion(version) {
-		version = parseGeyserStandaloneVersionFromPath(primary.Path())
+	if !concreteVersion(version) {
+		version = parseGeyserStandaloneVersionFromPath(p.primary.Path())
 	}
-
-	identity := NewCoreIdentity("geyser", version)
-	installation := NewInstallation(identity, primary.Path())
-	return []Installation{installation}, nil
+	return []Installation{
+		NewInstallation(NewCoreIdentity("geyser", version), p.primary.Path()),
+	}
 }
 
 func parseGeyserStandaloneVersionFromPath(filePath string) versionpkg.Version {
