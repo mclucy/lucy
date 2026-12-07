@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -179,8 +178,8 @@ func (c *Client) SetEnabled(ctx context.Context, enabled bool) error {
 		return err
 	}
 	if !enabled {
-		if err := os.RemoveAll(c.queueDirectory()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			c.debug("telemetry: remove queue directory failed", "error", err)
+		if err := c.purgeQueue(); err != nil {
+			return err
 		}
 	}
 	return nil

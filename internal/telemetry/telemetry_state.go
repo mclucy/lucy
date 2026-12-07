@@ -143,7 +143,24 @@ func (c *Client) loadState(now time.Time) (*persistedState, bool, error) {
 		}
 	}
 	state.normalize(now)
+	// An opt-out removes queued payloads in the same state replacement that
+	// records the policy. A purge interrupted before the files are gone
+	// therefore retries here instead of waiting for collection to resume.
+	if state.Policy == CollectionOptOut {
+		if err := c.purgeQueue(); err != nil {
+			return nil, true, err
+		}
+	}
 	return &state, true, nil
+}
+
+// purgeQueue removes every queued payload file. The state file, not this
+// directory, decides whether collection is enabled.
+func (c *Client) purgeQueue() error {
+	if err := os.RemoveAll(c.queueDirectory()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("telemetry: remove queue: %w", err)
+	}
+	return nil
 }
 
 func (c *Client) saveState(state *persistedState, now time.Time) error {
