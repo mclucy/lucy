@@ -352,7 +352,7 @@ func statusViewPackageGrid(packages []statusPackage, width int, theme style.Them
 	for _, label := range labels {
 		label = style.TruncateMiddle(label, max(1, width))
 		labelWidth := ansi.StringWidth(label)
-		if len(current) > 0 && currentWidth+2+labelWidth > width {
+		if len(current) > 0 && currentWidth+labelWidth > width {
 			lines = append(lines, indent+strings.Join(current, "  "))
 			current, currentWidth = nil, 0
 			if len(lines) == statusViewGridLines {
