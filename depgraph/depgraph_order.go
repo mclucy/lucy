@@ -22,9 +22,9 @@ func (g *Graph) Leaves() []*ArtifactNode {
 	return leaves
 }
 
-// dependsOnAnotherArtifact reports whether node, or a module it ships, names a
-// node that another artifact owns. An intra-artifact edge between shipped
-// modules stays inside the artifact and keeps it a leaf.
+// dependsOnAnotherArtifact reports whether node, a module it ships, or a
+// module that module depends on names a node another artifact owns. An edge
+// between two modules of one artifact stays inside it and keeps it a leaf.
 func dependsOnAnotherArtifact(
 	node Node,
 	owner map[string]*ArtifactNode,
@@ -33,6 +33,14 @@ func dependsOnAnotherArtifact(
 	for _, child := range nodeChildren(node) {
 		if owner[child.Key()] != self {
 			return true
+		}
+		if _, shipped := child.(*ModuleNode); !shipped {
+			continue
+		}
+		for _, dependency := range nodeChildren(child) {
+			if owner[dependency.Key()] != self {
+				return true
+			}
 		}
 	}
 	return false
