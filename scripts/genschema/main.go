@@ -21,6 +21,7 @@ import (
 	"github.com/invopop/jsonschema"
 	"github.com/mclucy/lucy/cmd"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/union"
 )
@@ -154,7 +155,11 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 		s := reflector.ReflectFromType(typ)
 		maps.Copy(definitions, s.Definitions)
 		s.Definitions, s.Version = nil, ""
+		pinInstallResultSchema(s, typ)
 		choices = append(choices, s)
+	}
+	if definition, ok := definitions[typeName(reflect.TypeFor[install.Result]())]; ok {
+		pinInstallResultSchema(definition, reflect.TypeFor[install.Result]())
 	}
 	root := choices[0]
 	if len(choices) > 1 {
@@ -169,6 +174,41 @@ func typeName(t reflect.Type) string {
 		return ""
 	}
 	return strings.ReplaceAll(t.PkgPath(), "/", ".") + "." + t.Name()
+}
+
+// pinInstallResultSchema fixes the shared installation result to the wire
+// version it emits. The version field distinguishes schema revisions, so a
+// contract that accepts every integer cannot validate compatibility.
+func pinInstallResultSchema(schema *jsonschema.Schema, typ reflect.Type) {
+	if !carriesInstallResult(typ) || schema.Properties == nil {
+		return
+	}
+	property, ok := schema.Properties.Get("schema")
+	if !ok {
+		return
+	}
+	property.Const = install.ResultSchema
+}
+
+// carriesInstallResult reports whether typ's JSON object includes the shared
+// installation result, directly or through one of its embedded structs.
+func carriesInstallResult(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == reflect.TypeFor[install.Result]() {
+		return true
+	}
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if field.Anonymous && carriesInstallResult(field.Type) {
+			return true
+		}
+	}
+	return false
 }
 
 func jsonOutputFields(t reflect.Type) []reflect.StructField {

@@ -469,7 +469,8 @@
   },
   "properties": {
     "schema": {
-      "type": "integer"
+      "type": "integer",
+      "const": 1
     },
     "outcome": {
       "$ref": "#/$defs/github.com.mclucy.lucy.install.Outcome"
