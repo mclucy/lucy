@@ -117,10 +117,17 @@ func copyValues(values *Values) *Values {
 }
 
 func decodeValues(reader io.Reader) (*Values, error) {
-	decoder := yaml.NewDecoder(reader)
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	if err := checkStringScalars(data); err != nil {
+		return nil, err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	values := &Values{}
-	err := decoder.Decode(values)
+	err = decoder.Decode(values)
 	if errors.Is(err, io.EOF) {
 		return &Values{}, nil
 	}
@@ -153,4 +160,37 @@ func mergeConfigBytes(existing []byte, values *Values) ([]byte, error) {
 		return nil, err
 	}
 	return document.NewCommenter(document.YAMLOptions{}).Merge(existing, values)
+}
+
+// checkStringScalars rejects non-string scalars for configuration settings,
+// which are all strings. A quoted number stays a string.
+func checkStringScalars(data []byte) error {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil || len(document.Content) == 0 {
+		return nil
+	}
+	var walk func(node *yaml.Node, key string) error
+	walk = func(node *yaml.Node, key string) error {
+		if node.Kind == yaml.AliasNode {
+			node = node.Alias
+		}
+		switch node.Kind {
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				name := node.Content[i].Value
+				if key != "" {
+					name = key + "." + name
+				}
+				if err := walk(node.Content[i+1], name); err != nil {
+					return err
+				}
+			}
+		case yaml.ScalarNode:
+			if key != "" && node.Tag != "!!str" && node.Tag != "!!null" {
+				return fmt.Errorf("config %s must be a string", key)
+			}
+		}
+		return nil
+	}
+	return walk(document.Content[0], "")
 }
