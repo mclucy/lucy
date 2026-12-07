@@ -122,7 +122,13 @@ func compare(refs [2]string) (resultErr error) {
 		cmd.Env = isolatedHome(cmd.Environ(), filepath.Join(tree, "home"))
 		return execute(cmd)
 	}
-	if err := bench("base", "noise.json", "-n", "a1", command, "-n", "a2", command); err != nil {
+	// Each build runs in its own Hyperfine invocation, so the noise floor must
+	// come from separate invocations too; a single invocation hides run-order
+	// drift.
+	if err := bench("base", "a1.json", "-n", "a1", command); err != nil {
+		return fmt.Errorf("measure same-binary noise: %w", err)
+	}
+	if err := bench("base", "a2.json", "-n", "a2", command); err != nil {
 		return fmt.Errorf("measure same-binary noise: %w", err)
 	}
 	order := []string{"base", "head"}
@@ -181,7 +187,7 @@ func execute(cmd *exec.Cmd) error {
 }
 
 func report(work string, commits [2]string) error {
-	files := [3]string{"base.json", "head.json", "noise.json"}
+	files := [4]string{"base.json", "head.json", "a1.json", "a2.json"}
 	outputs := make(map[string][]byte, len(files)+1)
 	results := make(map[string][]float64, 4)
 	for _, name := range files {
