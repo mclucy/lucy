@@ -6,7 +6,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/terminal"
+	"github.com/mclucy/lucy/terminal/style"
 	"github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
@@ -125,7 +125,7 @@ func infoInstalledAt(
 	return &infoInstalled{
 		Ref:     infoInstalledRef(installed, lockedPackage, request),
 		Version: versionText,
-		Path:    infoCleanPath(terminal.DisplayPath(root, installed.Path)),
+		Path:    infoCleanPath(style.DisplayPath(root, installed.Path)),
 	}
 }
 

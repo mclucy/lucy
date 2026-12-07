@@ -8,7 +8,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/style"
 )
 
@@ -109,7 +108,7 @@ func renderInfoDocument(
 
 	file := ""
 	if document.File != "" {
-		file = terminal.DisplayPath(
+		file = style.DisplayPath(
 			root,
 			strings.TrimSpace(infoRenderText(document.File)),
 		)
@@ -188,7 +187,7 @@ func renderInfoEntry(
 		}
 		factWidth = max(factWidth, keyWidth+2+valueWidth)
 	}
-	factsText := terminal.RenderFacts(facts, factWidth, presentation.theme)
+	factsText := style.RenderFacts(facts, factWidth, presentation.theme)
 	var factLines []string
 	if factsText != "" {
 		factLines = strings.Split(factsText, "\n")
@@ -224,7 +223,7 @@ func infoRenderEntryFacts(
 	root string,
 	file string,
 	presentation infoRenderContext,
-) []terminal.Fact {
+) []style.Fact {
 	ref := infoRenderInline(entry.Ref)
 	license := ""
 	if long {
@@ -294,21 +293,21 @@ func infoRenderEntryFacts(
 	}
 	valueWidth := infoRenderValueWidth(keys, width)
 
-	facts := make([]terminal.Fact, 0, len(keys))
+	facts := make([]style.Fact, 0, len(keys))
 	if file != "" {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   "File",
 			Value: ansi.Wrap(file, valueWidth, "/-_."),
 		})
 	}
 	if ref != "" {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   "Ref",
 			Value: ansi.Wrap(ref, valueWidth, ":@-/"),
 		})
 	}
 	if entry.Installed != nil {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key: "Installed",
 			Value: infoRenderInstalled(
 				entry.Installed,
@@ -319,19 +318,19 @@ func infoRenderEntryFacts(
 		})
 	}
 	if license != "" {
-		facts = append(facts, terminal.Fact{Key: "License", Value: license})
+		facts = append(facts, style.Fact{Key: "License", Value: license})
 	}
 	if authors != "" {
-		facts = append(facts, terminal.Fact{Key: "Authors", Value: authors})
+		facts = append(facts, style.Fact{Key: "Authors", Value: authors})
 	}
 	if identity != "" {
-		facts = append(facts, terminal.Fact{Key: "Identity", Value: identity})
+		facts = append(facts, style.Fact{Key: "Identity", Value: identity})
 	}
 	if upstream != "" {
-		facts = append(facts, terminal.Fact{Key: "Upstream", Value: upstream})
+		facts = append(facts, style.Fact{Key: "Upstream", Value: upstream})
 	}
 	if builds != "" {
-		facts = append(facts, terminal.Fact{Key: "Builds", Value: builds})
+		facts = append(facts, style.Fact{Key: "Builds", Value: builds})
 	}
 	needsNote := ""
 	if !entry.DependenciesKnown {
@@ -344,33 +343,33 @@ func infoRenderEntryFacts(
 	if len(needs) > 0 || needsNote != "" {
 		needsValue = infoRenderDependencyValue(needs, long, needsNote, presentation)
 	}
-	facts = append(facts, terminal.Fact{Key: "Needs", Value: needsValue})
+	facts = append(facts, style.Fact{Key: "Needs", Value: needsValue})
 	if len(optional) > 0 {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   "Optional",
 			Value: infoRenderDependencyValue(optional, long, "", presentation),
 		})
 	}
 	if len(bundled) > 0 {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   "Bundled",
 			Value: infoRenderDependencyValue(bundled, true, "", presentation),
 		})
 	}
 	if len(server) > 0 {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   "Server",
 			Value: infoRenderDependencyValue(server, true, "", presentation),
 		})
 	}
 	if len(leftover) > 0 {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   "Dependencies",
 			Value: infoRenderDependencyValue(leftover, true, "", presentation),
 		})
 	}
 	if len(links) > 0 {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key: "Links",
 			Value: infoRenderLinks(
 				links,
@@ -415,7 +414,7 @@ func infoRenderInstalled(
 		}
 	}
 
-	path := terminal.DisplayPath(
+	path := style.DisplayPath(
 		root,
 		strings.TrimSpace(infoRenderText(installed.Path)),
 	)
@@ -610,7 +609,7 @@ func infoRenderDependencyValue(
 		lines = append(lines, presentation.theme.Muted(note))
 	}
 	if hidden > 0 {
-		lines = append(lines, terminal.FoldHint(hidden, presentation.theme))
+		lines = append(lines, style.FoldHint(hidden, presentation.theme))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -647,7 +646,7 @@ func infoRenderBuilds(
 				hidden,
 			)))
 		} else {
-			lines = append(lines, terminal.FoldHint(hidden, presentation.theme))
+			lines = append(lines, style.FoldHint(hidden, presentation.theme))
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -753,7 +752,7 @@ func infoRenderLinks(
 		)
 	}
 	if hidden > 0 {
-		lines = append(lines, terminal.FoldHint(hidden, presentation.theme))
+		lines = append(lines, style.FoldHint(hidden, presentation.theme))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -778,13 +777,13 @@ func infoRenderLinkLine(
 	if tty {
 		budget := max(1, width)
 		if label != "" {
-			label = terminal.TruncateMiddle(
+			label = style.TruncateMiddle(
 				label,
 				max(1, min(ansi.StringWidth(label), max(1, width/3))),
 			)
 			budget = max(1, width-ansi.StringWidth(label)-2)
 		}
-		display = terminal.TruncateMiddle(display, budget)
+		display = style.TruncateMiddle(display, budget)
 		if safe {
 			display = ansi.SetHyperlink(target) +
 				presentation.theme.Link(display) +
@@ -844,7 +843,7 @@ func infoRenderDescription(
 			max(budget, infoRenderDescriptionMinLines),
 			infoRenderDescriptionMaxLines,
 		)
-		rendered = terminal.CenterElide(rendered, budget, presentation.theme)
+		rendered = style.CenterElide(rendered, budget, presentation.theme)
 	}
 	return infoRenderTrim(rendered)
 }
@@ -852,7 +851,7 @@ func infoRenderDescription(
 func infoRenderIndentLines(text string) []string {
 	lines := strings.Split(text, "\n")
 	for i := range lines {
-		if terminal.BlankLine(lines[i]) {
+		if style.BlankLine(lines[i]) {
 			lines[i] = ""
 			continue
 		}
@@ -891,10 +890,10 @@ func infoRenderTrim(value string) string {
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")
 	}
-	for len(lines) > 0 && terminal.BlankLine(lines[len(lines)-1]) {
+	for len(lines) > 0 && style.BlankLine(lines[len(lines)-1]) {
 		lines = lines[:len(lines)-1]
 	}
-	for len(lines) > 0 && terminal.BlankLine(lines[0]) {
+	for len(lines) > 0 && style.BlankLine(lines[0]) {
 		lines = lines[1:]
 	}
 	return strings.Join(lines, "\n")

@@ -1,12 +1,11 @@
-// Package terminal renders human-facing status and fact views.
-package terminal
+// Package style renders human-facing terminal output: theme, geometry, text fitting, and logos.
+package style
 
 import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/mclucy/lucy/terminal/style"
 )
 
 // Fact is a human-facing label with a possibly multiline value.
@@ -16,12 +15,12 @@ type Fact struct {
 }
 
 // RenderFacts uses one label column for the entire document.
-func RenderFacts(facts []Fact, width int, theme style.Theme) string {
+func RenderFacts(facts []Fact, width int, theme Theme) string {
 	return RenderFactGroups([][]Fact{facts}, width, theme)
 }
 
 // RenderFactGroups separates groups without shifting the shared label column.
-func RenderFactGroups(groups [][]Fact, width int, theme style.Theme) string {
+func RenderFactGroups(groups [][]Fact, width int, theme Theme) string {
 	keyWidth := 0
 	for _, group := range groups {
 		for _, fact := range group {

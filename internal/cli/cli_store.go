@@ -9,7 +9,6 @@ import (
 	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
@@ -102,13 +101,13 @@ func actionStoreList(
 	for _, object := range objects {
 		total += object.Size
 	}
-	facts := make([]terminal.Fact, 0, len(objects)+1)
-	facts = append(facts, terminal.Fact{
+	facts := make([]style.Fact, 0, len(objects)+1)
+	facts = append(facts, style.Fact{
 		Key:   "Store",
 		Value: fmt.Sprintf("%d objects, %s", len(objects), style.FormatBytesBinary(total)),
 	})
 	for _, object := range objects {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key:   object.Digest.String(),
 			Value: style.FormatBytesBinary(object.Size),
 		})
@@ -116,7 +115,7 @@ func actionStoreList(
 	return output.Document(func(out io.Writer, screen style.Terminal) error {
 		_, err := fmt.Fprintln(
 			out,
-			terminal.RenderFacts(facts, screen.Width, inv.Theme),
+			style.RenderFacts(facts, screen.Width, inv.Theme),
 		)
 		return err
 	})

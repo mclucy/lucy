@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mclucy/lucy/catalog"
 	serverpkg "github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/style"
 	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
@@ -29,7 +28,7 @@ const (
 func renderStatus(
 	document statusDocument,
 	long bool,
-	logoMode terminal.StatusLogoMode,
+	logoMode style.StatusLogoMode,
 	ascii bool,
 	term style.Terminal,
 	theme style.Theme,
@@ -40,7 +39,7 @@ func renderStatus(
 	}
 
 	logo := resolveStatusViewLogo(document, theme)
-	layout := terminal.NegotiateStatusLayout(
+	layout := style.NegotiateStatusLayout(
 		width,
 		logo.largeWidth(),
 		logo.smallWidth(),
@@ -48,8 +47,8 @@ func renderStatus(
 		logoMode,
 	)
 	if logo.empty() {
-		layout = terminal.StatusLayoutParams{
-			Mode:      terminal.LayoutInfoOnly,
+		layout = style.StatusLayoutParams{
+			Mode:      style.LayoutInfoOnly,
 			InfoWidth: width,
 		}
 	}
@@ -60,7 +59,7 @@ func renderStatus(
 	infoWidth := max(1, layout.InfoWidth-2)
 	packages := statusViewPackageGroups(document.Packages)
 	facts := statusViewFacts(document, packages, long, infoWidth, theme)
-	info := terminal.RenderFactGroups(facts, infoWidth, theme)
+	info := style.RenderFactGroups(facts, infoWidth, theme)
 	if long {
 		for index, group := range packages {
 			separator := "\n\n"
@@ -137,22 +136,22 @@ func resolveStatusViewLogo(
 				ecosystem: statusViewLogoEcosystem(document.Server),
 				version:   versionpkg.Version(document.Server.Minecraft),
 			}
-			if terminal.GetLogo(
+			if style.GetLogo(
 				logo.product,
 				logo.ecosystem,
 				logo.version,
-				terminal.LogoSmallPlain,
+				style.LogoSmallPlain,
 			) == "" {
 				fallback := catalog.Ecosystem(
 					strings.ToLower(document.Server.Product.Ecosystem),
 				)
 				if fallback.Valid() &&
 					fallback != catalog.EcosystemUnspecified &&
-					terminal.GetLogo(
+					style.GetLogo(
 						logo.product,
 						fallback,
 						logo.version,
-						terminal.LogoSmallPlain,
+						style.LogoSmallPlain,
 					) != "" {
 					logo.ecosystem = fallback
 				}
@@ -197,43 +196,43 @@ func statusViewLogoEcosystem(server *statusServer) catalog.Ecosystem {
 }
 
 func statusViewLogoAssets(logo statusViewLogo, theme style.Theme) statusViewLogo {
-	if terminal.GetLogo(
+	if style.GetLogo(
 		logo.product,
 		logo.ecosystem,
 		logo.version,
-		terminal.LogoSmallPlain,
+		style.LogoSmallPlain,
 	) == "" {
 		return statusViewLogo{}
 	}
 
-	smallVariant := terminal.LogoSmallPlain
-	largeVariant := terminal.LogoLargePlain
+	smallVariant := style.LogoSmallPlain
+	largeVariant := style.LogoLargePlain
 	if theme.Colors() {
-		if terminal.GetLogo(
+		if style.GetLogo(
 			logo.product,
 			logo.ecosystem,
 			logo.version,
-			terminal.LogoSmallColored,
+			style.LogoSmallColored,
 		) != "" {
-			smallVariant = terminal.LogoSmallColored
+			smallVariant = style.LogoSmallColored
 		}
-		if terminal.GetLogo(
+		if style.GetLogo(
 			logo.product,
 			logo.ecosystem,
 			logo.version,
-			terminal.LogoLargeColored,
+			style.LogoLargeColored,
 		) != "" {
-			largeVariant = terminal.LogoLargeColored
+			largeVariant = style.LogoLargeColored
 		}
 	}
 
-	logo.small = statusViewLogoLines(terminal.GetLogo(
+	logo.small = statusViewLogoLines(style.GetLogo(
 		logo.product,
 		logo.ecosystem,
 		logo.version,
 		smallVariant,
 	))
-	logo.large = statusViewLogoLines(terminal.GetLogo(
+	logo.large = statusViewLogoLines(style.GetLogo(
 		logo.product,
 		logo.ecosystem,
 		logo.version,
@@ -287,28 +286,28 @@ func statusViewVariantLines(logo statusViewLogo, large bool) []string {
 func statusViewCompose(
 	info string,
 	logo statusViewLogo,
-	layout terminal.StatusLayoutParams,
-	logoMode terminal.StatusLogoMode,
+	layout style.StatusLayoutParams,
+	logoMode style.StatusLogoMode,
 ) string {
 	infoLines := statusViewLines(info)
 
 	switch layout.Mode {
-	case terminal.LayoutLargeLogoSideBySide:
+	case style.LayoutLargeLogoSideBySide:
 		return statusViewJoin(statusViewSideBySide(
 			infoLines,
 			statusViewVariantLines(logo, true),
 			layout,
 		))
-	case terminal.LayoutSmallLogoSideBySide:
+	case style.LayoutSmallLogoSideBySide:
 		return statusViewJoin(statusViewSideBySide(
 			infoLines,
 			statusViewVariantLines(logo, false),
 			layout,
 		))
-	case terminal.LayoutVertical:
+	case style.LayoutVertical:
 		logoLines := statusViewVariantLines(
 			logo,
-			logoMode != terminal.StatusLogoSmall,
+			logoMode != style.StatusLogoSmall,
 		)
 		lines := make([]string, 0, len(logoLines)+len(infoLines)+1)
 		for _, line := range logoLines {
@@ -317,7 +316,7 @@ func statusViewCompose(
 		lines = append(lines, "")
 		lines = append(lines, infoLines...)
 		return statusViewJoin(lines)
-	case terminal.LayoutClipped:
+	case style.LayoutClipped:
 		return statusViewJoin(statusViewClipLines(infoLines, layout.InfoWidth))
 	default:
 		return statusViewJoin(infoLines)
@@ -327,7 +326,7 @@ func statusViewCompose(
 func statusViewSideBySide(
 	infoLines []string,
 	logoLines []string,
-	layout terminal.StatusLayoutParams,
+	layout style.StatusLayoutParams,
 ) []string {
 	logoWidth := layout.LogoWidth
 	if logoWidth <= 0 {
@@ -416,24 +415,24 @@ func statusViewFacts(
 	long bool,
 	width int,
 	theme style.Theme,
-) [][]terminal.Fact {
-	runtime := []terminal.Fact{}
+) [][]style.Fact {
+	runtime := []style.Fact{}
 	serverRow := -1
 	if server := document.Server; server != nil {
 		if server.Minecraft != "" {
-			runtime = append(runtime, terminal.Fact{Key: "Minecraft", Value: server.Minecraft})
+			runtime = append(runtime, style.Fact{Key: "Minecraft", Value: server.Minecraft})
 		}
 		serverRow = len(runtime)
 		runtime = append(
 			runtime,
-			terminal.Fact{Key: "Server"},
-			terminal.Fact{
+			style.Fact{Key: "Server"},
+			style.Fact{
 				Key:   "Activity",
 				Value: statusViewActivity(document.Source, server.Activity, theme),
 			},
 		)
 	} else {
-		runtime = append(runtime, terminal.Fact{
+		runtime = append(runtime, style.Fact{
 			Key:   "Server",
 			Value: theme.Muted("no server found"),
 		})
@@ -442,9 +441,9 @@ func statusViewFacts(
 		runtime = append(runtime, statusViewMCDRFact(document.MCDR))
 	}
 
-	contents := []terminal.Fact{}
+	contents := []style.Fact{}
 	if document.Server != nil && len(document.Server.CompatibleEcosystems) > 0 {
-		contents = append(contents, terminal.Fact{
+		contents = append(contents, style.Fact{
 			Key: "Ecosystems",
 			Value: statusViewCompatibility(
 				document.Server.CompatibleEcosystems,
@@ -455,10 +454,10 @@ func statusViewFacts(
 	packageStart := len(contents)
 	if !long {
 		for _, group := range packages {
-			contents = append(contents, terminal.Fact{Key: statusViewPackageGroupKey(group)})
+			contents = append(contents, style.Fact{Key: statusViewPackageGroupKey(group)})
 		}
 	}
-	groups := [][]terminal.Fact{runtime, contents}
+	groups := [][]style.Fact{runtime, contents}
 	valueWidth := statusViewValueWidth(groups, width)
 	if serverRow >= 0 {
 		runtime[serverRow].Value = statusViewServer(
@@ -479,7 +478,7 @@ func statusViewFacts(
 	return groups
 }
 
-func statusViewValueWidth(groups [][]terminal.Fact, width int) int {
+func statusViewValueWidth(groups [][]style.Fact, width int) int {
 	keyWidth := 0
 	for _, group := range groups {
 		for _, fact := range group {
@@ -495,7 +494,7 @@ func statusViewServer(
 	width int,
 	theme style.Theme,
 ) string {
-	value := terminal.TruncateMiddle(statusViewProduct(server.Product), width)
+	value := style.TruncateMiddle(statusViewProduct(server.Product), width)
 	if components := statusViewComponents(server); components != "" {
 		value += "\n" + theme.Muted(components)
 	}
@@ -653,18 +652,18 @@ func statusViewPackageTable(
 			table.WriteByte('\n')
 		}
 		table.WriteString("  ")
-		name := terminal.TruncateMiddle(statusViewPackageName(pkg), nameWidth)
+		name := style.TruncateMiddle(statusViewPackageName(pkg), nameWidth)
 		if width < 5 {
-			table.WriteString(terminal.TruncateMiddle(name, width))
+			table.WriteString(style.TruncateMiddle(name, width))
 			continue
 		}
-		version := terminal.TruncateMiddle(statusViewPackageVersion(pkg), versionWidth)
-		path := terminal.DisplayPath(root, pkg.Path)
+		version := style.TruncateMiddle(statusViewPackageVersion(pkg), versionWidth)
+		path := style.DisplayPath(root, pkg.Path)
 		table.WriteString(name)
 		table.WriteString(strings.Repeat(" ", nameWidth-ansi.StringWidth(name)+gap))
 		table.WriteString(version)
 		table.WriteString(strings.Repeat(" ", versionWidth-ansi.StringWidth(version)+gap))
-		table.WriteString(theme.Muted(terminal.TruncateMiddle(path, pathWidth)))
+		table.WriteString(theme.Muted(style.TruncateMiddle(path, pathWidth)))
 	}
 	return table.String()
 }
@@ -691,7 +690,7 @@ func statusViewPackageGrid(
 	cellBudget := max(18, (width-2*statusViewColumnGap)/3)
 	longest := 0
 	for i, label := range labels {
-		labels[i] = terminal.TruncateMiddle(label, max(1, min(width, cellBudget)))
+		labels[i] = style.TruncateMiddle(label, max(1, min(width, cellBudget)))
 		longest = max(longest, ansi.StringWidth(labels[i]))
 	}
 	columnWidth := longest + statusViewColumnGap
@@ -713,7 +712,7 @@ func statusViewPackageGrid(
 		lines = append(lines, row.String())
 	}
 	if hidden := len(labels) - visible; hidden > 0 {
-		lines = append(lines, terminal.FoldHint(hidden, theme))
+		lines = append(lines, style.FoldHint(hidden, theme))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -753,10 +752,10 @@ func statusViewPackageName(pkg statusPackage) string {
 	return "unknown"
 }
 
-func statusViewMCDRFact(mcdr *statusMCDR) terminal.Fact {
+func statusViewMCDRFact(mcdr *statusMCDR) style.Fact {
 	value := strings.TrimSpace(mcdr.Version)
 	if value == "" {
 		value = "installed"
 	}
-	return terminal.Fact{Key: "MCDR", Value: value}
+	return style.Fact{Key: "MCDR", Value: value}
 }

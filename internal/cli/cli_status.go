@@ -8,8 +8,8 @@ import (
 
 	documentpkg "github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/report"
+	"github.com/mclucy/lucy/terminal/style"
 	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
@@ -33,7 +33,7 @@ func NewStatusCommand(
 		Aliases: []string{"s"},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			logo, _ := cmd.Flags().GetString(FlagLogo)
-			if _, ok := terminal.ParseStatusLogoMode(logo); !ok {
+			if _, ok := style.ParseStatusLogoMode(logo); !ok {
 				return fmt.Errorf("--logo must be one of none, small, large")
 			}
 			return nil
@@ -72,7 +72,7 @@ func actionStatus(
 ) error {
 	long, _ := cmd.Flags().GetBool(FlagLong)
 	logo, _ := cmd.Flags().GetString(FlagLogo)
-	logoMode, _ := terminal.ParseStatusLogoMode(logo)
+	logoMode, _ := style.ParseStatusLogoMode(logo)
 	output := NewQueryOutput(cmd, inv)
 
 	fromLock, _ := cmd.Flags().GetBool(flagStatusFromLockName)
@@ -92,7 +92,7 @@ func actionStatusLive(
 	inv *Invocation,
 	deps *Dependencies,
 	long bool,
-	logoMode terminal.StatusLogoMode,
+	logoMode style.StatusLogoMode,
 ) error {
 	ctx, stop := CommandContext(cmd)
 	defer stop()
@@ -150,7 +150,7 @@ func actionStatusFromLock(
 	output *Output,
 	inv *Invocation,
 	long bool,
-	logoMode terminal.StatusLogoMode,
+	logoMode style.StatusLogoMode,
 ) error {
 	root := inv.Directory
 	lock, err := documentpkg.LockFile(root).Read()
@@ -224,7 +224,7 @@ func writeStatusDocument(
 	inv *Invocation,
 	document statusDocument,
 	long bool,
-	logoMode terminal.StatusLogoMode,
+	logoMode style.StatusLogoMode,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
