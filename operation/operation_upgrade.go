@@ -255,6 +255,10 @@ func (s *Service) ApplyUpgrade(
 	plan *UpgradePlan,
 	opts install.Acquisition,
 ) (*install.Result, error) {
+	root, err := absoluteRoot(root)
+	if err != nil {
+		return nil, err
+	}
 	if plan == nil || plan.Apply.Resolved == nil {
 		return nil, fmt.Errorf("installation plan is required")
 	}
