@@ -2,6 +2,7 @@ package bisect
 
 import (
 	"context"
+	"errors"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
@@ -21,10 +22,20 @@ func selectCandidates(
 	doc *document.Manifest,
 ) ([]Mod, error) {
 	_, _ = ctx, lookup
-	graph, err := depgraph.Load(workDir)
+	lock, err := depgraph.LoadLock(workDir)
 	if err != nil {
 		return nil, err
 	}
+	fingerprint, err := doc.Fingerprint()
+	if err != nil {
+		return nil, err
+	}
+	if lock.ManifestFingerprint != fingerprint {
+		return nil, errors.New(
+			"lock does not describe the current manifest; run `lucy install` before `lucy bisect start`",
+		)
+	}
+	graph := depgraph.Build(lock)
 
 	var mods []Mod
 	seen := make(map[string]bool)

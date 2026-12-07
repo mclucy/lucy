@@ -11,6 +11,15 @@ import (
 // Load builds the package graph from the workspace lock. A missing or
 // unreadable lock is an error: the graph has no live-observation fallback.
 func Load(workDir string) (*Graph, error) {
+	lock, err := LoadLock(workDir)
+	if err != nil {
+		return nil, err
+	}
+	return Build(lock), nil
+}
+
+// LoadLock reads the workspace lock. A missing or unreadable lock is an error.
+func LoadLock(workDir string) (*document.Lock, error) {
 	lock, err := document.LockFile(workDir).Read()
 	if err != nil {
 		return nil, fmt.Errorf(
@@ -19,7 +28,7 @@ func Load(workDir string) (*Graph, error) {
 			err,
 		)
 	}
-	return Build(lock), nil
+	return lock, nil
 }
 
 // EcosystemFromLock reports the ecosystem that scopes the server runtime.
