@@ -81,26 +81,25 @@ func run(
 	if err != nil {
 		return err
 	}
-	destination := parseOutputDestination(opts.output)
+	destination := parseTarget(opts.output)
 	if opts.ecosystem != "" && !supportedEcosystem(catalog.Ecosystem(opts.ecosystem)) {
 		return errors.New("--ecosystem must be fabric, forge, or neoforge")
 	}
-	branch := strings.TrimSpace(opts.branch)
-	tag := strings.TrimSpace(opts.tag)
-	if branch != "" && tag != "" {
-		return errors.New("--branch and --tag are mutually exclusive")
-	}
-	if strings.HasPrefix(branch, "-") || strings.HasPrefix(tag, "-") {
-		return errors.New("branch and tag names must not start with '-'")
+	requested, err := parseCheckout(opts.branch, opts.tag)
+	if err != nil {
+		return err
 	}
 	output := ""
-	if destination.file != "" {
+	switch destination := destination.(type) {
+	case targetFile:
 		if output, err = destination.resolve(inv.Directory, ""); err != nil {
 			return err
 		}
 		if err := ensureAbsent(output); err != nil {
 			return err
 		}
+	case targetDirectory:
+		// A directory destination is resolved once the build names the artifact.
 	}
 
 	temporary, err := os.MkdirTemp("", "lucy-compile-*")
@@ -113,21 +112,20 @@ func run(
 		}
 	}()
 	checkout := filepath.Join(temporary, "repository")
-	ref := refSuffix(branch, tag)
+	branch, tag := requested.names()
 	logger.Info("compilation checkout started", "branch", branch, "tag", tag)
-	writeProgress(stderr, "Cloning "+source+ref)
+	writeProgress(stderr, "Cloning "+source+requested.suffix())
 	if err := clone(
 		ctx,
 		remote,
 		checkout,
-		branch,
-		tag,
+		requested,
 		newProcessLog("git", logger, reporter),
 	); err != nil {
 		return err
 	}
 	logger.Info("compilation checkout completed", "directory", checkout)
-	writeProgress(stderr, "Cloned "+source+ref)
+	writeProgress(stderr, "Cloned "+source+requested.suffix())
 
 	logger.Info("compilation repository inspection started", "directory", checkout)
 	layout, err := buildrepo.Probe(ctx, checkout)

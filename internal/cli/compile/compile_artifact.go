@@ -14,35 +14,50 @@ import (
 	"github.com/mclucy/lucy/catalog"
 )
 
-// outputDestination is where the compiled JAR is written: either an explicit
-// JAR file or a directory that receives the project's artifact name.
-type outputDestination struct {
-	directory string
-	file      string
+// target is where compile writes the artifact it builds: an explicit JAR file
+// or a directory that receives the project's artifact name.
+//
+//sumtype:decl
+type target interface {
+	isTarget()
+	// resolve reports the absolute destination for the artifact Gradle built as
+	// artifactName. A directory target stores the JAR under that name, while an
+	// explicit target keeps the file name the user asked for.
+	resolve(base, artifactName string) (string, error)
 }
 
-// parseOutputDestination classifies the output flag. A path ending in `.jar`
-// names the JAR to write; every other value, including an unset flag, names the
-// directory that receives the project's artifact name.
-func parseOutputDestination(value string) outputDestination {
+// targetFile names the JAR to write.
+type targetFile struct{ path string }
+
+// targetDirectory receives the JAR under the project's artifact name.
+type targetDirectory struct{ path string }
+
+func (targetFile) isTarget()      {}
+func (targetDirectory) isTarget() {}
+
+// parseTarget classifies the output flag. A path ending in `.jar` names the JAR
+// to write; every other value, including an unset flag, names the directory
+// that receives the project's artifact name.
+func parseTarget(value string) target {
 	trimmed := strings.TrimSpace(value)
 	if strings.EqualFold(filepath.Ext(trimmed), ".jar") {
-		return outputDestination{file: trimmed}
+		return targetFile{path: trimmed}
 	}
 	if trimmed == "" {
-		return outputDestination{directory: "."}
+		return targetDirectory{path: "."}
 	}
-	return outputDestination{directory: filepath.Clean(trimmed)}
+	return targetDirectory{path: filepath.Clean(trimmed)}
 }
 
-// resolve returns the absolute destination for the artifact Gradle built as
-// artifactName. A directory destination stores the JAR under that name, while
-// an explicit destination keeps the file name the user asked for.
-func (d outputDestination) resolve(base, artifactName string) (string, error) {
-	target := d.file
-	if d.directory != "" {
-		target = filepath.Join(d.directory, artifactName)
-	}
+func (t targetFile) resolve(base, _ string) (string, error) {
+	return absoluteTarget(base, t.path)
+}
+
+func (t targetDirectory) resolve(base, artifactName string) (string, error) {
+	return absoluteTarget(base, filepath.Join(t.path, artifactName))
+}
+
+func absoluteTarget(base, target string) (string, error) {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(base, target)
 	}
