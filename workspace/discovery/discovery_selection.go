@@ -34,8 +34,9 @@ const (
 )
 
 // Expectation narrows candidate installations by identity. Empty fields match
-// any value; a concrete version must equal an observed concrete version. It
-// describes both an invocation filter and the persisted declaration.
+// any value; a concrete version excludes a conflicting concrete observation.
+// Unknown observed metadata never conflicts. It describes both an invocation
+// filter and the persisted declaration.
 type Expectation struct {
 	Product     server.Product
 	Minecraft   versionpkg.Version
