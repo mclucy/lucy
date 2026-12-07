@@ -5,21 +5,12 @@ import (
 
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/javainstall"
-	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
 
 const (
-	flagInstallLockedName           = "locked"
-	flagInstallOfflineName          = "offline"
-	flagInstallWithOptionalName     = "with-optional"
-	flagInstallAcceptBrokenName     = "accept-broken"
-	flagInstallOverwriteName        = "overwrite"
-	flagInstallForceName            = "force"
-	flagInstallJavaName             = "java"
-	flagInstallJavaRepoName         = "add-java-repository"
-	flagInstallRefreshBootstrapName = "refresh-bootstrap"
+	flagInstallJavaName     = "java"
+	flagInstallJavaRepoName = "add-java-repository"
 )
 
 func NewInstallCommand(
@@ -34,32 +25,32 @@ func NewInstallCommand(
 		Aliases: []string{"i"},
 	}
 	cmd.Flags().Bool(
-		flagInstallLockedName,
+		flagLockedName,
 		false,
 		"Do not resolve new versions; fail when the lock cannot satisfy",
 	)
 	cmd.Flags().Bool(
-		flagInstallOfflineName,
+		flagOfflineName,
 		false,
 		"Disallow network acquisition; fail if any file is missing or mismatched",
 	)
 	cmd.Flags().Bool(
-		flagInstallWithOptionalName,
+		flagWithOptionalName,
 		false,
 		"Also install optional dependencies and record them as explicit packages",
 	)
 	cmd.Flags().Bool(
-		flagInstallAcceptBrokenName,
+		flagAcceptBrokenName,
 		false,
 		"Complete the installation even when required modules are missing or versions do not satisfy their constraints",
 	)
 	cmd.Flags().Bool(
-		flagInstallOverwriteName,
+		flagOverwriteName,
 		false,
 		"Replace files already present at package destinations",
 	)
 	cmd.Flags().BoolP(
-		flagInstallForceName,
+		flagForceName,
 		"f",
 		false,
 		"Combine --accept-broken and --overwrite",
@@ -75,7 +66,7 @@ func NewInstallCommand(
 		"Let --java add the Java vendor's package repository to the system package manager",
 	)
 	cmd.Flags().Bool(
-		flagInstallRefreshBootstrapName,
+		flagRefreshBootstrapName,
 		false,
 		"Run bootstrap again instead of reusing the current runtime or a snapshot",
 	)
@@ -96,43 +87,24 @@ func actionInstall(
 	apps AppProvider,
 	_ []string,
 ) (*install.Result, error) {
-	locked, _ := cmd.Flags().GetBool(flagInstallLockedName)
-	offline, _ := cmd.Flags().GetBool(flagInstallOfflineName)
-	withOptional, _ := cmd.Flags().GetBool(flagInstallWithOptionalName)
-	acceptBroken, _ := cmd.Flags().GetBool(flagInstallAcceptBrokenName)
-	overwrite, _ := cmd.Flags().GetBool(flagInstallOverwriteName)
-	force, _ := cmd.Flags().GetBool(flagInstallForceName)
-	installJava, _ := cmd.Flags().GetBool(flagInstallJavaName)
-	addJavaRepository, _ := cmd.Flags().GetBool(flagInstallJavaRepoName)
-	refreshBootstrap, _ := cmd.Flags().GetBool(flagInstallRefreshBootstrapName)
-	if addJavaRepository && !installJava {
+	installJava := flagBool(cmd, flagInstallJavaName)
+	allowRepository := flagBool(cmd, flagInstallJavaRepoName)
+	if allowRepository && !installJava {
 		return nil, fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
 	}
-	if locked && withOptional {
-		return nil, fmt.Errorf(
-			"--%s cannot be combined with --%s",
-			flagInstallLockedName,
-			flagInstallWithOptionalName,
-		)
+	if err := validateResolutionFlags(cmd); err != nil {
+		return nil, err
 	}
 
-	mode := install.Converge{
-		Basis: install.Basis{
-			Acquisition: install.Acquisition{Offline: offline},
-			Overwrite:   overwrite || force,
-			Strictness:  resolve.StrictnessStrict,
-		},
-		Dependencies:     install.RequiredDependencies,
-		RefreshBootstrap: refreshBootstrap,
+	policy := readResolutionPolicy(cmd)
+	if flagBool(cmd, flagForceName) {
+		policy.overwrite = true
+		policy.acceptBroken()
 	}
-	switch {
-	case locked:
-		mode.Locking = install.LockedRefused
-	case withOptional:
-		mode.Dependencies = install.OptionalDependencies
-	}
-	if acceptBroken || force {
-		mode.Strictness = resolve.StrictnessAcceptBroken
+	mode := policy.converge()
+	java := javaPolicy(javaUnmanaged{})
+	if installJava {
+		java = javaProvisioned{allowRepository: allowRepository}
 	}
 
 	machine, err := apps()
@@ -142,16 +114,7 @@ func actionInstall(
 	output := out.installProgress()
 	defer output.spool.Discard()
 	mode.Acquisition.Trace = output.Trace()
-	if installJava {
-		mode.ProvisionJava = output.provisionJava(
-			machine.JavaHost,
-			javainstall.Request{
-				Interactive:     NewPromptGate(cmd, inv).Available(),
-				AllowRepository: addJavaRepository,
-			},
-			offline,
-		)
-	}
+	attachJavaPolicy(java, &mode, output, machine.JavaHost, NewPromptGate(cmd, inv).Available())
 	result, err := machine.Operations.Sync(cmd.Context(), inv.Directory, mode)
 	if err != nil {
 		return nil, output.Failure(err)
