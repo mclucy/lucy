@@ -348,9 +348,7 @@ func resolveDependencyIdentity(
 		}
 	}
 	if dep.ModuleID == "" && dep.ID != "" {
-		if node := lookup(dep.ID); node != nil {
-			return node
-		}
+		return lookup(dep.ID)
 	}
 	return nil
 }
