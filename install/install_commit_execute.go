@@ -21,7 +21,10 @@ import (
 // fileAction is one path a commit writes or removes.
 //
 //sumtype:decl
-type fileAction interface{ isFileAction() }
+type fileAction interface {
+	isFileAction()
+	actionPath() string
+}
 
 // fileWrite creates or replaces a path. Exactly one of data and source
 // supplies the bytes; source names a file outside the workspace, such as a
@@ -48,6 +51,9 @@ type filePrune struct {
 func (fileWrite) isFileAction() {}
 func (filePrune) isFileAction() {}
 
+func (w fileWrite) actionPath() string { return w.path }
+func (p filePrune) actionPath() string { return p.path }
+
 // commitVerify runs after every write and prune, before the commit point, and
 // may refuse state the transaction would otherwise publish. Callers own their
 // policy; the executor owns the journal, the rollback data, the pinned
@@ -66,7 +72,7 @@ func executeCommit(
 	logger *log.Logger,
 ) (applied []workspacewrite.JournalEntry, resultErr error) {
 	slices.SortFunc(actions, func(left, right fileAction) int {
-		return strings.Compare(actionPath(left), actionPath(right))
+		return strings.Compare(left.actionPath(), right.actionPath())
 	})
 	if len(actions) == 0 && verify == nil && documents.documents == nil {
 		return nil, nil
@@ -84,15 +90,13 @@ func executeCommit(
 	}
 	names := make([]string, len(actions))
 	for i := range actions {
-		names[i] = actionPath(actions[i])
+		names[i] = actions[i].actionPath()
 	}
 	if err := rejectCommitPathAliases(root, label, names); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
-		if installPathMatchesReserved(
-			root, name, workspacewrite.JournalName,
-		) {
+		if installPathMatchesReserved(root, name, workspacewrite.JournalName) {
 			return nil, fmt.Errorf("%s path %s is reserved", label, name)
 		}
 	}
@@ -107,11 +111,7 @@ func executeCommit(
 			return
 		}
 		if err := os.RemoveAll(backup); err != nil {
-			logger.Debug(
-				"could not remove the unused installation backup",
-				"label", label,
-				"error", err,
-			)
+			logger.Debug("could not remove the unused installation backup", "label", label, "error", err)
 		}
 	}()
 	journal := workspacewrite.Journal{
@@ -140,11 +140,7 @@ func executeCommit(
 		return nil, err
 	}
 	journalPublished = true
-	logger.Debug(
-		label+" transaction journaled",
-		"storage", backupRelative,
-		"paths", len(journal.Entries),
-	)
+	logger.Debug(label+" transaction journaled", "storage", backupRelative, "paths", len(journal.Entries))
 	mutations := make(map[string]workspacewrite.JournalEntry, len(journal.Entries))
 	for _, entry := range journal.Entries {
 		mutations[entry.Path] = entry
@@ -155,31 +151,23 @@ func executeCommit(
 			return
 		}
 		committed, _ := workspacewrite.JournalCommitted(root)
-		resultErr = errors.Join(
-			resultErr,
-			workspaceguard.RecoverInstall(root, logger),
-		)
+		resultErr = errors.Join(resultErr, workspaceguard.RecoverInstall(root, logger))
 		if committed && resultErr != nil {
-			resultErr = &CommittedError{Err: fmt.Errorf(
-				"%s committed; %w",
-				label,
-				resultErr,
-			)}
+			resultErr = &CommittedError{Err: fmt.Errorf("%s committed; %w", label, resultErr)}
 		}
 	}()
 	for _, action := range actions {
-		entry, mutated := mutations[actionPath(action)]
+		entry, mutated := mutations[action.actionPath()]
 		if !mutated {
 			continue
 		}
-		if _, prune := action.(filePrune); prune {
-			if err := removeJournaled(files, label, entry, memo); err != nil {
-				return nil, err
-			}
-			applied = append(applied, entry)
-			continue
+		var err error
+		if write, isWrite := action.(fileWrite); isWrite {
+			err = writeJournaled(files, label, write, entry, memo)
+		} else {
+			err = removeJournaled(files, label, entry, memo)
 		}
-		if err := writeJournaled(files, label, action.(fileWrite), entry, memo); err != nil {
+		if err != nil {
 			return nil, err
 		}
 		applied = append(applied, entry)
@@ -198,16 +186,6 @@ func executeCommit(
 	return applied, nil
 }
 
-func actionPath(action fileAction) string {
-	switch value := action.(type) {
-	case fileWrite:
-		return value.path
-	case filePrune:
-		return value.path
-	}
-	return ""
-}
-
 // journalEntry records one action's precondition and effect. keep reports
 // whether the action changes anything; an unchanged write and an already
 // absent prune are verified but not journaled.
@@ -216,125 +194,88 @@ func journalEntry(
 	root, label, backup, backupRelative string,
 	action fileAction,
 ) (workspacewrite.JournalEntry, bool, error) {
+	var (
+		changePath string
+		before     *workspacewrite.InstallImage
+		keep       bool
+		effect     workspacewrite.Effect
+		displace   bool
+	)
 	switch change := action.(type) {
 	case filePrune:
-		if err := workspacewrite.SafePath(root, change.path); err != nil {
+		changePath = change.path
+		if err := workspacewrite.SafePath(root, changePath); err != nil {
 			return workspacewrite.JournalEntry{}, false, err
 		}
-		before, err := workspacewrite.ObserveInstallImage(files, change.path)
+		var err error
+		before, err = workspacewrite.ObserveInstallImage(files, changePath)
 		if err != nil {
 			return workspacewrite.JournalEntry{}, false, err
 		}
 		if change.expected == nil {
 			if before != nil {
-				return workspacewrite.JournalEntry{}, false, fmt.Errorf(
-					"absent owned output %s reappeared before pruning",
-					change.path,
-				)
+				return workspacewrite.JournalEntry{}, false, fmt.Errorf("absent owned output %s reappeared before pruning", changePath)
 			}
 			return workspacewrite.JournalEntry{}, false, nil
 		}
-		if before == nil ||
-			!workspacewrite.InstallImagesEqual(before, change.expected) {
-			return workspacewrite.JournalEntry{}, false, fmt.Errorf(
-				"modified or unowned output cannot be pruned: %s",
-				change.path,
-			)
+		if before == nil || !workspacewrite.InstallImagesEqual(before, change.expected) {
+			return workspacewrite.JournalEntry{}, false, fmt.Errorf("modified or unowned output cannot be pruned: %s", changePath)
 		}
-		if err := preserveInstallPreImage(
-			files,
-			backup,
-			backupRelative,
-			*before,
-			filepath.Join(root, change.path),
-		); err != nil {
-			return workspacewrite.JournalEntry{}, false, err
-		}
-		beforeImage, err := workspacewrite.ImageOf(before)
-		if err != nil {
-			return workspacewrite.JournalEntry{}, false, err
-		}
-		return workspacewrite.JournalEntry{
-			Path:   change.path,
-			Before: beforeImage,
-			Effect: workspacewrite.Remove{},
-		}, true, nil
+		effect, keep = workspacewrite.Remove{}, true
 	case fileWrite:
-		if err := workspacewrite.SafePath(root, change.path); err != nil {
+		changePath, displace = change.path, change.displace
+		if err := workspacewrite.SafePath(root, changePath); err != nil {
 			return workspacewrite.JournalEntry{}, false, err
 		}
-		before, err := workspacewrite.ObserveInstallImage(files, change.path)
+		var err error
+		before, err = workspacewrite.ObserveInstallImage(files, changePath)
 		if err != nil {
 			return workspacewrite.JournalEntry{}, false, err
 		}
 		if !workspacewrite.InstallImagesEqual(before, change.base) {
-			return workspacewrite.JournalEntry{}, false, fmt.Errorf(
-				"%s path %s changed while planning",
-				label,
-				change.path,
-			)
+			return workspacewrite.JournalEntry{}, false, fmt.Errorf("%s path %s changed while planning", label, changePath)
 		}
-		if !change.displace && before != nil &&
-			workspacewrite.InstallImagesEqual(before, change.after) {
+		if !displace && before != nil && workspacewrite.InstallImagesEqual(before, change.after) {
 			return workspacewrite.JournalEntry{}, false, nil
 		}
-		if before != nil {
-			if err := preserveInstallPreImage(
-				files,
-				backup,
-				backupRelative,
-				*before,
-				filepath.Join(root, change.path),
-			); err != nil {
-				return workspacewrite.JournalEntry{}, false, err
-			}
-		}
-		beforeImage, err := workspacewrite.ImageOf(before)
+		after, err := workspacewrite.ImageOf(change.after)
 		if err != nil {
 			return workspacewrite.JournalEntry{}, false, err
 		}
-		afterImage, err := workspacewrite.ImageOf(change.after)
-		if err != nil {
-			return workspacewrite.JournalEntry{}, false, err
-		}
-		after, ok := afterImage.(workspacewrite.Present)
+		present, ok := after.(workspacewrite.Present)
 		if !ok {
-			return workspacewrite.JournalEntry{}, false, fmt.Errorf(
-				"installation write %s has no after image",
-				change.path,
-			)
+			return workspacewrite.JournalEntry{}, false, fmt.Errorf("installation write %s has no after image", changePath)
 		}
-		return workspacewrite.JournalEntry{
-			Path:     change.path,
-			Before:   beforeImage,
-			Effect:   workspacewrite.Replace{After: after},
-			Displace: change.displace,
-		}, true, nil
+		effect, keep = workspacewrite.Replace{After: present}, true
+	default:
+		return workspacewrite.JournalEntry{}, false, fmt.Errorf("unknown file action")
 	}
-	return workspacewrite.JournalEntry{}, false, fmt.Errorf("unknown file action")
+	if before != nil && keep {
+		if err := preserveInstallPreImage(
+			files, backup, backupRelative, *before, filepath.Join(root, changePath),
+		); err != nil {
+			return workspacewrite.JournalEntry{}, false, err
+		}
+	}
+	beforeImage, err := workspacewrite.ImageOf(before)
+	if err != nil {
+		return workspacewrite.JournalEntry{}, false, err
+	}
+	return workspacewrite.JournalEntry{
+		Path:     changePath,
+		Before:   beforeImage,
+		Effect:   effect,
+		Displace: displace,
+	}, keep, nil
 }
 
-func removeJournaled(
-	files *os.Root,
-	label string,
-	entry workspacewrite.JournalEntry,
-	memo *fileidentity.Memo,
-) error {
-	current, err := workspacewrite.ObserveInstallImageCached(
-		files, entry.Path, memo,
-	)
+func removeJournaled(files *os.Root, label string, entry workspacewrite.JournalEntry, memo *fileidentity.Memo) error {
+	current, err := workspacewrite.ObserveInstallImageCached(files, entry.Path, memo)
 	if err != nil {
 		return err
 	}
-	if !workspacewrite.InstallImagesEqual(
-		current,
-		workspacewrite.InstallImageOf(entry.Before),
-	) {
-		return fmt.Errorf(
-			"%s output %s changed before pruning",
-			label,
-			entry.Path,
-		)
+	if !workspacewrite.InstallImagesEqual(current, workspacewrite.InstallImageOf(entry.Before)) {
+		return fmt.Errorf("%s output %s changed before pruning", label, entry.Path)
 	}
 	if err := files.Remove(entry.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -353,8 +294,7 @@ func writeJournaled(
 	if after == nil {
 		return fmt.Errorf("%s output %s has no after image", label, change.path)
 	}
-	parent := filepath.Dir(change.path)
-	if parent != "." {
+	if parent := filepath.Dir(change.path); parent != "." {
 		if err := files.MkdirAll(parent, 0o755); err != nil {
 			return err
 		}
@@ -364,25 +304,14 @@ func writeJournaled(
 		Replace: true,
 		Check:   installBeforeCheck(files, entry, memo),
 	}
-	if change.source != "" {
-		// Stage files belong to this transaction alone, so a hardlink moves
-		// one into the workspace without a copy. A stage file that is
-		// itself a store link or clone keeps sharing the store content.
-		// A mode change falls back to a clone or copy.
-		return fsutil.WriteFileRoot(
-			files,
-			change.path,
-			change.source,
-			linkmode.Hardlink,
-			options,
-		)
+	if change.source == "" {
+		return fsutil.WriteRoot(files, change.path, bytes.NewReader(change.data), options)
 	}
-	return fsutil.WriteRoot(
-		files,
-		change.path,
-		bytes.NewReader(change.data),
-		options,
-	)
+	// Stage files belong to this transaction alone, so a hardlink moves one
+	// into the workspace without a copy. A stage file that is itself a store
+	// link or clone keeps sharing the store content. A mode change falls back
+	// to a clone or copy.
+	return fsutil.WriteFileRoot(files, change.path, change.source, linkmode.Hardlink, options)
 }
 
 // runCommitVerify runs the caller's policy and then rechecks pinned documents
@@ -407,24 +336,14 @@ func runCommitVerify(
 	return documents.verify(files, actions, memo)
 }
 
-func installBeforeCheck(
-	files *os.Root,
-	entry workspacewrite.JournalEntry,
-	memo *fileidentity.Memo,
-) func() error {
+func installBeforeCheck(files *os.Root, entry workspacewrite.JournalEntry, memo *fileidentity.Memo) func() error {
 	return func() error {
 		current, err := workspacewrite.ObserveInstallImageCached(files, entry.Path, memo)
 		if err != nil {
 			return err
 		}
-		if !workspacewrite.InstallImagesEqual(
-			current,
-			workspacewrite.InstallImageOf(entry.Before),
-		) {
-			return fmt.Errorf(
-				"installation output %s changed before publication",
-				entry.Path,
-			)
+		if !workspacewrite.InstallImagesEqual(current, workspacewrite.InstallImageOf(entry.Before)) {
+			return fmt.Errorf("installation output %s changed before publication", entry.Path)
 		}
 		return nil
 	}
@@ -442,29 +361,21 @@ func preserveInstallPreImage(
 	source string,
 ) error {
 	relative := filepath.Join(filepath.FromSlash(backupRelative), image.SHA256)
-	if info, err := files.Lstat(relative); err == nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf(
-				"installation pre-image %s is not a regular file",
-				image.SHA256,
-			)
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
+	info, err := files.Lstat(relative)
+	switch {
+	case err == nil && !info.Mode().IsRegular():
+		return fmt.Errorf("installation pre-image %s is not a regular file", image.SHA256)
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
 		input, err := os.Open(source)
 		if err != nil {
 			return err
 		}
-		copyErr := fsutil.WriteRoot(
-			files,
-			relative,
-			input,
-			fsutil.WriteOptions{Mode: 0o600, Replace: true},
-		)
-		closeErr := input.Close()
-		if copyErr != nil || closeErr != nil {
-			return errors.Join(copyErr, closeErr)
+		copyErr := fsutil.WriteRoot(files, relative, input, fsutil.WriteOptions{Mode: 0o600, Replace: true})
+		if err := errors.Join(copyErr, input.Close()); err != nil {
+			return err
 		}
-	} else {
+	default:
 		return err
 	}
 	hashes, err := DigestFile(filepath.Join(backupPath, image.SHA256), nil)

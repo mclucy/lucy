@@ -31,12 +31,10 @@ func installationCurrent(
 	if err != nil {
 		return false, false, err
 	}
-	bCurrent, err := bootstrapCurrent(ctx, root, l, current, memo, logger)
-	if err != nil || !bCurrent {
+	if bootstrapOK, err = bootstrapCurrent(ctx, root, l, current, memo, logger); err != nil || !bootstrapOK {
 		return false, false, err
 	}
-	pCurrent, err := packagesCurrent(ctx, root, l, current, memo, logger)
-	if err != nil || !pCurrent {
+	if packagesOK, err = packagesCurrent(ctx, root, l, current, memo, logger); err != nil || !packagesOK {
 		return true, false, err
 	}
 	logger.Debug(
@@ -78,7 +76,6 @@ func bootstrapCurrent(
 		)
 		return false, nil
 	}
-
 	for _, seed := range current.SeedPaths {
 		if err := workspacewrite.SafePath(root, seed); err != nil {
 			return false, err
@@ -90,13 +87,11 @@ func bootstrapCurrent(
 			return false, nil
 		case err != nil:
 			return false, err
-		}
-		if !info.Mode().IsRegular() {
+		case !info.Mode().IsRegular():
 			logger.Debug("bootstrap not current", "reason", "recorded seed is symlink or non-regular", "path", seed)
 			return false, nil
 		}
 	}
-
 	tracked := trackedPaths(l)
 	targets := make([]receipt.Entry, 0, len(current.Entries))
 	hasBootstrapEntry := false
@@ -105,23 +100,17 @@ func bootstrapCurrent(
 			continue
 		}
 		hasBootstrapEntry = true
-		if tracked[strings.ToLower(entry.Path)] {
-			continue
+		if !tracked[strings.ToLower(entry.Path)] {
+			targets = append(targets, entry)
 		}
-		targets = append(targets, entry)
 	}
 	if l.Server.Product != "" && !hasBootstrapEntry {
 		logger.Debug("bootstrap not current", "reason", "no bootstrap entries recorded in receipt")
 		return false, nil
 	}
-	currentFiles, err := checkFilesInOrder(
-		ctx,
-		len(targets),
-		func(i int) (bool, error) {
-			return receiptEntryCurrent(root, targets[i], "bootstrap", memo, logger)
-		},
-	)
-	return currentFiles, err
+	return checkFilesInOrder(ctx, len(targets), func(i int) (bool, error) {
+		return receiptEntryCurrent(root, targets[i], "bootstrap", memo, logger)
+	})
 }
 
 // packagesCurrent reports whether recorded package entries match the lock's
@@ -150,15 +139,13 @@ func packagesCurrent(
 		)
 		return false, nil
 	}
-
-	recordedPackages := make(map[string]receipt.Entry, len(current.Entries))
+	recorded := make(map[string]receipt.Entry, len(current.Entries))
 	for _, entry := range current.Entries {
 		if _, isPackage := entry.Origin.(receipt.Package); isPackage {
-			recordedPackages[filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry.Path)))] = entry
+			recorded[cleanWorkspacePath(entry.Path)] = entry
 		}
 	}
-
-	verify := func(i int) (bool, error) {
+	return checkFilesInOrder(ctx, len(l.Packages), func(i int) (bool, error) {
 		p := &l.Packages[i]
 		if !p.Enabled() {
 			return true, nil
@@ -167,30 +154,25 @@ func packagesCurrent(
 		if err != nil {
 			return false, err
 		}
-		cleanDest := filepath.ToSlash(filepath.Clean(filepath.FromSlash(dest)))
-		entry, recorded := recordedPackages[cleanDest]
+		cleanDest := cleanWorkspacePath(dest)
+		entry, exists := recorded[cleanDest]
 		origin, isPackage := entry.Origin.(receipt.Package)
-		if !recorded || !isPackage {
+		switch {
+		case !exists || !isPackage:
 			logger.Debug("packages not current", "reason", "locked package not recorded in receipt", "path", cleanDest)
 			return false, nil
-		}
-		if origin.ID != p.Artifact.Provider.String()+":"+p.Artifact.ProjectID {
+		case origin.ID != p.Artifact.Provider.String()+":"+p.Artifact.ProjectID:
 			logger.Debug("packages not current", "reason", "package identity mismatch", "path", cleanDest)
 			return false, nil
 		}
 		return receiptEntryCurrent(root, entry, "packages", memo, logger)
-	}
-	return checkFilesInOrder(ctx, len(l.Packages), verify)
+	})
 }
 
 // checkFilesInOrder verifies files on a bounded pool. Stop assigning work on
 // a stale file but finish earlier checks: the first result in receipt order
 // decides.
-func checkFilesInOrder(
-	ctx context.Context,
-	count int,
-	check func(int) (bool, error),
-) (bool, error) {
+func checkFilesInOrder(ctx context.Context, count int, check func(int) (bool, error)) (bool, error) {
 	return runPool(ctx, count, installFileWorkers, func(index int) (bool, error) {
 		ok, err := check(index)
 		return !ok, err
@@ -209,31 +191,26 @@ func receiptEntryCurrent(
 	if err := workspacewrite.SafePath(root, entry.Path); err != nil {
 		return false, err
 	}
-	target := filepath.Join(root, filepath.FromSlash(entry.Path))
-	observation, err := memo.ObservePath(target, nil)
+	observation, err := memo.ObservePath(filepath.Join(root, filepath.FromSlash(entry.Path)), nil)
+	stale := func(reason string, args ...any) bool {
+		logger.Debug(kind+" not current", append([]any{"reason", reason}, args...)...)
+		return false
+	}
 	switch {
 	case err == nil && !observation.Exists:
-		logger.Debug(kind+" not current", "reason", "managed output missing", "path", entry.Path)
-		return false, nil
+		return stale("managed output missing", "path", entry.Path), nil
 	case err != nil:
 		return false, err
-	}
-	if !observation.Regular {
-		logger.Debug(kind+" not current", "reason", "managed output is symlink or non-regular", "path", entry.Path)
-		return false, nil
-	}
-	actual := observation.Hashes["sha256"]
-	if !strings.EqualFold(actual, entry.SHA256) {
-		logger.Debug(kind+" not current", "reason", "managed output modified", "path", entry.Path, "baseline", entry.SHA256, "actual", actual)
-		return false, nil
-	}
-	if entry.Mode != 0 {
-		actualMode := workspacewrite.EffectiveInstallMode(observation.Mode.Perm())
-		expectedMode := workspacewrite.EffectiveInstallMode(os.FileMode(entry.Mode))
-		if actualMode != expectedMode {
-			logger.Debug(kind+" not current", "reason", "managed output mode modified", "path", entry.Path, "expected", expectedMode, "actual", actualMode)
-			return false, nil
-		}
+	case !observation.Regular:
+		return stale("managed output is symlink or non-regular", "path", entry.Path), nil
+	case !strings.EqualFold(observation.Hashes["sha256"], entry.SHA256):
+		return stale("managed output modified", "path", entry.Path,
+			"baseline", entry.SHA256, "actual", observation.Hashes["sha256"]), nil
+	case entry.Mode != 0 && workspacewrite.EffectiveInstallMode(observation.Mode.Perm()) !=
+		workspacewrite.EffectiveInstallMode(os.FileMode(entry.Mode)):
+		return stale("managed output mode modified", "path", entry.Path,
+			"expected", workspacewrite.EffectiveInstallMode(os.FileMode(entry.Mode)),
+			"actual", workspacewrite.EffectiveInstallMode(observation.Mode.Perm())), nil
 	}
 	return true, nil
 }

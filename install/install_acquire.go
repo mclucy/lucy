@@ -66,15 +66,6 @@ type objectVerification struct {
 	hashes map[string]string
 }
 
-// artifactStore returns the shared store or a usable error when this op was
-// constructed without one. It never opens a per-user store of its own.
-func (s *downloadStore) artifactStore() (*artifactstore.Store, error) {
-	if s.artifacts == nil {
-		return nil, errors.New("artifact store is unavailable")
-	}
-	return s.artifacts()
-}
-
 func (s *downloadStore) verification(digest cas.Digest) *objectVerification {
 	if entry, ok := s.verified.Load(digest); ok {
 		return entry.(*objectVerification)
@@ -104,9 +95,9 @@ func (entry *objectVerification) record(info os.FileInfo, hashes map[string]stri
 	if !sameObject(entry.info, info) {
 		entry.info = info
 		entry.hashes = maps.Clone(hashes)
-	} else {
-		maps.Copy(entry.hashes, hashes)
+		return
 	}
+	maps.Copy(entry.hashes, hashes)
 }
 
 func (entry *objectVerification) match(expected map[string]string) (map[string]string, bool) {
@@ -126,6 +117,15 @@ func (entry *objectVerification) match(expected map[string]string) (map[string]s
 	return hashes, true
 }
 
+// artifactStore returns the shared store or a usable error when this op was
+// constructed without one. It never opens a per-user store of its own.
+func (s *downloadStore) artifactStore() (*artifactstore.Store, error) {
+	if s.artifacts == nil {
+		return nil, errors.New("artifact store is unavailable")
+	}
+	return s.artifacts()
+}
+
 func (s *downloadStore) cacheHit() {
 	s.progressMu.Lock()
 	defer s.progressMu.Unlock()
@@ -137,11 +137,10 @@ func (s *downloadStore) cacheHit() {
 func (s *downloadStore) downloaded(bytes int64) {
 	s.progressMu.Lock()
 	defer s.progressMu.Unlock()
-	if s.fetch == nil {
-		return
+	if s.fetch != nil {
+		s.fetch.Downloaded++
+		s.fetch.Bytes += bytes
 	}
-	s.fetch.Downloaded++
-	s.fetch.Bytes += bytes
 }
 
 // DigestFile computes the requested digests and fails when a supplied value
@@ -205,10 +204,7 @@ func digestValues(hashers map[string]hash.Hash, algorithms map[string]string, fi
 // hashes when the artifact becomes part of a lock. A store hit performs no
 // network or cache access; a miss copies verified bytes from the network cache
 // or the network into the store.
-func (s *downloadStore) materialize(
-	ctx context.Context,
-	a *catalog.Artifact,
-) (artifact.MaterializedFile, error) {
+func (s *downloadStore) materialize(ctx context.Context, a *catalog.Artifact) (artifact.MaterializedFile, error) {
 	return s.materializeFor(ctx, a, a.Filename)
 }
 
@@ -241,12 +237,12 @@ func (s *downloadStore) materializeFor(
 		return artifact.MaterializedFile{}, err
 	}
 	var entry *objectVerification
-	if expected := strings.ToLower(strings.TrimSpace(a.Hashes["sha256"])); expected != "" {
-		digest, err := cas.ParseDigest("sha256:" + expected)
+	if pinned := strings.ToLower(strings.TrimSpace(a.Hashes["sha256"])); pinned != "" {
+		digest, err := cas.ParseDigest("sha256:" + pinned)
 		if err != nil {
 			return artifact.MaterializedFile{}, fmt.Errorf(
 				"artifact %s has an invalid sha256 digest %q: %w",
-				a.Filename, expected, err,
+				a.Filename, pinned, err,
 			)
 		}
 		entry = s.verification(digest)
@@ -278,23 +274,14 @@ func (s *downloadStore) materializeFor(
 		if err == nil {
 			entry.record(info, hashes)
 			s.cacheHit()
-			s.logger.Debug(
-				"artifact verified",
-				"file", a.Filename,
-				"sha256", hashes["sha256"],
-				"source", "store",
-			)
+			s.logger.Debug("artifact verified", "file", a.Filename, "sha256", hashes["sha256"], "source", "store")
 			return artifact.MaterializedFile{Path: destination, Hashes: hashes}, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			if s.storeOnly {
 				return artifact.MaterializedFile{}, err
 			}
-			s.logger.Debug(
-				"store object is unusable; acquiring again",
-				"file", a.Filename,
-				"error", err,
-			)
+			s.logger.Debug("store object is unusable; acquiring again", "file", a.Filename, "error", err)
 		}
 	}
 	if s.storeOnly {
@@ -317,11 +304,7 @@ func (s *downloadStore) materializeFor(
 	} else if info, statErr := os.Lstat(destination); statErr == nil && info.Mode().IsRegular() {
 		entry.record(info, hashes)
 	}
-	s.logger.Debug(
-		"artifact verified",
-		"file", a.Filename,
-		"sha256", hashes["sha256"],
-	)
+	s.logger.Debug("artifact verified", "file", a.Filename, "sha256", hashes["sha256"])
 	return artifact.MaterializedFile{Path: destination, Hashes: hashes}, nil
 }
 
@@ -394,8 +377,7 @@ func importFile(
 		return cas.Object{}, nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, writer.Abort()) }()
-	drains := append(writers, writer)
-	if _, err := io.Copy(io.MultiWriter(drains...), file); err != nil {
+	if _, err := io.Copy(io.MultiWriter(append(writers, writer)...), file); err != nil {
 		return cas.Object{}, nil, fmt.Errorf("ingest artifact: %w", err)
 	}
 	hashes, err = digestValues(hashers, expected, display)
@@ -483,14 +465,8 @@ func (s *downloadStore) downloadArtifact(
 		_, copyErr := io.Copy(out, cached)
 		closeErr := out.Close()
 		cachedErr := cached.Close()
-		if copyErr != nil {
-			return "", cleanup, copyErr
-		}
-		if closeErr != nil {
-			return "", cleanup, closeErr
-		}
-		if cachedErr != nil {
-			return "", cleanup, cachedErr
+		if err := errors.Join(copyErr, closeErr, cachedErr); err != nil {
+			return "", cleanup, err
 		}
 		s.cacheHit()
 		return destination, cleanup, nil
@@ -508,19 +484,9 @@ func (s *downloadStore) downloadArtifact(
 		s.progressMu.Lock()
 		s.trace.fetchStarted(transferName, size)
 		s.progressMu.Unlock()
-		return &fetchReader{
-			reader: reader,
-			name:   transferName,
-			total:  size,
-			read:   &read,
-			store:  s,
-		}
+		return &fetchReader{reader: reader, name: transferName, total: size, read: &read, store: s}
 	}
-	s.logger.Debug(
-		"artifact fetch",
-		"file", a.Filename,
-		"host", downloadHost(options.RequestURL),
-	)
+	s.logger.Debug("artifact fetch", "file", a.Filename, "host", downloadHost(options.RequestURL))
 	started := time.Now()
 	result, err := s.network.CachedDownload(ctx, identity, directory, options)
 	if err != nil {
