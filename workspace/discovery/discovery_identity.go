@@ -177,28 +177,6 @@ func NewHybridIdentity(
 	}
 }
 
-// NewProxyIdentity is a network proxy.
-func NewProxyIdentity(product string, version versionpkg.Version) Identity {
-	product = strings.ToLower(strings.TrimSpace(product))
-	parsed, ok := server.ParseProduct(product)
-	if !ok {
-		return Identity{}
-	}
-	ecosystem := parsed.Ecosystem()
-	switch ecosystem {
-	case catalog.EcosystemBungeeCord, catalog.EcosystemVelocity:
-	default:
-		return Identity{}
-	}
-	return Identity{
-		primary: catalog.VersionedRef{
-			Ecosystem: ecosystem,
-			Name:      catalog.Name(product),
-			Version:   normalizedVersion(version),
-		},
-	}
-}
-
 // NewCoreIdentity is a server core observed by product name only, such as
 // Geyser standalone.
 func NewCoreIdentity(product string, version versionpkg.Version) Identity {

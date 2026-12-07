@@ -31,16 +31,6 @@ type Lease struct {
 	closeErr  error
 }
 
-// AcquireOperation acquires a lease on the per-user artifact store.
-func AcquireOperation() (*Lease, error) {
-	store, err := Open()
-	if err != nil {
-		return nil, err
-	}
-	defer store.Close()
-	return store.AcquireLease()
-}
-
 // AcquireLease creates and locks a unique operation lease. Lease creation is
 // serialized by the same gate a collection uses, so a sweep either observes
 // the lease before deleting or waits for the lease to exist.

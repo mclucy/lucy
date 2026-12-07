@@ -121,12 +121,6 @@ func (t Target) moduleNamespace(d catalog.Ecosystem) catalog.Ecosystem {
 	return runtime.ModuleNamespace(d)
 }
 
-// ModuleNamespace returns the ecosystem that scopes module identities of
-// descriptor ecosystem d on target.
-func (t Target) ModuleNamespace(d catalog.Ecosystem) catalog.Ecosystem {
-	return t.moduleNamespace(d)
-}
-
 // DescriptorLoader returns the loader whose descriptor precedence reads an
 // artifact of a package in ecosystem. A runtime that loads the ecosystem
 // reads the artifact as its own loader would.
