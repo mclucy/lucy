@@ -14,7 +14,7 @@ func infoOperationFailure(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	if ctx != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return infoCancellation(ctx.Err())
 	}
 	if errors.Is(err, context.Canceled) {
@@ -24,15 +24,7 @@ func infoOperationFailure(ctx context.Context, err error) error {
 }
 
 func infoCancellation(cause error) *report.Detail {
-	if cause == nil {
-		cause = context.Canceled
-	}
-	return &report.Detail{
-		Title: "info interrupted",
-		Lines: []string{"The operation was cancelled."},
-		Code:  cli.CodeOperationCancelled,
-		Cause: cause,
-	}
+	return infoDetail("info interrupted", "", cli.CodeOperationCancelled, cause, "The operation was cancelled.")
 }
 
 // infoNormalizeWarnings keeps the warning stream one line per entry and
@@ -71,13 +63,4 @@ func infoFinalizeDocument(
 		output.Warn(errors.New(warning))
 	}
 	return document.withWarnings(output.Warnings()), nil
-}
-
-func infoWriteFailure(err error) *report.Detail {
-	return &report.Detail{
-		Title: "cannot write info output",
-		Lines: []string{err.Error()},
-		Code:  infoErrorWrite,
-		Cause: err,
-	}
 }

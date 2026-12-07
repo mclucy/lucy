@@ -19,12 +19,7 @@ func infoObserveWorkspace(ctx context.Context, root string) *workspace.Workspace
 	if root == "" {
 		return nil
 	}
-	return workspace.Observe(
-		ctx,
-		root,
-		discovery.InferredRequest{Policy: discovery.PolicyPreferModified},
-		nil,
-	)
+	return workspace.Observe(ctx, root, discovery.InferredRequest{Policy: discovery.PolicyPreferModified}, nil)
 }
 
 // infoReadLock reports the workspace lock when one is readable. A missing or
@@ -53,9 +48,17 @@ func infoInstalledAt(
 		return nil
 	}
 
-	locked := infoLockProjectPackages(lock, request)
-	matches := make([]workspace.DiscoveredPackage, 0, len(observed.Packages))
-	matchedLock := make([]*document.Package, 0, len(observed.Packages))
+	var locked []*document.Package
+	if lock != nil {
+		for index := range lock.Packages {
+			lockedPackage := &lock.Packages[index]
+			if infoLockPackageMatches(lockedPackage, request) {
+				locked = append(locked, lockedPackage)
+			}
+		}
+	}
+	var matches []workspace.DiscoveredPackage
+	var matchedLock []*document.Package
 
 	// A lock binding names the project; the recorded filename ties that
 	// binding to an observed file even when the descriptor uses another id.
@@ -79,7 +82,8 @@ func infoInstalledAt(
 			identityLock = locked[0]
 		}
 		for _, observedPackage := range observed.Packages {
-			if !infoInstalledNameMatches(request, observedPackage.ID) {
+			if !infoNameMatches(request, observedPackage.ID.Provider,
+				observedPackage.ID.Name.String()) {
 				continue
 			}
 			matches = append(matches, observedPackage)
@@ -90,19 +94,21 @@ func infoInstalledAt(
 		return nil
 	}
 
+	// Several observed files can satisfy one request; a file whose identity
+	// names the request wins over a filename-only match.
 	if len(matches) > 1 {
-		identityMatches := make([]workspace.DiscoveredPackage, 0, len(matches))
-		identityLocks := make([]*document.Package, 0, len(matches))
+		named := make([]workspace.DiscoveredPackage, 0, len(matches))
+		namedLock := make([]*document.Package, 0, len(matches))
 		for index, match := range matches {
-			if !infoInstalledNameMatches(request, match.ID) {
+			if !infoNameMatches(request, match.ID.Provider,
+				match.ID.Name.String()) {
 				continue
 			}
-			identityMatches = append(identityMatches, match)
-			identityLocks = append(identityLocks, matchedLock[index])
+			named = append(named, match)
+			namedLock = append(namedLock, matchedLock[index])
 		}
-		if len(identityMatches) > 0 {
-			matches = identityMatches
-			matchedLock = identityLocks
+		if len(named) > 0 {
+			matches, matchedLock = named, namedLock
 		}
 	}
 
@@ -113,7 +119,6 @@ func infoInstalledAt(
 		}
 	}
 	installed := matches[best]
-	lockedPackage := matchedLock[best]
 	versionText := infoVersionText(installed.ID.Version)
 	for _, match := range matches {
 		if infoVersionText(match.ID.Version) != versionText {
@@ -121,9 +126,8 @@ func infoInstalledAt(
 			break
 		}
 	}
-
 	return &infoInstalled{
-		Ref:     infoInstalledRef(installed, lockedPackage, request),
+		Ref:     infoInstalledRef(installed, matchedLock[best], request),
 		Version: versionText,
 		Path:    infoClean(style.DisplayPath(root, installed.Path), infoTextPath),
 	}
@@ -151,42 +155,27 @@ func infoInstalledRef(
 	if infoProviderUsable(request.Provider) {
 		return infoProjectRef(request.Name.String(), request.Provider, version.Any)
 	}
-	return infoProjectRef(
-		installed.ID.Name.String(),
-		catalog.ProviderUnspecified,
-		version.Any,
-	)
+	return infoProjectRef(installed.ID.Name.String(), catalog.ProviderUnspecified, version.Any)
 }
 
-func infoLockProjectPackages(
-	lock *document.Lock,
-	request catalog.Ref,
-) []*document.Package {
-	if lock == nil {
-		return nil
-	}
-	matches := make([]*document.Package, 0, len(lock.Packages))
-	for index := range lock.Packages {
-		lockedPackage := &lock.Packages[index]
-		if infoLockPackageMatches(lockedPackage, request) {
-			matches = append(matches, lockedPackage)
-		}
-	}
-	return matches
-}
-
-func infoLockPackageMatches(
+// infoLockBinding reports the requirement that names the request. The
+// requirement proves which upstream project the lock package satisfies.
+func infoLockBinding(
 	lockedPackage *document.Package,
 	request catalog.Ref,
-) bool {
+) (catalog.Provider, string, bool) {
 	for _, binding := range lockedPackage.Requirements() {
 		provider, project, err := document.ParseReference(binding.Reference)
-		if err != nil {
-			continue
+		if err == nil && infoNameMatches(request, provider, project) {
+			return provider, project, true
 		}
-		if infoProjectIdentityMatches(request, provider, project) {
-			return true
-		}
+	}
+	return catalog.ProviderUnspecified, "", false
+}
+
+func infoLockPackageMatches(lockedPackage *document.Package, request catalog.Ref) bool {
+	if _, _, ok := infoLockBinding(lockedPackage, request); ok {
+		return true
 	}
 	provider := lockedPackage.Provider
 	if !infoProviderUsable(provider) {
@@ -201,55 +190,18 @@ func infoLockPackageMatches(
 		infoNormalizedName(request.Name.String())
 }
 
-func infoProjectIdentityMatches(
-	request catalog.Ref,
-	provider catalog.Provider,
-	project string,
-) bool {
-	if infoProviderUsable(request.Provider) &&
-		infoProviderUsable(provider) &&
-		request.Provider != provider {
-		return false
-	}
-	return infoNormalizedName(project) ==
-		infoNormalizedName(request.Name.String())
-}
-
-func infoInstalledNameMatches(
-	request catalog.Ref,
-	identity catalog.VersionedRef,
-) bool {
-	if infoNormalizedName(identity.Name.String()) !=
+// infoNameMatches reports whether a provider and project name describe the
+// requested package. An unspecified provider on either side accepts the name.
+func infoNameMatches(request catalog.Ref, project catalog.Provider, name string) bool {
+	if infoNormalizedName(name) !=
 		infoNormalizedName(request.Name.String()) {
 		return false
 	}
-	if !infoProviderUsable(request.Provider) {
-		return true
+	if infoProviderUsable(request.Provider) &&
+		infoProviderUsable(project) {
+		return request.Provider == project
 	}
-	if !infoProviderUsable(identity.Provider) {
-		return true
-	}
-	return request.Provider == identity.Provider
-}
-
-func infoLockPackageProvider(
-	lockedPackage *document.Package,
-) catalog.Provider {
-	if infoProviderUsable(lockedPackage.Provider) {
-		return lockedPackage.Provider
-	}
-	provider := catalog.ProviderUnspecified
-	for _, binding := range lockedPackage.Requirements() {
-		candidate, _, err := document.ParseReference(binding.Reference)
-		if err != nil || !infoProviderUsable(candidate) {
-			continue
-		}
-		if provider != catalog.ProviderUnspecified && provider != candidate {
-			return catalog.ProviderUnspecified
-		}
-		provider = candidate
-	}
-	return provider
+	return true
 }
 
 // infoLockPackageIdentity reports the project identity this lock package
@@ -259,21 +211,22 @@ func infoLockPackageIdentity(
 	lockedPackage *document.Package,
 	request catalog.Ref,
 ) (catalog.Provider, string) {
+	if provider, project, ok := infoLockBinding(lockedPackage, request); ok {
+		return provider, project
+	}
+	if infoProviderUsable(lockedPackage.Provider) {
+		return lockedPackage.Provider, lockedPackage.ProjectID
+	}
+	provider := catalog.ProviderUnspecified
 	for _, binding := range lockedPackage.Requirements() {
-		provider, project, err := document.ParseReference(binding.Reference)
-		if err != nil {
+		candidate, _, err := document.ParseReference(binding.Reference)
+		if err != nil || !infoProviderUsable(candidate) {
 			continue
 		}
-		if infoProjectIdentityMatches(request, provider, project) {
-			return provider, project
+		if provider != catalog.ProviderUnspecified && provider != candidate {
+			return catalog.ProviderUnspecified, lockedPackage.ProjectID
 		}
+		provider = candidate
 	}
-	return infoLockPackageProvider(lockedPackage), lockedPackage.ProjectID
-}
-
-func infoProviderLabel(provider catalog.Provider) string {
-	if !infoProviderUsable(provider) {
-		return "the provider"
-	}
-	return provider.Title()
+	return provider, lockedPackage.ProjectID
 }

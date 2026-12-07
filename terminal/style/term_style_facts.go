@@ -42,14 +42,38 @@ func (t *FactTable) add(row factRow) {
 	t.sections[last] = append(t.sections[last], row)
 }
 
-// Render lays the table out with one label column.
-func (t *FactTable) Render(width int, theme Theme) string {
+// UnwrappedWidth returns the width that renders every fitted value without
+// wrapping, so piped output keeps a URL or path on one line.
+func (t *FactTable) UnwrappedWidth(width int) int {
+	keyWidth := t.keyWidth()
+	valueWidth := 0
+	for _, section := range t.sections {
+		for _, row := range section {
+			value := row.value
+			if row.fit != nil {
+				value = row.fit(1 << 20)
+			}
+			for _, line := range strings.Split(value, "\n") {
+				valueWidth = max(valueWidth, ansi.StringWidth(line))
+			}
+		}
+	}
+	return max(width, keyWidth+2+valueWidth)
+}
+
+func (t *FactTable) keyWidth() int {
 	keyWidth := 0
 	for _, section := range t.sections {
 		for _, row := range section {
 			keyWidth = max(keyWidth, ansi.StringWidth(row.key))
 		}
 	}
+	return keyWidth
+}
+
+// Render lays the table out with one label column.
+func (t *FactTable) Render(width int, theme Theme) string {
+	keyWidth := t.keyWidth()
 	keyWidth = min(keyWidth, max(1, width/3))
 	valueWidth := max(1, width-keyWidth-2)
 	indent := strings.Repeat(" ", keyWidth+2)

@@ -37,10 +37,7 @@ func NewCommand(
 				return nil, cobra.ShellCompDirectiveNoFileComp
 			}
 			candidates, _ := cli.CompletePackageIDSuggestions(
-				cmd.Context(),
-				inv.Directory,
-				toComplete,
-			)
+				cmd.Context(), inv.Directory, toComplete)
 			return candidates, cobra.ShellCompDirectiveDefault
 		},
 	}
@@ -48,7 +45,10 @@ func NewCommand(
 	return (cli.Command[infoDocument]{
 		Cobra: cmd,
 		Sink:  cli.Query,
-		Run: func(cmd *cobra.Command, output *cli.Output, args []string) (infoDocument, error) {
+		Run: func(cmd *cobra.Command, output *cli.Output, args []string) (
+			infoDocument,
+			error,
+		) {
 			return actionInfo(cmd, output, inv, apps, args)
 		},
 		Text: func(
@@ -63,17 +63,14 @@ func NewCommand(
 				screen style.Terminal,
 			) error {
 				rendered := renderInfoDocument(
-					document,
-					long,
-					inv.Directory,
-					inv.Theme,
-					screen,
-				)
+					document, long, inv.Directory, inv.Theme, screen)
 				if rendered == "" {
 					return nil
 				}
-				if _, err := fmt.Fprintln(out, rendered); err != nil {
-					return infoWriteFailure(err)
+				_, err := fmt.Fprintln(out, rendered)
+				if err != nil {
+					return infoDetail("cannot write info output", "",
+						infoErrorWrite, err, err.Error())
 				}
 				return nil
 			})
@@ -94,24 +91,18 @@ func actionInfo(
 		return nil, err
 	}
 	ctx := cmd.Context()
-
 	root := inv.Directory
 	if err := ctx.Err(); err != nil {
 		return nil, infoCancellation(err)
 	}
 
-	isArtifact, err := isArtifactPath(root, args[0])
+	artifactPath, err := isArtifactPath(root, args[0])
 	if err != nil {
 		return nil, err
 	}
-	if isArtifact {
-		return actionArtifactInfo(
-			ctx,
-			output,
-			machine.Router,
-			root,
-			resolveInfoPath(root, args[0]),
-		)
+	if artifactPath {
+		return actionArtifactInfo(ctx, output, machine.Router, root,
+			resolveInfoPath(root, args[0]))
 	}
 
 	request, err := input.Parse(args[0])
@@ -136,18 +127,14 @@ func resolveAgainstLock(
 	if request.Provider != catalog.ProviderUnspecified {
 		return request, nil
 	}
-
-	reference, err := cli.ResolveLockReference(root, request.Name.String())
+	name := request.Name.String()
+	reference, err := cli.ResolveLockReference(root, name)
 	if err != nil {
-		return catalog.VersionedRef{}, infoAmbiguousReferenceFailure(
-			request.Name.String(),
-			err,
-		)
+		return catalog.VersionedRef{}, infoAmbiguousReferenceFailure(name, err)
 	}
 	if reference == "" {
 		return request, nil
 	}
-
 	resolved, err := input.Parse(reference)
 	if err != nil {
 		return request, nil
@@ -165,18 +152,12 @@ func actionProjectInfo(
 	request catalog.VersionedRef,
 ) (infoDocument, error) {
 	providers, err := router.ResolveInfoProviders(
-		request.Ecosystem,
-		request.Provider,
-	)
+		request.Ecosystem, request.Provider)
 	if err != nil {
 		return nil, infoProviderSelectionFailure(request, err)
 	}
-
 	projectInfo, providerErrors, fetchErr := router.GetInfoFirstSuccess(
-		ctx,
-		providers,
-		request.Ref,
-	)
+		ctx, providers, request.Ref)
 	if fetchErr != nil {
 		if failure := infoOperationFailure(ctx, fetchErr); failure != nil {
 			return nil, failure
@@ -190,7 +171,6 @@ func actionProjectInfo(
 	warnings := infoProviderWarnings(providerErrors)
 	observed := infoObserveWorkspace(ctx, root)
 	lock := infoReadLock(root)
-
 	builds, buildWarnings, err := infoProjectBuilds(ctx, router, projectInfo.Ref)
 	if err != nil {
 		return nil, err
@@ -198,18 +178,9 @@ func actionProjectInfo(
 	warnings = append(warnings, buildWarnings...)
 
 	entry := newInfoProjectEntry(
-		projectInfo.Metadata,
-		projectInfo.Ref,
-		request.Version,
-	)
+		projectInfo.Metadata, projectInfo.Ref, request.Version)
 	entry.Builds = append(entry.Builds, builds...)
-	entry.Installed = infoInstalledAt(
-		root,
-		request.Ref,
-		observed,
-		lock,
-	)
-
+	entry.Installed = infoInstalledAt(root, request.Ref, observed, lock)
 	document := newInfoProjectDocument([]infoProjectDocumentEntry{entry})
 	return infoFinalizeDocument(ctx, document, warnings, output)
 }
@@ -236,10 +207,7 @@ func infoProviderWarnings(
 	sort.Strings(warnings)
 	sort.Strings(notFound)
 	if len(notFound) > 0 {
-		warnings = append(
-			warnings,
-			"not found on "+strings.Join(notFound, ", "),
-		)
+		warnings = append(warnings, "not found on "+strings.Join(notFound, ", "))
 	}
 	return warnings
 }
@@ -270,21 +238,22 @@ func infoProviderFailure(
 	}
 	sort.Strings(lines)
 
-	code := infoErrorProvider
-	title := "cannot retrieve information for " + name
-	hint := "Check the project reference, or pass provider:project to choose a source."
 	if allNotFound {
-		code = infoErrorNotFound
-		title = "project not found: " + name
-		hint = "Check the project name, or pass provider:project to choose a source."
+		return infoDetail(
+			"project not found: "+name,
+			"Check the project name, or pass provider:project to choose a source.",
+			infoErrorNotFound,
+			err,
+			lines...,
+		)
 	}
-	return &report.Detail{
-		Title: title,
-		Lines: lines,
-		Hint:  hint,
-		Code:  code,
-		Cause: err,
-	}
+	return infoDetail(
+		"cannot retrieve information for "+name,
+		"Check the project reference, or pass provider:project to choose a source.",
+		infoErrorProvider,
+		err,
+		lines...,
+	)
 }
 
 func infoProviderSelectionFailure(
@@ -295,40 +264,35 @@ func infoProviderSelectionFailure(
 	if infoProviderUsable(request.Provider) {
 		requested = request.Provider.String()
 	}
-	return &report.Detail{
-		Title: "cannot select an information source",
-		Lines: []string{
-			infoClean(err.Error(), infoTextLine),
-			"Requested provider: " + requested,
-		},
-		Hint:  "Pass provider:project to choose a source, for example modrinth:project.",
-		Code:  infoErrorProviderPick,
-		Cause: err,
-	}
+	return infoDetail(
+		"cannot select an information source",
+		"Pass provider:project to choose a source, for example modrinth:project.",
+		infoErrorProviderPick,
+		err,
+		infoClean(err.Error(), infoTextLine),
+		"Requested provider: "+requested,
+	)
 }
 
 func infoReferenceFailure(reference string, err error) error {
-	return &report.Detail{
-		Title: "cannot parse package reference",
-		Lines: []string{
-			infoClean(reference, infoTextLine),
-			infoClean(err.Error(), infoTextLine),
-		},
-		Hint:  "Use provider:project@version, for example modrinth:fabric-api.",
-		Code:  infoErrorReference,
-		Cause: err,
-	}
+	return infoDetail(
+		"cannot parse package reference",
+		"Use provider:project@version, for example modrinth:fabric-api.",
+		infoErrorReference,
+		err,
+		infoClean(reference, infoTextLine),
+		infoClean(err.Error(), infoTextLine),
+	)
 }
 
 func infoAmbiguousReferenceFailure(name string, err error) error {
-	return &report.Detail{
-		Title: "cannot resolve " + infoClean(name, infoTextLine) +
-			" in the current lock",
-		Lines: []string{infoClean(err.Error(), infoTextLine)},
-		Hint:  "Pass an explicit provider:project reference.",
-		Code:  infoErrorAmbiguous,
-		Cause: err,
-	}
+	return infoDetail(
+		"cannot resolve "+infoClean(name, infoTextLine)+" in the current lock",
+		"Pass an explicit provider:project reference.",
+		infoErrorAmbiguous,
+		err,
+		infoClean(err.Error(), infoTextLine),
+	)
 }
 
 func infoIsNotFound(err error) bool {
@@ -336,4 +300,22 @@ func infoIsNotFound(err error) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "not found")
+}
+
+// infoDetail builds the shared failure shape: what failed, what to do, and
+// the stable code main maps to an exit status.
+func infoDetail(
+	title string,
+	hint string,
+	code string,
+	cause error,
+	lines ...string,
+) *report.Detail {
+	return &report.Detail{
+		Title: title,
+		Lines: lines,
+		Hint:  hint,
+		Code:  code,
+		Cause: cause,
+	}
 }

@@ -20,19 +20,19 @@ func isArtifactPath(root, path string) (bool, error) {
 	if !artifact.SupportsPath(path) {
 		return false, nil
 	}
-
 	resolved := resolveInfoPath(root, path)
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return true, infoArtifactPathFailure(root, path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return true, &report.Detail{
-			Title: infoDisplayPath(root, path) + " is not a regular file",
-			Lines: []string{"A directory or special file cannot be inspected."},
-			Hint:  "Pass a packaged JAR, ZIP, PYZ, or MCDR file.",
-			Code:  infoErrorArtifactRead,
-		}
+		return true, infoDetail(
+			infoDisplayPath(root, path)+" is not a regular file",
+			"Pass a packaged JAR, ZIP, PYZ, or MCDR file.",
+			infoErrorArtifactRead,
+			nil,
+			"A directory or special file cannot be inspected.",
+		)
 	}
 	return true, nil
 }
@@ -51,21 +51,11 @@ func actionArtifactInfo(
 	if err != nil {
 		return nil, infoArtifactReadFailure(root, filePath, err)
 	}
-	infos = artifact.PreferredPackageInfos(
-		infos,
-		catalog.EcosystemUnspecified,
-	)
+	infos = artifact.PreferredPackageInfos(infos, catalog.EcosystemUnspecified)
 	if len(infos) == 0 {
 		return nil, infoArtifactEmptyFailure(root, filePath)
 	}
-
-	document, warnings, err := buildArtifactDocument(
-		ctx,
-		router,
-		root,
-		filePath,
-		infos,
-	)
+	document, warnings, err := buildArtifactDocument(ctx, router, root, filePath, infos)
 	if err != nil {
 		return nil, err
 	}
@@ -82,20 +72,13 @@ type artifactLookup struct {
 	Warnings []string
 }
 
-func (l artifactLookup) Matched() bool {
-	return l.Ref != nil
-}
-
 func lookupArtifactUpstream(
 	ctx context.Context,
 	router *routing.Router,
 	filePath string,
 ) (artifactLookup, error) {
 	result := artifactLookup{}
-	hashLookup := router.ResolveArtifactByHash(
-		ctx,
-		artifact.File{Path: filePath},
-	)
+	hashLookup := router.ResolveArtifactByHash(ctx, artifact.File{Path: filePath})
 	if err := ctx.Err(); err != nil {
 		return result, infoCancellation(err)
 	}
@@ -112,10 +95,7 @@ func lookupArtifactUpstream(
 		ref := lookup.Release.Ref
 		result.Ref = &ref
 	case upstream.Miss:
-		result.Warnings = append(
-			result.Warnings,
-			"no upstream project publishes a file with this hash",
-		)
+		result.Warnings = append(result.Warnings, "no upstream project publishes a file with this hash")
 		return result, nil
 	case upstream.Failed:
 		for _, providerErr := range lookup.Errors {
@@ -125,15 +105,11 @@ func lookupArtifactUpstream(
 				providerErr.Err,
 			))
 		}
-		result.Warnings = append(
-			result.Warnings,
-			"could not check whether this file exists upstream",
-		)
+		result.Warnings = append(result.Warnings, "could not check whether this file exists upstream")
 		return result, nil
 	}
 
 	ref := *result.Ref
-
 	providers, err := router.ResolveInfoProviders(ref.Ecosystem, ref.Provider)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
@@ -143,12 +119,7 @@ func lookupArtifactUpstream(
 		))
 		return result, nil
 	}
-
-	info, providerErrors, lookupErr := router.GetInfoFirstSuccess(
-		ctx,
-		providers,
-		ref.Ref,
-	)
+	info, providerErrors, lookupErr := router.GetInfoFirstSuccess(ctx, providers, ref.Ref)
 	if err := ctx.Err(); err != nil {
 		return result, infoCancellation(err)
 	}
@@ -187,20 +158,22 @@ func buildArtifactDocument(
 	if err != nil {
 		return nil, nil, err
 	}
-
 	warnings := append([]string{}, lookup.Warnings...)
 	single := len(infos) == 1
 	attributed := 0
 	entries := make([]infoArchiveDocumentEntry, 0, len(infos))
 	for _, info := range infos {
-		upstreamRef, match := infoArtifactUpstream(info, single, lookup)
+		var upstreamRef *catalog.VersionedRef
+		var match *upstream.Info
+		if lookup.Ref != nil && (single ||
+			infoNormalizedName(info.Ref.Name.String()) ==
+				infoNormalizedName(lookup.Ref.Name.String())) {
+			upstreamRef, match = lookup.Ref, lookup.Info
+		}
 		if upstreamRef != nil {
 			attributed++
 		}
-		entries = append(
-			entries,
-			newInfoArchiveEntry(info, upstreamRef, match),
-		)
+		entries = append(entries, newInfoArchiveEntry(info, upstreamRef, match))
 	}
 	if lookup.Ref != nil && !single && attributed == 0 {
 		warnings = append(warnings, fmt.Sprintf(
@@ -208,60 +181,54 @@ func buildArtifactDocument(
 			lookup.Ref.String(),
 		))
 	}
-	return newInfoArtifactDocument(
-		infoDisplayPath(root, filePath),
-		entries,
-	), warnings, nil
+	return newInfoArtifactDocument(infoDisplayPath(root, filePath), entries), warnings, nil
 }
 
 func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 	label := infoDisplayPath(root, path)
+	line := infoClean(err.Error(), infoTextLine)
 	if errors.Is(err, os.ErrNotExist) {
-		return &report.Detail{
-			Title: "file not found: " + label,
-			Lines: []string{infoClean(err.Error(), infoTextLine)},
-			Hint:  "Check the path, or pass a package reference instead.",
-			Code:  infoErrorArtifactMiss,
-			Cause: err,
-		}
+		return infoDetail(
+			"file not found: "+label,
+			"Check the path, or pass a package reference instead.",
+			infoErrorArtifactMiss,
+			err,
+			line,
+		)
 	}
-	return &report.Detail{
-		Title: "cannot inspect file: " + label,
-		Lines: []string{infoClean(err.Error(), infoTextLine)},
-		Hint:  "Check that the file is readable.",
-		Code:  infoErrorArtifactRead,
-		Cause: err,
-	}
+	return infoDetail(
+		"cannot inspect file: "+label,
+		"Check that the file is readable.",
+		infoErrorArtifactRead,
+		err,
+		line,
+	)
 }
 
 func infoArtifactReadFailure(root, path string, err error) *report.Detail {
-	return &report.Detail{
-		Title: "cannot read file: " + infoDisplayPath(root, path),
-		Lines: []string{infoClean(err.Error(), infoTextLine)},
-		Hint:  "Pass a readable JAR, ZIP, PYZ, or MCDR file.",
-		Code:  infoErrorArtifactRead,
-		Cause: err,
-	}
+	return infoDetail(
+		"cannot read file: "+infoDisplayPath(root, path),
+		"Pass a readable JAR, ZIP, PYZ, or MCDR file.",
+		infoErrorArtifactRead,
+		err,
+		infoClean(err.Error(), infoTextLine),
+	)
 }
 
 func infoArtifactEmptyFailure(root, path string) *report.Detail {
-	return &report.Detail{
-		Title: "no package information in " + infoDisplayPath(root, path),
-		Lines: []string{
-			"The archive contains no descriptor Lucy can read.",
-		},
-		Hint: "Check that the file is a packaged mod or plugin.",
-		Code: infoErrorArtifactEmpty,
-	}
+	return infoDetail(
+		"no package information in "+infoDisplayPath(root, path),
+		"Check that the file is a packaged mod or plugin.",
+		infoErrorArtifactEmpty,
+		nil,
+		"The archive contains no descriptor Lucy can read.",
+	)
 }
 
 // infoDisplayPath keeps the document's file field and error labels stable
 // without exposing an absolute workspace path.
 func infoDisplayPath(root, path string) string {
-	return infoClean(
-		style.DisplayPath(root, resolveInfoPath(root, path)),
-		infoTextPath,
-	)
+	return infoClean(style.DisplayPath(root, resolveInfoPath(root, path)), infoTextPath)
 }
 
 // resolveInfoPath anchors a user-supplied artifact path at the invocation
