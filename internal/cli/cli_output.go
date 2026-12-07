@@ -219,6 +219,7 @@ func (o *installOutput) Render(result *install.Result) error {
 		return nil
 	}
 	result.Warnings = append(result.Warnings, warningMessages(javaWarnings(result.Java))...)
+	unprinted := result.Warnings
 	result.Warnings = append(result.Warnings, o.Warnings()...)
 	if o.JSON() {
 		return installJSON.Write(o.Output, result)
@@ -250,7 +251,7 @@ func (o *installOutput) Render(result *install.Result) error {
 	}
 	// Flush the summary before warnings so the two surfaces cannot interleave.
 	o.renderer.Close()
-	for _, warning := range result.Warnings {
+	for _, warning := range unprinted {
 		o.warn(errors.New(warning))
 	}
 	for _, diagnostic := range result.Diagnostics {
