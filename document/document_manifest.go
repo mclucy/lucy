@@ -107,24 +107,10 @@ func ParseReference(ref string) (provider catalog.Provider, project string, err 
 		return catalog.ProviderUnknown, "", fmt.Errorf("require provider:project reference, got %q", ref)
 	}
 	provider, ok = catalog.ParseProvider(providerKey)
-	if !ok || !isPackageProvider(provider) {
+	if !ok || !provider.IsPackageRegistry() {
 		return catalog.ProviderUnknown, "", fmt.Errorf("unsupported package provider %q", providerKey)
 	}
 	return provider, project, nil
-}
-
-func isPackageProvider(provider catalog.Provider) bool {
-	switch provider {
-	case catalog.ProviderModrinth, catalog.ProviderCurseForge,
-		catalog.ProviderHangar, catalog.ProviderSpiget, catalog.ProviderMCDR:
-		return true
-	case catalog.ProviderUnspecified, catalog.ProviderUnknown,
-		catalog.ProviderGitHub, catalog.ProviderMojang, catalog.ProviderFabric,
-		catalog.ProviderQuilt, catalog.ProviderForge, catalog.ProviderNeoForge,
-		catalog.ProviderPaperMC, catalog.ProviderPurpur, catalog.ProviderMaven,
-		catalog.ProviderPyPI:
-	}
-	return false
 }
 
 // NormalizeName trims and validates the user-facing name of a workspace.
@@ -187,13 +173,11 @@ func (m *Manifest) Normalize() error {
 	if m.Server.Core.ProductVersion == "" {
 		m.Server.Core.ProductVersion = version.Any
 	}
-	if m.Server.Directory == "" {
-		m.Server.Directory = "."
-	}
-	if err := SafeRelativePath(m.Server.Directory); err != nil {
+	directory, err := normalizedDirectory(m.Server.Directory)
+	if err != nil {
 		return err
 	}
-	m.Server.Directory = filepath.ToSlash(filepath.Clean(m.Server.Directory))
+	m.Server.Directory = directory
 	if err := m.Server.Java.normalize(); err != nil {
 		return err
 	}
@@ -212,13 +196,11 @@ func (m *Manifest) Normalize() error {
 		}
 	}
 	if m.MCDR != nil {
-		if m.MCDR.Directory == "" {
-			m.MCDR.Directory = "."
-		}
-		if err := SafeRelativePath(m.MCDR.Directory); err != nil {
+		directory, err := normalizedDirectory(m.MCDR.Directory)
+		if err != nil {
 			return err
 		}
-		m.MCDR.Directory = filepath.ToSlash(filepath.Clean(m.MCDR.Directory))
+		m.MCDR.Directory = directory
 		if m.MCDR.Version == "" {
 			m.MCDR.Version = version.Any
 		}
@@ -252,24 +234,25 @@ func normalizeRequirements(requirements map[string]Requirement) error {
 // DecodeManifest validates manifest bytes from a reader.
 func DecodeManifest(reader io.Reader) (*Manifest, error) {
 	m := &Manifest{}
-	loader, err := yaml.NewLoader(reader, yaml.WithKnownFields())
-	if err != nil {
-		return nil, fmt.Errorf("decode manifest: %w", err)
-	}
-	if err := loader.Load(m); err != nil {
-		return nil, fmt.Errorf("decode manifest: %w", err)
-	}
-	var extra any
-	if err := loader.Load(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("manifest must contain one YAML document")
-		}
-		return nil, fmt.Errorf("decode manifest tail: %w", err)
+	if err := decodeDocument(reader, "manifest", m); err != nil {
+		return nil, err
 	}
 	if err := m.Normalize(); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// normalizedDirectory normalizes a declared directory and defaults it to the
+// workspace root.
+func normalizedDirectory(directory string) (string, error) {
+	if directory == "" {
+		directory = "."
+	}
+	if err := SafeRelativePath(directory); err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(filepath.Clean(directory)), nil
 }
 
 func (m *Manifest) Fingerprint() (string, error) {

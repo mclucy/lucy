@@ -57,14 +57,11 @@ func (s Service[T]) Snapshot(value *T) ([]byte, error) {
 }
 
 func (s Service[T]) Write(value *T) error {
-	data, err := s.writeBytes(value)
+	data, err := s.mergedBytes(value)
 	if err != nil {
 		return err
 	}
-	if err := fsutil.AtomicWrite(s.path, data, s.mode); err != nil {
-		return err
-	}
-	return nil
+	return fsutil.AtomicWrite(s.path, data, s.mode)
 }
 
 // Replace writes a fresh document without merging the previous contents.
@@ -76,9 +73,9 @@ func (s Service[T]) Replace(value *T) error {
 	return fsutil.AtomicWrite(s.path, data, s.mode)
 }
 
-// writeBytes merges value into the document the path already holds. A missing
+// mergedBytes merges value into the document the path already holds. A missing
 // document is encoded fresh.
-func (s Service[T]) writeBytes(value *T) ([]byte, error) {
+func (s Service[T]) mergedBytes(value *T) ([]byte, error) {
 	if s.codec.Merge == nil {
 		return s.Snapshot(value)
 	}
@@ -92,9 +89,9 @@ func (s Service[T]) writeBytes(value *T) ([]byte, error) {
 	return s.codec.Merge(existing, value)
 }
 
-// writeRootBytes merges value into the document relative names inside root. A
+// rootBytes merges value into the document relative names inside root. A
 // missing document is encoded fresh.
-func (s Service[T]) writeRootBytes(root *os.Root, relative string, value *T) ([]byte, error) {
+func (s Service[T]) rootBytes(root *os.Root, relative string, value *T) ([]byte, error) {
 	if s.codec.Merge == nil {
 		return s.Snapshot(value)
 	}
@@ -106,8 +103,7 @@ func (s Service[T]) writeRootBytes(root *os.Root, relative string, value *T) ([]
 		return nil, err
 	}
 	existing, readErr := io.ReadAll(file)
-	closeErr := file.Close()
-	if err := errors.Join(readErr, closeErr); err != nil {
+	if err := errors.Join(readErr, file.Close()); err != nil {
 		return nil, err
 	}
 	return s.codec.Merge(existing, value)
@@ -132,12 +128,9 @@ func (s Service[T]) Create(value *T) error {
 		root,
 		filepath.Base(s.path),
 		bytes.NewReader(data),
-		fsutil.WriteOptions{Mode: s.mode, Replace: false},
+		fsutil.WriteOptions{Mode: s.mode},
 	)
-	if err := errors.Join(writeErr, root.Close()); err != nil {
-		return err
-	}
-	return nil
+	return errors.Join(writeErr, root.Close())
 }
 
 // ReadRoot reads relative inside root. The root confines every path component
@@ -154,7 +147,7 @@ func (s Service[T]) ReadRoot(root *os.Root, relative string) (*T, error) {
 // WriteRoot replaces relative inside root with value and retains the
 // permissions of the file it replaces.
 func (s Service[T]) WriteRoot(root *os.Root, relative string, value *T) error {
-	data, err := s.writeRootBytes(root, relative, value)
+	data, err := s.rootBytes(root, relative, value)
 	if err != nil {
 		return err
 	}
@@ -202,24 +195,22 @@ func (s Service[T]) publishRoot(root *os.Root, relative string, data []byte, rep
 
 // ManifestFile returns the service for lucy.yaml in root.
 func ManifestFile(root string) Service[Manifest] {
-	service := NewService(filepath.Join(root, ManifestFilename), Codec[Manifest]{
+	return NewService(filepath.Join(root, ManifestFilename), Codec[Manifest]{
 		Decode: DecodeManifest,
 		Encode: (*Manifest).CanonicalBytes,
 		Merge: func(existing []byte, m *Manifest) ([]byte, error) {
 			return m.MergeBytes(existing)
 		},
 	})
-	return service
 }
 
 // LockFile returns the service for lucy-lock.yaml in root.
 func LockFile(root string) Service[Lock] {
-	service := NewService(filepath.Join(root, LockFilename), Codec[Lock]{
+	return NewService(filepath.Join(root, LockFilename), Codec[Lock]{
 		Decode: DecodeLock,
 		Encode: (*Lock).Snapshot,
 		Merge: func(existing []byte, l *Lock) ([]byte, error) {
 			return l.MergeBytes(existing)
 		},
 	})
-	return service
 }

@@ -115,12 +115,11 @@ func MergeYAML(existing []byte, value any) ([]byte, error) {
 		}
 		// A document that held only comments keeps them as a document header,
 		// independent of the entries written below.
-		document := &yaml.Node{
+		return dumpYAMLNode(&yaml.Node{
 			Kind:        yaml.DocumentNode,
 			HeadComment: header,
 			Content:     []*yaml.Node{&incoming},
-		}
-		return dumpYAMLNode(document)
+		})
 	}
 	mergeYAMLNode(root, &incoming)
 	return dumpYAMLNode(&target)
@@ -247,10 +246,9 @@ func mergeSequenceByPath(existing, incoming *yaml.Node) bool {
 	}
 	for _, entry := range incoming.Content {
 		path, _ := sequenceEntryPath(entry)
-		if _, ok := incomingIndex[path]; !ok {
-			continue
+		if _, ok := incomingIndex[path]; ok {
+			kept = append(kept, cloneYAMLNode(entry))
 		}
-		kept = append(kept, cloneYAMLNode(entry))
 	}
 	existing.Content = kept
 	return true
@@ -336,4 +334,24 @@ func dumpYAMLNode(node *yaml.Node) ([]byte, error) {
 	}
 	dumpErr := dumper.Dump(node)
 	return output.Bytes(), errors.Join(dumpErr, dumper.Close())
+}
+
+// decodeDocument loads exactly one known-fields document into target.
+func decodeDocument(reader io.Reader, name string, target any) error {
+	loader, err := yaml.NewLoader(reader, yaml.WithKnownFields())
+	if err != nil {
+		return fmt.Errorf("decode %s: %w", name, err)
+	}
+	if err := loader.Load(target); err != nil {
+		return fmt.Errorf("decode %s: %w", name, err)
+	}
+	var extra any
+	switch err := loader.Load(&extra); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err == nil:
+		return fmt.Errorf("%s must contain one YAML document", name)
+	default:
+		return fmt.Errorf("decode %s tail: %w", name, err)
+	}
 }
