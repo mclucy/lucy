@@ -27,12 +27,7 @@ const (
 	maxBinarySize   = 256 << 20
 )
 
-func (s *Service) downloadAndReplace(
-	ctx context.Context,
-	opts Options,
-	target *resolved,
-	executable string,
-) error {
+func (s *Service) downloadAndReplace(ctx context.Context, opts Options, target *resolved, executable string) error {
 	expected := strings.ToLower(strings.TrimSpace(target.file.SHA256))
 	if expected == "" {
 		if target.checksums == nil {
@@ -44,7 +39,6 @@ func (s *Service) downloadAndReplace(
 		}
 		expected = digest
 	}
-
 	assetURL := target.base.JoinPath(path.Base(target.file.Name)).String()
 	archive, err := os.CreateTemp("", "lucy-update-*")
 	if err != nil {
@@ -52,7 +46,6 @@ func (s *Service) downloadAndReplace(
 	}
 	archivePath := archive.Name()
 	defer os.Remove(archivePath)
-
 	if err := s.downloadFile(ctx, assetURL, expected, archive, target.file.Name, opts.Progress); err != nil {
 		_ = archive.Close()
 		return err
@@ -60,8 +53,12 @@ func (s *Service) downloadAndReplace(
 	if err := archive.Close(); err != nil {
 		return fmt.Errorf("close the downloaded archive: %w", err)
 	}
-
-	staged, err := extractBinary(archivePath, s.goos, filepath.Dir(executable))
+	var staged string
+	if s.goos == "windows" {
+		staged, err = extractZipBinary(archivePath, filepath.Dir(executable))
+	} else {
+		staged, err = extractTarBinary(archivePath, filepath.Dir(executable))
+	}
 	if err != nil {
 		return err
 	}
@@ -90,7 +87,6 @@ func (s *Service) downloadFile(
 	}
 	req.Header.Set("user-agent", "lucy-self-update")
 	s.logDebug("downloading release asset", "url", rawURL)
-
 	resp, err := s.doer.Do(req)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
@@ -99,20 +95,14 @@ func (s *Service) downloadFile(
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download %s: %s", name, resp.Status)
 	}
-
-	total := resp.ContentLength
-	if total < 0 {
-		total = 0
-	}
+	total := max(resp.ContentLength, 0)
 	if total > maxDownloadSize {
 		return fmt.Errorf("download %s exceeds %d bytes", name, maxDownloadSize)
 	}
-
 	var reader io.Reader = io.LimitReader(resp.Body, maxDownloadSize+1)
 	if progress != nil {
 		reader = &progressReader{reader: reader, name: name, total: total, progress: progress}
 	}
-
 	hasher := sha256.New()
 	written, err := io.Copy(io.MultiWriter(dst, hasher), reader)
 	if err != nil {
@@ -139,7 +129,6 @@ func (s *Service) fetchChecksum(ctx context.Context, rawURL, name string) (strin
 		return "", fmt.Errorf("build the checksum request: %w", err)
 	}
 	req.Header.Set("user-agent", "lucy-self-update")
-
 	resp, err := s.doer.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch checksums: %w", err)
@@ -152,14 +141,10 @@ func (s *Service) fetchChecksum(ctx context.Context, rawURL, name string) (strin
 	if err != nil {
 		return "", fmt.Errorf("read checksums: %w", err)
 	}
-
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
-		if len(fields) != 2 || len(fields[0]) != 64 {
-			continue
-		}
-		if strings.TrimPrefix(fields[1], "*") == path.Base(name) {
+		if len(fields) == 2 && len(fields[0]) == 64 && strings.TrimPrefix(fields[1], "*") == path.Base(name) {
 			return strings.ToLower(fields[0]), nil
 		}
 	}
@@ -169,26 +154,17 @@ func (s *Service) fetchChecksum(ctx context.Context, rawURL, name string) (strin
 	return "", fmt.Errorf("checksum missing for %s", name)
 }
 
-func extractBinary(archivePath, goos, dir string) (string, error) {
-	if goos == "windows" {
-		return extractZipBinary(archivePath, dir)
-	}
-	return extractTarBinary(archivePath, dir)
-}
-
 func extractTarBinary(archivePath, dir string) (string, error) {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return "", fmt.Errorf("open the release archive: %w", err)
 	}
 	defer file.Close()
-
 	gzipReader, err := gzip.NewReader(file)
 	if err != nil {
 		return "", fmt.Errorf("read the release archive: %w", err)
 	}
 	defer gzipReader.Close()
-
 	tarReader := tar.NewReader(gzipReader)
 	for {
 		header, err := tarReader.Next()
@@ -198,13 +174,9 @@ func extractTarBinary(archivePath, dir string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read the release archive: %w", err)
 		}
-		if header.Typeflag != tar.TypeReg {
-			continue
+		if header.Typeflag == tar.TypeReg && (header.Name == "lucy" || header.Name == "./lucy") {
+			return copyStaged(tarReader, dir, header.Size, "")
 		}
-		if header.Name != "lucy" && header.Name != "./lucy" {
-			continue
-		}
-		return copyStaged(tarReader, dir, header.Size, "")
 	}
 	return "", errors.New("the release archive does not contain lucy")
 }
@@ -215,7 +187,6 @@ func extractZipBinary(archivePath, dir string) (string, error) {
 		return "", fmt.Errorf("open the release archive: %w", err)
 	}
 	defer reader.Close()
-
 	for _, file := range reader.File {
 		if file.Name != "lucy.exe" {
 			continue
@@ -225,20 +196,16 @@ func extractZipBinary(archivePath, dir string) (string, error) {
 			return "", fmt.Errorf("read the release archive: %w", err)
 		}
 		staged, copyErr := copyStaged(body, dir, int64(file.UncompressedSize64), ".exe")
-		closeErr := body.Close()
-		if copyErr != nil {
-			return "", copyErr
-		}
-		if closeErr != nil {
+		if closeErr := body.Close(); copyErr == nil && closeErr != nil {
 			_ = os.Remove(staged)
 			return "", fmt.Errorf("read the release archive: %w", closeErr)
 		}
-		return staged, nil
+		return staged, copyErr
 	}
 	return "", errors.New("the release archive does not contain lucy.exe")
 }
 
-func copyStaged(reader io.Reader, dir string, size int64, suffix string) (staged string, resultErr error) {
+func copyStaged(reader io.Reader, dir string, size int64, suffix string) (string, error) {
 	if size < 0 || size > maxBinarySize {
 		return "", fmt.Errorf("the new lucy is %d bytes", size)
 	}
@@ -246,48 +213,43 @@ func copyStaged(reader io.Reader, dir string, size int64, suffix string) (staged
 	if err != nil {
 		return "", fmt.Errorf("stage the new lucy: %w", err)
 	}
-	stagedPath := file.Name()
-	staged = stagedPath
-	defer func() {
-		if file != nil {
-			resultErr = errors.Join(resultErr, file.Close())
+	staged := file.Name()
+	written, copyErr := io.Copy(file, io.LimitReader(reader, maxBinarySize+1))
+	if copyErr != nil {
+		copyErr = fmt.Errorf("write the new lucy: %w", copyErr)
+	}
+	stagedErr := errors.Join(
+		wrapError("make the new lucy executable", file.Chmod(0o755)),
+		wrapError("sync the new lucy", file.Sync()),
+		wrapError("close the new lucy", file.Close()),
+	)
+	if copyErr == nil {
+		switch {
+		case written == 0:
+			copyErr = errors.New("the release archive contains an empty lucy")
+		case written > maxBinarySize:
+			copyErr = fmt.Errorf("the new lucy exceeds %d bytes", maxBinarySize)
+		case size > 0 && written != size:
+			copyErr = fmt.Errorf("the new lucy is %d bytes, expected %d", written, size)
 		}
-		if resultErr != nil {
-			_ = os.Remove(stagedPath)
-		}
-	}()
-
-	written, err := io.Copy(file, io.LimitReader(reader, maxBinarySize+1))
-	if err != nil {
-		return "", fmt.Errorf("write the new lucy: %w", err)
 	}
-	if written == 0 {
-		return "", errors.New("the release archive contains an empty lucy")
+	if err := errors.Join(copyErr, stagedErr); err != nil {
+		_ = os.Remove(staged)
+		return "", err
 	}
-	if written > maxBinarySize {
-		return "", fmt.Errorf("the new lucy exceeds %d bytes", maxBinarySize)
-	}
-	if size > 0 && written != size {
-		return "", fmt.Errorf("the new lucy is %d bytes, expected %d", written, size)
-	}
-	if err := file.Chmod(0o755); err != nil {
-		return "", fmt.Errorf("make the new lucy executable: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		return "", fmt.Errorf("sync the new lucy: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		file = nil
-		return "", fmt.Errorf("close the new lucy: %w", err)
-	}
-	file = nil
 	return staged, nil
+}
+
+func wrapError(context string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", context, err)
 }
 
 func (s *Service) verifyStaged(ctx context.Context, staged, version string) error {
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-
 	command := exec.CommandContext(runCtx, staged, "--version")
 	command.Env = append(os.Environ(), "LUCY_SELF_UPDATE_STAGED=1")
 	output, err := command.CombinedOutput()
@@ -295,11 +257,7 @@ func (s *Service) verifyStaged(ctx context.Context, staged, version string) erro
 		return fmt.Errorf("the downloaded lucy did not start: %w", err)
 	}
 	if !hasVersionToken(string(output), version) {
-		return fmt.Errorf(
-			"the downloaded lucy reported %q instead of %s",
-			strings.TrimSpace(string(output)),
-			version,
-		)
+		return fmt.Errorf("the downloaded lucy reported %q instead of %s", strings.TrimSpace(string(output)), version)
 	}
 	return nil
 }

@@ -25,10 +25,6 @@ type Doer interface {
 
 // Options selects the executable and the release the command operates on.
 type Options struct {
-	// ManifestURL overrides DefaultManifestURL. Tests and mirrors use it.
-	ManifestURL string
-	// Executable overrides the running binary path. Tests use it.
-	Executable string
 	// Version, Commit, and Official describe the running build.
 	Version  string
 	Commit   string
@@ -86,15 +82,14 @@ func (s *Service) Check(ctx context.Context, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	detection, err := s.detect(opts, false)
+	found, err := s.detect(opts, false)
 	if err != nil {
 		return nil, err
 	}
-
 	result := resolved.result(opts)
 	result.Action = "checked"
-	result.Executable = detection.Executable
-	result.Notes = append(result.Notes, detection.Notes()...)
+	result.Executable = found.Executable
+	result.Notes = append(result.Notes, found.Notes()...)
 	return result, nil
 }
 
@@ -107,45 +102,23 @@ func (s *Service) Apply(ctx context.Context, opts Options) (*Result, error) {
 	}
 	result := resolved.result(opts)
 	if !resolved.updateAvailable && !opts.Force {
-		detection, err := s.detect(opts, false)
+		found, err := s.detect(opts, false)
 		if err != nil {
 			return nil, err
 		}
 		result.Action = "up-to-date"
-		result.Executable = detection.Executable
-		result.Notes = append(result.Notes, detection.Notes()...)
+		result.Executable = found.Executable
+		result.Notes = append(result.Notes, found.Notes()...)
 		return result, nil
 	}
-
-	detection, err := s.detect(opts, true)
+	found, err := s.detect(opts, true)
 	if err != nil {
 		return nil, err
 	}
-	switch installation := detection.Installation.(type) {
-	case Archive:
-	case BlockedArchive:
-		return nil, fmt.Errorf("this lucy cannot replace itself; %s", installation.Note())
-	case Homebrew:
-		return nil, fmt.Errorf(
-			"lucy self-update is unavailable for a Homebrew installation; %s",
-			installation.Note(),
-		)
-	case Nix:
-		return nil, fmt.Errorf(
-			"lucy self-update is unavailable for a Nix installation; %s",
-			installation.Note(),
-		)
-	case Container:
-		return nil, fmt.Errorf(
-			"lucy self-update is unavailable for a container installation; %s",
-			installation.Note(),
-		)
-	case Source:
-		if !opts.Force {
-			return nil, fmt.Errorf("this lucy cannot replace itself; %s", installation.Note())
-		}
+	if err := blocked(found.Installation, opts.Force); err != nil {
+		return nil, err
 	}
-	result.Executable = detection.Executable
+	result.Executable = found.Executable
 
 	lock, err := acquireLock(s.lockPath)
 	if err != nil {
@@ -161,19 +134,19 @@ func (s *Service) Apply(ctx context.Context, opts Options) (*Result, error) {
 		"current", opts.Version,
 		"latest", resolved.manifest.Version,
 		"asset", resolved.file.Name,
-		"executable", detection.Executable,
+		"executable", found.Executable,
 	)
 	if opts.OnResolved != nil {
 		opts.OnResolved(result)
 	}
-	if err := s.downloadAndReplace(ctx, opts, resolved, detection.Executable); err != nil {
+	if err := s.downloadAndReplace(ctx, opts, resolved, found.Executable); err != nil {
 		return nil, err
 	}
 	result.Action = "updated"
 	s.logDebug("self-update installed",
 		"previous", opts.Version,
 		"version", resolved.manifest.Version,
-		"executable", detection.Executable,
+		"executable", found.Executable,
 	)
 	return result, nil
 }
@@ -210,4 +183,158 @@ func (r *resolved) result(opts Options) *Result {
 		Checksum:        r.file.SHA256,
 		ReleaseURL:      r.manifest.Release,
 	}
+}
+
+// Installation names the manager that owns the running executable.
+//
+//sumtype:decl
+type Installation interface {
+	isInstallation()
+	// Note tells the user how to update an installation this command cannot
+	// replace.
+	Note() string
+}
+
+// Archive is an official release unpacked into a directory this command may
+// replace.
+type Archive struct{}
+
+// BlockedArchive is an official release in a directory the user cannot write.
+type BlockedArchive struct {
+	Directory string
+	Problem   error
+}
+
+// Homebrew is a cask installed by Homebrew.
+type Homebrew struct{}
+
+// Nix is a binary from the Nix store.
+type Nix struct{}
+
+// Container is a binary inside a container image.
+type Container struct{}
+
+// Source is a build that no release manager installed.
+type Source struct{}
+
+func (Archive) isInstallation()        {}
+func (BlockedArchive) isInstallation() {}
+func (Homebrew) isInstallation()       {}
+func (Nix) isInstallation()            {}
+func (Container) isInstallation()      {}
+func (Source) isInstallation()         {}
+
+func (Archive) Note() string { return "" }
+
+func (installation BlockedArchive) Note() string {
+	return fmt.Sprintf(
+		"cannot write to %s: %v; install lucy in a user-writable directory",
+		installation.Directory,
+		installation.Problem,
+	)
+}
+
+func (Homebrew) Note() string  { return "run `brew upgrade --cask lucy`" }
+func (Nix) Note() string       { return "upgrade the Nix profile or flake input" }
+func (Container) Note() string { return "pull the latest image instead" }
+
+func (Source) Note() string {
+	return "rebuild it with `task build`, reinstall it with " +
+		"`go install github.com/mclucy/lucy@latest`, or use --force"
+}
+
+// blocked reports why this command cannot replace the installation, or nil
+// when it can.
+func blocked(installation Installation, force bool) error {
+	switch value := installation.(type) {
+	case Archive:
+		return nil
+	case BlockedArchive:
+		return fmt.Errorf("this lucy cannot replace itself; %s", value.Note())
+	case Homebrew:
+		return fmt.Errorf("lucy self-update is unavailable for a Homebrew installation; %s", value.Note())
+	case Nix:
+		return fmt.Errorf("lucy self-update is unavailable for a Nix installation; %s", value.Note())
+	case Container:
+		return fmt.Errorf("lucy self-update is unavailable for a container installation; %s", value.Note())
+	case Source:
+		if !force {
+			return fmt.Errorf("this lucy cannot replace itself; %s", value.Note())
+		}
+	}
+	return nil
+}
+
+// Detection reports the running executable and the installation that owns it.
+type Detection struct {
+	Executable   string
+	Installation Installation
+}
+
+// Notes reports the update guidance for an installation this command cannot
+// replace.
+func (d Detection) Notes() []string {
+	if note := d.Installation.Note(); note != "" {
+		return []string{note}
+	}
+	return nil
+}
+
+func (s *Service) detect(opts Options, probe bool) (Detection, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return Detection{}, fmt.Errorf("locate the lucy executable: %w", err)
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return Detection{}, fmt.Errorf("resolve the lucy executable: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	path := filepath.ToSlash(executable)
+	detection := Detection{Executable: executable}
+	switch {
+	case strings.Contains(path, "/Caskroom/lucy/"), strings.Contains(path, "/Cellar/lucy/"):
+		detection.Installation = Homebrew{}
+	case strings.HasPrefix(path, "/nix/store/"):
+		detection.Installation = Nix{}
+	case inContainer():
+		detection.Installation = Container{}
+	case !opts.Official:
+		detection.Installation = Source{}
+	default:
+		detection.Installation = Archive{}
+		if !probe {
+			break
+		}
+		directory := filepath.Dir(executable)
+		if err := probeDirectory(directory); err != nil {
+			detection.Installation = BlockedArchive{Directory: directory, Problem: err}
+		}
+	}
+	return detection, nil
+}
+
+func inContainer() bool {
+	for _, path := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func probeDirectory(dir string) error {
+	file, err := os.CreateTemp(dir, ".lucy-update-probe-*")
+	if err != nil {
+		return err
+	}
+	name := file.Name()
+	closeErr := file.Close()
+	removeErr := os.Remove(name)
+	if closeErr != nil {
+		return closeErr
+	}
+	return removeErr
 }
