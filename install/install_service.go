@@ -237,6 +237,15 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (*Result,
 	if m.Resolved == nil {
 		return nil, fmt.Errorf("installation plan is required")
 	}
+	if m.Manifest != nil {
+		fingerprint, err := m.Manifest.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		if m.Resolved.ManifestFingerprint != fingerprint {
+			return nil, fmt.Errorf("resolved lock answers a different manifest")
+		}
+	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
