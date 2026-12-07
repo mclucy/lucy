@@ -16,12 +16,38 @@ func checkYAMLFields(node *yaml.Node, fields ...string) error {
 		return errors.New("expected a YAML mapping")
 	}
 	for i := 0; i < len(node.Content); i += 2 {
-		key := node.Content[i].Value
-		if !slices.Contains(fields, key) {
-			return fmt.Errorf("unknown YAML field %q", key)
+		key, value := node.Content[i], node.Content[i+1]
+		if key.Value == "<<" {
+			if err := checkMergedYAMLFields(value, fields); err != nil {
+				return err
+			}
+			continue
+		}
+		if !slices.Contains(fields, key.Value) {
+			return fmt.Errorf("unknown YAML field %q", key.Value)
 		}
 	}
 	return nil
+}
+
+// checkMergedYAMLFields checks the keys a merge key contributes.
+func checkMergedYAMLFields(node *yaml.Node, fields []string) error {
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		return checkYAMLFields(node, fields...)
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			if err := checkMergedYAMLFields(item, fields); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return errors.New("YAML merge requires a mapping or a sequence of mappings")
+	}
 }
 
 // MergeYAML writes value into existing and preserves existing comments.
