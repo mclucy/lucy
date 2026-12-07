@@ -7,8 +7,8 @@ import (
 	"github.com/mclucy/lucy/terminal/style"
 )
 
-// FormatElapsed renders a phase duration for people: 0.06s, 35.8s, 1m 02s.
-func FormatElapsed(elapsed time.Duration) string {
+// formatElapsed renders a phase duration for people: 0.06s, 35.8s, 1m 02s.
+func formatElapsed(elapsed time.Duration) string {
 	switch {
 	case elapsed < time.Second:
 		return fmt.Sprintf("%.2fs", elapsed.Seconds())
@@ -22,7 +22,7 @@ func FormatElapsed(elapsed time.Duration) string {
 }
 
 func phaseLine(text string, elapsed time.Duration, theme style.Theme) string {
-	return theme.Success("✓") + " " + text + " " + theme.Muted("in "+FormatElapsed(elapsed))
+	return theme.Success("✓") + " " + text + " " + theme.Muted("in "+formatElapsed(elapsed))
 }
 
 // phaseStartLine announces a phase before it ends, so append-only output shows
