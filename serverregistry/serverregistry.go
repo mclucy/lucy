@@ -111,8 +111,7 @@ func (r *Registry) records() ([]record, error) {
 	}
 	records := make([]record, 0, len(links))
 	for _, link := range links {
-		if link.Name() == registryLockName ||
-			strings.HasPrefix(link.Name(), entryTempPrefix) {
+		if link.Name() == registryLockName || strings.HasPrefix(link.Name(), entryTempPrefix) {
 			continue
 		}
 		file := filepath.Join(r.directory, link.Name())
@@ -123,20 +122,12 @@ func (r *Registry) records() ([]record, error) {
 		}
 		if err != nil {
 			records = append(records, record{
-				file: file,
-				entry: Entry{
-					Path:    file,
-					State:   StateInvalid,
-					Problem: err.Error(),
-				},
+				file:  file,
+				entry: Entry{Path: file, State: StateInvalid, Problem: err.Error()},
 			})
 			continue
 		}
-		records = append(records, record{
-			file:   file,
-			target: target,
-			entry:  observe(target),
-		})
+		records = append(records, record{file: file, target: target, entry: observe(target)})
 	}
 	return records, nil
 }
@@ -151,30 +142,25 @@ func (r *Registry) Resolve(name string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	var match Entry
-	count := 0
+	matches := make([]Entry, 0, 1)
 	for _, entry := range entries {
 		if entry.State == StateAvailable && entry.Name == name {
-			match = entry
-			count++
+			matches = append(matches, entry)
 		}
 	}
-	switch count {
+	switch len(matches) {
 	case 0:
 		return Entry{}, fmt.Errorf("no available registered server named %q; run `lucy server ls` to inspect registered paths", name)
 	case 1:
-		return match, nil
-	default:
-		var message strings.Builder
-		fmt.Fprintf(&message, "server name %q is ambiguous; matching directories:", name)
-		for _, entry := range entries {
-			if entry.State == StateAvailable && entry.Name == name {
-				fmt.Fprintf(&message, "\n  %s", entry.Path)
-			}
-		}
-		message.WriteString("\nrun Lucy in the intended directory or give its manifest a unique name")
-		return Entry{}, errors.New(message.String())
+		return matches[0], nil
 	}
+	var message strings.Builder
+	fmt.Fprintf(&message, "server name %q is ambiguous; matching directories:", name)
+	for _, match := range matches {
+		fmt.Fprintf(&message, "\n  %s", match.Path)
+	}
+	message.WriteString("\nrun Lucy in the intended directory or give its manifest a unique name")
+	return Entry{}, errors.New(message.String())
 }
 
 // Register creates one entry per canonical workspace path for a workspace with
@@ -204,12 +190,8 @@ func (r *Registry) RegisterInstallation(root string) ([]Entry, error) {
 		return nil, err
 	}
 	entry := observe(root)
-	switch entry.State {
-	case StateAvailable, StateLockOnly:
-	case StateMissing, StateUnreadable, StateInvalid:
+	if entry.State != StateAvailable && entry.State != StateLockOnly {
 		return nil, fmt.Errorf("register server %s: %s", root, entry.Problem)
-	default:
-		return nil, fmt.Errorf("register server %s: unknown state %q", root, entry.State)
 	}
 	return r.registerEntry(root, entry)
 }
@@ -340,24 +322,23 @@ func (r *Registry) Forget(path string) (Entry, error) {
 		)
 	}
 	match := matches[0]
-	if match.entry.State != StateMissing {
-		switch match.entry.State {
-		case StateAvailable, StateLockOnly:
-			return Entry{}, fmt.Errorf(
-				"registered server %s still exists; run `lucy deinit` in that directory to remove it",
-				target,
-			)
-		case StateMissing, StateUnreadable, StateInvalid:
-			return Entry{}, fmt.Errorf(
-				"cannot confirm registered server %s is missing (%s): %s",
-				target, match.entry.State, match.entry.Problem,
-			)
-		default:
-			return Entry{}, fmt.Errorf(
-				"cannot confirm registered server %s is missing (%s): %s",
-				target, match.entry.State, match.entry.Problem,
-			)
-		}
+	switch match.entry.State {
+	case StateAvailable, StateLockOnly:
+		return Entry{}, fmt.Errorf(
+			"registered server %s still exists; run `lucy deinit` in that directory to remove it",
+			target,
+		)
+	case StateMissing:
+	case StateUnreadable, StateInvalid:
+		return Entry{}, fmt.Errorf(
+			"cannot confirm registered server %s is missing (%s): %s",
+			target, match.entry.State, match.entry.Problem,
+		)
+	default:
+		return Entry{}, fmt.Errorf(
+			"cannot confirm registered server %s is missing (%s): %s",
+			target, match.entry.State, match.entry.Problem,
+		)
 	}
 	current, err := readEntry(match.file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -386,10 +367,7 @@ func (r *Registry) Forget(path string) (Entry, error) {
 // directory that registration recorded.
 func confirmMissing(target string) error {
 	if _, err := os.Lstat(target); err == nil {
-		return fmt.Errorf(
-			"registered path %s exists and cannot be confirmed missing",
-			target,
-		)
+		return fmt.Errorf("registered path %s exists and cannot be confirmed missing", target)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("cannot confirm registered path %s is missing: %w", target, err)
 	}
@@ -428,25 +406,25 @@ func observe(root string) Entry {
 		return entry
 	}
 	manifest, err := document.ManifestFile(root).Read()
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if _, lockErr := document.LockFile(root).Read(); lockErr == nil {
-				entry.State = StateLockOnly
-				return entry
-			} else if !errors.Is(lockErr, os.ErrNotExist) {
-				entry.State = StateUnreadable
-				entry.Problem = "read lockfile: " + lockErr.Error()
-				return entry
-			}
-		}
-		entry.State = StateInvalid
-		if _, pathError := errors.AsType[*os.PathError](err); pathError && !errors.Is(err, os.ErrNotExist) {
-			entry.State = StateUnreadable
-		}
-		entry.Problem = err.Error()
+	if err == nil {
+		entry.Name = manifest.Name
 		return entry
 	}
-	entry.Name = manifest.Name
+	if errors.Is(err, os.ErrNotExist) {
+		if _, lockErr := document.LockFile(root).Read(); lockErr == nil {
+			entry.State = StateLockOnly
+			return entry
+		} else if !errors.Is(lockErr, os.ErrNotExist) {
+			entry.State = StateUnreadable
+			entry.Problem = "read lockfile: " + lockErr.Error()
+			return entry
+		}
+	}
+	entry.State = StateInvalid
+	if _, pathError := errors.AsType[*os.PathError](err); pathError && !errors.Is(err, os.ErrNotExist) {
+		entry.State = StateUnreadable
+	}
+	entry.Problem = err.Error()
 	return entry
 }
 
