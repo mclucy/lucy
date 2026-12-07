@@ -139,6 +139,7 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 				schema := reflector.ReflectFromType(variant)
 				maps.Copy(definitions, schema.Definitions)
 				schema.Definitions, schema.Version = nil, ""
+				pinInstallResultSchema(schema, variant)
 				if schema.Properties == nil {
 					schema.Properties = jsonschema.NewProperties()
 				}

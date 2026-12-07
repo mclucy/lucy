@@ -5,22 +5,28 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/internal/cli"
+	telem "github.com/mclucy/lucy/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
-func actionStats(cmd *cobra.Command, inv *cli.Invocation, state *State) error {
+func actionStats(cmd *cobra.Command, state *State) (*telem.Stats, error) {
 	client, err := state.client()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stats, err := client.Stats(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	output := cli.NewOutput(cmd, inv, cli.Query)
-	if output.JSON() {
-		return output.WriteJSON(&stats)
-	}
+	return &stats, nil
+}
+
+func renderStats(
+	_ *cobra.Command,
+	output *cli.Output,
+	_ []string,
+	stats *telem.Stats,
+) error {
 	telemetryState := "on"
 	if !stats.Enabled {
 		telemetryState = "off"
@@ -32,7 +38,7 @@ func actionStats(cmd *cobra.Command, inv *cli.Invocation, state *State) error {
 	if destination == "" {
 		destination = "not configured"
 	}
-	_, err = fmt.Fprintf(
+	_, err := fmt.Fprintf(
 		output.Human(),
 		"Telemetry: %s\nClient ID: %s\nStatistics since: %s\n"+
 			"Destination: %s\nAccepted records: %d (events: %d, reports: %d)\n"+

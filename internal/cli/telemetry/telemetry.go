@@ -43,79 +43,48 @@ func NewCommand(
 	inv *cli.Invocation,
 	state *State,
 ) *cobra.Command {
-	status := &cobra.Command{
-		Use: "telemetry", Short: "Control telemetry and inspect local statistics", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return actionStats(cmd, inv, state) },
-	}
-	stats := &cobra.Command{
-		Use: "stats", Short: "Show local telemetry upload statistics", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return actionStats(cmd, inv, state) },
-	}
-	cli.RegisterResult[*telem.Stats](contracts, status)
-	cli.RegisterResult[*telem.Stats](contracts, stats)
-	status.AddCommand(stats)
-	for _, setting := range []struct {
-		name   string
-		action action
-		state  resultState
-	}{
-		{"on", actionOn, stateOn},
-		{"off", actionOff, stateOff},
-	} {
-		command := &cobra.Command{
-			Use: setting.name, Short: "Turn telemetry " + setting.name, Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				client, err := state.client()
-				if err != nil {
-					return err
-				}
-				enabled := setting.action == actionOn
-				if err := client.SetEnabled(cmd.Context(), enabled); err != nil {
-					return err
-				}
-				message := "Telemetry is enabled."
-				actionState := setting.state
-				if !enabled {
-					message = "Telemetry is off; pending local records were deleted. Existing remote data was not changed."
-				} else if effective, err := client.Enabled(cmd.Context()); err != nil {
-					return err
-				} else if !effective {
-					actionState = stateOff
-					if state.Local {
-						message = "The saved preference is on, but telemetry is disabled in local development builds."
-					} else {
-						message = "The saved preference is on, but telemetry remains off due to the environment."
-					}
-				}
-				return writeAction(cmd, inv, &result{
-					Action:  setting.action,
-					State:   actionState,
-					Message: message,
-				})
-			},
-		}
-		cli.RegisterResult[*result](contracts, command)
-		status.AddCommand(command)
-	}
-	reset := &cobra.Command{
-		Use: "reset-id", Short: "Reset the client ID and local statistics", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := state.client()
-			if err != nil {
-				return err
-			}
-			if _, err := client.ResetIdentity(cmd.Context()); err != nil {
-				return err
-			}
-			return writeAction(cmd, inv, &result{
-				Action:  actionResetID,
-				State:   stateReset,
-				Message: "The client ID and local statistics were reset. Existing remote data was not changed.",
-			})
+	status := (cli.Command[*telem.Stats]{
+		Cobra: &cobra.Command{
+			Use:   "telemetry",
+			Short: "Control telemetry and inspect local statistics",
+			Args:  cobra.NoArgs,
 		},
+		Sink: cli.Query,
+		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*telem.Stats, error) {
+			return actionStats(cmd, state)
+		},
+		Text: renderStats,
+	}).Register(contracts, inv)
+	status.AddCommand((cli.Command[*telem.Stats]{
+		Cobra: &cobra.Command{
+			Use:   "stats",
+			Short: "Show local telemetry upload statistics",
+			Args:  cobra.NoArgs,
+		},
+		Sink: cli.Query,
+		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*telem.Stats, error) {
+			return actionStats(cmd, state)
+		},
+		Text: renderStats,
+	}).Register(contracts, inv))
+	for _, setting := range []toggle{
+		{name: "on", action: actionOn, state: stateOn},
+		{name: "off", action: actionOff, state: stateOff},
+	} {
+		status.AddCommand(registerControl(contracts, inv, state, setting))
 	}
-	cli.RegisterResult[*result](contracts, reset)
-	status.AddCommand(reset)
+	status.AddCommand((cli.Command[*result]{
+		Cobra: &cobra.Command{
+			Use:   "reset-id",
+			Short: "Reset the client ID and local statistics",
+			Args:  cobra.NoArgs,
+		},
+		Sink: cli.Query,
+		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*result, error) {
+			return resetIdentity(cmd, state)
+		},
+		Text: renderResult,
+	}).Register(contracts, inv))
 	cli.MarkTelemetryExempt(status)
 	return status
 }
@@ -159,11 +128,84 @@ type result struct {
 	Message  string      `json:"message,omitempty"`
 }
 
-func writeAction(cmd *cobra.Command, inv *cli.Invocation, value *result) error {
-	output := cli.NewOutput(cmd, inv, cli.Query)
-	if output.JSON() {
-		return output.WriteJSON(value)
+// toggle pairs one on/off leaf with the outcome it records.
+type toggle struct {
+	name   string
+	action action
+	state  resultState
+}
+
+func registerControl(
+	contracts *cli.JSONContracts,
+	inv *cli.Invocation,
+	state *State,
+	setting toggle,
+) *cobra.Command {
+	return (cli.Command[*result]{
+		Cobra: &cobra.Command{
+			Use:   setting.name,
+			Short: "Turn telemetry " + setting.name,
+			Args:  cobra.NoArgs,
+		},
+		Sink: cli.Query,
+		Run: func(cmd *cobra.Command, _ *cli.Output, _ []string) (*result, error) {
+			return setEnabled(cmd, state, setting)
+		},
+		Text: renderResult,
+	}).Register(contracts, inv)
+}
+
+func setEnabled(cmd *cobra.Command, state *State, setting toggle) (*result, error) {
+	client, err := state.client()
+	if err != nil {
+		return nil, err
 	}
+	enabled := setting.action == actionOn
+	if err := client.SetEnabled(cmd.Context(), enabled); err != nil {
+		return nil, err
+	}
+	message := "Telemetry is enabled."
+	actionState := setting.state
+	if !enabled {
+		message = "Telemetry is off; pending local records were deleted. Existing remote data was not changed."
+	} else if effective, err := client.Enabled(cmd.Context()); err != nil {
+		return nil, err
+	} else if !effective {
+		actionState = stateOff
+		if state.Local {
+			message = "The saved preference is on, but telemetry is disabled in local development builds."
+		} else {
+			message = "The saved preference is on, but telemetry remains off due to the environment."
+		}
+	}
+	return &result{
+		Action:  setting.action,
+		State:   actionState,
+		Message: message,
+	}, nil
+}
+
+func resetIdentity(cmd *cobra.Command, state *State) (*result, error) {
+	client, err := state.client()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := client.ResetIdentity(cmd.Context()); err != nil {
+		return nil, err
+	}
+	return &result{
+		Action:  actionResetID,
+		State:   stateReset,
+		Message: "The client ID and local statistics were reset. Existing remote data was not changed.",
+	}, nil
+}
+
+func renderResult(
+	_ *cobra.Command,
+	output *cli.Output,
+	_ []string,
+	value *result,
+) error {
 	_, err := fmt.Fprintln(output.Human(), value.Message)
 	return err
 }

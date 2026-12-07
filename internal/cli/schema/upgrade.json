@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.upgradeOutcome",
   "$defs": {
     "github.com.mclucy.lucy.filetrack.Diagnostic": {
       "properties": {
@@ -333,6 +334,185 @@
         "change"
       ]
     },
+    "github.com.mclucy.lucy.internal.cli.upgradeOutcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "outcome": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.Outcome"
+            },
+            "server": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.ServerChange"
+            },
+            "packages": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.PackageChange"
+              },
+              "type": "array"
+            },
+            "manifest_changes": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.ManifestChange"
+              },
+              "type": "array"
+            },
+            "files": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.FileChanges"
+            },
+            "fetch": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.FetchSummary"
+            },
+            "phases": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.Phase"
+              },
+              "type": "array"
+            },
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Diagnostic"
+              },
+              "type": "array"
+            },
+            "java": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Check"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "total_packages": {
+              "type": "integer"
+            },
+            "published_manifest": {
+              "type": "boolean"
+            },
+            "published_lock": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "planned"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "outcome",
+            "server",
+            "packages",
+            "files",
+            "fetch",
+            "phases",
+            "total_packages",
+            "published_manifest",
+            "published_lock",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "outcome": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.Outcome"
+            },
+            "server": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.ServerChange"
+            },
+            "packages": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.PackageChange"
+              },
+              "type": "array"
+            },
+            "manifest_changes": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.ManifestChange"
+              },
+              "type": "array"
+            },
+            "files": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.FileChanges"
+            },
+            "fetch": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.install.FetchSummary"
+            },
+            "phases": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.Phase"
+              },
+              "type": "array"
+            },
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Diagnostic"
+              },
+              "type": "array"
+            },
+            "java": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Check"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "total_packages": {
+              "type": "integer"
+            },
+            "published_manifest": {
+              "type": "boolean"
+            },
+            "published_lock": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "applied"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "outcome",
+            "server",
+            "packages",
+            "files",
+            "fetch",
+            "phases",
+            "total_packages",
+            "published_manifest",
+            "published_lock",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "declined"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "github.com.mclucy.lucy.javaruntime.Check": {
       "oneOf": [
         {
@@ -467,79 +647,5 @@
       ]
     }
   },
-  "properties": {
-    "schema": {
-      "type": "integer",
-      "const": 1
-    },
-    "outcome": {
-      "$ref": "#/$defs/github.com.mclucy.lucy.install.Outcome"
-    },
-    "server": {
-      "$ref": "#/$defs/github.com.mclucy.lucy.install.ServerChange"
-    },
-    "packages": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.install.PackageChange"
-      },
-      "type": "array"
-    },
-    "manifest_changes": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.install.ManifestChange"
-      },
-      "type": "array"
-    },
-    "files": {
-      "$ref": "#/$defs/github.com.mclucy.lucy.install.FileChanges"
-    },
-    "fetch": {
-      "$ref": "#/$defs/github.com.mclucy.lucy.install.FetchSummary"
-    },
-    "phases": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.install.Phase"
-      },
-      "type": "array"
-    },
-    "diagnostics": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Diagnostic"
-      },
-      "type": "array"
-    },
-    "java": {
-      "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Check"
-    },
-    "warnings": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "total_packages": {
-      "type": "integer"
-    },
-    "published_manifest": {
-      "type": "boolean"
-    },
-    "published_lock": {
-      "type": "boolean"
-    }
-  },
-  "additionalProperties": false,
-  "type": "object",
-  "required": [
-    "schema",
-    "outcome",
-    "server",
-    "packages",
-    "files",
-    "fetch",
-    "phases",
-    "total_packages",
-    "published_manifest",
-    "published_lock"
-  ],
   "title": "lucy upgrade JSON result"
 }

@@ -15,46 +15,6 @@ func NewBisectCommand(
 	inv *Invocation,
 	apps AppProvider,
 ) *cobra.Command {
-	bisectStartCmd := &cobra.Command{
-		Use:   "start",
-		Short: help.BisectStartShort,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectStart(cmd, inv, apps, args)
-		},
-	}
-	bisectGoodCmd := &cobra.Command{
-		Use:   "good",
-		Short: help.BisectGoodShort,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectGood(cmd, inv, apps, args)
-		},
-	}
-	bisectBadCmd := &cobra.Command{
-		Use:   "bad",
-		Short: help.BisectBadShort,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectBad(cmd, inv, apps, args)
-		},
-	}
-	bisectStatusCmd := &cobra.Command{
-		Use:   "status",
-		Short: help.BisectStatusShort,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectStatus(cmd, inv, apps, args)
-		},
-	}
-	bisectResetCmd := &cobra.Command{
-		Use:   "reset",
-		Short: help.BisectResetShort,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionBisectReset(cmd, inv, apps, args)
-		},
-	}
 	bisectCmd := &cobra.Command{
 		Use:   "bisect",
 		Short: help.BisectShort,
@@ -64,19 +24,78 @@ func NewBisectCommand(
 		},
 	}
 	MarkHelpOnly(bisectCmd)
-	RegisterResult[bisectOutput](contracts, bisectStartCmd)
-	RegisterResult[bisectVerdict](contracts, bisectGoodCmd)
-	RegisterResult[bisectVerdict](contracts, bisectBadCmd)
-	RegisterResult[bisectOutput](contracts, bisectStatusCmd)
-	RegisterResult[bisectOutput](contracts, bisectResetCmd)
 	bisectCmd.AddCommand(
-		bisectStartCmd,
-		bisectGoodCmd,
-		bisectBadCmd,
-		bisectStatusCmd,
-		bisectResetCmd,
+		registerBisectLeaf(
+			contracts,
+			inv,
+			&cobra.Command{Use: "start", Short: help.BisectStartShort, Args: cobra.NoArgs},
+			Operation,
+			func(cmd *cobra.Command) (bisectOutput, error) {
+				return actionBisectStart(cmd, inv, apps)
+			},
+			renderBisectOutput,
+		),
+		registerBisectLeaf(
+			contracts,
+			inv,
+			&cobra.Command{Use: "good", Short: help.BisectGoodShort, Args: cobra.NoArgs},
+			Operation,
+			func(cmd *cobra.Command) (bisectVerdict, error) {
+				return actionBisectGood(cmd, inv, apps)
+			},
+			renderBisectVerdict,
+		),
+		registerBisectLeaf(
+			contracts,
+			inv,
+			&cobra.Command{Use: "bad", Short: help.BisectBadShort, Args: cobra.NoArgs},
+			Operation,
+			func(cmd *cobra.Command) (bisectVerdict, error) {
+				return actionBisectBad(cmd, inv, apps)
+			},
+			renderBisectVerdict,
+		),
+		registerBisectLeaf(
+			contracts,
+			inv,
+			&cobra.Command{Use: "status", Short: help.BisectStatusShort, Args: cobra.NoArgs},
+			Query,
+			func(cmd *cobra.Command) (bisectOutput, error) {
+				return actionBisectStatus(cmd, inv)
+			},
+			renderBisectOutput,
+		),
+		registerBisectLeaf(
+			contracts,
+			inv,
+			&cobra.Command{Use: "reset", Short: help.BisectResetShort, Args: cobra.NoArgs},
+			Operation,
+			func(cmd *cobra.Command) (bisectOutput, error) {
+				return actionBisectReset(cmd, inv, apps)
+			},
+			renderBisectOutput,
+		),
 	)
 	return bisectCmd
+}
+
+// registerBisectLeaf binds one leaf's outcome to its result document.
+func registerBisectLeaf[R any](
+	contracts *JSONContracts,
+	inv *Invocation,
+	cmd *cobra.Command,
+	sink Sink,
+	run func(*cobra.Command) (R, error),
+	text func(*cobra.Command, *Output, []string, R) error,
+) *cobra.Command {
+	return Command[R]{
+		Cobra: cmd,
+		Sink:  sink,
+		Run: func(cmd *cobra.Command, _ *Output, _ []string) (R, error) {
+			return run(cmd)
+		},
+		Text: text,
+	}.Register(contracts, inv)
 }
 
 type bisectOutput struct {
@@ -201,29 +220,21 @@ func sessionPending(session bisect.Session) string {
 	return pending.Command()
 }
 
-func outputBisect(
+func renderBisectVerdict(
 	cmd *cobra.Command,
-	inv *Invocation,
-	view bisectOutput,
+	output *Output,
+	warnings []string,
+	verdict bisectVerdict,
 ) error {
-	return outputBisectValue(cmd, inv, view, view)
+	return renderBisectOutput(cmd, output, warnings, verdict.output())
 }
 
-// outputBisectValue writes the declared verdict contract in machine mode and
-// renders the shared view in human mode.
-func outputBisectValue(
-	cmd *cobra.Command,
-	inv *Invocation,
+func renderBisectOutput(
+	_ *cobra.Command,
+	output *Output,
+	_ []string,
 	view bisectOutput,
-	wire any,
 ) error {
-	output := NewOutput(cmd, inv, Operation)
-	if cmd.Name() == "status" && cmd.Parent() != nil && cmd.Parent().Name() == "bisect" {
-		output = NewOutput(cmd, inv, Query)
-	}
-	if output.JSON() {
-		return output.WriteJSON(wire)
-	}
 	if _, err := fmt.Fprintln(output.Human(), formatBisectOutput(view)); err != nil {
 		return err
 	}
@@ -320,21 +331,19 @@ func actionBisectStart(
 	cmd *cobra.Command,
 	inv *Invocation,
 	apps AppProvider,
-	_ []string,
-) error {
-	ctx := cmd.Context()
+) (bisectOutput, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return bisectOutput{}, err
 	}
 	outcome, err := bisect.Start(
-		ctx,
+		cmd.Context(),
 		inv.Directory,
 		inv.Logger,
 		machine.Operations,
 	)
 	if err != nil {
-		return err
+		return bisectOutput{}, err
 	}
 	output := bisectOutputFrom(outcome)
 	if _, none := outcome.(bisect.NoCandidates); none {
@@ -342,59 +351,53 @@ func actionBisectStart(
 	} else {
 		output.Message = "session started"
 	}
-	return outputBisect(cmd, inv, output)
+	return output, nil
 }
 
 func actionBisectGood(
 	cmd *cobra.Command,
 	inv *Invocation,
 	apps AppProvider,
-	_ []string,
-) error {
-	ctx := cmd.Context()
+) (bisectVerdict, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return bisectVerdict{}, err
 	}
 	outcome, err := bisect.Good(
-		ctx,
+		cmd.Context(),
 		inv.Directory,
 		inv.Logger,
 		machine.Operations,
 	)
 	if err != nil {
-		return err
+		return bisectVerdict{}, err
 	}
 	output := bisectOutputFrom(outcome)
 	output.Message = bisectVerdictMessage(outcome, "good")
-	verdict := output.verdict()
-	return outputBisectValue(cmd, inv, output, verdict)
+	return output.verdict(), nil
 }
 
 func actionBisectBad(
 	cmd *cobra.Command,
 	inv *Invocation,
 	apps AppProvider,
-	_ []string,
-) error {
-	ctx := cmd.Context()
+) (bisectVerdict, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return bisectVerdict{}, err
 	}
 	outcome, err := bisect.Bad(
-		ctx,
+		cmd.Context(),
 		inv.Directory,
 		inv.Logger,
 		machine.Operations,
 	)
 	if err != nil {
-		return err
+		return bisectVerdict{}, err
 	}
 	output := bisectOutputFrom(outcome)
 	output.Message = bisectVerdictMessage(outcome, "bad")
-	verdict := output.verdict()
-	return outputBisectValue(cmd, inv, output, verdict)
+	return output.verdict(), nil
 }
 
 // bisectVerdictMessage names the outcome of the verdict a leaf completed.
@@ -417,44 +420,35 @@ func bisectVerdictMessage(outcome bisect.Outcome, verdict string) string {
 	return "unknown transition"
 }
 
-func actionBisectStatus(
-	cmd *cobra.Command,
-	inv *Invocation,
-	_ AppProvider,
-	_ []string,
-) error {
-	ctx := cmd.Context()
-
-	outcome, err := bisect.Status(ctx, inv.Directory)
+func actionBisectStatus(cmd *cobra.Command, inv *Invocation) (bisectOutput, error) {
+	outcome, err := bisect.Status(cmd.Context(), inv.Directory)
 	if err != nil {
-		return err
+		return bisectOutput{}, err
 	}
 	output := bisectOutputFrom(outcome)
 	output.Message = bisectStatusMessage(outcome)
-	return outputBisect(cmd, inv, output)
+	return output, nil
 }
 
 func actionBisectReset(
 	cmd *cobra.Command,
 	inv *Invocation,
 	apps AppProvider,
-	_ []string,
-) error {
-	ctx := cmd.Context()
+) (bisectOutput, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return bisectOutput{}, err
 	}
 	outcome, err := bisect.Reset(
-		ctx,
+		cmd.Context(),
 		inv.Directory,
 		inv.Logger,
 		machine.Operations,
 	)
 	if err != nil {
-		return err
+		return bisectOutput{}, err
 	}
 	output := bisectOutputFrom(outcome)
 	output.Message = "session reset"
-	return outputBisect(cmd, inv, output)
+	return output, nil
 }

@@ -7,8 +7,6 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -21,105 +19,78 @@ func NewTreeCommand(
 		Use:   "tree",
 		Short: help.TreeShort,
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionTree(cmd, inv, args)
-		},
 	}
-	RegisterResult[treeOutput](contracts, treeCmd)
 	treeCmd.Flags().Int(
 		"depth",
 		0,
 		"Limit dependency tree depth (0 = unlimited)",
 	)
-	return treeCmd
+	return registerGraphCommand(contracts, inv, treeCmd, treeDocument, renderTreeResult)
 }
 
-func actionTree(
+func renderTreeResult(
 	cmd *cobra.Command,
-	inv *Invocation,
+	output *Output,
 	_ []string,
+	result treeOutput,
 ) error {
-	ctx := cmd.Context()
-	output := NewOutput(cmd, inv, Query)
-	graph, err := depgraph.Load(inv.Directory)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if output.JSON() {
-		return output.WriteJSON(treeDocument(graph, output.Warnings()))
-	}
-
 	maxDepth, _ := cmd.Flags().GetInt("depth")
-	return output.Document(func(out io.Writer, _ style.Terminal) error {
-		for i, root := range graph.Roots {
-			printTree(out, root, 0, i == len(graph.Roots)-1, "", make(map[string]bool), maxDepth)
-		}
-		return nil
-	})
-}
-
-// nodeLabel renders one graph node. Node identity is always an explicit
-// artifact coordinate or a native module ID; nothing is re-derived by
-// parsing the label.
-func nodeLabel(node depgraph.Node) string {
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		label := fmt.Sprintf("%s@%s", node.Coordinate(), node.Version)
-		if node.Provider != catalog.ProviderUnspecified {
-			label += fmt.Sprintf(" (%s)", node.Provider)
-		}
-		return label
-	case *depgraph.ModuleNode:
-		return fmt.Sprintf("%s@%s [module]", node.ID, node.Version)
+	out := output.Human()
+	for i, root := range result.Roots {
+		writeTreeNode(out, root, i == len(result.Roots)-1, "", maxDepth, 0)
 	}
-	return node.Identifier()
+	return nil
 }
 
-func printTree(
+// writeTreeNode renders one machine node as the human tree.
+func writeTreeNode(
 	w io.Writer,
-	node depgraph.Node,
-	depth int,
+	node *treeNode,
 	isLast bool,
 	prefix string,
-	visited map[string]bool,
 	maxDepth int,
+	depth int,
 ) {
 	branch := "├── "
 	if isLast {
 		branch = "└── "
 	}
-
-	label := nodeLabel(node)
-	key := node.Key()
-
-	if visited[key] {
+	label := treeNodeLabel(node)
+	if node.shown {
 		fmt.Fprintf(w, "%s%s%s [shown above]\n", prefix, branch, label)
 		return
 	}
-
 	fmt.Fprintf(w, "%s%s%s\n", prefix, branch, label)
-
 	if maxDepth > 0 && depth >= maxDepth {
 		return
 	}
-
-	visited[key] = true
-
 	childPrefix := prefix + "│   "
 	if isLast {
 		childPrefix = prefix + "    "
 	}
-
-	children := nodeChildren(node)
-	for i, child := range children {
-		printTree(w, child, depth+1, i == len(children)-1, childPrefix, visited, maxDepth)
+	for i, child := range node.Children {
+		writeTreeNode(
+			w,
+			child,
+			i == len(node.Children)-1,
+			childPrefix,
+			maxDepth,
+			depth+1,
+		)
 	}
+}
 
-	delete(visited, key)
+// treeNodeLabel renders one node from its explicit identity; nothing is
+// re-derived by parsing the label.
+func treeNodeLabel(node *treeNode) string {
+	if node.Module {
+		return fmt.Sprintf("%s@%s [module]", node.ID, node.Version)
+	}
+	label := fmt.Sprintf("%s@%s", node.ID, node.Version)
+	if node.Provider != "" {
+		label += fmt.Sprintf(" (%s)", node.Provider)
+	}
+	return label
 }
 
 type treeNode struct {
@@ -134,6 +105,10 @@ type treeNode struct {
 	Module      bool        `json:"module,omitzero"`
 	Root        bool        `json:"root,omitzero"`
 	Children    []*treeNode `json:"children,omitempty"`
+
+	// shown marks a node the document reported earlier, so the human tree
+	// prints it once instead of expanding the same subtree again.
+	shown bool
 }
 
 // treeOutput is the complete machine-readable `tree` result.
@@ -155,30 +130,10 @@ func treeDocument(graph *depgraph.Graph, warnings []string) treeOutput {
 }
 
 func buildJSONNode(node depgraph.Node, visited map[string]bool) *treeNode {
-	t := &treeNode{
-		Filename:    nodeFilename(node),
-		Environment: string(nodeEnvironment(node)),
-		Ecosystem:   nodeEcosystem(node).String(),
-	}
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		t.ID = node.Coordinate()
-		t.Version = node.Version
-		t.Provider = node.Provider.String()
-		if node.Provider == catalog.ProviderUnspecified {
-			t.Provider = ""
-		}
-		t.Project = node.ProjectID
-		t.Root = node.Root
-	case *depgraph.ModuleNode:
-		t.ID = node.ID
-		t.Version = node.Version
-		t.Artifact = node.Artifact
-		t.Module = true
-	}
-
+	t := treeNodeFrom(node)
 	key := node.Key()
 	if visited[key] {
+		t.shown = true
 		return t
 	}
 	visited[key] = true
@@ -193,6 +148,38 @@ func buildJSONNode(node depgraph.Node, visited map[string]bool) *treeNode {
 	return t
 }
 
+// treeNodeFrom projects one graph node onto the machine result.
+func treeNodeFrom(node depgraph.Node) *treeNode {
+	switch node := node.(type) {
+	case *depgraph.ArtifactNode:
+		provider := node.Provider.String()
+		if node.Provider == catalog.ProviderUnspecified {
+			provider = ""
+		}
+		return &treeNode{
+			ID:          node.Coordinate(),
+			Version:     node.Version,
+			Provider:    provider,
+			Project:     node.ProjectID,
+			Filename:    node.Filename,
+			Environment: string(node.Environment),
+			Ecosystem:   node.Ecosystem.String(),
+			Root:        node.Root,
+		}
+	case *depgraph.ModuleNode:
+		return &treeNode{
+			ID:          node.ID,
+			Version:     node.Version,
+			Artifact:    node.Artifact,
+			Filename:    node.Filename,
+			Environment: string(node.Environment),
+			Ecosystem:   node.Ecosystem.String(),
+			Module:      true,
+		}
+	}
+	return &treeNode{}
+}
+
 func nodeChildren(node depgraph.Node) []depgraph.Node {
 	switch node := node.(type) {
 	case *depgraph.ArtifactNode:
@@ -201,34 +188,4 @@ func nodeChildren(node depgraph.Node) []depgraph.Node {
 		return node.Children
 	}
 	return nil
-}
-
-func nodeFilename(node depgraph.Node) string {
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		return node.Filename
-	case *depgraph.ModuleNode:
-		return node.Filename
-	}
-	return ""
-}
-
-func nodeEnvironment(node depgraph.Node) server.Environment {
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		return node.Environment
-	case *depgraph.ModuleNode:
-		return node.Environment
-	}
-	return ""
-}
-
-func nodeEcosystem(node depgraph.Node) catalog.Ecosystem {
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		return node.Ecosystem
-	case *depgraph.ModuleNode:
-		return node.Ecosystem
-	}
-	return catalog.EcosystemUnspecified
 }

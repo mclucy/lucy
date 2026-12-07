@@ -24,27 +24,30 @@ func NewAgentReportCommand(
 			"patterns before upload. Skip failures caused by your own wrong directory, wrong flag, or missing\n" +
 			"prerequisite; report unexpected behavior even when a workaround works. Report each distinct\n" +
 			"problem once. The result is queued or rejected, and a rejected report needs no repair.",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return submitAgentReport(cmd, inv, state, drain, args[0])
-		},
 	}
 	agentReport.Flags().String("agent", "", "Agent name")
 	agentReport.Flags().String("model", "", "Model name")
-	cli.RegisterResult[*result](contracts, agentReport)
-	cli.MarkTelemetryExempt(agentReport)
-	return agentReport
+	cmd := (cli.Command[*result]{
+		Cobra: agentReport,
+		Sink:  cli.Query,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (*result, error) {
+			return submitAgentReport(cmd, state, drain, args[0])
+		},
+		Text: renderResult,
+	}).Register(contracts, inv)
+	cli.MarkTelemetryExempt(cmd)
+	return cmd
 }
 
 func submitAgentReport(
 	cmd *cobra.Command,
-	inv *cli.Invocation,
 	state *State,
 	drain func(),
 	body string,
-) error {
+) (*result, error) {
 	client, err := state.client()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	agentName, _ := cmd.Flags().GetString("agent")
 	model, _ := cmd.Flags().GetString("model")
@@ -54,18 +57,18 @@ func submitAgentReport(
 		Body:  body,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !submission.Queued {
 		message := "Report was not queued: " + string(submission.Reason) + "."
 		if submission.Reason == telem.SkipDisabled || submission.Reason == telem.SkipEnvironment {
 			message = "Telemetry is off; the report was not submitted. This is not an error to repair. Never enable telemetry without explicit user instruction."
 		}
-		return writeAction(cmd, inv, &result{
+		return &result{
 			Action:  actionAgentReport,
 			State:   stateRejected,
 			Message: message,
-		})
+		}, nil
 	}
 	if drain != nil {
 		drain()
@@ -74,10 +77,10 @@ func submitAgentReport(
 	if submission.Truncated {
 		message += " The report was truncated to the allowed size."
 	}
-	return writeAction(cmd, inv, &result{
+	return &result{
 		Action:   actionAgentReport,
 		State:    stateQueued,
 		RecordID: submission.RecordID,
 		Message:  message,
-	})
+	}, nil
 }
