@@ -168,7 +168,11 @@ func Good(
 			ops,
 			workDir,
 			logger,
-			&Exhausted{Common: active.Common},
+			&Exhausted{
+				Common: active.Common,
+				Left:   active.Left,
+				Right:  active.Right,
+			},
 		)
 	}
 	return completeTransition(ctx, ops, workDir, logger, active)
@@ -214,7 +218,12 @@ func Bad(
 			ops,
 			workDir,
 			logger,
-			&Found{Common: active.Common, Mod: active.Mods[active.Right]},
+			&Found{
+				Common: active.Common,
+				Left:   active.Left,
+				Right:  active.Right,
+				Mod:    active.Mods[active.Right],
+			},
 		)
 	}
 	return completeTransition(ctx, ops, workDir, logger, active)

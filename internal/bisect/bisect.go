@@ -123,12 +123,16 @@ type Active struct {
 // Found is a session that identified Mod as the requirement to blame.
 type Found struct {
 	Common
-	Mod Mod `json:"mod"`
+	Left  int `json:"left"`
+	Right int `json:"right"`
+	Mod   Mod `json:"mod"`
 }
 
 // Exhausted is a session where every remaining requirement is good.
 type Exhausted struct {
 	Common
+	Left  int `json:"left"`
+	Right int `json:"right"`
 }
 
 func (*Active) isSession()    {}
@@ -149,10 +153,14 @@ func (s *Active) View() View {
 }
 
 // View reports the terminal position; no candidate remains.
-func (s *Found) View() View { return View{Total: len(s.Mods)} }
+func (s *Found) View() View {
+	return View{Total: len(s.Mods), Left: s.Left, Right: s.Right}
+}
 
 // View reports the terminal position; no candidate remains.
-func (s *Exhausted) View() View { return View{Total: len(s.Mods)} }
+func (s *Exhausted) View() View {
+	return View{Total: len(s.Mods), Left: s.Left, Right: s.Right}
+}
 
 func (s *Active) midpoint() int { return (s.Left + s.Right) / 2 }
 
