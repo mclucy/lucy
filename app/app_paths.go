@@ -10,11 +10,9 @@ import (
 )
 
 // Paths names the machine roots one App owns. An empty field selects the
-// platform default; a set field is used as given, so a consumer that names all
-// three shares nothing with the platform's per-user directories.
+// platform default; a set field is used as given.
 type Paths struct {
-	// Data holds the artifact store, server registry, and managed Java
-	// runtimes.
+	// Data holds the artifact store, server registry, and managed runtimes.
 	Data string
 	// Config holds the global configuration file.
 	Config string
@@ -24,8 +22,8 @@ type Paths struct {
 
 // Resolve fills empty fields with platform defaults. A missing data directory
 // is an error because the machine services cannot work without it; a missing
-// configuration directory leaves Config empty and its cause available through
-// GlobalSettingsPath. The network cache falls back to a temporary directory.
+// configuration directory leaves Config empty; the cache falls back to a
+// temporary directory.
 func (p Paths) Resolve() (Paths, error) {
 	if p.Data == "" {
 		data, err := appdata.Root()
