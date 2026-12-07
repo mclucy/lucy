@@ -75,15 +75,9 @@ func ProjectNameCandidates(s string) []catalog.Name {
 // A lowercase slug can share that shape, but lowercasing it changes nothing,
 // so the rule only prevents case changes on input that may be an ID.
 func isProjectID(name string) bool {
-	if name == "" {
-		return false
-	}
-	for _, r := range name {
-		if !asciiAlphanumeric(r) {
-			return false
-		}
-	}
-	return true
+	return name != "" && strings.IndexFunc(name, func(r rune) bool {
+		return !asciiAlphanumeric(r)
+	}) < 0
 }
 
 // ToProjectName lowercases a project name and replaces each run of spaces and
