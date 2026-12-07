@@ -49,13 +49,12 @@ type ecosystemDefinition struct {
 	// dialect is the version grammar of the ecosystem's descriptors.
 	dialect version.Dialect
 	// alsoLoads lists the other ecosystems whose packages a runtime of this
-	// ecosystem loads, in the order its loader prefers their descriptors
-	// after its own.
+	// ecosystem loads, in descriptor precedence after its own.
 	alsoLoads []Ecosystem
 }
 
-// ecosystemDefinitions is the single source of ecosystem traits. Only
-// listed ecosystems are valid.
+// ecosystemDefinitions is the single source of ecosystem traits. Only listed
+// ecosystems are valid.
 var ecosystemDefinitions = map[Ecosystem]ecosystemDefinition{
 	EcosystemUnspecified: {title: "Any"},
 	EcosystemMinecraft:   {title: "Minecraft"},
@@ -159,9 +158,8 @@ func (e Ecosystem) VersionDialect() version.Dialect {
 	return ecosystemDefinitions[e].dialect
 }
 
-// Loads lists the ecosystems whose packages a runtime of e loads, e first.
-// The order is the loader's descriptor precedence: when one artifact carries
-// descriptors of several listed ecosystems, the loader reads the earliest.
+// Loads lists the ecosystems whose packages a runtime of e loads, e first, in
+// the loader's descriptor precedence.
 func (e Ecosystem) Loads() []Ecosystem {
 	if e == EcosystemUnspecified {
 		return nil
@@ -179,9 +177,7 @@ func (e Ecosystem) Satisfy(required Ecosystem) bool {
 }
 
 // ModuleNamespace returns the ecosystem that scopes module identities of
-// descriptor ecosystem d in a runtime of e. A loader that loads several
-// ecosystems resolves all their modules in one graph, so each of them maps to
-// e. Any other ecosystem keeps its own namespace.
+// descriptor ecosystem d in a runtime of e.
 func (e Ecosystem) ModuleNamespace(d Ecosystem) Ecosystem {
 	if e != EcosystemUnspecified && slices.Contains(e.Loads(), d) {
 		return e
@@ -189,9 +185,8 @@ func (e Ecosystem) ModuleNamespace(d Ecosystem) Ecosystem {
 	return d
 }
 
-// LoadedAlongside lists e and every ecosystem that some runtime loads
-// together with e. Their modules can share one namespace, so a dependency
-// recorded under one of them can name a package recorded under another.
+// LoadedAlongside lists e and every ecosystem that some runtime loads together
+// with e.
 func (e Ecosystem) LoadedAlongside() []Ecosystem {
 	peers := []Ecosystem{e}
 	for runtime := range ecosystemDefinitions {

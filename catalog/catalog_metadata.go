@@ -26,27 +26,15 @@ type URL struct {
 	URL  string  `json:"url"`
 }
 
+var urlTypeTitles = [...]string{
+	"File", "Homepage", "Source", "Wiki", "Forum", "Issues", "Sponsor", "URL",
+}
+
 func (p URLType) String() string {
-	switch p {
-	case URLFile:
-		return "File"
-	case URLHome:
-		return "Homepage"
-	case URLSource:
-		return "Source"
-	case URLWiki:
-		return "Wiki"
-	case URLForum:
-		return "Forum"
-	case URLIssues:
-		return "Issues"
-	case URLSponsor:
-		return "Sponsor"
-	case URLMisc:
-		return "URL"
-	default:
-		return "Unknown"
+	if int(p) < len(urlTypeTitles) {
+		return urlTypeTitles[p]
 	}
+	return "Unknown"
 }
 
 type URLType uint8

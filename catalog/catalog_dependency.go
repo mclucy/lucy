@@ -21,29 +21,26 @@ const (
 	DependencyPython         DependencyRole = "python"
 )
 
+var dependencyRoles = map[string]DependencyRole{
+	"required":        DependencyRequired,
+	"mandatory":       DependencyRequired,
+	"optional":        DependencyOptional,
+	"recommended":     DependencyRecommended,
+	"recommends":      DependencyRecommended,
+	"suggested":       DependencySuggested,
+	"suggests":        DependencySuggested,
+	"conflict":        DependencyConflict,
+	"conflicts":       DependencyConflict,
+	"discouraged":     DependencyConflict,
+	"incompatible":    DependencyIncompatible,
+	"breaks":          DependencyIncompatible,
+	"embedded":        DependencyEmbedded,
+	"server-provided": DependencyServerProvided,
+	"python":          DependencyPython,
+}
+
 func ParseDependencyRole(s string) DependencyRole {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "required", "mandatory":
-		return DependencyRequired
-	case "optional":
-		return DependencyOptional
-	case "recommended", "recommends":
-		return DependencyRecommended
-	case "suggested", "suggests":
-		return DependencySuggested
-	case "conflict", "conflicts", "discouraged":
-		return DependencyConflict
-	case "incompatible", "breaks":
-		return DependencyIncompatible
-	case "embedded":
-		return DependencyEmbedded
-	case "server-provided":
-		return DependencyServerProvided
-	case "python":
-		return DependencyPython
-	default:
-		return DependencyUnknown
-	}
+	return dependencyRoles[strings.ToLower(strings.TrimSpace(s))]
 }
 
 // Constraint carries the selector, so Ref.Version is empty.
