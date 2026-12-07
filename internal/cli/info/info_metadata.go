@@ -101,10 +101,7 @@ func infoCommonFromMetadata(metadata catalog.Metadata, fallbackName string, ref 
 }
 
 func infoArtifactIdentity(local artifact.PackageInfo) infoIdentity {
-	provider := ""
-	if infoProviderUsable(local.Ref.Provider) {
-		provider = local.Ref.Provider.String()
-	}
+	provider := infoProviderText(local.Ref.Provider)
 	ecosystem := ""
 	if local.Ref.Ecosystem != catalog.EcosystemUnspecified {
 		ecosystem = local.Ref.Ecosystem.String()
@@ -350,8 +347,8 @@ func infoDependencyRef(ref catalog.VersionedRef) string {
 	if name == "" {
 		return ""
 	}
-	if infoProviderUsable(ref.Provider) {
-		return ref.Provider.String() + ":" + name
+	if provider := infoProviderText(ref.Provider); provider != "" {
+		return provider + ":" + name
 	}
 	return name
 }
@@ -362,8 +359,8 @@ func infoProjectRef(name string, provider catalog.Provider, projectVersion versi
 		return ""
 	}
 	ref := name
-	if infoProviderUsable(provider) {
-		ref = provider.String() + ":" + name
+	if provider := infoProviderText(provider); provider != "" {
+		ref = provider + ":" + name
 	}
 	if requested := infoProjectVersionText(projectVersion); requested != "" {
 		ref += "@" + requested
@@ -393,6 +390,14 @@ func infoVersionText(value version.Version) string {
 func infoProviderUsable(provider catalog.Provider) bool {
 	return provider != catalog.ProviderUnspecified &&
 		provider != catalog.ProviderUnknown
+}
+
+// infoProviderText removes terminal controls from a provider that is shown.
+func infoProviderText(provider catalog.Provider) string {
+	if !infoProviderUsable(provider) {
+		return ""
+	}
+	return infoClean(provider.String(), infoTextLine)
 }
 
 func infoNormalizedName(name string) string {

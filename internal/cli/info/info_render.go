@@ -204,14 +204,15 @@ func infoRenderEntryFacts(
 			return ansi.Wrap(file, width, "/-_.")
 		})
 	}
-	if common.Ref != "" {
+	ref := infoClean(common.Ref, infoTextLine)
+	if ref != "" {
 		table.AddFitted("Ref", func(width int) string {
-			return ansi.Wrap(common.Ref, width, ":@-/")
+			return ansi.Wrap(ref, width, ":@-/")
 		})
 	}
 	project, isProject := entry.(infoProjectEntry)
 	if isProject && project.Installed != nil {
-		installed, ref := project.Installed, common.Ref
+		installed := project.Installed
 		table.AddFitted("Installed", func(width int) string {
 			return infoRenderInstalled(installed, ref, width, root)
 		})
@@ -274,7 +275,7 @@ func infoRenderArchiveFacts(table *style.FactTable, entry infoArchiveEntry, long
 }
 
 func infoRenderInstalled(installed *infoInstalled, entryRef string, valueWidth int, root string) string {
-	ref := installed.Ref
+	ref := infoClean(installed.Ref, infoTextLine)
 	if ref == entryRef {
 		ref = ""
 	}
