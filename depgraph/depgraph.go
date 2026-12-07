@@ -167,6 +167,9 @@ func buildGraph(packages []normalizedPackage) *Graph {
 	graph := &Graph{
 		Nodes: make(map[string]Node, len(packages)),
 	}
+	// artifacts keeps package order so children come out the same on every
+	// build.
+	artifacts := make([]*ArtifactNode, 0, len(packages))
 	dependencies := make(map[string][]catalog.DescriptorDependency)
 	// shipped maps an artifact key to the module nodes it introduced.
 	shipped := make(map[string][]*ModuleNode)
@@ -185,6 +188,7 @@ func buildGraph(packages []normalizedPackage) *Graph {
 				ProjectID:   pkg.projectID,
 			}
 			graph.Nodes[key] = artifact
+			artifacts = append(artifacts, artifact)
 		}
 		for _, reference := range pkg.requirements {
 			if !slices.Contains(artifact.Requirements, reference) {
@@ -214,12 +218,12 @@ func buildGraph(packages []normalizedPackage) *Graph {
 		}
 	}
 
-	// A root artifact hangs its own modules so the tree has something to show
-	// beneath the requirement.
-	for _, root := range graph.Roots {
-		for _, module := range shipped[root.Key()] {
-			root.Children = append(root.Children, module)
-			module.Parents = append(module.Parents, root)
+	// Every artifact hangs the modules it ships, so a tree that reaches an
+	// artifact below the roots still shows what that artifact ships.
+	for _, artifact := range artifacts {
+		for _, module := range shipped[artifact.Key()] {
+			artifact.Children = append(artifact.Children, module)
+			module.Parents = append(module.Parents, artifact)
 		}
 	}
 
