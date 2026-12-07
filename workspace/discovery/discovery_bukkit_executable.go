@@ -20,6 +20,7 @@ const (
 	paperBuildInfoLeavesPrefix      = "Leaves\t"
 	paperPatchPropertiesPath        = "patch.properties"
 	paperPatchReaperToken           = "paperMC.patch"
+	paperYouerNamespace             = "com/mohistmc/launcher/youer/"
 	bukkitFork                      = "bukkit"
 )
 
@@ -233,7 +234,15 @@ func paperProbedProducts(
 ) ([]server.Product, error) {
 	var products []server.Product
 	for _, probe := range paperForkProbes {
-		found, err := productEntryExists(s, primary, probe.entry)
+		var (
+			found bool
+			err   error
+		)
+		if probe.prefix {
+			found, err = productEntryPrefixExists(s, primary, probe.entry)
+		} else {
+			found, err = productEntryExists(s, primary, probe.entry)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -256,6 +265,8 @@ func paperProbedProducts(
 var paperForkProbes = [...]struct {
 	product server.Product
 	entry   string
+	// prefix matches any entry below entry instead of the exact entry.
+	prefix bool
 }{
 	{product: server.ProductLeaf, entry: "cn/dreeam/leaper/Main.class"},
 	{
@@ -263,6 +274,11 @@ var paperForkProbes = [...]struct {
 		entry:   "org/leavesmc/leavesclip/Main.class",
 	},
 	{product: server.ProductLeaves, entry: "META-INF/leavesclip-version"},
+	{
+		product: server.ProductYouer,
+		entry:   paperYouerNamespace,
+		prefix:  true,
+	},
 }
 
 func paperCoordinateProducts(libraries []string) []server.Product {

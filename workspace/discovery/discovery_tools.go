@@ -475,6 +475,39 @@ func archiveContains(zipReader *zip.Reader, name string) bool {
 	return false
 }
 
+// productEntryPrefixExists reports whether any entry below entryPrefix exists:
+// a package directory inside a directory artifact, or any archive entry that
+// starts with the prefix.
+func productEntryPrefixExists(
+	s *scan,
+	primary *artifact,
+	entryPrefix string,
+) (bool, error) {
+	if primary == nil {
+		return false, nil
+	}
+	if primary.IsDirectory() {
+		nested, ok := s.File(
+			filepath.Join(primary.Path(), filepath.FromSlash(entryPrefix)),
+		)
+		return ok && nested.IsDirectory(), nil
+	}
+
+	archive, err := primary.Archive()
+	if err != nil {
+		return false, err
+	}
+	if archive == nil {
+		return false, nil
+	}
+	for _, entry := range archive.File {
+		if strings.HasPrefix(entry.Name, entryPrefix) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // archiveClassPath returns the entries of the first Class-Path attribute in
 // a jar manifest.
 func archiveClassPath(zipReader *zip.Reader) []string {
