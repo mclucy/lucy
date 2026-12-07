@@ -113,6 +113,10 @@ func NewHybridIdentity(
 	product = strings.ToLower(strings.TrimSpace(product))
 	ecosystem := catalog.EcosystemUnspecified
 	if parsed, ok := server.ParseProduct(product); ok {
+		if parsed == server.ProductMinecraft {
+			// A Minecraft primary is a vanilla core, not a hybrid runtime.
+			return Identity{}
+		}
 		ecosystem = parsed.Ecosystem()
 	}
 	return Identity{
@@ -129,9 +133,15 @@ func NewHybridIdentity(
 // NewProxyIdentity is a network proxy.
 func NewProxyIdentity(product string, version versionpkg.Version) Identity {
 	product = strings.ToLower(strings.TrimSpace(product))
-	ecosystem := catalog.EcosystemUnspecified
-	if parsed, ok := server.ParseProduct(product); ok {
-		ecosystem = parsed.Ecosystem()
+	parsed, ok := server.ParseProduct(product)
+	if !ok {
+		return Identity{}
+	}
+	ecosystem := parsed.Ecosystem()
+	switch ecosystem {
+	case catalog.EcosystemBungeeCord, catalog.EcosystemVelocity:
+	default:
+		return Identity{}
 	}
 	return Identity{
 		primary: catalog.VersionedRef{
@@ -357,7 +367,7 @@ func (i Identity) Ecosystem() catalog.Ecosystem {
 
 func paperForkEcosystem(fork string) catalog.Ecosystem {
 	switch fork {
-	case "bukkit", "craftbukkit":
+	case "bukkit", "craftbukkit", "spigot":
 		return catalog.EcosystemBukkit
 	case "youer":
 		return catalog.EcosystemUnspecified
@@ -377,21 +387,37 @@ func canonicalLoaders(
 	loaders []catalog.VersionedRef,
 ) []catalog.VersionedRef {
 	out := make([]catalog.VersionedRef, 0, len(loaders))
-	indexes := make(map[string]int, len(loaders))
+	seen := make(map[string]bool, len(loaders))
+	concreteKeys := make(map[string]bool, len(loaders))
+	unknownIndex := make(map[string]int, len(loaders))
 	for _, raw := range loaders {
 		loader, ok := canonicalLoader(raw)
 		if !ok {
 			continue
 		}
 		key := componentKey(loader)
-		if index, exists := indexes[key]; exists {
-			if !concreteVersion(out[index].Version) &&
-				concreteVersion(loader.Version) {
-				out[index] = loader
+		if concreteVersion(loader.Version) {
+			id := key + "@" + loader.Version.String()
+			if seen[id] {
+				continue
 			}
+			if index, exists := unknownIndex[key]; exists {
+				out[index] = loader
+				delete(unknownIndex, key)
+			} else {
+				out = append(out, loader)
+			}
+			seen[id] = true
+			concreteKeys[key] = true
 			continue
 		}
-		indexes[key] = len(out)
+		if concreteKeys[key] {
+			continue
+		}
+		if _, exists := unknownIndex[key]; exists {
+			continue
+		}
+		unknownIndex[key] = len(out)
 		out = append(out, loader)
 	}
 	slices.SortFunc(out, compareComponent)
