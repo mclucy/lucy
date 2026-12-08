@@ -12,9 +12,9 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
-	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/javaruntime"
+	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream"
@@ -46,7 +46,7 @@ type Service struct {
 	registry    *serverregistry.Registry
 	logger      *log.Logger
 	githubProxy string
-	link        fsutil.LinkMode
+	link        linkmode.Mode
 }
 
 // NewService constructs the installation service from its explicit
@@ -63,7 +63,7 @@ func NewService(
 	registry *serverregistry.Registry,
 	logger *log.Logger,
 	githubProxy string,
-	link fsutil.LinkMode,
+	link linkmode.Mode,
 ) *Service {
 	return &Service{
 		source:      source,
@@ -259,5 +259,9 @@ func (s *Service) CheckJava(
 	root string,
 	locked *document.Lock,
 ) (*javaruntime.Check, error) {
-	return javaruntime.Select(ctx, root, javaruntime.RequirementOf(locked, s.logger), s.logger)
+	configured, err := configuredJava(root, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	return javaruntime.Select(ctx, configured, javaruntime.RequirementOf(locked, s.logger), s.logger)
 }

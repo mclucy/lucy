@@ -8,12 +8,12 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 // prepareFabric places the Fabric loader on the classpath and generates the
 // launch scripts and shim JAR that start it.
-func prepareFabric(root string, server document.LockedServer, corePath string, link fsutil.LinkMode) error {
+func prepareFabric(root string, server document.LockedServer, corePath string, link linkmode.Mode) error {
 	loaderPath, err := fabricLoaderPath(server.CoreVersion.String())
 	if err != nil {
 		return err

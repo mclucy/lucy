@@ -19,6 +19,7 @@ import (
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/maven"
 	"github.com/mclucy/lucy/internal/workspacewrite"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 // prepareForgeInstaller runs the processors of a Forge or NeoForge installer
@@ -95,7 +96,12 @@ func prepareForgeInstaller(ctx context.Context, root string, server document.Loc
 			if err := workspacewrite.SafePath(root, relative); err != nil {
 				return err
 			}
-			if err := fsutil.AtomicCopyFile(filepath.Join(root, "server-mappings.txt"), mappingOutput, 0o644); err != nil {
+			if err := fsutil.Materialize(
+				filepath.Join(root, "server-mappings.txt"),
+				mappingOutput,
+				0o644,
+				linkmode.Clone,
+			); err != nil {
 				return err
 			}
 			processed++

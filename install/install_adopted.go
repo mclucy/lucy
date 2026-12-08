@@ -205,7 +205,7 @@ func importAdoptedArtifact(
 		return nil, fmt.Errorf("sha256 checksum mismatch for adopted package %s", release.Reference)
 	}
 	candidate.Hashes["sha256"] = release.SHA256
-	_, hashes, err := importFile(store.Store, observed, relative, candidate.Hashes)
+	_, hashes, err := importFile(store, observed, relative, candidate.Hashes)
 	if err != nil {
 		return nil, fmt.Errorf("store adopted package %s: %w", release.Reference, err)
 	}
@@ -440,7 +440,7 @@ func (s *localRuntimeSource) importFile(
 		return err
 	}
 	defer store.Close()
-	object, _, err := importFile(store.Store, file.path, file.rel, expected)
+	object, _, err := importFile(store, file.path, file.rel, expected)
 	if err != nil {
 		return err
 	}

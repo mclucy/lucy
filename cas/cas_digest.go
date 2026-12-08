@@ -5,10 +5,33 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
 )
 
 // Digest is an SHA-256 address. Its serialized form includes the algorithm name.
 type Digest [sha256.Size]byte
+
+// DigestFile returns the SHA-256 address of the file at path.
+func DigestFile(path string) (Digest, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Digest{}, err
+	}
+	defer file.Close()
+	return DigestReader(file)
+}
+
+// DigestReader returns the SHA-256 address of the bytes reader produces.
+func DigestReader(reader io.Reader) (Digest, error) {
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, reader); err != nil {
+		return Digest{}, err
+	}
+	var digest Digest
+	hasher.Sum(digest[:0])
+	return digest, nil
+}
 
 // ParseDigest accepts only the canonical sha256:<lowercase-hex> representation.
 func ParseDigest(value string) (Digest, error) {

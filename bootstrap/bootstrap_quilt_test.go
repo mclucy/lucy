@@ -17,7 +17,7 @@ import (
 	"github.com/mclucy/lucy/bootstrap/snapshot"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
@@ -372,7 +372,7 @@ func newQuiltTestTree(t *testing.T) quiltTestTree {
 	}
 
 	if err := bootstrap.PrepareLocked(
-		t.Context(), stage, locked, corePath, inputFiles, fsutil.LinkClone, "", io.Discard,
+		t.Context(), stage, locked, corePath, inputFiles, linkmode.Clone, "", io.Discard,
 		bootstrap.Progress{},
 	); err != nil {
 		t.Fatalf("prepare Quilt tree: %v", err)

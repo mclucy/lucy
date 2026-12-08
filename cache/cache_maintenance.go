@@ -41,19 +41,13 @@ func (h *handler) maintainLocked(removed []cas.Digest) ([]cas.Digest, []key, err
 	return removed, dropped, nil
 }
 
-func (h *handler) referencedLocked(digest cas.Digest) bool {
-	value := digest.String()
-	for _, entry := range h.index.entries {
-		if entry.ContentHash == value {
-			return true
-		}
-	}
-	return false
-}
-
 func (h *handler) collectCandidatesLocked(digests []cas.Digest) error {
+	references, err := h.referencesLocked()
+	if err != nil {
+		return err
+	}
 	for _, digest := range digests {
-		if h.referencedLocked(digest) {
+		if _, kept := references[digest]; kept {
 			continue
 		}
 		if _, err := h.store.Remove(digest); err != nil {
@@ -64,27 +58,31 @@ func (h *handler) collectCandidatesLocked(digests []cas.Digest) error {
 }
 
 func (h *handler) collectAllLocked(report *ResetReport) error {
+	removed, err := h.store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
+		references, err := h.referencesLocked()
+		return references, nil, err
+	})
+	if report != nil {
+		for _, object := range removed {
+			report.TotalFreedSize += object.Size
+			report.FileCount++
+			report.Removed = append(report.Removed, h.store.Path(object.Digest))
+		}
+	}
+	return err
+}
+
+// referencesLocked collects the digests the index still references. A malformed
+// content hash fails the sweep: an unknowable reference set must not authorize
+// deletion.
+func (h *handler) referencesLocked() (map[cas.Digest]struct{}, error) {
 	references := make(map[cas.Digest]struct{}, len(h.index.entries))
 	for _, entry := range h.index.entries {
 		digest, err := cas.ParseDigest(entry.ContentHash)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		references[digest] = struct{}{}
 	}
-	return h.store.Walk(func(object cas.Object) error {
-		if _, ok := references[object.Digest]; ok {
-			return nil
-		}
-		freed, err := h.store.Remove(object.Digest)
-		if err != nil {
-			return err
-		}
-		if report != nil {
-			report.TotalFreedSize += freed
-			report.FileCount++
-			report.Removed = append(report.Removed, h.store.Path(object.Digest))
-		}
-		return nil
-	})
+	return references, nil
 }

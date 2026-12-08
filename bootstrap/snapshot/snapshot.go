@@ -17,7 +17,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/buildid"
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 // Entry describes one runtime-zone or seed-zone file of a bootstrap output.
@@ -44,7 +44,7 @@ type Snapshot struct {
 type Store interface {
 	LookupSnapshot(ctx context.Context, key cas.Digest) (Snapshot, bool, error)
 	SaveSnapshot(ctx context.Context, snap Snapshot, sourceDir string) error
-	RestoreSnapshot(ctx context.Context, snap Snapshot, destination string, link fsutil.LinkMode) error
+	RestoreSnapshot(ctx context.Context, snap Snapshot, destination string, link linkmode.Mode) error
 }
 
 // Key computes the recipe identity of a locked server: H(Lucy build, method,

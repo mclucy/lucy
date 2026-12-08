@@ -609,7 +609,7 @@ func (s *Service) publishInitialization(
 		return result, adoptErr
 	}
 	if publishedConfig {
-		created, err := config.CreateWorkspace(root, opts.NoComments)
+		created, err := config.CreateWorkspace(root)
 		if err != nil {
 			return result, err
 		}

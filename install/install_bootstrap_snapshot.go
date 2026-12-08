@@ -14,7 +14,7 @@ import (
 	"github.com/mclucy/lucy/bootstrap/snapshot"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 )
 
 // restoreBootstrapSnapshot restores a stored output set into a fresh stage
@@ -26,7 +26,7 @@ func restoreBootstrapSnapshot(
 	key cas.Digest,
 	stage string,
 	server document.LockedServer,
-	link fsutil.LinkMode,
+	link linkmode.Mode,
 	trace *Trace,
 ) (snapshot.Snapshot, bool, error) {
 	snap, ok, err := store.LookupSnapshot(ctx, key)

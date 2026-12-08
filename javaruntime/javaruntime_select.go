@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/toolchain"
 	"github.com/mclucy/lucy/java"
@@ -78,35 +77,33 @@ func (c *Check) Executable() string {
 	return c.Runtime.Executable
 }
 
+// Configured names the Java home that configuration selects.
+type Configured struct {
+	Home       string
+	ConfigPath string
+}
+
 // Select honors a configured Java home without fallback. Otherwise it picks the
 // installed runtime that misses the fewest constraints, preferring the oldest
 // major version that meets the Mojang advisory.
-func Select(ctx context.Context, root string, req Requirement, logger *log.Logger, additionalHomes ...string) (*Check, error) {
+func Select(ctx context.Context, configured Configured, req Requirement, logger *log.Logger, additionalHomes ...string) (*Check, error) {
 	check := &Check{
 		Target:       req.Target(),
 		Distribution: req.Distribution,
 	}
-	settings, err := config.New(root, logger)
-	if err != nil {
-		return nil, err
-	}
-	home, sourcePath, err := settings.JavaHome()
-	if err != nil {
-		return nil, err
-	}
-	if home != "" {
+	if configured.Home != "" {
 		check.Source = SourceConfigured
-		check.ConfiguredHome = home
-		check.ConfigPath = sourcePath
-		installation, err := toolchain.ProbeJava(ctx, home)
+		check.ConfiguredHome = configured.Home
+		check.ConfigPath = configured.ConfigPath
+		installation, err := toolchain.ProbeJava(ctx, configured.Home)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			check.Problems = append(check.Problems, fmt.Sprintf(
 				"%s selects %s, which is not a usable Java runtime: %v",
-				sourcePath,
-				home,
+				configured.ConfigPath,
+				configured.Home,
 				err,
 			))
 			return check, nil

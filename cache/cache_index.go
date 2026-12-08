@@ -75,24 +75,19 @@ func (idx *index) load() (bool, error) {
 	if !changed {
 		return false, nil
 	}
-	reset, err := idx.loadSnapshot()
+	repair, err := idx.loadSnapshot()
 	if err != nil {
 		return false, err
 	}
-	if reset {
-		idx.entries = make(map[key]*Entry)
+	if repair {
 		if err := idx.writeSnapshot(); err != nil {
 			return false, err
 		}
-		if err := idx.removeJournal(); err != nil {
-			return false, err
-		}
-		return true, nil
 	}
 	if err := idx.replayJournal(); err != nil {
 		return false, err
 	}
-	return false, nil
+	return repair, nil
 }
 
 // changed reports whether the published state differs from the state this
@@ -132,7 +127,8 @@ func sameFileStamp(current, cached os.FileInfo) bool {
 }
 
 // loadSnapshot replaces the in-memory entries with the published snapshot. A
-// missing, unreadable, or invalid snapshot resets the index and reports it.
+// missing or malformed snapshot resets the index. An entry with an invalid
+// record is dropped alone, so the other entries stay loaded.
 func (idx *index) loadSnapshot() (bool, error) {
 	file, err := os.Open(idx.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -150,26 +146,20 @@ func (idx *index) loadSnapshot() (bool, error) {
 	if statErr != nil || closeErr != nil {
 		return false, errors.Join(statErr, closeErr)
 	}
-	if decodeErr != nil || !validIndex(manifest) {
+	if decodeErr != nil || manifest.Version != indexVersion || manifest.Entries == nil {
 		idx.entries = make(map[key]*Entry)
 		idx.info = nil
 		return true, nil
 	}
-	idx.info = info
-	idx.entries = manifest.Entries
-	return false, nil
-}
-
-func validIndex(manifest indexManifest) bool {
-	if manifest.Version != indexVersion || manifest.Entries == nil {
-		return false
-	}
+	entries := make(map[key]*Entry, len(manifest.Entries))
 	for k, entry := range manifest.Entries {
-		if !validEntry(k, entry) {
-			return false
+		if validEntry(k, entry) {
+			entries[k] = entry
 		}
 	}
-	return true
+	idx.info = info
+	idx.entries = entries
+	return len(entries) != len(manifest.Entries), nil
 }
 
 func validEntry(k key, entry *Entry) bool {
@@ -179,7 +169,8 @@ func validEntry(k key, entry *Entry) bool {
 	digest, err := cas.ParseDigest(entry.ContentHash)
 	return err == nil &&
 		entry.Filename != "" &&
-		sanitizeFilename(entry.Filename, digest.Hex()) == entry.Filename
+		sanitizeFilename(entry.Filename, digest.Hex()) == entry.Filename &&
+		validIntegrity(entry.Integrity)
 }
 
 // replayJournal applies the records published after the snapshot. A torn or

@@ -633,7 +633,7 @@ func TestCASRemoveIsIdempotentAndRejectsNonRegular(t *testing.T) {
 func TestCASSweepRejectsNilInputsAndRunsRelease(t *testing.T) {
 	t.Parallel()
 	store := casNewStore(t, filepath.Join(t.TempDir(), "store"))
-	if _, _, err := store.Sweep(nil); err == nil {
+	if _, err := store.Sweep(nil); err == nil {
 		t.Fatal("Sweep accepted a nil plan")
 	}
 	keep, err := store.Put(bytes.NewReader([]byte("keep")), nil)
@@ -644,7 +644,7 @@ func TestCASSweepRejectsNilInputsAndRunsRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("put discarded object: %v", err)
 	}
-	if _, _, err := store.Sweep(func() (map[Digest]struct{}, func() error, error) {
+	if _, err := store.Sweep(func() (map[Digest]struct{}, func() error, error) {
 		return nil, nil, nil
 	}); err == nil {
 		t.Fatal("Sweep accepted a nil reference set")
@@ -654,7 +654,7 @@ func TestCASSweepRejectsNilInputsAndRunsRelease(t *testing.T) {
 	}
 
 	released := false
-	removed, _, err := store.Sweep(
+	removed, err := store.Sweep(
 		func() (map[Digest]struct{}, func() error, error) {
 			return map[Digest]struct{}{keep.Digest: {}},
 				func() error {
@@ -670,15 +670,15 @@ func TestCASSweepRejectsNilInputsAndRunsRelease(t *testing.T) {
 	if !released {
 		t.Fatal("Sweep did not run the plan release function")
 	}
-	if removed != 1 {
-		t.Fatalf("sweep removed %d objects, want 1", removed)
+	if len(removed) != 1 || removed[0].Digest != discard.Digest || removed[0].Size != discard.Size {
+		t.Fatalf("sweep removed %+v, want the unreferenced object", removed)
 	}
 	if _, err := store.Open(discard.Digest); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("sweep kept the unreferenced object: %v", err)
 	}
 
 	released = false
-	if _, _, err := store.Sweep(
+	if _, err := store.Sweep(
 		func() (map[Digest]struct{}, func() error, error) {
 			return nil,
 				func() error {

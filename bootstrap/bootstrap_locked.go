@@ -13,6 +13,7 @@ import (
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/linkmode"
 	serverpkg "github.com/mclucy/lucy/server"
 )
 
@@ -29,7 +30,7 @@ func PrepareLocked(
 	server document.LockedServer,
 	corePath string,
 	inputs []string,
-	link fsutil.LinkMode,
+	link linkmode.Mode,
 	java string,
 	output io.Writer,
 	progress Progress,
@@ -97,7 +98,7 @@ func PrepareLocked(
 
 // placeArtifact places a stored artifact in the server tree. Methods only read
 // placed artifacts, so a hardlink mode may share the store inode.
-func placeArtifact(src, dst string, link fsutil.LinkMode) error {
+func placeArtifact(src, dst string, link linkmode.Mode) error {
 	return fsutil.Materialize(src, dst, link.Perm(0o644), link)
 }
 

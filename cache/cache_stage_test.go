@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-func TestByteStageDetachContinuesHash(t *testing.T) {
+func TestByteStageDegradeContinuesHash(t *testing.T) {
 	t.Parallel()
 	client := installNetworkCache(t, DefaultCacheConfig())
 	stage := client.newByteStage()
-	if stage.writer == nil {
+	if !stage.cacheable() {
 		t.Fatal("enabled cache did not stage bytes")
 	}
 	prefix := []byte("prefix held by the cache stage\n")
@@ -19,25 +19,25 @@ func TestByteStageDetachContinuesHash(t *testing.T) {
 	if _, err := stage.Write(prefix); err != nil {
 		t.Fatalf("write prefix: %v", err)
 	}
-	if err := stage.detach(); err != nil {
-		t.Fatalf("detach stage: %v", err)
+	if err := stage.degrade(); err != nil {
+		t.Fatalf("degrade stage: %v", err)
 	}
-	if stage.writer != nil {
-		t.Fatal("detached stage kept its writer")
+	if stage.Writer() != nil {
+		t.Fatal("degraded stage kept its writer")
 	}
 	if _, err := stage.Write(suffix); err != nil {
-		t.Fatalf("write suffix after detach: %v", err)
+		t.Fatalf("write suffix after degrade: %v", err)
 	}
-	object, err := stage.seal()
+	object, err := stage.Seal()
 	if err != nil {
-		t.Fatalf("seal detached stage: %v", err)
+		t.Fatalf("seal degraded stage: %v", err)
 	}
 	want := testDigest(string(append(append([]byte{}, prefix...), suffix...)))
 	if object.Digest.String() != want {
-		t.Fatalf("detached stage digest = %s, want %s", object.Digest, want)
+		t.Fatalf("degraded stage digest = %s, want %s", object.Digest, want)
 	}
 	if err := stage.Close(); err != nil {
-		t.Fatalf("close detached stage: %v", err)
+		t.Fatalf("close degraded stage: %v", err)
 	}
 }
 
@@ -50,14 +50,14 @@ func TestByteStageDisabledClientKeepsBytesInMemory(t *testing.T) {
 		nil,
 	)
 	stage := client.newByteStage()
-	if stage.writer != nil {
+	if stage.Writer() != nil {
 		t.Fatal("disabled cache opened a staging writer")
 	}
 	content := []byte("bytes that never reach the cache\n")
 	if _, err := stage.Write(content); err != nil {
 		t.Fatalf("write disabled stage: %v", err)
 	}
-	object, err := stage.seal()
+	object, err := stage.Seal()
 	if err != nil {
 		t.Fatalf("seal disabled stage: %v", err)
 	}
@@ -81,17 +81,18 @@ func TestDownloadStageFallsBackWhenCacheIsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create fallback download stage: %v", err)
 	}
-	if stage.cacheable {
+	if stage.cacheable() {
 		t.Fatal("fallback download stage remained cacheable")
 	}
-	if stage.temporary == nil || stage.directory == "" {
+	temporary, ok := stage.state.(*temporaryState)
+	if !ok || temporary.dir == "" {
 		t.Fatal("fallback download stage has no temporary store")
 	}
 	content := []byte("fallback download contents\n")
 	if _, err := stage.Write(content); err != nil {
 		t.Fatalf("write fallback stage: %v", err)
 	}
-	object, err := stage.seal()
+	object, err := stage.Seal()
 	if err != nil {
 		t.Fatalf("seal fallback stage: %v", err)
 	}
@@ -101,7 +102,7 @@ func TestDownloadStageFallsBackWhenCacheIsDisabled(t *testing.T) {
 	if object.Size != int64(len(content)) {
 		t.Fatalf("fallback stage size = %d, want %d", object.Size, len(content))
 	}
-	directory := stage.directory
+	directory := temporary.dir
 	if err := stage.Close(); err != nil {
 		t.Fatalf("close fallback stage: %v", err)
 	}
@@ -113,7 +114,7 @@ func TestDownloadStageFallsBackWhenCacheIsDisabled(t *testing.T) {
 	}
 }
 
-func TestDownloadStageFallbackPreservesWrittenPrefix(t *testing.T) {
+func TestDownloadStageDegradePreservesWrittenPrefix(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "cache")
 	client := installNetworkCacheAt(t, root, DefaultCacheConfig())
@@ -121,7 +122,7 @@ func TestDownloadStageFallbackPreservesWrittenPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create download stage: %v", err)
 	}
-	if !stage.cacheable {
+	if !stage.cacheable() {
 		t.Fatal("enabled cache did not create a cacheable stage")
 	}
 	prefix := []byte("prefix written before the cache failed\n")
@@ -129,24 +130,27 @@ func TestDownloadStageFallbackPreservesWrittenPrefix(t *testing.T) {
 	if _, err := stage.Write(prefix); err != nil {
 		t.Fatalf("write prefix: %v", err)
 	}
-	if err := stage.fallback(); err != nil {
-		t.Fatalf("fall back: %v", err)
+	if err := stage.degrade(); err != nil {
+		t.Fatalf("degrade: %v", err)
 	}
-	if stage.cacheable {
-		t.Fatal("fallback stage remained cacheable")
+	if stage.cacheable() {
+		t.Fatal("degraded stage remained cacheable")
+	}
+	if _, ok := stage.state.(*temporaryState); !ok {
+		t.Fatalf("degraded stage is %T, want a temporary store", stage.state)
 	}
 	if _, err := stage.Write(suffix); err != nil {
 		t.Fatalf("write suffix: %v", err)
 	}
-	object, err := stage.seal()
+	object, err := stage.Seal()
 	if err != nil {
-		t.Fatalf("seal fallback stage: %v", err)
+		t.Fatalf("seal degraded stage: %v", err)
 	}
 	want := testDigest(string(append(append([]byte{}, prefix...), suffix...)))
 	if object.Digest.String() != want {
-		t.Fatalf("fallback stage digest = %s, want %s", object.Digest, want)
+		t.Fatalf("degraded stage digest = %s, want %s", object.Digest, want)
 	}
 	if err := stage.Close(); err != nil {
-		t.Fatalf("close fallback stage: %v", err)
+		t.Fatalf("close degraded stage: %v", err)
 	}
 }

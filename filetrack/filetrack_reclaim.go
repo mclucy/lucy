@@ -29,28 +29,18 @@ type Reclaimed struct {
 // object and recording it.
 func reclaimObjects(root string, files *os.Root, store *cas.Store, own map[string]struct{}) (Reclaimed, error) {
 	var reclaimed Reclaimed
-	referenced, err := references(root, files)
-	if err != nil {
-		return reclaimed, err
-	}
-	var failures []error
-	walkErr := store.Walk(func(object cas.Object) error {
-		if _, ok := referenced[object.Digest]; ok {
-			return nil
-		}
-		size, err := store.Remove(object.Digest)
-		if err != nil {
-			failures = append(failures, err)
-			return nil
-		}
+	removed, err := store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
+		referenced, err := references(root, files)
+		return referenced, nil, err
+	})
+	for _, object := range removed {
 		if _, counted := own[object.Digest.String()]; counted {
-			return nil
+			continue
 		}
 		reclaimed.Objects++
-		reclaimed.Bytes += size
-		return nil
-	})
-	return reclaimed, errors.Join(append(failures, walkErr)...)
+		reclaimed.Bytes += object.Size
+	}
+	return reclaimed, err
 }
 
 // references collects every digest that a command may open later. A malformed

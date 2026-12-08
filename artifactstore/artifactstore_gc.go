@@ -92,15 +92,17 @@ func (s *Store) GC(registry *serverregistry.Registry) (Report, error) {
 	}
 	var report Report
 	report.SnapshotsRemoved = snapshotsRemoved
-	removed, bytes, err := s.Store.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
+	removed, err := s.content.Sweep(func() (map[cas.Digest]struct{}, func() error, error) {
 		return referenced, nil, nil
 	})
-	report.Removed = removed
-	report.Bytes = bytes
+	report.Removed = len(removed)
+	for _, object := range removed {
+		report.Bytes += object.Size
+	}
 	if err != nil {
 		return report, fmt.Errorf("collect artifact store: %w", err)
 	}
-	if err := s.Cleanup(); err != nil {
+	if err := s.content.Cleanup(); err != nil {
 		return report, fmt.Errorf("clean artifact store staging: %w", err)
 	}
 	return report, nil
@@ -189,7 +191,7 @@ func lockWorkspace(root string) (*fsutil.FileLock, error) {
 }
 
 func sameRegistrySet(expected, current []serverregistry.Entry) bool {
-	currentByPath := make(map[string]string, len(current))
+	currentByPath := make(map[string]serverregistry.State, len(current))
 	for _, entry := range current {
 		currentByPath[entry.Path] = entry.State
 	}
