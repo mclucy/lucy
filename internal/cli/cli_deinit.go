@@ -14,25 +14,27 @@ type deinitDocument struct {
 	Warnings  []string `json:"warnings,omitempty"`
 }
 
-var deinitJSON JSONResult[deinitDocument]
-
-func NewDeinitCommand(contracts *JSONContracts, inv *Invocation, deps *Dependencies) *cobra.Command {
+func NewDeinitCommand(contracts *JSONContracts, inv *Invocation, apps AppProvider) *cobra.Command {
 	deinitCmd := &cobra.Command{
 		Use:   "deinit",
 		Short: help.DeinitShort,
 		Long:  help.DeinitLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return actionDeinit(cmd, inv, deps)
+			return actionDeinit(cmd, inv, apps)
 		},
 	}
-	deinitJSON.Bind(contracts, deinitCmd)
+	RegisterResult[deinitDocument](contracts, deinitCmd)
 	return deinitCmd
 }
 
-func actionDeinit(cmd *cobra.Command, inv *Invocation, deps *Dependencies) error {
-	output := NewOperationOutput(cmd, inv)
-	result, err := deps.Operations.Deinitialize(inv.Directory)
+func actionDeinit(cmd *cobra.Command, inv *Invocation, apps AppProvider) error {
+	output := NewOutput(cmd, inv, Operation)
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
+	result, err := machine.Operations.Deinitialize(inv.Directory)
 	if err != nil {
 		return err
 	}
@@ -45,7 +47,7 @@ func actionDeinit(cmd *cobra.Command, inv *Invocation, deps *Dependencies) error
 		Warnings:  output.Warnings(),
 	}
 	if output.JSON() {
-		return deinitJSON.Write(output, document)
+		return output.WriteJSON(document)
 	}
 	out := output.Human()
 	for _, name := range result.Removed {

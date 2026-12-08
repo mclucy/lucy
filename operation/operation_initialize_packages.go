@@ -34,7 +34,7 @@ type packageAdopter struct {
 	root     string
 	manifest *documentpkg.Manifest
 	observed *workspace.Workspace
-	served   map[catalog.Ecosystem]struct{}
+	served   []catalog.Ecosystem
 	lookups  []upstream.HashLookup
 
 	accepted  []acceptedPackage
@@ -121,7 +121,7 @@ func (s *Service) adoptInstalledPackages(
 		root:      root,
 		manifest:  manifest,
 		observed:  observed,
-		served:    servedEcosystemSet(manifest, observed),
+		served:    servedEcosystems(manifest, observed, catalog.EcosystemUnspecified),
 		lookups:   s.source.HashLookups(),
 		index:     map[string]int{},
 		conflicts: map[string]bool{},
@@ -208,7 +208,7 @@ func (s *Service) adoptInstalledPackages(
 // descriptors for several loaders would otherwise be claimed several times.
 func uniquePackages(
 	discovered []workspace.DiscoveredPackage,
-	served map[catalog.Ecosystem]struct{},
+	served []catalog.Ecosystem,
 ) []workspace.DiscoveredPackage {
 	positions := make(map[string]int, len(discovered))
 	unique := make([]workspace.DiscoveredPackage, 0, len(discovered))
@@ -223,10 +223,10 @@ func uniquePackages(
 			unique = append(unique, p)
 			continue
 		}
-		if _, current := served[unique[position].ID.Ecosystem]; current {
+		if slices.Contains(served, unique[position].ID.Ecosystem) {
 			continue
 		}
-		if _, replacement := served[p.ID.Ecosystem]; replacement {
+		if slices.Contains(served, p.ID.Ecosystem) {
 			unique[position] = p
 		}
 	}
@@ -371,7 +371,7 @@ func (a *packageAdopter) probeDescriptor(
 	p := proposal.pkg
 	ecosystem := p.ID.Ecosystem
 	if ecosystem != catalog.EcosystemMCDR {
-		if _, ok := a.served[ecosystem]; !ok {
+		if !slices.Contains(a.served, ecosystem) {
 			var adopted bool
 			ecosystem, adopted = servedEcosystemForFile(
 				ctx,
@@ -681,7 +681,7 @@ func (a *packageAdopter) descriptorSide(
 		fileEcosystem == catalog.EcosystemMCDR {
 		return clientOnly, known, ecosystem, err
 	}
-	if _, served := a.served[fileEcosystem]; !served {
+	if !slices.Contains(a.served, fileEcosystem) {
 		return clientOnly, known, ecosystem, err
 	}
 	bridged, bridgedErr := analysis.Descriptor(ctx, fileEcosystem, minecraft)
@@ -699,7 +699,7 @@ func (a *packageAdopter) descriptorEcosystem(
 	p workspace.DiscoveredPackage,
 	analysis *artifact.Analysis,
 ) (catalog.Ecosystem, bool) {
-	if _, served := a.served[p.ID.Ecosystem]; served &&
+	if slices.Contains(a.served, p.ID.Ecosystem) &&
 		p.ID.Ecosystem != catalog.EcosystemMCDR {
 		return p.ID.Ecosystem, true
 	}
@@ -718,7 +718,7 @@ func (a *packageAdopter) serverEcosystem() catalog.Ecosystem {
 		product != catalog.EcosystemMinecraft {
 		return product
 	}
-	for _, ecosystem := range slices.Sorted(maps.Keys(a.served)) {
+	for _, ecosystem := range a.served {
 		if ecosystem != catalog.EcosystemMCDR {
 			return ecosystem
 		}
@@ -757,11 +757,11 @@ func (a *packageAdopter) releaseEcosystem(
 	p workspace.DiscoveredPackage,
 	release upstream.Release,
 ) (catalog.Ecosystem, bool) {
-	if _, served := a.served[p.ID.Ecosystem]; served &&
+	if slices.Contains(a.served, p.ID.Ecosystem) &&
 		release.SupportsLoader(p.ID.Ecosystem) {
 		return p.ID.Ecosystem, true
 	}
-	for _, ecosystem := range slices.Sorted(maps.Keys(a.served)) {
+	for _, ecosystem := range a.served {
 		if ecosystem == catalog.EcosystemMCDR {
 			continue
 		}

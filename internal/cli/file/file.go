@@ -6,6 +6,7 @@
 package file
 
 import (
+	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/spf13/cobra"
 )
@@ -109,32 +110,41 @@ const (
 		"that is no longer tracked. No network access happens."
 )
 
+// fileService returns the file-tracking service of the composed application.
+func fileService(apps cli.AppProvider) (*filetrack.Service, error) {
+	machine, err := apps()
+	if err != nil {
+		return nil, err
+	}
+	return machine.Files, nil
+}
+
 // NewCommand returns the file command tree. Output flags are inherited from
 // the root command and are never registered again here.
 func NewCommand(
 	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
-	trackCmd := newTrackCmd(inv, deps)
-	untrackCmd := newUntrackCmd(inv, deps)
-	updateCmd := newUpdateCmd(inv, deps)
-	recoverCmd := newRecoverCmd(inv, deps)
-	revertCmd := newRevertCmd(inv, deps)
-	lockCmd := newLockCmd(inv, deps)
-	unlockCmd := newUnlockCmd(inv, deps)
-	listCmd := newListCmd(inv, deps)
-	historyCmd := newHistoryCmd(inv, deps)
+	trackCmd := newTrackCmd(inv, apps)
+	untrackCmd := newUntrackCmd(inv, apps)
+	updateCmd := newUpdateCmd(inv, apps)
+	recoverCmd := newRecoverCmd(inv, apps)
+	revertCmd := newRevertCmd(inv, apps)
+	lockCmd := newLockCmd(inv, apps)
+	unlockCmd := newUnlockCmd(inv, apps)
+	listCmd := newListCmd(inv, apps)
+	historyCmd := newHistoryCmd(inv, apps)
 
-	fileResultJSON.Bind(contracts, trackCmd)
-	fileResultJSON.Bind(contracts, untrackCmd)
-	fileResultJSON.Bind(contracts, updateCmd)
-	fileResultJSON.Bind(contracts, recoverCmd)
-	fileResultJSON.Bind(contracts, revertCmd)
-	fileResultJSON.Bind(contracts, lockCmd)
-	fileResultJSON.Bind(contracts, unlockCmd)
-	listJSON.Bind(contracts, listCmd)
-	historyJSON.Bind(contracts, historyCmd)
+	cli.RegisterResult[fileResultView](contracts, trackCmd)
+	cli.RegisterResult[fileResultView](contracts, untrackCmd)
+	cli.RegisterResult[fileResultView](contracts, updateCmd)
+	cli.RegisterResult[fileResultView](contracts, recoverCmd)
+	cli.RegisterResult[fileResultView](contracts, revertCmd)
+	cli.RegisterResult[fileResultView](contracts, lockCmd)
+	cli.RegisterResult[fileResultView](contracts, unlockCmd)
+	cli.RegisterResult[fileListDocument](contracts, listCmd)
+	cli.RegisterResult[[]filetrack.Event](contracts, historyCmd)
 
 	fileCmd := &cobra.Command{
 		Use:   "file <subcommand>",

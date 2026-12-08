@@ -18,7 +18,7 @@ const (
 func NewRemoveCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "remove",
@@ -33,10 +33,10 @@ func NewRemoveCommand(
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionRemove(cmd, inv, deps, args)
+			return actionRemove(cmd, inv, apps, args)
 		},
 	}
-	installJSON.Bind(contracts, cmd)
+	RegisterResult[*install.Result](contracts, cmd)
 	cmd.Flags().Bool(
 		flagRemoveLockedName,
 		false,
@@ -54,7 +54,7 @@ func NewRemoveCommand(
 func actionRemove(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	args []string,
 ) error {
 	locked, _ := cmd.Flags().GetBool(flagRemoveLockedName)
@@ -73,12 +73,15 @@ func actionRemove(
 		mode.Locking = install.LockedRefused
 	}
 
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
 	mode.Acquisition.Trace = output.Trace()
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-	result, err := deps.Operations.Remove(ctx, inv.Directory, args, ecosystem, mode)
+	ctx := cmd.Context()
+	result, err := machine.Operations.Remove(ctx, inv.Directory, args, ecosystem, mode)
 	if err != nil {
 		return output.Failure(err)
 	}

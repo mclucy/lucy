@@ -182,7 +182,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			t.Fatalf("select preferred runtime: %v", err)
 		}
 		cmd, _, stderr := newStreamCommand()
-		output := NewOperationOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Operation)
 		reportDiscoveryFindings(&result, output)
 
 		warnings := output.Warnings()
@@ -217,7 +217,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			t.Fatalf("select inferred runtime: %v", err)
 		}
 		cmd, _, stderr := newStreamCommand()
-		output := NewOperationOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Operation)
 		reportDiscoveryFindings(&result, output)
 
 		if len(output.Warnings()) != 0 || stderr.Len() != 0 {
@@ -240,7 +240,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			t.Fatalf("selection adopted a substitute runtime")
 		}
 		cmd, _, stderr := newStreamCommand()
-		output := NewOperationOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Operation)
 		reportDiscoveryFindings(&result, output)
 
 		warnings := output.Warnings()
@@ -264,7 +264,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			t.Fatalf("strict selection accepted competing runtimes")
 		}
 		cmd, _, stderr := newStreamCommand()
-		output := NewOperationOutput(cmd, newTestInvocation())
+		output := NewOutput(cmd, newTestInvocation(), Operation)
 		reportDiscoveryFindings(&result, output)
 
 		for _, fragment := range []string{

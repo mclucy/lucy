@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/internal/selfupdate"
 	"github.com/spf13/cobra"
 )
@@ -22,8 +21,6 @@ type BuildInfo struct {
 	Commit   string
 	Official bool
 }
-
-var selfUpdateJSON JSONResult[selfUpdateDocument]
 
 type selfUpdateDocument struct {
 	Schema          int      `json:"schema"`
@@ -47,7 +44,7 @@ type selfUpdateDocument struct {
 func NewSelfUpdateCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	build BuildInfo,
 ) *cobra.Command {
 	command := &cobra.Command{
@@ -57,10 +54,10 @@ func NewSelfUpdateCommand(
 			"Installations managed by Homebrew, Go, Docker, or Nix update through their manager.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionSelfUpdate(cmd, inv, deps, build)
+			return actionSelfUpdate(cmd, inv, apps, build)
 		},
 	}
-	selfUpdateJSON.Bind(contracts, command)
+	RegisterResult[selfUpdateDocument](contracts, command)
 	command.Flags().Bool(
 		flagSelfUpdateCheck,
 		false,
@@ -77,7 +74,7 @@ func NewSelfUpdateCommand(
 func actionSelfUpdate(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	build BuildInfo,
 ) error {
 	check, _ := cmd.Flags().GetBool(flagSelfUpdateCheck)
@@ -86,15 +83,18 @@ func actionSelfUpdate(
 		return fmt.Errorf("--%s cannot be combined with --%s", flagSelfUpdateCheck, flagSelfUpdateForce)
 	}
 
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	ctx := cmd.Context()
 
-	output := NewOperationOutput(cmd, inv)
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
+	output := NewOutput(cmd, inv, Operation)
 	defer output.Close()
 	service := selfupdate.New(
-		deps.Network,
+		machine.Network,
 		inv.Logger,
-		filepath.Join(filepath.Dir(cache.DefaultRoot()), "self-update.lock"),
+		filepath.Join(filepath.Dir(machine.Paths.Cache), "self-update.lock"),
 	)
 	options := selfupdate.Options{
 		Version:  build.Version,
@@ -144,7 +144,7 @@ func writeSelfUpdate(output *Output, result *selfupdate.Result, check bool) erro
 	}
 
 	if output.JSON() {
-		return selfUpdateJSON.Write(output, selfUpdateDocument{
+		return output.WriteJSON(selfUpdateDocument{
 			Schema:          1,
 			Kind:            "self-update",
 			CurrentVersion:  result.CurrentVersion,

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/serverregistry"
@@ -37,9 +38,6 @@ func ResolveServer(
 	if err != nil {
 		return err
 	}
-	if registry == nil {
-		return fmt.Errorf("select server %q: server registry is unavailable", name)
-	}
 	entry, err := registry.Resolve(name)
 	if err != nil {
 		return err
@@ -54,11 +52,11 @@ func ResolveServer(
 }
 
 func completeServerNames(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
-	registry, err := serverregistry.New()
+	paths, err := (app.Paths{}).Resolve()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	entries, err := registry.List()
+	entries, err := serverregistry.NewAt(paths.Data).List()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -78,7 +76,7 @@ func registerWorkspace(
 	root string,
 	output *Output,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) {
 	if err := workspacewrite.SafePath(root, ".lucy/"+workspacewrite.LockFileName); err != nil {
 		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
@@ -95,12 +93,12 @@ func registerWorkspace(
 			inv.Logger.Debug("could not release the server registration lock", "error", err)
 		}
 	}()
-	registry, err := deps.ServerRegistry()
+	machine, err := apps()
 	if err != nil {
 		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
 		return
 	}
-	duplicates, err := registry.Register(root)
+	duplicates, err := machine.Registry.Register(root)
 	if err != nil {
 		output.Warn(fmt.Errorf("could not add this server to the server list: %w", err))
 		return

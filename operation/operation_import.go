@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +17,6 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/artifact"
-	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
@@ -156,24 +153,41 @@ func summarizeImportWarnings(
 	return message
 }
 
-// finalizeImportResult groups repeated warning causes and renders the strings
-// the JSON result and CLI report expose.
-func finalizeImportResult(result *ImportResult) {
+// addImportWarning appends one message to a finished import result.
+func addImportWarning(result ImportResult, message string) {
+	switch result := result.(type) {
+	case *Extracted:
+		result.Warnings = append(result.Warnings, message)
+	case *Imported:
+		result.Warnings = append(result.Warnings, message)
+	}
+}
+
+// finalizeImportResult groups repeated warning causes and records their
+// messages on result.
+func finalizeImportResult(result ImportResult, warnings []error) {
 	if result == nil {
 		return
 	}
-	result.Warnings = groupImportWarnings(result.Warnings)
-	result.WarningMessages = warningStrings(result.Warnings)
+	messages := warningStrings(groupImportWarnings(warnings))
+	switch result := result.(type) {
+	case *Extracted:
+		result.Warnings = messages
+	case *Imported:
+		result.Warnings = messages
+	}
 }
 
-// importDownloadPhase names the stage that fetches the source, or "" when the
-// source is already local.
-func importDownloadPhase(source string) install.PhaseKind {
-	if _, remote, err := ParseRemoteImportSource(source); remote && err == nil {
-		return importDownloadPackPhase
-	}
-	if strings.Contains(source, "://") {
+// importDownloadPhase names the stage that fetches the source, or PhaseNone
+// when the source is already local.
+func importDownloadPhase(source ImportSource) install.PhaseKind {
+	switch source.(type) {
+	case Local:
+		return install.PhaseNone
+	case URL:
 		return importDownloadArchivePhase
+	case Pack:
+		return importDownloadPackPhase
 	}
 	return install.PhaseNone
 }
@@ -196,8 +210,16 @@ func importProgress(trace *install.Trace) importpack.Progress {
 	}
 }
 
-// importFormat names the source layout for the import result.
-func importFormat(source importpack.Source) string {
+// errImportNotInitialized reports an imported tree with no runtime. The tree
+// stays extracted in the target, and the operator initializes it once the
+// modpack is set up.
+var errImportNotInitialized = errors.New(
+	"no server detected; the archive was extracted as-is. " +
+		"Run `lucy init` once the modpack is set up",
+)
+
+// importSourceFormat names the archive layout the import read.
+func importSourceFormat(source importpack.Source) string {
 	switch source.(type) {
 	case importpack.Mrpack:
 		return "mrpack"
@@ -207,14 +229,6 @@ func importFormat(source importpack.Source) string {
 	return ""
 }
 
-// errImportNotInitialized reports an imported tree with no runtime. The tree
-// stays extracted in the target, and the operator initializes it once the
-// modpack is set up.
-var errImportNotInitialized = errors.New(
-	"no server detected; the archive was extracted as-is. " +
-		"Run `lucy init` once the modpack is set up",
-)
-
 // importSource adopts an external server archive as a new workspace. The
 // archive is materialized and initialized in a private staging directory
 // beside the target, so the target is untouched until every check that can
@@ -223,7 +237,7 @@ func (s *Service) importSource(
 	ctx context.Context,
 	opts ImportOptions,
 	network *cache.Client,
-) (result *ImportResult, resultErr error) {
+) (result ImportResult, resultErr error) {
 	target, err := importTargetPath(opts.Directory)
 	if err != nil {
 		return nil, err
@@ -233,20 +247,20 @@ func (s *Service) importSource(
 			"server registry is unavailable; cannot record the imported workspace",
 		)
 	}
-	lease, err := artifactstore.AcquireOperation()
+	lease, err := s.install.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
 	}
+	var warnings []error
 	defer func() {
 		closeErr := lease.Close()
 		if closeErr == nil {
 			return
 		}
 		if resultErr == nil && result != nil {
-			result.Warnings = append(result.Warnings, fmt.Errorf(
-				"release import operation lease: %w", closeErr,
+			addImportWarning(result, fmt.Sprintf(
+				"release import operation lease: %v", closeErr,
 			))
-			finalizeImportResult(result)
 			return
 		}
 		resultErr = errors.Join(resultErr, closeErr)
@@ -258,7 +272,7 @@ func (s *Service) importSource(
 		opts.Trace.ReportPhaseStarted(downloadPhase)
 	}
 	progress := importProgress(opts.Trace)
-	sourcePath, source, releaseSource, err := s.resolveImportSource(
+	sourcePath, releaseSource, err := s.resolveImportSource(
 		ctx,
 		opts.Source,
 		opts.SHA256,
@@ -269,6 +283,7 @@ func (s *Service) importSource(
 		return nil, err
 	}
 	defer releaseSource()
+	source := opts.Source.String()
 
 	if downloadPhase != install.PhaseNone {
 		opts.Trace.ReportPhase(install.PhaseInfo{
@@ -405,7 +420,6 @@ func (s *Service) importSource(
 			target,
 			name,
 			source,
-			materialized.Source,
 			materialized,
 			loaderWarnings,
 			initResult,
@@ -452,35 +466,34 @@ func (s *Service) importSource(
 	}
 	published = true
 
-	result = &ImportResult{
-		Workspace:     target,
-		Initialized:   true,
-		Source:        source,
-		Format:        importFormat(materialized.Source),
-		Name:          manifest.Name,
-		Minecraft:     string(manifest.Server.Minecraft),
-		Product:       string(manifest.Server.Core.Product),
-		CoreVersion:   string(manifest.Server.Core.ProductVersion),
-		ServerFiles:   materialized.ServerFiles,
-		SkippedClient: materialized.SkippedClient,
-		Overrides:     materialized.Overrides,
-		Skipped:       materialized.Skipped,
-		Unmanaged:     unmanaged,
-		Review:        review,
-		Manifest:      manifest,
-		Lock:          lock,
-		Warnings: append(
-			append(
-				append([]error(nil), initResult.Warnings...),
-				removalWarnings...,
-			),
-			loaderWarnings...,
-		),
-		Discovery: rebaseDiscovery(initResult.Discovery, stage, target),
+	imported := &Imported{
+		ImportFacts: ImportFacts{
+			Workspace:     target,
+			Source:        source,
+			Format:        importSourceFormat(materialized.Source),
+			Name:          manifest.Name,
+			ServerFiles:   materialized.ServerFiles,
+			SkippedClient: materialized.SkippedClient,
+			Overrides:     materialized.Overrides,
+			Skipped:       materialized.Skipped,
+			Unmanaged:     unmanaged,
+			Review:        review,
+			Discovery:     rebaseDiscovery(initResult.Discovery, stage, target),
+		},
+		Minecraft:   string(manifest.Server.Minecraft),
+		Product:     string(manifest.Server.Core.Product),
+		CoreVersion: string(manifest.Server.Core.ProductVersion),
+		Manifest:    manifest,
+		Lock:        lock,
 	}
 	if lock != nil {
-		result.ManagedPackages = len(lock.Packages)
+		imported.ManagedPackages = len(lock.Packages)
 	}
+	warnings = append(warnings, initResult.Warnings...)
+	warnings = append(warnings, removalWarnings...)
+	warnings = append(warnings, loaderWarnings...)
+	result = imported
+	finalizeImportResult(result, warnings)
 
 	duplicates, regErr := s.registerWorkspace(target)
 	if regErr != nil {
@@ -505,24 +518,24 @@ func (s *Service) importSource(
 		return result, fmt.Errorf("release imported workspace lock: %w", closeErr)
 	}
 	if err := s.unregisterWorkspace(stage); err != nil {
-		result.Warnings = append(result.Warnings, fmt.Errorf(
+		warnings = append(warnings, fmt.Errorf(
 			"remove import staging registration: %w", err,
 		))
 	}
 	stageRegistered = false
 	if err := os.RemoveAll(stage); err != nil {
-		result.Warnings = append(result.Warnings, fmt.Errorf(
+		warnings = append(warnings, fmt.Errorf(
 			"remove import staging directory: %w", err,
 		))
 	}
 	for _, duplicate := range duplicates {
-		result.Warnings = append(result.Warnings, fmt.Errorf(
+		warnings = append(warnings, fmt.Errorf(
 			"server name %q is already used by %s; --server cannot choose between them",
 			duplicate.Name,
 			duplicate.Path,
 		))
 	}
-	finalizeImportResult(result)
+	finalizeImportResult(result, warnings)
 	return result, nil
 }
 
@@ -535,12 +548,11 @@ func (s *Service) importSource(
 func publishUninitializedImport(
 	ctx context.Context,
 	stage, target, name, source string,
-	layout importpack.Source,
 	materialized *importpack.Result,
 	loaderWarnings []error,
 	initResult *InitResult,
 	analyses *artifact.Analyses,
-) (*ImportResult, error) {
+) (*Extracted, error) {
 	observed := workspace.Observe(
 		ctx,
 		stage,
@@ -558,11 +570,10 @@ func publishUninitializedImport(
 	if _, err := publishImportStage(stage, target); err != nil {
 		return nil, err
 	}
-	result := &ImportResult{
+	result := &Extracted{ImportFacts: ImportFacts{
 		Workspace:     target,
-		Initialized:   false,
 		Source:        source,
-		Format:        importFormat(layout),
+		Format:        importSourceFormat(materialized.Source),
 		Name:          name,
 		ServerFiles:   materialized.ServerFiles,
 		SkippedClient: materialized.SkippedClient,
@@ -570,12 +581,11 @@ func publishUninitializedImport(
 		Skipped:       materialized.Skipped,
 		Unmanaged:     unmanaged,
 		Review:        review,
-		Warnings:      append(loaderWarnings, errImportNotInitialized),
-	}
+		Warnings:      warningStrings(append(append([]error(nil), loaderWarnings...), errImportNotInitialized)),
+	}}
 	if initResult != nil {
 		result.Discovery = rebaseDiscovery(initResult.Discovery, stage, target)
 	}
-	result.WarningMessages = warningStrings(result.Warnings)
 	return result, nil
 }
 
@@ -845,107 +855,6 @@ func importTargetPath(directory string) (string, error) {
 		return "", fmt.Errorf("import target is not empty: %s", target)
 	}
 	return target, nil
-}
-
-// acquireImportSource returns a local path for the archive, the source as it
-// should be reported, and a release function for any temporary download.
-func acquireImportSource(
-	ctx context.Context,
-	source, sha256 string,
-	network *cache.Client,
-	progress importpack.Progress,
-) (string, string, func(), error) {
-	if strings.Contains(source, "://") {
-		return downloadImportSource(ctx, source, sha256, network, progress)
-	}
-	local, err := filepath.Abs(source)
-	if err != nil {
-		return "", "", nil, err
-	}
-	info, err := os.Stat(local)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("import source: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", "", nil, fmt.Errorf("import source is not a regular file: %s", local)
-	}
-	if err := verifyImportSHA256(local, sha256); err != nil {
-		return "", "", nil, err
-	}
-	return local, local, func() {}, nil
-}
-
-// downloadImportSource fetches an http(s) archive into a private temporary
-// directory. The expected SHA-256 is checked on the downloaded bytes because
-// the cache does not verify SHA-256 expectations itself.
-func downloadImportSource(
-	ctx context.Context,
-	source, sha256 string,
-	network *cache.Client,
-	progress importpack.Progress,
-) (string, string, func(), error) {
-	parsed, err := url.Parse(source)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("parse import URL: %w", err)
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", "", nil, fmt.Errorf(
-			"unsupported import source scheme %q: use a local file or an http(s) URL",
-			parsed.Scheme,
-		)
-	}
-	if parsed.Host == "" {
-		return "", "", nil, fmt.Errorf("import URL has no host: %s", source)
-	}
-	if network == nil {
-		return "", "", nil, errors.New("import URL requires a network client")
-	}
-	dir, err := os.MkdirTemp("", "lucy-import-source-*")
-	if err != nil {
-		return "", "", nil, fmt.Errorf("create import download directory: %w", err)
-	}
-	release := func() { _ = os.RemoveAll(dir) }
-	filename := path.Base(parsed.Path)
-	if filename == "" || filename == "." || filename == "/" {
-		filename = "import-source"
-	}
-	download, err := network.CachedDownload(ctx, source, dir, cache.DownloadOptions{
-		Kind:     cache.KindArtifact,
-		Filename: filename,
-		FileMode: 0o600,
-		MaxBytes: importpack.MaxSourceBytes,
-		WrapReader: func(r io.Reader, size int64) io.Reader {
-			progress.Report(importpack.FileStarted{Name: filename, Size: size})
-			return cache.ProgressReader(r, size, func(read, total int64) {
-				progress.Report(importpack.FileProgress{Name: filename, Read: read, Total: total})
-			})
-		},
-	})
-	if err != nil {
-		release()
-		return "", "", nil, err
-	}
-	file := download.File.Name()
-	if err := download.File.Close(); err != nil {
-		release()
-		return "", "", nil, err
-	}
-	if err := verifyImportSHA256(file, sha256); err != nil {
-		release()
-		return "", "", nil, err
-	}
-	progress.Report(importpack.FileDone{Name: filename, FromCache: download.CacheHit})
-	return file, source, release, nil
-}
-
-func verifyImportSHA256(file, expected string) error {
-	if expected == "" {
-		return nil
-	}
-	_, err := install.DigestFile(file, map[string]string{
-		"sha256": strings.ToLower(expected),
-	})
-	return err
 }
 
 // createImportParents creates parent and returns a rollback that removes only

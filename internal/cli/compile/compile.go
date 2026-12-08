@@ -44,8 +44,7 @@ func NewCommand(inv *cli.Invocation) *cobra.Command {
 					Hint:  "Run without --json or --json-compact.",
 				}
 			}
-			ctx, stop := cli.CommandContext(cmd)
-			defer stop()
+			ctx := cmd.Context()
 			return run(
 				ctx,
 				args[0],

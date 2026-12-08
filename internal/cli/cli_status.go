@@ -19,12 +19,10 @@ import (
 
 const flagStatusFromLockName = "from-lock"
 
-var statusJSON JSONResult[statusDocument]
-
 func NewStatusCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	statusCmd := &cobra.Command{
 		Use:     "status",
@@ -38,11 +36,7 @@ func NewStatusCommand(
 			}
 			return nil
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionStatus(cmd, inv, deps, args)
-		},
 	}
-	statusJSON.Bind(contracts, statusCmd)
 	AddLongFlag(statusCmd)
 	AddLogoFlag(statusCmd)
 	statusCmd.Flags().Bool(
@@ -61,25 +55,28 @@ func NewStatusCommand(
 		},
 	)
 	MarkTelemetryExempt(statusCmd)
-	return statusCmd
+	return (Command[statusDocument]{
+		Cobra: statusCmd,
+		Sink:  Query,
+		Run: func(cmd *cobra.Command, output *Output, args []string) (statusDocument, error) {
+			return actionStatus(cmd, output, inv, apps, args)
+		},
+		Text: renderStatusResult,
+	}).Register(contracts, inv)
 }
 
 func actionStatus(
 	cmd *cobra.Command,
+	output *Output,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
-) error {
-	long, _ := cmd.Flags().GetBool(FlagLong)
-	logo, _ := cmd.Flags().GetString(FlagLogo)
-	logoMode, _ := style.ParseLogo(logo)
-	output := NewQueryOutput(cmd, inv)
-
+) (statusDocument, error) {
 	fromLock, _ := cmd.Flags().GetBool(flagStatusFromLockName)
 	if fromLock {
-		return actionStatusFromLock(cmd.Context(), output, inv, long, logoMode)
+		return actionStatusFromLock(cmd.Context(), inv)
 	}
-	return actionStatusLive(cmd, output, inv, deps, long, logoMode)
+	return actionStatusLive(cmd, output, inv, apps)
 }
 
 // actionStatusLive observes the working directory and reports the runtime and
@@ -90,12 +87,13 @@ func actionStatusLive(
 	cmd *cobra.Command,
 	output *Output,
 	inv *Invocation,
-	deps *Dependencies,
-	long bool,
-	logoMode style.Logo,
-) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
+	apps AppProvider,
+) (statusDocument, error) {
+	machine, err := apps()
+	if err != nil {
+		return statusDocument{}, err
+	}
+	ctx := cmd.Context()
 	root := inv.Directory
 	observed := workspace.Observe(
 		ctx,
@@ -103,16 +101,16 @@ func actionStatusLive(
 		discovery.InferredRequest{Policy: discovery.PolicyPreferModified},
 		nil,
 	)
-	identifyWarnings := identify.Packages(ctx, observed, deps.Router.ResolveArtifactsByHash, nil)
+	identifyWarnings := identify.Packages(ctx, observed, machine.Router.ResolveArtifactsByHash, nil)
 	if err := ctx.Err(); err != nil {
-		return err
+		return statusDocument{}, err
 	}
 	reportObservationFindings(observed, output)
 	for _, warning := range identifyWarnings {
 		inv.Logger.Debug("could not identify a package", "error", warning)
 	}
 	if failure := statusSelectionFailure(observed); failure != nil {
-		return failure
+		return statusDocument{}, failure
 	}
 
 	document := newLiveStatusDocument(observed, root)
@@ -139,7 +137,7 @@ func actionStatusLive(
 	}
 	document.Name = statusNameFromManifest(root)
 	document.Warnings = append(document.Warnings, output.Warnings()...)
-	return writeStatusDocument(ctx, output, inv, document, long, logoMode)
+	return document, ctx.Err()
 }
 
 // actionStatusFromLock reports only the facts persisted in lucy-lock.yaml.
@@ -147,16 +145,13 @@ func actionStatusLive(
 // installation would use, so the document leaves both unobserved.
 func actionStatusFromLock(
 	ctx context.Context,
-	output *Output,
 	inv *Invocation,
-	long bool,
-	logoMode style.Logo,
-) error {
+) (statusDocument, error) {
 	root := inv.Directory
 	lock, err := documentpkg.LockFile(root).Read()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &report.Detail{
+			return statusDocument{}, &report.Detail{
 				Title: fmt.Sprintf("no %s to render", documentpkg.LockFilename),
 				Lines: []string{
 					"The workspace has no lock file yet.",
@@ -166,7 +161,7 @@ func actionStatusFromLock(
 				Cause: err,
 			}
 		}
-		return &report.Detail{
+		return statusDocument{}, &report.Detail{
 			Title: "cannot read " + documentpkg.LockFilename,
 			Lines: []string{err.Error()},
 			Code:  statusErrorReadFailed,
@@ -175,14 +170,7 @@ func actionStatusFromLock(
 	}
 	document := newLockStatusDocument(root, lock)
 	document.Name = statusNameFromManifest(root)
-	return writeStatusDocument(
-		ctx,
-		output,
-		inv,
-		document,
-		long,
-		logoMode,
-	)
+	return document, ctx.Err()
 }
 
 // statusSelectionFailure reports only selection outcomes that make the
@@ -218,20 +206,11 @@ func statusSelectionFailure(observed *workspace.Workspace) error {
 	}
 }
 
-func writeStatusDocument(
-	ctx context.Context,
-	output *Output,
-	inv *Invocation,
-	document statusDocument,
-	long bool,
-	logoMode style.Logo,
-) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if output.JSON() {
-		return statusJSON.Write(output, document)
-	}
+func renderStatusResult(cmd *cobra.Command, output *Output, _ []string, document statusDocument) error {
+	long, _ := cmd.Flags().GetBool(FlagLong)
+	logo, _ := cmd.Flags().GetString(FlagLogo)
+	logoMode, _ := style.ParseLogo(logo)
+	inv := output.inv
 	_, err := fmt.Fprintln(
 		output.Human(),
 		renderStatus(document, long, logoMode, inv.ASCII, inv.Stdout, inv.Theme),

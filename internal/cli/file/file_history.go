@@ -14,7 +14,7 @@ import (
 
 func newHistoryCmd(
 	inv *cli.Invocation,
-	_ *cli.Dependencies,
+	_ cli.AppProvider,
 ) *cobra.Command {
 	return &cobra.Command{
 		Use:   "history [path]",
@@ -26,8 +26,6 @@ func newHistoryCmd(
 		},
 	}
 }
-
-var historyJSON cli.JSONResult[[]filetrack.Event]
 
 func actionFileHistory(
 	cmd *cobra.Command,
@@ -47,9 +45,9 @@ func actionFileHistory(
 		events = []filetrack.Event{}
 	}
 
-	output := cli.NewQueryOutput(cmd, inv)
+	output := cli.NewOutput(cmd, inv, cli.Query)
 	if output.JSON() {
-		return historyJSON.Write(output, events)
+		return output.WriteJSON(events)
 	}
 
 	return output.Document(func(out io.Writer, _ style.Terminal) error {

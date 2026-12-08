@@ -16,10 +16,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// installJSON is the machine-readable result shared by every operation that
-// resolves, publishes, and installs: add, remove, install, init, and upgrade.
-var installJSON JSONResult[*install.Result]
-
 // installOutput adapts operation traces and results to the command presenter.
 type installOutput struct {
 	*Output
@@ -48,12 +44,15 @@ type installOutput struct {
 }
 
 func newInstallOutput(cmd *cobra.Command, inv *Invocation) *installOutput {
-	output := NewOperationOutput(cmd, inv)
-	output.Progress()
+	return NewOutput(cmd, inv, Operation).installProgress()
+}
+
+func (o *Output) installProgress() *installOutput {
+	o.Progress()
 	return &installOutput{
-		Output: output,
-		input:  cmd.InOrStdin(),
-		spool:  log.NewProcessSpool(cmd.Name(), inv.Logger),
+		Output: o,
+		input:  o.cmd.InOrStdin(),
+		spool:  log.NewProcessSpool(o.cmd.Name(), o.inv.Logger),
 	}
 }
 
@@ -213,17 +212,27 @@ func (o *installOutput) statusText() string {
 	return strings.Join(parts, ", ")
 }
 
-// Render prints the result. Human output goes to stderr; JSON goes to stdout.
+func (o *installOutput) prepareResult(result *install.Result) *install.Result {
+	if result != nil {
+		result.Warnings = append(result.Warnings, warningMessages(javaWarnings(result.Java))...)
+		if o.JSON() {
+			result.Warnings = append(result.Warnings, o.Warnings()...)
+		}
+	}
+	return result
+}
+
 func (o *installOutput) Render(result *install.Result) error {
+	return o.Output.Render(o.prepareResult(result), nil, func() error {
+		return renderInstallResult(o.cmd, o.Output, nil, result)
+	})
+}
+
+func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *install.Result) error {
 	if result == nil {
 		return nil
 	}
-	result.Warnings = append(result.Warnings, warningMessages(javaWarnings(result.Java))...)
-	unprinted := result.Warnings
-	result.Warnings = append(result.Warnings, o.Warnings()...)
-	if o.JSON() {
-		return installJSON.Write(o.Output, result)
-	}
+	o.Progress()
 	if !result.Changed() {
 		if !result.PublishedManifest && !result.PublishedLock {
 			line := o.inv.Theme.Success("✓") + " Already up to date"
@@ -251,7 +260,7 @@ func (o *installOutput) Render(result *install.Result) error {
 	}
 	// Flush the summary before warnings so the two surfaces cannot interleave.
 	o.renderer.Close()
-	for _, warning := range unprinted {
+	for _, warning := range result.Warnings {
 		o.warn(errors.New(warning))
 	}
 	for _, diagnostic := range result.Diagnostics {
@@ -556,9 +565,12 @@ func phaseText(phase install.PhaseInfo) string {
 			return "Installed 1 file"
 		}
 		return fmt.Sprintf("Installed %d files", phase.Count)
-	default:
-		return style.Capitalize(phase.Name)
+	case install.PhaseRuntimeImage:
+		return "Runtime image"
+	case install.PhaseNone:
+		return ""
 	}
+	return ""
 }
 
 func serverChangeLine(change install.ServerChange, theme style.Theme) string {

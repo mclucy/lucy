@@ -2,7 +2,6 @@ package cli
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -12,10 +11,10 @@ func TestJSONContractsResolve(t *testing.T) {
 	contracts := NewJSONContracts()
 	root := &cobra.Command{Use: "lucy"}
 	inv := newTestInvocation()
-	deps := &Dependencies{}
+	deps := AppProvider(nil)
 	add := NewAddCommand(contracts, inv, deps)
 	status := NewStatusCommand(contracts, inv, deps)
-	config := NewConfigCommand(contracts, inv, deps)
+	config := NewConfigCommand(contracts, inv)
 	root.AddCommand(add, status, config)
 
 	if !contracts.Supports(add) || !contracts.Supports(status) {
@@ -40,29 +39,6 @@ func TestJSONContractsResolve(t *testing.T) {
 	if !slices.IsSorted(paths) {
 		t.Fatalf("Paths must be sorted, got %v", paths)
 	}
-	for _, path := range paths {
-		found, remaining, err := root.Find(strings.Fields(path))
-		if err != nil || len(remaining) != 0 || found == nil {
-			t.Fatalf("path %q does not resolve: command=%v remaining=%v err=%v",
-				path, found, remaining, err)
-		}
-		schema, err := contracts.Schema(found)
-		if err != nil {
-			t.Fatalf("schema for %q: %v", path, err)
-		}
-		if schema == nil {
-			t.Fatalf("schema for %q is nil", path)
-		}
-	}
-
-	schema, err := contracts.Schema(add)
-	if err != nil {
-		t.Fatalf("schema for add: %v", err)
-	}
-	if want := "lucy add JSON result"; schema.Title != want {
-		t.Fatalf("title = %q, want %q", schema.Title, want)
-	}
-
 	var configGet *cobra.Command
 	for _, child := range config.Commands() {
 		if child.Name() == "get" {

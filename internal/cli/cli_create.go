@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/javainstall"
@@ -45,7 +47,7 @@ const (
 func NewCreateCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -56,10 +58,10 @@ func NewCreateCommand(
 			"  lucy create --directory server --minecraft 1.21.4 --core paper --no-install",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionCreate(cmd, inv, deps, args)
+			return actionCreate(cmd, inv, apps, args)
 		},
 	}
-	createJSON.Bind(contracts, cmd)
+	RegisterResult[*operation.CreateResult](contracts, cmd)
 	cmd.Flags().BoolP(
 		flagCreateForceName,
 		"f",
@@ -141,19 +143,22 @@ type createChoices struct {
 func actionCreate(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-
+	ctx := cmd.Context()
 	choices, err := choicesFromCreateFlags(cmd)
 	if err != nil {
 		return err
 	}
 	interactive := NewPromptGate(cmd, inv).Available()
+	var machine *app.App
 	if interactive {
-		choices, err = promptCreate(ctx, cmd, deps.Router, inv.Directory, choices)
+		machine, err = apps()
+		if err != nil {
+			return err
+		}
+		choices, err = promptCreate(ctx, cmd, machine.Router, inv.Directory, choices)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return &report.Detail{
@@ -174,10 +179,14 @@ func actionCreate(
 		if err := warnCreateTarget(cmd, inv, choices); err != nil {
 			return err
 		}
+		machine, err = apps()
+		if err != nil {
+			return err
+		}
 	}
 	choices.Minecraft, err = resolveCreateMinecraft(
 		ctx,
-		deps.Router,
+		machine.Router,
 		createProduct(choices.Product),
 		choices.Minecraft,
 	)
@@ -191,7 +200,7 @@ func actionCreate(
 	opts.Trace = output.Trace()
 	if choices.Java && choices.Install {
 		opts.InstallOptions.ProvisionJava = output.provisionJava(
-			deps.JavaHost,
+			machine.JavaHost,
 			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
 				AllowRepository: choices.AddJavaRepository,
@@ -199,7 +208,7 @@ func actionCreate(
 			false,
 		)
 	}
-	result, err := deps.Operations.Create(ctx, opts)
+	result, err := machine.Operations.Create(ctx, opts)
 	if err != nil {
 		return output.Failure(err)
 	}
@@ -491,10 +500,27 @@ func resolveInvocationPath(base, path string) string {
 	if path == "" {
 		return filepath.Clean(base)
 	}
+	path = expandUserPath(path)
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(base, path)
+}
+
+// expandUserPath resolves a leading home marker. Interactive forms cannot rely
+// on a shell to do it.
+func expandUserPath(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~/"))
 }
 
 func displayCreateLocation(path, base string) string {

@@ -34,7 +34,7 @@ func (o *installOutput) RenderUpgradePlan(result *install.Result) error {
 		planned := *result
 		planned.PublishedManifest = false
 		planned.PublishedLock = false
-		return installJSON.Write(o.Output, &planned)
+		return o.Output.WriteJSON(&planned)
 	}
 	if !o.renderUpgradeChanges(result) {
 		fmt.Fprintln(o.Human(), o.inv.Theme.Success("✓")+" Already up to date")

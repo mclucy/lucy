@@ -23,7 +23,7 @@ const (
 func NewAddCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "add",
@@ -37,11 +37,7 @@ func NewAddCommand(
 			}
 			return validateAddDowngradeFlags(cmd, args)
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionAdd(cmd, inv, deps, args)
-		},
 	}
-	installJSON.Bind(contracts, cmd)
 	cmd.Flags().Bool(
 		flagWithOptionalName,
 		false,
@@ -69,7 +65,14 @@ func NewAddCommand(
 		"Commit the downgrade despite package conflicts (requires --downgrade)",
 	)
 	AddEcosystemFlag(cmd)
-	return cmd
+	return (Command[*install.Result]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (*install.Result, error) {
+			return actionAdd(cmd, out, inv, apps, args)
+		},
+		Text: renderInstallResult,
+	}).Register(contracts, inv)
 }
 
 func validateAddDowngradeFlags(cmd *cobra.Command, args []string) error {
@@ -113,10 +116,11 @@ func validateAddDowngradeFlags(cmd *cobra.Command, args []string) error {
 
 func actionAdd(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	args []string,
-) error {
+) (*install.Result, error) {
 	withOptional, _ := cmd.Flags().GetBool(flagWithOptionalName)
 	locked, _ := cmd.Flags().GetBool(flagLockedName)
 	offline, _ := cmd.Flags().GetBool(flagOfflineName)
@@ -127,7 +131,7 @@ func actionAdd(
 	ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 
 	if locked && withOptional {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"--%s cannot be combined with --%s",
 			flagLockedName,
 			flagWithOptionalName,
@@ -148,20 +152,20 @@ func actionAdd(
 		mode.Dependencies = install.OptionalDependencies
 	}
 
-	output := newInstallOutput(cmd, inv)
-	defer output.Close()
+	output := out.installProgress()
+	defer output.spool.Discard()
 	mode.Acquisition.Trace = output.Trace()
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-	var (
-		result *install.Result
-		err    error
-	)
+	ctx := cmd.Context()
+	machine, err := apps()
+	if err != nil {
+		return nil, err
+	}
+	var result *install.Result
 	if downgrade {
 		if force {
 			mode.Strictness = resolve.StrictnessAcceptPackageConflicts
 		}
-		result, err = deps.Operations.Downgrade(
+		result, err = machine.Operations.Downgrade(
 			ctx,
 			inv.Directory,
 			args,
@@ -172,7 +176,7 @@ func actionAdd(
 			},
 		)
 	} else {
-		result, err = deps.Operations.Add(
+		result, err = machine.Operations.Add(
 			ctx,
 			inv.Directory,
 			args,
@@ -181,7 +185,7 @@ func actionAdd(
 		)
 	}
 	if err != nil {
-		return output.Failure(err)
+		return nil, output.Failure(err)
 	}
-	return output.Render(result)
+	return output.prepareResult(result), nil
 }

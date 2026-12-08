@@ -6,7 +6,7 @@ import (
 
 	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal/style"
+	"github.com/mclucy/lucy/internal/union"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v4"
 )
@@ -16,198 +16,174 @@ const (
 	flagConfigForceName  = "force"
 )
 
-// configValuesJSON, configJavaJSON, configGitHubJSON, configCurseForgeJSON,
-// and configStringJSON are the shapes `lucy config get` prints: a whole layer,
-// a section, or a scalar leaf.
-var (
-	configValuesJSON     JSONResult[*config.Values]
-	configJavaJSON       JSONResult[config.Java]
-	configGitHubJSON     JSONResult[config.GitHub]
-	configCurseForgeJSON JSONResult[config.CurseForge]
-	configStringJSON     JSONResult[string]
+//sumtype:decl
+type configValue interface{ isConfigValue() }
+
+type (
+	configLayer      struct{ config.Values }
+	configJava       struct{ config.Java }
+	configGitHub     struct{ config.GitHub }
+	configCurseForge struct{ config.CurseForge }
+	configStore      struct{ config.Store }
+	configScalar     struct {
+		Value string `json:"value"`
+	}
 )
 
-// configWriteJSON is the machine-readable result of `lucy config set` and
-// `lucy config create`.
-var configWriteJSON JSONResult[*config.WriteResult]
+func (configLayer) isConfigValue()      {}
+func (configJava) isConfigValue()       {}
+func (configGitHub) isConfigValue()     {}
+func (configCurseForge) isConfigValue() {}
+func (configStore) isConfigValue()      {}
+func (configScalar) isConfigValue()     {}
 
-func NewConfigCommand(
-	contracts *JSONContracts,
-	inv *Invocation,
-	_ *Dependencies,
-) *cobra.Command {
-	configGetCmd := &cobra.Command{
-		Use:   "get [key]",
-		Short: help.ConfigGetShort,
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+var configValues = union.New([]union.Variant[configValue]{
+	{Kind: "layer", Zero: configLayer{}},
+	{Kind: "java", Zero: configJava{}},
+	{Kind: "github", Zero: configGitHub{}},
+	{Kind: "curseforge", Zero: configCurseForge{}},
+	{Kind: "store", Zero: configStore{}},
+	{Kind: "scalar", Zero: configScalar{}},
+}...)
+
+func NewConfigCommand(contracts *JSONContracts, inv *Invocation) *cobra.Command {
+	group := &cobra.Command{Use: "config", Short: help.ConfigShort}
+	group.PersistentFlags().Bool(flagConfigGlobalName, false, "Use the global configuration instead of the workspace configuration")
+	get := Command[configValue]{
+		Cobra: &cobra.Command{Use: "get [key]", Short: help.ConfigGetShort, Args: cobra.MaximumNArgs(1)},
+		Run: func(cmd *cobra.Command, _ *Output, args []string) (configValue, error) {
 			return actionConfigGet(cmd, inv, args)
 		},
+		Text:       renderConfigGet,
+		Marshalers: configValues.Marshalers(),
 	}
-	configSetCmd := &cobra.Command{
-		Use:   "set <key> <value>",
-		Short: help.ConfigSetShort,
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
+	set := Command[*config.WriteResult]{
+		Cobra: &cobra.Command{Use: "set <key> <value>", Short: help.ConfigSetShort, Args: cobra.ExactArgs(2)},
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, _ *Output, args []string) (*config.WriteResult, error) {
 			return actionConfigSet(cmd, inv, args)
 		},
+		Text: renderConfigSet,
 	}
-	configCreateCmd := &cobra.Command{
-		Use:   "create",
-		Short: help.ConfigCreateShort,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+	create := Command[*config.WriteResult]{
+		Cobra: &cobra.Command{Use: "create", Short: help.ConfigCreateShort, Args: cobra.NoArgs},
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, _ *Output, _ []string) (*config.WriteResult, error) {
 			return actionConfigCreate(cmd, inv)
 		},
+		Text: renderConfigCreate,
 	}
-	configCmd := &cobra.Command{
-		Use:   "config",
-		Short: help.ConfigShort,
-	}
-	configValuesJSON.Bind(contracts, configGetCmd)
-	configJavaJSON.Bind(contracts, configGetCmd)
-	configGitHubJSON.Bind(contracts, configGetCmd)
-	configCurseForgeJSON.Bind(contracts, configGetCmd)
-	configStringJSON.Bind(contracts, configGetCmd)
-	configWriteJSON.Bind(contracts, configSetCmd)
-	configWriteJSON.Bind(contracts, configCreateCmd)
-	configCmd.PersistentFlags().Bool(
-		flagConfigGlobalName,
-		false,
-		"Use the global configuration instead of the workspace configuration",
-	)
-	configCreateCmd.Flags().BoolP(
-		flagConfigForceName,
-		"f",
-		false,
-		"Overwrite an existing configuration file",
-	)
-	configCmd.AddCommand(configGetCmd, configSetCmd, configCreateCmd)
-	return configCmd
+	create.Cobra.Flags().BoolP(flagConfigForceName, "f", false, "Overwrite an existing configuration file")
+	group.AddCommand(get.Register(contracts, inv), set.Register(contracts, inv), create.Register(contracts, inv))
+	return group
 }
 
-func actionConfigGet(
-	cmd *cobra.Command,
-	inv *Invocation,
-	args []string,
-) error {
-	service, err := newConfigService(inv)
+func actionConfigGet(cmd *cobra.Command, inv *Invocation, args []string) (configValue, error) {
+	service, err := config.New(inv.Directory, inv.Logger)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	key := ""
-	if len(args) == 1 {
+	var key string
+	if len(args) != 0 {
 		key = args[0]
 	}
 	value, err := service.Get(key, configScope(cmd))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !config.Secret(key) {
 		value = config.Redacted(value)
 	}
-	output := NewQueryOutput(cmd, inv)
-	if output.JSON() {
-		return writeConfigJSON(output, value)
-	}
-	return output.Document(func(out io.Writer, _ style.Terminal) error {
-		return writeConfigValue(out, key, value)
-	})
-}
-
-// writeConfigJSON writes the shape the selected key produced.
-func writeConfigJSON(output *Output, value any) error {
 	switch value := value.(type) {
 	case *config.Values:
-		return configValuesJSON.Write(output, value)
+		return configLayer{Values: *value}, nil
 	case config.Java:
-		return configJavaJSON.Write(output, value)
+		return configJava{Java: value}, nil
 	case config.GitHub:
-		return configGitHubJSON.Write(output, value)
+		return configGitHub{GitHub: value}, nil
 	case config.CurseForge:
-		return configCurseForgeJSON.Write(output, value)
+		return configCurseForge{CurseForge: value}, nil
+	case config.Store:
+		return configStore{Store: value}, nil
 	case string:
-		return configStringJSON.Write(output, value)
-	default:
-		return fmt.Errorf("unsupported config value type %T", value)
+		return configScalar{Value: value}, nil
 	}
+	return nil, fmt.Errorf("unsupported config value type %T", value)
 }
 
-func actionConfigSet(
-	cmd *cobra.Command,
-	inv *Invocation,
-	args []string,
-) error {
-	service, err := newConfigService(inv)
-	if err != nil {
+func renderConfigGet(_ *cobra.Command, o *Output, _ []string, value configValue) error {
+	out := o.Human()
+	switch value := value.(type) {
+	case configScalar:
+		_, err := fmt.Fprintln(out, value.Value)
 		return err
+	case configLayer:
+		return writeConfigValue(out, value.Values)
+	case configJava:
+		return writeConfigValue(out, value.Java)
+	case configGitHub:
+		return writeConfigValue(out, value.GitHub)
+	case configCurseForge:
+		return writeConfigValue(out, value.CurseForge)
+	case configStore:
+		return writeConfigValue(out, value.Store)
+	}
+	return fmt.Errorf("no configuration result")
+}
+
+func actionConfigSet(cmd *cobra.Command, inv *Invocation, args []string) (*config.WriteResult, error) {
+	service, err := config.New(inv.Directory, inv.Logger)
+	if err != nil {
+		return nil, err
 	}
 	key, value := args[0], args[1]
 	result, err := service.Set(key, value, configScope(cmd))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	inv.Logger.Info(
-		"configuration updated",
-		"path", result.Path,
-		"key", key,
-		"scope", configScopeLabel(cmd),
-		"created", result.Created,
-	)
-	output := NewOperationOutput(cmd, inv)
-	if output.JSON() {
-		return configWriteJSON.Write(output, result)
-	}
+	inv.Logger.Info("configuration updated", "path", result.Path, "key", key, "scope", configScopeLabel(cmd), "created", result.Created)
+	return result, nil
+}
+
+func renderConfigSet(_ *cobra.Command, output *Output, args []string, result *config.WriteResult) error {
 	out := output.Human()
 	if result.Created {
 		if _, err := fmt.Fprintf(out, "Created %s\n", result.Path); err != nil {
 			return err
 		}
 	}
-	shown := value
+	key, shown := args[0], args[1]
 	if config.Secret(key) && shown != "" {
 		shown = config.RedactedValue
 	}
-	_, err = fmt.Fprintf(out, "Set %s to %s\n", key, shown)
+	_, err := fmt.Fprintf(out, "Set %s to %s\n", key, shown)
 	return err
 }
 
-func actionConfigCreate(cmd *cobra.Command, inv *Invocation) error {
-	service, err := newConfigService(inv)
+func actionConfigCreate(cmd *cobra.Command, inv *Invocation) (*config.WriteResult, error) {
+	service, err := config.New(inv.Directory, inv.Logger)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	force, err := cmd.Flags().GetBool(flagConfigForceName)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	result, err := service.Create(
-		configScope(cmd),
-		config.CreateOptions{Force: force},
-	)
+	result, err := service.Create(configScope(cmd), config.CreateOptions{Force: force})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	inv.Logger.Info(
-		"configuration written",
-		"path", result.Path,
-		"scope", configScopeLabel(cmd),
-		"created", result.Created,
-	)
-	output := NewOperationOutput(cmd, inv)
-	if output.JSON() {
-		return configWriteJSON.Write(output, result)
-	}
+	inv.Logger.Info("configuration written", "path", result.Path, "scope", configScopeLabel(cmd), "created", result.Created)
+	return result, nil
+}
+
+func renderConfigCreate(_ *cobra.Command, output *Output, _ []string, result *config.WriteResult) error {
 	verb := "Wrote"
 	if result.Created {
 		verb = "Created"
 	}
-	_, err = fmt.Fprintf(output.Human(), "%s %s\n", verb, result.Path)
+	_, err := fmt.Fprintf(output.Human(), "%s %s\n", verb, result.Path)
 	return err
-}
-
-func newConfigService(inv *Invocation) (*config.Service, error) {
-	return config.New(inv.Directory, inv.Logger)
 }
 
 func configScopeLabel(cmd *cobra.Command) string {
@@ -225,20 +201,7 @@ func configScope(cmd *cobra.Command) config.Scope {
 	return config.WorkspaceScope
 }
 
-// writeConfigValue renders the value of a key for people: scalar values print
-// verbatim, while a section prints as YAML. The whole effective configuration
-// also prints as YAML.
-func writeConfigValue(out io.Writer, key string, value any) error {
-	if key != "" {
-		switch value := value.(type) {
-		case nil:
-			_, err := fmt.Fprintln(out)
-			return err
-		case string:
-			_, err := fmt.Fprintln(out, value)
-			return err
-		}
-	}
+func writeConfigValue(out io.Writer, value any) error {
 	data, err := yaml.Dump(value)
 	if err != nil {
 		return fmt.Errorf("encode configuration: %w", err)

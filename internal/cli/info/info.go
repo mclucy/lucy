@@ -19,7 +19,7 @@ import (
 func NewCommand(
 	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
 	infoCmd := &cobra.Command{
 		Use:   "info <package|file>",
@@ -43,10 +43,10 @@ func NewCommand(
 		},
 
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionInfo(cmd, inv, deps, args)
+			return actionInfo(cmd, inv, apps, args)
 		},
 	}
-	infoJSON.Bind(contracts, infoCmd)
+	cli.RegisterResult[infoDocument](contracts, infoCmd)
 	cli.AddLongFlag(infoCmd)
 	return infoCmd
 }
@@ -54,13 +54,16 @@ func NewCommand(
 func actionInfo(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 	args []string,
 ) error {
-	ctx, stop := cli.CommandContext(cmd)
-	defer stop()
+	machine, err := apps()
+	if err != nil {
+		return err
+	}
+	ctx := cmd.Context()
 
-	output := cli.NewQueryOutput(cmd, inv)
+	output := cli.NewOutput(cmd, inv, cli.Query)
 	long, _ := cmd.Flags().GetBool(cli.FlagLong)
 
 	root := inv.Directory
@@ -77,7 +80,7 @@ func actionInfo(
 			ctx,
 			output,
 			inv,
-			deps.Router,
+			machine.Router,
 			long,
 			root,
 			resolveInfoPath(root, args[0]),
@@ -92,7 +95,7 @@ func actionInfo(
 	if err != nil {
 		return err
 	}
-	return actionProjectInfo(ctx, output, inv, deps.Router, long, root, request)
+	return actionProjectInfo(ctx, output, inv, machine.Router, long, root, request)
 }
 
 // resolveAgainstLock expands a bare package name into the explicit

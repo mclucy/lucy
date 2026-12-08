@@ -12,7 +12,7 @@ import (
 
 func newUpdateCmd(
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update [path...]",
@@ -20,7 +20,7 @@ func newUpdateCmd(
 		Long:  UpdateLong,
 		Args:  pathOrAllArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileUpdate(cmd, inv, deps, args)
+			return actionFileUpdate(cmd, inv, apps, args)
 		},
 	}
 	cmd.Flags().Bool(
@@ -38,7 +38,7 @@ func newUpdateCmd(
 
 func newRecoverCmd(
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recover [path...]",
@@ -46,7 +46,7 @@ func newRecoverCmd(
 		Long:  RecoverLong,
 		Args:  pathOrAllArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileRecover(cmd, inv, deps, args)
+			return actionFileRecover(cmd, inv, apps, args)
 		},
 	}
 	cmd.Flags().Bool(
@@ -59,7 +59,7 @@ func newRecoverCmd(
 
 func newRevertCmd(
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "revert <path> [hash]",
@@ -67,7 +67,7 @@ func newRevertCmd(
 		Long:  RevertLong,
 		Args:  revertArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileRevert(cmd, inv, deps, args)
+			return actionFileRevert(cmd, inv, apps, args)
 		},
 	}
 	cmd.Flags().Uint64(
@@ -81,13 +81,17 @@ func newRevertCmd(
 func actionFileUpdate(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 	args []string,
 ) error {
 	fromSource, _ := cmd.Flags().GetBool(flagFromSource)
 	all, _ := cmd.Flags().GetBool(flagAll)
 
-	result, err := deps.Files.Run(
+	files, err := fileService(apps)
+	if err != nil {
+		return err
+	}
+	result, err := files.Run(
 		cmd.Context(),
 		inv.Directory,
 		filetrack.UpdateRequest{
@@ -104,12 +108,16 @@ func actionFileUpdate(
 func actionFileRecover(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 	args []string,
 ) error {
 	all, _ := cmd.Flags().GetBool(flagAll)
 
-	result, err := deps.Files.Run(
+	files, err := fileService(apps)
+	if err != nil {
+		return err
+	}
+	result, err := files.Run(
 		cmd.Context(),
 		inv.Directory,
 		filetrack.RecoverRequest{Selection: requestSelection(all, args)},
@@ -123,7 +131,7 @@ func actionFileRecover(
 func actionFileRevert(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 	args []string,
 ) error {
 	revision, _ := cmd.Flags().GetUint64(flagRevision)
@@ -142,7 +150,11 @@ func actionFileRevert(
 		target = filetrack.Revision{Sequence: revision}
 	}
 
-	result, err := deps.Files.Run(
+	files, err := fileService(apps)
+	if err != nil {
+		return err
+	}
+	result, err := files.Run(
 		cmd.Context(),
 		inv.Directory,
 		filetrack.RevertRequest{Path: args[0], Target: target},

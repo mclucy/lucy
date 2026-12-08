@@ -2,10 +2,11 @@ package cli
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -18,8 +19,6 @@ import (
 const (
 	// ErrorSchema versions the machine-readable failure document.
 	ErrorSchema = 1
-	// ErrorKind identifies a machine-readable failure document.
-	ErrorKind = "error"
 
 	// CodeCommandFailed marks an action that failed for an unclassified
 	// reason.
@@ -37,161 +36,54 @@ const (
 	CodeResolveNoCompatibleBuild = "resolve.no_compatible_build"
 )
 
-// ErrorDocument is the single document a failure writes to stderr in machine
-// mode.
-type ErrorDocument struct {
-	Schema  int      `json:"schema"`
-	Kind    string   `json:"kind"`
-	Code    string   `json:"code"`
-	Title   string   `json:"title"`
-	Details []string `json:"details"`
-	Hint    string   `json:"hint,omitempty"`
-	// Facts carries the machine-readable evidence of the error tree. Human
-	// rendering ignores it; the JSON document and the telemetry report body
-	// read it, so both describe a failure with the same data.
-	Facts map[string]any `json:"facts,omitempty"`
-	Log   string         `json:"log"`
-}
-
 // SetJSONRendering overrides the rendering selected when the output was
 // created. The command boundary uses it when flags fail before parsing.
 func (o *Output) SetJSONRendering(mode JSONRendering) {
 	o.json = mode
 }
 
-// JSONModeFromArgs finds output flags without mistaking another flag's value
-// for an output option. It also works when Cobra stops parsing on an error.
-func JSONModeFromArgs(cmd *cobra.Command, args []string) JSONRendering {
-	pretty, compact := false, false
-	flagSets := [3]*pflag.FlagSet{cmd.Flags(), cmd.InheritedFlags(), cmd.PersistentFlags()}
-	findFlag := func(name string, shorthand bool) *pflag.Flag {
-		for _, flags := range flagSets {
-			if shorthand {
-				if flag := flags.ShorthandLookup(name); flag != nil {
-					return flag
-				}
-			} else if flag := flags.Lookup(name); flag != nil {
-				return flag
-			}
-		}
-		return nil
-	}
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		if arg == "--" {
-			break
-		}
-		if name, long := strings.CutPrefix(arg, "--"); long {
-			name, value, assigned := strings.Cut(name, "=")
-			flag := findFlag(name, false)
-			if flag != nil && flag.NoOptDefVal == "" && !assigned {
-				index++
-				continue
-			}
-			if !assigned {
-				value = "true"
-			}
-			switch name {
-			case FlagJSON:
-				pretty = boolValue(value)
-			case FlagJSONCompact:
-				compact = boolValue(value)
-			}
-			continue
-		}
-		if shorthand, short := strings.CutPrefix(arg, "-"); short {
-			for len(shorthand) > 0 {
-				flag := findFlag(shorthand[:1], true)
-				if flag == nil {
-					break
-				}
-				shorthand = shorthand[1:]
-				if flag.NoOptDefVal == "" {
-					if shorthand == "" {
-						index++
-					}
-					break
-				}
-				if strings.HasPrefix(shorthand, "=") {
-					break
-				}
-			}
-		}
-	}
-	if compact {
-		return JSONCompact
-	}
-	if pretty {
-		return JSONPretty
-	}
-	return JSONNone
-}
+type Usage uint8
 
-func boolValue(value string) bool {
-	parsed, err := strconv.ParseBool(value)
-	return err == nil && parsed
-}
+const (
+	NotUsage Usage = iota
+	UsageError
+	FrameworkUsage
+)
 
-// IsUsageError reports failures that happen before a command's own action:
-// unknown commands or flags, missing flag values, and rejected arguments.
-func IsUsageError(err error) bool {
+func ClassifyUsage(err error) Usage {
 	if err == nil {
-		return false
+		return NotUsage
 	}
-	if isUsageMessage(err.Error()) {
-		return true
+	if detail, ok := err.(*report.Detail); ok && detail != nil && strings.HasPrefix(detail.Code, "usage.") {
+		return UsageError
 	}
-	switch unwrapped := err.(type) {
+	message := err.Error()
+	switch {
+	case strings.HasPrefix(message, "flag needs an argument:"),
+		strings.HasPrefix(message, "unknown flag:"),
+		strings.HasPrefix(message, "unknown shorthand flag:"),
+		strings.HasPrefix(message, "unknown command"),
+		strings.HasPrefix(message, "invalid argument"):
+		return FrameworkUsage
+	case strings.HasPrefix(message, "accepts "),
+		strings.HasPrefix(message, "requires at least "),
+		strings.HasPrefix(message, "required flag(s)"):
+		return UsageError
+	}
+	switch wrapped := err.(type) {
 	case interface{ Unwrap() []error }:
-		for _, child := range unwrapped.Unwrap() {
-			if IsUsageError(child) {
-				return true
+		for _, child := range wrapped.Unwrap() {
+			if usage := ClassifyUsage(child); usage != NotUsage {
+				return usage
 			}
 		}
 	case interface{ Unwrap() error }:
-		return IsUsageError(unwrapped.Unwrap())
+		return ClassifyUsage(wrapped.Unwrap())
 	}
-	return false
+	return NotUsage
 }
 
-func isUsageMessage(message string) bool {
-	for _, prefix := range []string{
-		"flag needs an argument:",
-		"unknown flag:",
-		"unknown shorthand flag:",
-		"unknown command",
-		"invalid argument",
-		"accepts ",
-		"requires at least ",
-		"required flag(s)",
-	} {
-		if strings.HasPrefix(message, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// IsFrameworkUsageError reports the subset of invalid invocations that the
-// command framework renders with its own usage hint.
-func IsFrameworkUsageError(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := err.Error()
-	for _, prefix := range []string{
-		"flag needs an argument:",
-		"unknown flag:",
-		"unknown shorthand flag:",
-		"unknown command",
-		"invalid argument",
-	} {
-		if strings.HasPrefix(message, prefix) {
-			return true
-		}
-	}
-	return false
-}
+func IsUsageError(err error) bool { return ClassifyUsage(err) != NotUsage }
 
 // UsageHint names the flags this command accepts when the framework rejected
 // an unknown flag or shorthand before the command ran. Mistaking a sibling
@@ -274,24 +166,34 @@ func (o *Output) WriteError(err error, logPath string) {
 		return
 	}
 	if o.JSON() {
-		_ = o.writeJSON(o.cmd.ErrOrStderr(), newErrorDocument(o.cmd, err, logPath))
+		failure := NewFailure(o.cmd, err, logPath, "")
+		_ = o.writeJSON(o.cmd.ErrOrStderr(), &failure, failureJSON, jsontext.AllowInvalidUTF8(true))
 		return
 	}
-	o.writeHumanError(err, logPath)
+	o.WriteHumanError(o.cmd.ErrOrStderr(), err, logPath, nil)
 }
 
-func (o *Output) writeHumanError(err error, logPath string) {
-	writer := o.cmd.ErrOrStderr()
-	var detail *report.Detail
-	if errors.As(err, &detail) && detail != nil {
+func (o *Output) WriteHumanError(writer io.Writer, err error, logPath string, framework func()) {
+	if detail, ok := errors.AsType[*report.Detail](err); ok && detail != nil {
 		report.RenderDetail(writer, detail, o.inv.Theme)
-	} else if IsUsageError(err) {
-		fmt.Fprintln(writer, o.inv.Theme.Failure("error:")+" "+err.Error())
+	} else if usage := ClassifyUsage(err); usage != NotUsage {
 		hint := UsageHint(o.cmd, err)
-		if hint == "" {
-			hint = "Run --help for usage."
+		if framework != nil && usage == FrameworkUsage {
+			framework()
+			if hint != "" {
+				fmt.Fprintf(writer, "  %s %s\n", o.inv.Theme.Note("hint:"), hint)
+			}
+			return
 		}
-		fmt.Fprintln(writer, "  "+o.inv.Theme.Note("hint:")+" "+hint)
+		if framework != nil {
+			report.New(writer, o.inv.Theme).Error(err)
+		} else {
+			fmt.Fprintln(writer, o.inv.Theme.Failure("error:")+" "+err.Error())
+			if hint == "" {
+				hint = "Run --help for usage."
+			}
+			fmt.Fprintf(writer, "  %s %s\n", o.inv.Theme.Note("hint:"), hint)
+		}
 	} else {
 		report.New(writer, o.inv.Theme).Error(err)
 	}
@@ -300,10 +202,9 @@ func (o *Output) writeHumanError(err error, logPath string) {
 	}
 }
 
-func newErrorDocument(cmd *cobra.Command, err error, logPath string) ErrorDocument {
-	document := ErrorDocument{
+func NewFailure(cmd *cobra.Command, err error, logPath, code string) Failure {
+	document := FailureFields{
 		Schema:  ErrorSchema,
-		Kind:    ErrorKind,
 		Details: []string{},
 		Log:     logPath,
 	}
@@ -319,7 +220,7 @@ func newErrorDocument(cmd *cobra.Command, err error, logPath string) ErrorDocume
 			document.Title = plain(detail.Cause.Error())
 		}
 		document.Details = append(document.Details, joinedDetails(err, detail)...)
-	} else {
+	} else if err != nil {
 		lines := errorLines(err)
 		if len(lines) > 0 {
 			document.Title = lines[0]
@@ -332,14 +233,33 @@ func newErrorDocument(cmd *cobra.Command, err error, logPath string) ErrorDocume
 	if document.Code == "" {
 		document.Code = errorCode(err)
 	}
+	if code != "" {
+		document.Code = code
+	}
 	if document.Hint == "" && document.Code == CodeInvalidInvocation {
 		document.Hint = UsageHint(cmd, err)
 		if document.Hint == "" {
 			document.Hint = "Run --help for usage."
 		}
 	}
-	document.Facts = FailureFacts(err)
-	return document
+	document.Facts = collectFacts(err)
+	_, panicked := errors.AsType[interface {
+		error
+		CommandPanicked()
+	}](err)
+	switch {
+	case strings.HasPrefix(document.Code, "usage."):
+		return UsageFailure{FailureFields: document}
+	case document.Code == CodeOperationCancelled:
+		return CancelledFailure{FailureFields: document}
+	case panicked:
+		return PanicFailure{FailureFields: document}
+	case strings.HasPrefix(document.Code, "resolve."),
+		len(document.Facts.Failures) != 0, document.Facts.SearchLimit.Attempts > 0:
+		return ResolveFailure{FailureFields: document}
+	default:
+		return OperationFailure{FailureFields: document}
+	}
 }
 
 func errorDetail(err error) *report.Detail {

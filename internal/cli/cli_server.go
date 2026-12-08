@@ -11,16 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// serverListJSON is the machine-readable `server list` result: every
-// registered entry, including entries whose target cannot serve as a server.
-var serverListJSON JSONResult[[]serverregistry.Entry]
-
-// serverForgetJSON is the machine-readable result of forgetting one entry.
-var serverForgetJSON JSONResult[serverForgetDocument]
-
-// serverRenameJSON is the machine-readable result of one rename.
-var serverRenameJSON JSONResult[serverRenameDocument]
-
 type serverForgetDocument struct {
 	Path string `json:"path"`
 }
@@ -35,7 +25,7 @@ type serverRenameDocument struct {
 func NewServerCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	serverListCmd := &cobra.Command{
 		Use:     "list",
@@ -43,7 +33,7 @@ func NewServerCommand(
 		Short:   help.ServerListShort,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionServerList(cmd, inv, deps, args)
+			return actionServerList(cmd, inv, apps, args)
 		},
 	}
 	serverForgetCmd := &cobra.Command{
@@ -51,7 +41,7 @@ func NewServerCommand(
 		Short: help.ServerForgetShort,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionServerForget(cmd, inv, deps, args)
+			return actionServerForget(cmd, inv, apps, args)
 		},
 	}
 	serverRenameCmd := &cobra.Command{
@@ -60,7 +50,7 @@ func NewServerCommand(
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: completeServerRenameArguments,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionServerRename(cmd, inv, deps, args)
+			return actionServerRename(cmd, inv, apps, args)
 		},
 	}
 	serverCmd := &cobra.Command{
@@ -68,9 +58,9 @@ func NewServerCommand(
 		Short: help.ServerShort,
 		Args:  cobra.NoArgs,
 	}
-	serverListJSON.Bind(contracts, serverListCmd)
-	serverForgetJSON.Bind(contracts, serverForgetCmd)
-	serverRenameJSON.Bind(contracts, serverRenameCmd)
+	RegisterResult[[]serverregistry.Entry](contracts, serverListCmd)
+	RegisterResult[serverForgetDocument](contracts, serverForgetCmd)
+	RegisterResult[serverRenameDocument](contracts, serverRenameCmd)
 	serverCmd.AddCommand(serverListCmd, serverForgetCmd, serverRenameCmd)
 	return serverCmd
 }
@@ -91,15 +81,15 @@ func completeServerRenameArguments(
 func actionServerList(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
 ) error {
-	output := NewQueryOutput(cmd, inv)
-	registry, err := deps.ServerRegistry()
+	output := NewOutput(cmd, inv, Query)
+	machine, err := apps()
 	if err != nil {
 		return err
 	}
-	entries, err := registry.List()
+	entries, err := machine.Registry.List()
 	if err != nil {
 		return err
 	}
@@ -107,7 +97,7 @@ func actionServerList(
 		if entries == nil {
 			entries = []serverregistry.Entry{}
 		}
-		return serverListJSON.Write(output, entries)
+		return output.WriteJSON(entries)
 	}
 	return output.Document(func(out io.Writer, screen style.Terminal) error {
 		return writeServerList(out, entries, inv.Theme, screen.Width)
@@ -127,7 +117,7 @@ func writeServerList(
 		_, err := fmt.Fprintln(out, "No servers registered")
 		return err
 	}
-	facts := make([]style.Fact, 0, len(entries))
+	var facts style.FactTable
 	for _, entry := range entries {
 		name := entry.Name
 		if name == "" {
@@ -137,9 +127,9 @@ func writeServerList(
 		if entry.Problem != "" {
 			value += "\n" + theme.Muted(entry.Problem)
 		}
-		facts = append(facts, style.Fact{Key: name, Value: value})
+		facts.Add(name, value)
 	}
-	_, err := fmt.Fprintln(out, style.RenderFacts(facts, width, theme))
+	_, err := fmt.Fprintln(out, facts.Render(width, theme))
 	return err
 }
 
@@ -149,20 +139,20 @@ func writeServerList(
 func actionServerForget(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	args []string,
 ) error {
-	output := NewOperationOutput(cmd, inv)
-	registry, err := deps.ServerRegistry()
+	output := NewOutput(cmd, inv, Operation)
+	machine, err := apps()
 	if err != nil {
 		return err
 	}
-	entry, err := registry.Forget(args[0])
+	entry, err := machine.Registry.Forget(args[0])
 	if err != nil {
 		return err
 	}
 	if output.JSON() {
-		return serverForgetJSON.Write(output, serverForgetDocument{Path: entry.Path})
+		return output.WriteJSON(serverForgetDocument{Path: entry.Path})
 	}
 	_, err = fmt.Fprintf(output.Human(), "forgot server %s\n", entry.Path)
 	return err
@@ -174,15 +164,15 @@ func actionServerForget(
 func actionServerRename(
 	cmd *cobra.Command,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	args []string,
 ) error {
-	output := NewOperationOutput(cmd, inv)
-	registry, err := deps.ServerRegistry()
+	output := NewOutput(cmd, inv, Operation)
+	machine, err := apps()
 	if err != nil {
 		return err
 	}
-	entry, err := registry.Resolve(args[0])
+	entry, err := machine.Registry.Resolve(args[0])
 	if err != nil {
 		return err
 	}
@@ -190,11 +180,11 @@ func actionServerRename(
 	if err != nil {
 		return err
 	}
-	previous, err := deps.Operations.RenameServer(entry.Path, name)
+	previous, err := machine.Operations.RenameServer(entry.Path, name)
 	if err != nil {
 		return err
 	}
-	registerWorkspace(entry.Path, output, inv, deps)
+	registerWorkspace(entry.Path, output, inv, apps)
 
 	result := serverRenameDocument{
 		Previous: previous,
@@ -203,7 +193,7 @@ func actionServerRename(
 		Warnings: output.Warnings(),
 	}
 	if output.JSON() {
-		return serverRenameJSON.Write(output, result)
+		return output.WriteJSON(result)
 	}
 	out := output.Human()
 	switch {

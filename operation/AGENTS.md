@@ -15,7 +15,7 @@
 - **Document Pinning**: Workflows capture manifest and lock fingerprints (`pinWorkspaceDocuments`) before passing options to `install.Service`, rejecting concurrent external workspace edits.
 - **Downgrade Selection**: `Downgrade` requires a current lock and freezes its server and MCDReforged runtime. Requested direct roots move to older package labels; each chosen build is its project's only candidate. `--force` accepts package conflicts, not runtime violations or overwrites. Locked and offline modes are rejected before workspace acquisition. Selection and resolution failures publish nothing; application retains normal transaction and post-commit provisioning semantics.
 - **Upgrade Selection**: `PlanUpgrade` requires a current lock and freezes its server and MCDReforged runtime. It clears the chosen roots' exact pins in a cloned manifest, keeps every other root at its locked build, and resolves once; floating target selectors stay floating, and exact target pins are repinned to the selected version. `ApplyUpgrade` uses the ordinary installation transaction.
-- **Phased Error Recovery**: Distinct phase errors (`CreateResolveError`, `CreatePublishError`, `CreateRegistrationError`, `CreateInstallError`) distinguish pre-publish aborts from post-publish installation failures where declared files remain intact for retry.
+- **Phased Error Recovery**: `CreateFailure` is a sealed union whose `CreateResolveFailure`, `CreatePublishFailure`, `CreateRegistrationFailure`, and `CreateInstallFailure` variants distinguish pre-publish aborts from post-publish installation failures where declared files remain intact for retry.
 
 ## Targeted Tests
 

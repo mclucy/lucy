@@ -11,7 +11,7 @@ func TestOutputWarningsAreAlwaysAnArray(t *testing.T) {
 	t.Parallel()
 
 	cmd, _, _ := newStreamCommand()
-	output := NewOperationOutput(cmd, newTestInvocation())
+	output := NewOutput(cmd, newTestInvocation(), Operation)
 	if output.Warnings() == nil {
 		t.Fatal("Warnings() = nil, want an empty slice")
 	}

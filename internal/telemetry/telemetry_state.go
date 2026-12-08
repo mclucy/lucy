@@ -13,33 +13,6 @@ import (
 
 var errCorruptState = errors.New("telemetry: state is corrupt; run `lucy telemetry off` to reset it")
 
-type acceptedState struct {
-	Events            int64 `json:"events"`
-	Reports           int64 `json:"reports"`
-	EventPayloadBytes int64 `json:"event_payload_bytes"`
-	ReportBodyBytes   int64 `json:"report_body_bytes"`
-}
-
-type rejectedState struct {
-	Records      int64 `json:"records"`
-	PayloadBytes int64 `json:"payload_bytes"`
-}
-
-type droppedState struct {
-	Records int64 `json:"records"`
-	Bytes   int64 `json:"bytes"`
-}
-
-type transportState struct {
-	Requests             int64 `json:"requests"`
-	Succeeded            int64 `json:"succeeded"`
-	RejectedRequests     int64 `json:"rejected_requests"`
-	Uncertain            int64 `json:"uncertain"`
-	Throttles            int64 `json:"throttles"`
-	RequestBodyBytes     int64 `json:"request_body_bytes"`
-	LastRequestBodyBytes int64 `json:"last_request_body_bytes"`
-}
-
 type queueEntry struct {
 	ID           string     `json:"id"`
 	Type         recordType `json:"type"`
@@ -58,10 +31,10 @@ type persistedState struct {
 	IdentityCreatedAt time.Time        `json:"identity_created_at,omitzero"`
 	Policy            CollectionPolicy `json:"policy"`
 	PeriodStart       time.Time        `json:"period_start,omitzero"`
-	Accepted          acceptedState    `json:"accepted"`
-	Rejected          rejectedState    `json:"rejected"`
-	Dropped           droppedState     `json:"dropped"`
-	Transport         transportState   `json:"transport"`
+	Accepted          AcceptedStats    `json:"accepted"`
+	Rejected          RejectedStats    `json:"rejected"`
+	Dropped           DroppedStats     `json:"dropped"`
+	Transport         TransportStats   `json:"transport"`
 	Queue             []queueEntry     `json:"queue,omitempty"`
 	QueueBytes        int64            `json:"queue_bytes"`
 	NextSequence      int64            `json:"next_sequence"`
@@ -202,6 +175,7 @@ func (state *persistedState) normalize(now time.Time) {
 	if state.NextSequence < 1 {
 		state.NextSequence = 1
 	}
+	state.Accepted.Records = state.Accepted.Events + state.Accepted.Reports
 	kept := state.Queue[:0]
 	var queueBytes int64
 	var maximumSequence int64
@@ -244,8 +218,8 @@ func (state *persistedState) normalizeAcceptedIDs() {
 		return
 	}
 	seen := make(map[string]struct{}, len(state.AcceptedIDs))
-	kept := make([]string, 0, min(len(state.AcceptedIDs), defaultMaxAcceptedIDHistory))
-	start := max(0, len(state.AcceptedIDs)-defaultMaxAcceptedIDHistory)
+	kept := make([]string, 0, min(len(state.AcceptedIDs), maxAcceptedIDHistory))
+	start := max(0, len(state.AcceptedIDs)-maxAcceptedIDHistory)
 	for _, raw := range state.AcceptedIDs[start:] {
 		id, err := normalizeUUID(raw)
 		if err != nil {
@@ -267,8 +241,8 @@ func (state *persistedState) rememberAccepted(id string) bool {
 		}
 	}
 	state.AcceptedIDs = append(state.AcceptedIDs, id)
-	if len(state.AcceptedIDs) > defaultMaxAcceptedIDHistory {
-		state.AcceptedIDs = state.AcceptedIDs[len(state.AcceptedIDs)-defaultMaxAcceptedIDHistory:]
+	if len(state.AcceptedIDs) > maxAcceptedIDHistory {
+		state.AcceptedIDs = state.AcceptedIDs[len(state.AcceptedIDs)-maxAcceptedIDHistory:]
 	}
 	return true
 }
@@ -293,7 +267,7 @@ func (state *persistedState) ensureIdentity(now time.Time) {
 	}
 	state.InstallationID = NewUUID()
 	state.IdentityCreatedAt = now.UTC()
-	if state.Accepted == (acceptedState{}) && state.Rejected == (rejectedState{}) && state.Dropped == (droppedState{}) {
+	if state.Accepted == (AcceptedStats{}) && state.Rejected == (RejectedStats{}) && state.Dropped == (DroppedStats{}) {
 		state.PeriodStart = now.UTC()
 	}
 }
@@ -334,10 +308,10 @@ func (state *persistedState) resetIdentity(now time.Time) {
 	state.InstallationID = NewUUID()
 	state.IdentityCreatedAt = now.UTC()
 	state.PeriodStart = now.UTC()
-	state.Accepted = acceptedState{}
-	state.Rejected = rejectedState{}
-	state.Dropped = droppedState{}
-	state.Transport = transportState{}
+	state.Accepted = AcceptedStats{}
+	state.Rejected = RejectedStats{}
+	state.Dropped = DroppedStats{}
+	state.Transport = TransportStats{}
 	state.AcceptedIDs = nil
 	state.clearBackoff()
 	state.LastUploadAt = time.Time{}

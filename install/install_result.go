@@ -1,7 +1,7 @@
 package install
 
 import (
-	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -70,41 +70,6 @@ var changeVariants = union.New([]union.Variant[Change]{
 	{Kind: "unchanged", Zero: Unchanged{}},
 }...)
 
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Added) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Removed) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Upgraded) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Downgraded) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Rebuilt) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Changed) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
-// MarshalJSONTo writes a change as a discriminated object.
-func (c Unchanged) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return changeVariants.Marshal(enc, c)
-}
-
 // Outcome records how the operation produced its lock.
 //
 //sumtype:decl
@@ -139,25 +104,14 @@ var outcomeVariants = union.New([]union.Variant[Outcome]{
 	{Kind: "adopted", Zero: Adopted{}},
 }...)
 
-// MarshalJSONTo writes an outcome as a discriminated object.
-func (o Replayed) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return outcomeVariants.Marshal(enc, o)
+// ResultUnions lists the union tables used in installation results.
+func ResultUnions() []union.Definition {
+	return []union.Definition{changeVariants, outcomeVariants}
 }
 
-// MarshalJSONTo writes an outcome as a discriminated object.
-func (o Resolved) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return outcomeVariants.Marshal(enc, o)
-}
+var resultMarshalers = json.JoinMarshalers(changeVariants.Marshalers(), outcomeVariants.Marshalers())
 
-// MarshalJSONTo writes an outcome as a discriminated object.
-func (o Rebound) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return outcomeVariants.Marshal(enc, o)
-}
-
-// MarshalJSONTo writes an outcome as a discriminated object.
-func (o Adopted) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return outcomeVariants.Marshal(enc, o)
-}
+func ResultMarshalers() *json.Marshalers { return resultMarshalers }
 
 // PackageChange is one difference between the previous lock and the committed
 // one, or between no lock and the first one.

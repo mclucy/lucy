@@ -242,17 +242,10 @@ func TestStatusWarningPrecedesFrame(t *testing.T) {
 	command.SetErr(&stream)
 
 	inv := newTestInvocation()
-	output := NewQueryOutput(command, inv)
+	output := NewOutput(command, inv, Query)
 	output.Warn(errors.New(warning))
 
-	if err := writeStatusDocument(
-		t.Context(),
-		output,
-		inv,
-		document,
-		false,
-		style.LogoNone,
-	); err != nil {
+	if err := renderStatusResult(command, output, nil, document); err != nil {
 		t.Fatalf("write status: %v", err)
 	}
 

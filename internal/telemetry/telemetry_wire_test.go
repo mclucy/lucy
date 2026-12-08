@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -44,7 +45,7 @@ func testHTTPResponse(status int, statusText string, body io.ReadCloser) *http.R
 
 func TestFlushThrottleForUnreadableResponse(t *testing.T) {
 	t.Setenv(EnvironmentVariable, "")
-	const maxAttempts = 2
+	const attempts = maxAttempts
 	tests := []struct {
 		name          string
 		status        int
@@ -55,7 +56,7 @@ func TestFlushThrottleForUnreadableResponse(t *testing.T) {
 			name:          "429 counts as throttle",
 			status:        http.StatusTooManyRequests,
 			statusText:    "429 Too Many Requests",
-			wantThrottles: maxAttempts,
+			wantThrottles: attempts,
 		},
 		{
 			name:          "other statuses do not",
@@ -85,11 +86,6 @@ func TestFlushThrottleForUnreadableResponse(t *testing.T) {
 				Channel:    "alpha",
 				Now:        func() time.Time { return now },
 				HTTPClient: &http.Client{Transport: transport},
-				Limits: Limits{
-					MaxAttempts:  maxAttempts,
-					RetryBackoff: time.Millisecond,
-					MaxBatches:   1,
-				},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -97,10 +93,9 @@ func TestFlushThrottleForUnreadableResponse(t *testing.T) {
 			defer client.Close()
 
 			submission, err := client.RecordEvent(t.Context(), Event{
-				InvocationID:     "22222222-2222-4222-8222-222222222222",
-				Operation:        "java list",
-				DurationMeasured: true,
-				Outcome:          OutcomeSuccess,
+				InvocationID: "22222222-2222-4222-8222-222222222222",
+				Operation:    "java list",
+				Outcome:      Success{},
 			})
 			if err != nil {
 				t.Fatalf("record event: %v", err)
@@ -113,8 +108,8 @@ func TestFlushThrottleForUnreadableResponse(t *testing.T) {
 			if err != nil {
 				t.Fatalf("flush: %v", err)
 			}
-			if posts != maxAttempts {
-				t.Fatalf("POST attempts = %d, want %d retryable attempts", posts, maxAttempts)
+			if posts != attempts {
+				t.Fatalf("POST attempts = %d, want %d retryable attempts", posts, attempts)
 			}
 			if result.Attempted != 1 || result.Remaining != 1 {
 				t.Fatalf("flush result = %+v, want one attempted and one remaining", result)
@@ -130,11 +125,11 @@ func TestFlushThrottleForUnreadableResponse(t *testing.T) {
 			if stats.Queue.Records != 1 || stats.Queue.Events != 1 {
 				t.Fatalf("queue = %+v, want one untouched event", stats.Queue)
 			}
-			if stats.Transport.Requests != maxAttempts {
-				t.Fatalf("transport requests = %d, want %d", stats.Transport.Requests, maxAttempts)
+			if stats.Transport.Requests != attempts {
+				t.Fatalf("transport requests = %d, want %d", stats.Transport.Requests, attempts)
 			}
-			if stats.Transport.Uncertain != maxAttempts {
-				t.Fatalf("transport uncertain = %d, want %d", stats.Transport.Uncertain, maxAttempts)
+			if stats.Transport.Uncertain != attempts {
+				t.Fatalf("transport uncertain = %d, want %d", stats.Transport.Uncertain, attempts)
 			}
 			if stats.Transport.Throttles != test.wantThrottles {
 				t.Fatalf("transport throttles = %d, want %d", stats.Transport.Throttles, test.wantThrottles)
@@ -191,11 +186,6 @@ func TestUploadReleasesStateLockAroundNetwork(t *testing.T) {
 		Channel:    "alpha",
 		Now:        func() time.Time { return now },
 		HTTPClient: &http.Client{Transport: transport},
-		Limits: Limits{
-			MaxAttempts:  1,
-			MaxBatches:   1,
-			FlushTimeout: 5 * time.Second,
-		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -203,10 +193,9 @@ func TestUploadReleasesStateLockAroundNetwork(t *testing.T) {
 	defer client.Close()
 
 	first, err := client.RecordEvent(t.Context(), Event{
-		InvocationID:     "22222222-2222-4222-8222-222222222222",
-		Operation:        "add",
-		DurationMeasured: true,
-		Outcome:          OutcomeSuccess,
+		InvocationID: "22222222-2222-4222-8222-222222222222",
+		Operation:    "add",
+		Outcome:      Success{},
 	})
 	if err != nil || !first.Queued {
 		t.Fatalf("first event: submission=%+v err=%v", first, err)
@@ -224,10 +213,9 @@ func TestUploadReleasesStateLockAroundNetwork(t *testing.T) {
 	}
 
 	second, err := client.RecordEvent(t.Context(), Event{
-		InvocationID:     "33333333-3333-4333-8333-333333333333",
-		Operation:        "install",
-		DurationMeasured: true,
-		Outcome:          OutcomeSuccess,
+		InvocationID: "33333333-3333-4333-8333-333333333333",
+		Operation:    "install",
+		Outcome:      Success{},
 	})
 	if err != nil || !second.Queued {
 		t.Fatalf("event enqueued during upload: submission=%+v err=%v", second, err)
@@ -288,12 +276,6 @@ func TestFlushPersistsFailureAfterDeadline(t *testing.T) {
 		Channel:    "alpha",
 		Now:        func() time.Time { return now },
 		HTTPClient: &http.Client{Transport: transport},
-		Limits: Limits{
-			MaxAttempts:  1,
-			MaxBatches:   1,
-			FlushTimeout: 150 * time.Millisecond,
-			LockWait:     500 * time.Millisecond,
-		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -301,17 +283,18 @@ func TestFlushPersistsFailureAfterDeadline(t *testing.T) {
 	defer client.Close()
 
 	if _, err := client.RecordEvent(t.Context(), Event{
-		InvocationID:     "44444444-4444-4444-8444-444444444444",
-		Operation:        "update",
-		DurationMeasured: true,
-		Outcome:          OutcomeSuccess,
+		InvocationID: "44444444-4444-4444-8444-444444444444",
+		Operation:    "update",
+		Outcome:      Success{},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	flushDone := make(chan error, 1)
+	flushContext, cancelFlush := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancelFlush()
 	go func() {
-		_, flushErr := client.Flush(t.Context())
+		_, flushErr := client.Flush(flushContext)
 		flushDone <- flushErr
 	}()
 	select {

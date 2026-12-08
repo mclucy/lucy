@@ -78,7 +78,7 @@ func TestErrorDocumentCodes(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			document := newErrorDocument(nil, test.err, "lucy.log")
+			document := NewFailure(nil, test.err, "lucy.log", "").fields()
 			if document.Code != test.want {
 				t.Fatalf("code = %q, want %q", document.Code, test.want)
 			}
@@ -157,7 +157,7 @@ func TestErrorDocumentJoinedDetails(t *testing.T) {
 			} else if !slices.Equal(joined, test.wantJoined) {
 				t.Fatalf("joined details = %q, want %q", joined, test.wantJoined)
 			}
-			document := newErrorDocument(nil, test.err, "lucy.log")
+			document := NewFailure(nil, test.err, "lucy.log", "").fields()
 			if !slices.Equal(document.Details, test.wantDetail) {
 				t.Fatalf("document details = %q, want %q", document.Details, test.wantDetail)
 			}

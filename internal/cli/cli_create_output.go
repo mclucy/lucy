@@ -25,9 +25,6 @@ type createOutput struct {
 	*installOutput
 }
 
-// createJSON is the machine-readable result of one creation.
-var createJSON JSONResult[*operation.CreateResult]
-
 func newCreateOutput(cmd *cobra.Command, inv *Invocation) *createOutput {
 	return &createOutput{installOutput: newInstallOutput(cmd, inv)}
 }
@@ -41,7 +38,7 @@ func (o *createOutput) Render(result *operation.CreateResult) error {
 	unprinted := result.Warnings
 	result.Warnings = append(result.Warnings, o.Warnings()...)
 	if o.JSON() {
-		return createJSON.Write(o.Output, result)
+		return o.Output.WriteJSON(result)
 	}
 	lines := createSummaryLines(result, o.inv.Theme, o.inv.Directory)
 	o.renderer.Println(append([]string{""}, lines...)...)
@@ -61,110 +58,18 @@ func (o *createOutput) Failure(err error) error {
 	if err == nil {
 		return nil
 	}
-	if resolveErr, ok := errors.AsType[*operation.CreateResolveError](err); ok {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return &report.Detail{
-				Title: "creation cancelled",
-				Lines: []string{"No manifest was written."},
-				Cause: err,
-			}
+	var failure operation.CreateFailure
+	if errors.As(err, &failure) {
+		switch failure := failure.(type) {
+		case *operation.CreateResolveFailure:
+			return o.resolveFailure(failure, err)
+		case *operation.CreatePublishFailure:
+			return o.publishFailure(failure, err)
+		case *operation.CreateRegistrationFailure:
+			return o.registrationFailure(failure, err)
+		case *operation.CreateInstallFailure:
+			return o.installFailure(failure, err)
 		}
-		detail := &report.Detail{
-			Title: "could not create the " + createProductTitle(string(resolveErr.Product)) + " server",
-			Lines: []string{
-				"Directory: " + displayCreateLocation(resolveErr.Workspace, o.inv.Directory),
-				"Minecraft: " + versionLabel(resolveErr.Minecraft),
-				"Server version: " + versionLabel(resolveErr.Selector),
-			},
-			Cause: err,
-		}
-		if inner := createErrorDetail(o, resolveErr.Err); inner != nil {
-			detail.Lines = append(detail.Lines, inner.Lines...)
-			detail.Hint = inner.Hint
-		} else {
-			detail.Lines = append(detail.Lines, resolveErr.Err.Error())
-		}
-		if detail.Hint == "" {
-			switch {
-			case resolveErr.Product == serverpkg.ProductPaper:
-				detail.Hint = "Paper versions are build numbers; try 232, stable, or any."
-			case resolveErr.Product == serverpkg.ProductPurpur:
-				detail.Hint = "Purpur versions are build numbers or latest."
-			default:
-				detail.Hint = "Check the server software version and the Minecraft version, then retry."
-			}
-		}
-		return detail
-	}
-	if publishErr, ok := errors.AsType[*operation.CreatePublishError](err); ok {
-		detail := &report.Detail{
-			Title: "could not write the server directory",
-			Lines: []string{"Directory: " + displayCreatePath(publishErr.Workspace, o.inv.Directory)},
-			Cause: err,
-		}
-		if publishErr.ManifestWritten {
-			detail.Lines = append(detail.Lines, "lucy.yaml was written, but lucy-lock.yaml was not.")
-			detail.Hint = "Run " + createInstallCommand(publishErr.Workspace, o.inv.Directory) + " to finish resolving the lock."
-		} else {
-			detail.Lines = append(detail.Lines, "No manifest or lock was written.")
-			detail.Hint = "Check that the directory is writable and try again."
-		}
-		detail.Lines = append(detail.Lines, publishErr.Err.Error())
-		return detail
-	}
-	if registrationErr, ok := errors.AsType[*operation.CreateRegistrationError](err); ok {
-		return &report.Detail{
-			Title: "the server directory was created but it was not registered",
-			Lines: []string{
-				"Directory: " + displayCreateLocation(registrationErr.Workspace, o.inv.Directory),
-				"lucy.yaml and lucy-lock.yaml were written.",
-				registrationErr.Err.Error(),
-			},
-			Hint:  "Fix the server registry or the workspace name, then run lucy install again.",
-			Cause: err,
-		}
-	}
-	if installErr, ok := errors.AsType[*operation.CreateInstallError](err); ok {
-		detail := &report.Detail{
-			Title: "the server directory was created but installation failed",
-			Lines: []string{
-				"Directory: " + displayCreateLocation(installErr.Workspace, o.inv.Directory),
-				"lucy.yaml and lucy-lock.yaml were written.",
-			},
-			Cause: err,
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			detail.Title = "installation interrupted"
-			detail.Lines = append(detail.Lines, "The server directory was created; installation did not finish.")
-		}
-		if _, committed := errors.AsType[*install.CommittedError](installErr.Err); committed {
-			detail.Title = "the server directory was created but provisioning was interrupted"
-			detail.Lines = append(detail.Lines, "The installation was committed; file provisioning did not finish.")
-		}
-		if inner := createErrorDetail(o, installErr.Err); inner != nil {
-			detail.Lines = append(detail.Lines, inner.Lines...)
-			detail.Hint = inner.Hint
-		} else {
-			detail.Lines = append(detail.Lines, installErr.Err.Error())
-			detail.Lines = detailLines(
-				o.installOutput.processLogNote(),
-				detail.Lines...,
-			)
-		}
-		if detail.Hint == "" {
-			detail.Hint = "Run " + createInstallCommand(installErr.Workspace, o.inv.Directory) + " to finish."
-		}
-		message := installErr.Err.Error()
-		switch {
-		case errors.Is(installErr.Err, bootstrap.ErrNoJava):
-			detail.Hint = "Run " + createInstallCommand(installErr.Workspace, o.inv.Directory) +
-				" --java to install the Java runtime the server asks for."
-		case strings.Contains(message, "unowned or modified output conflict"):
-			detail.Hint = "Move the existing file out of the way, or run lucy init to adopt the existing server."
-		case strings.Contains(message, "stop the running Minecraft server"):
-			detail.Hint = "Stop the server, then run " + createInstallCommand(installErr.Workspace, o.inv.Directory) + "."
-		}
-		return detail
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return &report.Detail{
@@ -174,6 +79,120 @@ func (o *createOutput) Failure(err error) error {
 		}
 	}
 	return o.installOutput.Failure(err)
+}
+
+// resolveFailure explains a creation that stopped before writing documents.
+func (o *createOutput) resolveFailure(failure *operation.CreateResolveFailure, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &report.Detail{
+			Title: "creation cancelled",
+			Lines: []string{"No manifest was written."},
+			Cause: err,
+		}
+	}
+	detail := &report.Detail{
+		Title: "could not create the " + createProductTitle(string(failure.Product)) + " server",
+		Lines: []string{
+			"Directory: " + displayCreateLocation(failure.Workspace, o.inv.Directory),
+			"Minecraft: " + versionLabel(failure.Minecraft),
+			"Server version: " + versionLabel(failure.Selector),
+		},
+		Cause: err,
+	}
+	if inner := createErrorDetail(o, failure.Err); inner != nil {
+		detail.Lines = append(detail.Lines, inner.Lines...)
+		detail.Hint = inner.Hint
+	} else {
+		detail.Lines = append(detail.Lines, failure.Err.Error())
+	}
+	if detail.Hint == "" {
+		switch {
+		case failure.Product == serverpkg.ProductPaper:
+			detail.Hint = "Paper versions are build numbers; try 232, stable, or any."
+		case failure.Product == serverpkg.ProductPurpur:
+			detail.Hint = "Purpur versions are build numbers or latest."
+		default:
+			detail.Hint = "Check the server software version and the Minecraft version, then retry."
+		}
+	}
+	return detail
+}
+
+// publishFailure explains a creation that could not write its documents.
+func (o *createOutput) publishFailure(failure *operation.CreatePublishFailure, err error) error {
+	detail := &report.Detail{
+		Title: "could not write the server directory",
+		Lines: []string{"Directory: " + displayCreatePath(failure.Workspace, o.inv.Directory)},
+		Cause: err,
+	}
+	if failure.ManifestWritten {
+		detail.Lines = append(detail.Lines, "lucy.yaml was written, but lucy-lock.yaml was not.")
+		detail.Hint = "Run " + createInstallCommand(failure.Workspace, o.inv.Directory) + " to finish resolving the lock."
+	} else {
+		detail.Lines = append(detail.Lines, "No manifest or lock was written.")
+		detail.Hint = "Check that the directory is writable and try again."
+	}
+	detail.Lines = append(detail.Lines, failure.Err.Error())
+	return detail
+}
+
+// registrationFailure explains a published workspace that the registry did
+// not accept.
+func (o *createOutput) registrationFailure(failure *operation.CreateRegistrationFailure, err error) error {
+	return &report.Detail{
+		Title: "the server directory was created but it was not registered",
+		Lines: []string{
+			"Directory: " + displayCreateLocation(failure.Workspace, o.inv.Directory),
+			"lucy.yaml and lucy-lock.yaml were written.",
+			failure.Err.Error(),
+		},
+		Hint:  "Fix the server registry or the workspace name, then run lucy install again.",
+		Cause: err,
+	}
+}
+
+// installFailure explains a published workspace whose installation failed.
+func (o *createOutput) installFailure(failure *operation.CreateInstallFailure, err error) error {
+	detail := &report.Detail{
+		Title: "the server directory was created but installation failed",
+		Lines: []string{
+			"Directory: " + displayCreateLocation(failure.Workspace, o.inv.Directory),
+			"lucy.yaml and lucy-lock.yaml were written.",
+		},
+		Cause: err,
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		detail.Title = "installation interrupted"
+		detail.Lines = append(detail.Lines, "The server directory was created; installation did not finish.")
+	}
+	if _, committed := errors.AsType[*install.CommittedError](failure.Err); committed {
+		detail.Title = "the server directory was created but provisioning was interrupted"
+		detail.Lines = append(detail.Lines, "The installation was committed; file provisioning did not finish.")
+	}
+	if inner := createErrorDetail(o, failure.Err); inner != nil {
+		detail.Lines = append(detail.Lines, inner.Lines...)
+		detail.Hint = inner.Hint
+	} else {
+		detail.Lines = append(detail.Lines, failure.Err.Error())
+		detail.Lines = detailLines(
+			o.installOutput.processLogNote(),
+			detail.Lines...,
+		)
+	}
+	if detail.Hint == "" {
+		detail.Hint = "Run " + createInstallCommand(failure.Workspace, o.inv.Directory) + " to finish."
+	}
+	message := failure.Err.Error()
+	switch {
+	case errors.Is(failure.Err, bootstrap.ErrNoJava):
+		detail.Hint = "Run " + createInstallCommand(failure.Workspace, o.inv.Directory) +
+			" --java to install the Java runtime the server asks for."
+	case strings.Contains(message, "unowned or modified output conflict"):
+		detail.Hint = "Move the existing file out of the way, or run lucy init to adopt the existing server."
+	case strings.Contains(message, "stop the running Minecraft server"):
+		detail.Hint = "Stop the server, then run " + createInstallCommand(failure.Workspace, o.inv.Directory) + "."
+	}
+	return detail
 }
 
 func createSummaryLines(

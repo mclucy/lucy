@@ -1,10 +1,6 @@
 package info
 
-import (
-	"time"
-
-	"github.com/mclucy/lucy/internal/cli"
-)
+import "time"
 
 const (
 	infoDocumentSchema = 1
@@ -46,8 +42,6 @@ type infoDocument struct {
 	Entries  []infoEntry `json:"entries"`
 	Warnings []string    `json:"warnings"`
 }
-
-var infoJSON cli.JSONResult[infoDocument]
 
 type infoEntry struct {
 	Title             string           `json:"title"`

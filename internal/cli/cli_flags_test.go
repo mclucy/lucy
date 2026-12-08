@@ -59,14 +59,14 @@ func TestJSONModeFromArgs(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			cmd := newJSONFlagCommand()
-			if got := JSONModeFromArgs(cmd, test.args); got != test.want {
-				t.Fatalf("JSONModeFromArgs(%q) = %v, want %v", test.args, got, test.want)
+			if got, _ := JSONRequestFromArgs(cmd, test.args); got != test.want {
+				t.Fatalf("JSONRequestFromArgs(%q) = %v, want %v", test.args, got, test.want)
 			}
 		})
 	}
 }
 
-func TestJSONFlagsPresent(t *testing.T) {
+func TestJSONRequestExplicit(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
@@ -95,12 +95,9 @@ func TestJSONFlagsPresent(t *testing.T) {
 			want: false,
 		},
 		{
-			// JSONFlagsPresent scans raw arguments and cannot know that
-			// --ecosystem takes a value, so a swallowed --json still counts.
-			// JSONModeFromArgs is the value-aware parser.
 			name: "consumed by a value-taking flag",
 			args: []string{"--ecosystem", "--json"},
-			want: true,
+			want: false,
 		},
 		{
 			name: "value of another flag",
@@ -111,8 +108,8 @@ func TestJSONFlagsPresent(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := JSONFlagsPresent(test.args); got != test.want {
-				t.Fatalf("JSONFlagsPresent(%q) = %v, want %v", test.args, got, test.want)
+			if _, explicit := JSONRequestFromArgs(newJSONFlagCommand(), test.args); explicit != test.want {
+				t.Fatalf("JSONRequestFromArgs(%q) explicit = %v, want %v", test.args, explicit, test.want)
 			}
 		})
 	}

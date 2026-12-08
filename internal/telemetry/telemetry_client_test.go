@@ -11,7 +11,7 @@ func TestDisabledClientRefusesReportsAndUploads(t *testing.T) {
 
 	result, err := client.SubmitReport(
 		t.Context(),
-		Report{Kind: ReportAgentFeedback, Body: "A command failed."},
+		AgentFeedback{Body: "A command failed."},
 	)
 	if err != nil || result.Queued || result.Reason != SkipDisabled {
 		t.Fatalf("disabled report: result=%+v err=%v", result, err)

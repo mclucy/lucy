@@ -13,7 +13,7 @@ import (
 
 func newListCmd(
 	inv *cli.Invocation,
-	deps *cli.Dependencies,
+	apps cli.AppProvider,
 ) *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
@@ -22,7 +22,7 @@ func newListCmd(
 		Long:    ListLong,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileList(cmd, inv, deps, args)
+			return actionFileList(cmd, inv, apps, args)
 		},
 	}
 }
@@ -32,12 +32,10 @@ type fileListDocument struct {
 	Warnings []string           `json:"warnings"`
 }
 
-var listJSON cli.JSONResult[fileListDocument]
-
 func actionFileList(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
-	_ *cli.Dependencies,
+	_ cli.AppProvider,
 	_ []string,
 ) error {
 	files, err := filetrack.DeclaredFiles(inv.Directory)
@@ -53,14 +51,14 @@ func actionFileList(
 		statuses = []filetrack.Status{}
 	}
 
-	output := cli.NewQueryOutput(cmd, inv)
+	output := cli.NewOutput(cmd, inv, cli.Query)
 	for _, status := range statuses {
 		if status.Immutable && status.State == "modified" {
 			output.Warn(fmt.Errorf("%s: immutable contents differ; use lucy file update to accept them or lucy file recover to restore the accepted revision", status.Path))
 		}
 	}
 	if output.JSON() {
-		return listJSON.Write(output, fileListDocument{
+		return output.WriteJSON(fileListDocument{
 			Statuses: statuses,
 			Warnings: output.Warnings(),
 		})

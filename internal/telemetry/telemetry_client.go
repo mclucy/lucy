@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/mclucy/lucy/log"
 )
 
 // Client is a concurrency-safe telemetry client. All state lives beneath its
@@ -17,13 +19,10 @@ type Client struct {
 	channel   string
 	version   string
 	commit    string
-	os        string
-	arch      string
-	logger    Logger
+	logger    *log.Logger
 	http      *http.Client
 	ownsHTTP  bool
 	now       func() time.Time
-	limits    Limits
 	sem       chan struct{}
 	uploadSem chan struct{}
 }
@@ -41,11 +40,11 @@ func New(config Config) (*Client, error) {
 		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
 			httpClient = &http.Client{
 				Transport:     transport.Clone(),
-				Timeout:       config.Limits.RequestTimeout,
+				Timeout:       requestTimeout,
 				CheckRedirect: safeRedirect,
 			}
 		} else {
-			httpClient = &http.Client{Timeout: config.Limits.RequestTimeout, CheckRedirect: safeRedirect}
+			httpClient = &http.Client{Timeout: requestTimeout, CheckRedirect: safeRedirect}
 		}
 		ownsHTTP = true
 	} else {
@@ -69,13 +68,10 @@ func New(config Config) (*Client, error) {
 		channel:   config.Channel,
 		version:   config.LucyVersion,
 		commit:    config.LucyCommit,
-		os:        config.OS,
-		arch:      config.Arch,
 		logger:    config.Logger,
 		http:      httpClient,
 		ownsHTTP:  ownsHTTP,
 		now:       config.Now,
-		limits:    config.Limits,
 		sem:       make(chan struct{}, 1),
 		uploadSem: make(chan struct{}, 1),
 	}, nil
@@ -94,7 +90,7 @@ func (c *Client) Enabled(ctx context.Context) (bool, error) {
 	if c.disabled || environmentDisabled() {
 		return false, nil
 	}
-	release, err := c.enterOperation(ctx, c.limits.LockWait)
+	release, err := c.enterOperation(ctx, lockWait)
 	if err != nil {
 		return false, err
 	}
@@ -135,6 +131,7 @@ func (c *Client) SubmitReport(ctx context.Context, report Report) (Submission, e
 				Kind:           string(prepared.kind),
 				Agent:          prepared.agent,
 				Model:          prepared.model,
+				Stack:          prepared.stack,
 				CreatedAt:      prepared.createdAt.Format(time.RFC3339),
 				SchemaVersion:  SchemaVersion,
 				Body:           prepared.body,
@@ -218,7 +215,7 @@ func (c *Client) Stats(ctx context.Context) (Stats, error) {
 		EndpointConfigured: c.endpoint != "",
 		StateDirectory:     c.directory,
 	}
-	release, err := c.enterOperation(ctx, c.limits.LockWait)
+	release, err := c.enterOperation(ctx, lockWait)
 	if err != nil {
 		return stats, err
 	}
@@ -235,16 +232,10 @@ func (c *Client) Stats(ctx context.Context) (Stats, error) {
 	if existed {
 		stats.PeriodStart = state.PeriodStart
 	}
-	stats.Accepted = AcceptedStats{
-		Events:            state.Accepted.Events,
-		Reports:           state.Accepted.Reports,
-		Records:           state.Accepted.Events + state.Accepted.Reports,
-		EventPayloadBytes: state.Accepted.EventPayloadBytes,
-		ReportBodyBytes:   state.Accepted.ReportBodyBytes,
-	}
-	stats.Rejected = RejectedStats(state.Rejected)
-	stats.Dropped = DroppedStats(state.Dropped)
-	stats.Transport = TransportStats(state.Transport)
+	stats.Accepted = state.Accepted
+	stats.Rejected = state.Rejected
+	stats.Dropped = state.Dropped
+	stats.Transport = state.Transport
 	stats.Queue = queueStatistics(state)
 	stats.CooldownUntil = state.CooldownUntil
 	stats.LastError = state.LastError

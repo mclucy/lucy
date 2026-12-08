@@ -80,7 +80,7 @@ func infoWriteDocument(
 	}
 
 	if output.JSON() {
-		if err := infoJSON.Write(output, document); err != nil {
+		if err := output.WriteJSON(document); err != nil {
 			return infoWriteFailure(err)
 		}
 		return nil

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Output style flag names. The whole family is registered once as root
@@ -34,23 +36,6 @@ const (
 	JSONCompact
 )
 
-// JSONFlagsPresent reports whether the raw command line names a JSON flag.
-// The parser is not involved, so this works before flag parsing fails.
-func JSONFlagsPresent(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if arg == "--json" ||
-			strings.HasPrefix(arg, "--json=") ||
-			arg == "--json-compact" ||
-			strings.HasPrefix(arg, "--json-compact=") {
-			return true
-		}
-	}
-	return false
-}
-
 // JSONMode reports the JSON rendering a command's flags select.
 // --json-compact wins over --json when both are set.
 func JSONMode(cmd *cobra.Command) JSONRendering {
@@ -61,6 +46,80 @@ func JSONMode(cmd *cobra.Command) JSONRendering {
 		return JSONPretty
 	}
 	return JSONNone
+}
+
+// JSONRequestFromArgs finds output flags without treating flag values as options.
+func JSONRequestFromArgs(cmd *cobra.Command, args []string) (mode JSONRendering, explicit bool) {
+	pretty, compact := false, false
+	flagSets := [3]*pflag.FlagSet{cmd.Flags(), cmd.InheritedFlags(), cmd.PersistentFlags()}
+	findFlag := func(name string, shorthand bool) *pflag.Flag {
+		for _, flags := range flagSets {
+			if shorthand {
+				if flag := flags.ShorthandLookup(name); flag != nil {
+					return flag
+				}
+			} else if flag := flags.Lookup(name); flag != nil {
+				return flag
+			}
+		}
+		return nil
+	}
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if name, long := strings.CutPrefix(arg, "--"); long {
+			name, value, assigned := strings.Cut(name, "=")
+			flag := findFlag(name, false)
+			if flag != nil && flag.NoOptDefVal == "" && !assigned {
+				index++
+				continue
+			}
+			if !assigned {
+				value = "true"
+			}
+			switch name {
+			case FlagJSON:
+				explicit = true
+				pretty = boolValue(value)
+			case FlagJSONCompact:
+				explicit = true
+				compact = boolValue(value)
+			}
+			continue
+		}
+		if shorthand, short := strings.CutPrefix(arg, "-"); short {
+			for len(shorthand) > 0 {
+				flag := findFlag(shorthand[:1], true)
+				if flag == nil {
+					break
+				}
+				shorthand = shorthand[1:]
+				if flag.NoOptDefVal == "" {
+					if shorthand == "" {
+						index++
+					}
+					break
+				}
+				if strings.HasPrefix(shorthand, "=") {
+					break
+				}
+			}
+		}
+	}
+	switch {
+	case compact:
+		return JSONCompact, explicit
+	case pretty:
+		return JSONPretty, explicit
+	}
+	return JSONNone, explicit
+}
+
+func boolValue(value string) bool {
+	parsed, err := strconv.ParseBool(value)
+	return err == nil && parsed
 }
 
 func AddLongFlag(cmd *cobra.Command) {

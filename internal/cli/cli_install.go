@@ -25,18 +25,14 @@ const (
 func NewInstallCommand(
 	contracts *JSONContracts,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "install",
 		Short:   help.InstallShort,
 		Args:    cobra.NoArgs,
 		Aliases: []string{"i"},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionInstall(cmd, inv, deps, args)
-		},
 	}
-	installJSON.Bind(contracts, cmd)
 	cmd.Flags().Bool(
 		flagInstallLockedName,
 		false,
@@ -83,15 +79,23 @@ func NewInstallCommand(
 		false,
 		"Run bootstrap again instead of reusing the current runtime or a snapshot",
 	)
-	return cmd
+	return (Command[*install.Result]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (*install.Result, error) {
+			return actionInstall(cmd, out, inv, apps, args)
+		},
+		Text: renderInstallResult,
+	}).Register(contracts, inv)
 }
 
 func actionInstall(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
-	deps *Dependencies,
+	apps AppProvider,
 	_ []string,
-) error {
+) (*install.Result, error) {
 	locked, _ := cmd.Flags().GetBool(flagInstallLockedName)
 	offline, _ := cmd.Flags().GetBool(flagInstallOfflineName)
 	withOptional, _ := cmd.Flags().GetBool(flagInstallWithOptionalName)
@@ -102,10 +106,10 @@ func actionInstall(
 	addJavaRepository, _ := cmd.Flags().GetBool(flagInstallJavaRepoName)
 	refreshBootstrap, _ := cmd.Flags().GetBool(flagInstallRefreshBootstrapName)
 	if addJavaRepository && !installJava {
-		return fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
+		return nil, fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
 	}
 	if locked && withOptional {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"--%s cannot be combined with --%s",
 			flagInstallLockedName,
 			flagInstallWithOptionalName,
@@ -131,12 +135,16 @@ func actionInstall(
 		mode.Strictness = resolve.StrictnessAcceptBroken
 	}
 
-	output := newInstallOutput(cmd, inv)
-	defer output.Close()
+	machine, err := apps()
+	if err != nil {
+		return nil, err
+	}
+	output := out.installProgress()
+	defer output.spool.Discard()
 	mode.Acquisition.Trace = output.Trace()
 	if installJava {
 		mode.ProvisionJava = output.provisionJava(
-			deps.JavaHost,
+			machine.JavaHost,
 			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
 				AllowRepository: addJavaRepository,
@@ -144,11 +152,9 @@ func actionInstall(
 			offline,
 		)
 	}
-	ctx, stop := CommandContext(cmd)
-	defer stop()
-	result, err := deps.Operations.Sync(ctx, inv.Directory, mode)
+	result, err := machine.Operations.Sync(cmd.Context(), inv.Directory, mode)
 	if err != nil {
-		return output.Failure(err)
+		return nil, output.Failure(err)
 	}
-	return output.Render(result)
+	return output.prepareResult(result), nil
 }

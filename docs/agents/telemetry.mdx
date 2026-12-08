@@ -21,7 +21,7 @@ The installation UUID is created lazily by the first record or by the first `tel
 
 ## Invocation events
 
-An event carries invocation ID, installation ID, occurrence time, `operation` (the trusted command path without the `lucy ` prefix), build version and commit, channel, OS, architecture, duration, outcome, error code, and schema version. `duration_ms` appears only when the invocation measured it; a present zero is a real measurement. The client has no cross-process session identifier: `invocation_id` identifies one event and joins its automatic failure or panic report and local diagnostic log.
+An event carries invocation ID, installation ID, occurrence time, `operation` (the trusted command path without the `lucy ` prefix), build version and commit, channel, OS, architecture, duration, outcome, error code, and schema version. `duration_ms` accompanies a successful outcome; a present zero is a real measurement. The client has no cross-process session identifier: `invocation_id` identifies one event and joins its automatic failure or panic report and local diagnostic log.
 
 `occurred_at` is when the invocation started. The service records `received_at` when it accepts the record, and retention runs from that receipt time. Ingestion-rate questions use receipt time; user timelines use occurrence time.
 
@@ -29,7 +29,7 @@ Outcome classification is a CLI-boundary decision: cancellation and deadline bec
 
 ## Reports
 
-Reports have three kinds: `failure`, `panic`, and `agent_feedback` (from `lucy agent-report`). The failure body is one line of JSON assembled at the command boundary: `command`, `code`, `message`, `stack`, and `facts`. `message` is the error text with consecutive duplicate lines collapsed, capped at 512 bytes. `stack` holds the lucy frames of a panic, capped at 32.
+Reports have three kinds: `failure`, `panic`, and `agent_feedback` (from `lucy agent-report`). The failure body is one line of JSON assembled at the command boundary: `command`, `code`, `message`, and `facts`. `message` is the error text with consecutive duplicate lines collapsed, capped at 512 bytes. A panic report additionally carries `stack`, the lucy frames of the panic, capped at 32.
 
 `facts` is the same evidence the machine-readable error document carries, projected from the typed error chain. A resolution failure contributes its project, provider, project ID, ecosystem, Minecraft version, candidate count, aborted flag, and rejection groups. A rejection group about a module requirement also carries `required_by`, `dependency`, `constraint`, and `selected`, and a requirement the server itself fails arrives with kind `server` first, because no candidate choice can satisfy it. Search-limit exhaustion contributes its attempt count; identical failures collapse into one entry with an occurrence count, and the chain lists the typed errors on the way to the root cause, including joined children. Facts carry identifiers, enum names, counts, and the module-requirement detail the resolver formats from catalogue data — never log fields or free-form state. The whole body is then normalized to printable UTF-8, stripped of ANSI and control bytes, credentials and authorization headers, private keys, common provider tokens, URLs with embedded userinfo, IPv4/IPv6 literals, and Unix, home, Windows, and UNC paths. Over-long bodies are truncated with a marker and the record is fitted to the 64 KiB event and report bounds.
 

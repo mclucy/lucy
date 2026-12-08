@@ -10,11 +10,9 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/artifact"
-	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/config"
 	documentpkg "github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/resolve"
@@ -34,35 +32,45 @@ func (s *Service) Initialize(ctx context.Context, root string, opts InitOptions)
 }
 
 func (s *Service) initialize(ctx context.Context, root string, opts InitOptions, analyses *artifact.Analyses, known map[string]upstream.Lookup) (result *InitResult, resultErr error) {
-	root, err := filepath.Abs(root)
+	root, err := absoluteRoot(root)
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	lease, err := artifactstore.AcquireOperation()
+	lease, err := s.install.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
-	writer, err := workspacewrite.Lock(root, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	if err := filetrack.RecoverLocked(root, s.logger); err != nil {
-		return nil, err
-	}
+	resultErr = s.withWorkspace(root, func(w *workspaceSession) error {
+		var initErr error
+		result, initErr = s.initializeWorkspace(ctx, w, opts, analyses, known)
+		return initErr
+	})
+	return result, resultErr
+}
+
+// initializeWorkspace adopts the server in an opened workspace. The caller
+// holds the writer lock through publication.
+func (s *Service) initializeWorkspace(
+	ctx context.Context,
+	w *workspaceSession,
+	opts InitOptions,
+	analyses *artifact.Analyses,
+	known map[string]upstream.Lookup,
+) (*InitResult, error) {
+	root := w.Root
 	// Pin the recovered documents before resolution reads the workspace.
 	// Adoption publishes the manifest, lock, and receipt as one transaction
 	// and refuses to overwrite bytes that changed in between.
-	documents, err := install.CaptureWorkspaceDocuments(root)
+	documents, err := w.pin()
 	if err != nil {
 		return nil, err
 	}
 
-	manifest, err := initialManifest(root, opts)
+	manifest, err := initialManifest(w, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -214,21 +222,21 @@ func verifyCoreVersionExpectation(
 
 // initialManifest builds the declaration initialization will write, keeping
 // the name an existing declaration already chose when --force replaces it.
-func initialManifest(root string, opts InitOptions) (*documentpkg.Manifest, error) {
-	if _, err := os.Stat(filepath.Join(root, documentpkg.ManifestFilename)); err == nil &&
-		!opts.Force {
+func initialManifest(w *workspaceSession, opts InitOptions) (*documentpkg.Manifest, error) {
+	existing, err := w.manifestDocument()
+	if err != nil && !opts.Force {
+		return nil, err
+	}
+	if existing != nil && !opts.Force {
 		return nil, fmt.Errorf("lucy.yaml exists; use --force to replace declared intent")
 	}
 	name := strings.TrimSpace(opts.Name)
-	if name == "" && opts.Force {
-		// Replacing a declaration keeps the name the user already chose; an
-		// unreadable or nameless manifest falls back to the directory name.
-		if existing, err := documentpkg.ManifestFile(root).Read(); err == nil {
-			name = existing.Name
-		}
+	if name == "" && opts.Force && existing != nil {
+		// Replacing a declaration keeps the name the user already chose.
+		name = existing.Name
 	}
 	if name == "" {
-		name = filepath.Base(root)
+		name = filepath.Base(w.Root)
 	}
 	return &documentpkg.Manifest{
 		SchemaVersion: documentpkg.ManifestSchemaVersion,

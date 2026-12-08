@@ -97,8 +97,8 @@ func TestRunnerFailureDocument(t *testing.T) {
 	if document.Code != cli.CodeInvalidInvocation {
 		t.Fatalf("code = %q, want %q", document.Code, cli.CodeInvalidInvocation)
 	}
-	if document.Kind != cli.ErrorKind {
-		t.Fatalf("kind = %q, want %q", document.Kind, cli.ErrorKind)
+	if document.Kind != "usage" {
+		t.Fatalf("kind = %q, want usage", document.Kind)
 	}
 }
 

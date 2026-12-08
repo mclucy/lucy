@@ -2,21 +2,15 @@ package operation
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"maps"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
 	documentpkg "github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/workspacewrite"
-	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
@@ -54,26 +48,6 @@ type InitResult struct {
 	Discovery       discovery.Result
 }
 
-func commandDocuments(root string, logger *log.Logger) (document *documentpkg.Manifest, locked *documentpkg.Lock, resultErr error) {
-	writer, err := workspacewrite.Lock(root, logger)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	if err := filetrack.RecoverLocked(root, logger); err != nil {
-		return nil, nil, err
-	}
-	d, err := documentpkg.ManifestFile(root).Read()
-	if err != nil {
-		return nil, nil, err
-	}
-	old, err := documentpkg.LockFile(root).Read()
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
-	}
-	return d, old, nil
-}
-
 // pinWorkspaceDocuments fills the state an operation selected from when the
 // caller did not already pin it. The installation re-locks the workspace, so a
 // recovery or concurrent edit in between fails instead of being overwritten.
@@ -96,43 +70,64 @@ func pinWorkspaceDocuments(basis *install.Basis, d *documentpkg.Manifest, old *d
 	return nil
 }
 
-func selectedEcosystem(d *documentpkg.Manifest, requested catalog.Ecosystem) catalog.Ecosystem {
+// servedEcosystems returns the package ecosystems the declared server can load,
+// sorted. requested, when not unspecified, is the only answer. A probed runtime
+// reports bridged ecosystems, such as Fabric through Sinytra Connector; only
+// ecosystems the declared product loads enter the set. Without a probe, the
+// declared product decides.
+func servedEcosystems(
+	d *documentpkg.Manifest,
+	observed *workspace.Workspace,
+	requested catalog.Ecosystem,
+) []catalog.Ecosystem {
+	if d == nil {
+		return nil
+	}
 	if requested != catalog.EcosystemUnspecified {
-		return requested
+		return []catalog.Ecosystem{requested}
 	}
 	target := resolve.Target{Product: d.Server.Core.Product}
+	if observed != nil {
+		var served []catalog.Ecosystem
+		for _, offer := range observed.ServedEcosystems() {
+			if resolved := resolve.SupportsPackages(target, offer.Ecosystem); !resolved {
+				continue
+			}
+			if slices.Contains(served, offer.Ecosystem) {
+				continue
+			}
+			served = append(served, offer.Ecosystem)
+		}
+		if len(served) > 0 {
+			slices.Sort(served)
+			return served
+		}
+	}
 	if runtime, ok := target.PackageRuntime(); ok {
-		return runtime
+		return []catalog.Ecosystem{runtime}
 	}
 	if d.Server.Core.Repository != "" {
-		return catalog.EcosystemPaper
+		return []catalog.Ecosystem{catalog.EcosystemPaper}
 	}
 	if d.MCDR != nil {
-		return catalog.EcosystemMCDR
+		return []catalog.Ecosystem{catalog.EcosystemMCDR}
 	}
-	return catalog.EcosystemUnspecified
+	return nil
 }
 
-// servedEcosystemSet returns the package ecosystems that the declared server
-// can load. A probed runtime also reports bridged ecosystems, such as Fabric
-// through Sinytra Connector. Only ecosystems the declared product loads enter
-// the set. Without a probe, the declared product decides.
-func servedEcosystemSet(d *documentpkg.Manifest, observed *workspace.Workspace) map[catalog.Ecosystem]struct{} {
-	target := resolve.Target{Product: d.Server.Core.Product}
-	served := map[catalog.Ecosystem]struct{}{}
-	if observed != nil {
-		for _, offer := range observed.ServedEcosystems() {
-			if resolve.SupportsPackages(target, offer.Ecosystem) {
-				served[offer.Ecosystem] = struct{}{}
-			}
-		}
-	}
+// servedEcosystem answers the single ecosystem a command must write into. A
+// manifest whose declared server loads packages answers without a request.
+func servedEcosystem(
+	d *documentpkg.Manifest,
+	requested catalog.Ecosystem,
+) (catalog.Ecosystem, error) {
+	served := servedEcosystems(d, nil, requested)
 	if len(served) == 0 {
-		if ecosystem := selectedEcosystem(d, catalog.EcosystemUnspecified); ecosystem != catalog.EcosystemUnspecified {
-			served[ecosystem] = struct{}{}
-		}
+		return catalog.EcosystemUnspecified, fmt.Errorf(
+			"specify a package ecosystem supported by the declared server",
+		)
 	}
-	return served
+	return served[0], nil
 }
 
 // servedEcosystemForFile reports the served loader whose descriptor reader
@@ -141,10 +136,10 @@ func servedEcosystemSet(d *documentpkg.Manifest, observed *workspace.Workspace) 
 func servedEcosystemForFile(
 	ctx context.Context,
 	analysis *artifact.Analysis,
-	served map[catalog.Ecosystem]struct{},
+	served []catalog.Ecosystem,
 	minecraft string,
 ) (catalog.Ecosystem, bool) {
-	for _, ecosystem := range slices.Sorted(maps.Keys(served)) {
+	for _, ecosystem := range served {
 		if ecosystem == catalog.EcosystemMCDR {
 			continue
 		}
@@ -193,103 +188,126 @@ func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosy
 }
 
 func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
-	d, old, err := commandDocuments(root, s.logger)
+	err := s.withWorkspace(root, func(w *workspaceSession) error {
+		d, err := w.manifestRequired()
+		if err != nil {
+			return err
+		}
+		old, err := w.previousDocument()
+		if err != nil {
+			return err
+		}
+		ecosystem, err := servedEcosystem(d, ecosystem)
+		if err != nil {
+			return err
+		}
+		mode.Basis.Manifest = d
+		mode.Basis.Previous = old
+		if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
+			return err
+		}
+		mode.RequirementChange = true
+		for _, raw := range args {
+			ref, selector, err := commandReference(old, raw, ecosystem)
+			if err != nil {
+				return err
+			}
+			provider, _, err := documentpkg.ParseReference(ref)
+			if err != nil {
+				return err
+			}
+			// The manifest stores MCDR packages in a separate block. A package
+			// provider that does not serve the selected environment would be
+			// written where resolution can never select it.
+			if (provider == catalog.ProviderMCDR) != (ecosystem == catalog.EcosystemMCDR) {
+				return fmt.Errorf(
+					"provider %s cannot supply %s packages",
+					provider,
+					ecosystem,
+				)
+			}
+			packages := d.Server.Packages[ecosystem]
+			if ecosystem == catalog.EcosystemMCDR {
+				if d.MCDR == nil {
+					return fmt.Errorf("manifest has no MCDR runtime")
+				}
+				packages = d.MCDR.Packages
+			}
+			if existing, ok := packages[ref]; ok {
+				// A bare add enables an existing declaration without discarding
+				// its version pin or file pattern. Explicit selectors still edit it.
+				explicit := strings.Contains(raw, "@")
+				if (existing.State == documentpkg.RequirementEnabled) && (!explicit || selector == existing.Selector) {
+					continue
+				}
+				if explicit {
+					existing.Selector = selector
+				}
+				existing.State = documentpkg.RequirementEnabled
+				packages[ref] = existing
+			} else {
+				if packages == nil {
+					packages = make(map[string]documentpkg.Requirement)
+					if ecosystem == catalog.EcosystemMCDR {
+						d.MCDR.Packages = packages
+					} else {
+						d.Server.Packages[ecosystem] = packages
+					}
+				}
+				packages[ref] = documentpkg.Requirement{Selector: selector}
+			}
+			mode.PublishManifest = true
+		}
+		return w.release()
+	})
 	if err != nil {
 		return nil, err
-	}
-	mode.Basis.Manifest = d
-	mode.Basis.Previous = old
-	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
-		return nil, err
-	}
-	mode.RequirementChange = true
-	ecosystem = selectedEcosystem(d, ecosystem)
-	if ecosystem == catalog.EcosystemUnspecified {
-		return nil, fmt.Errorf("specify a package ecosystem supported by the declared server")
-	}
-	for _, raw := range args {
-		ref, selector, err := commandReference(old, raw, ecosystem)
-		if err != nil {
-			return nil, err
-		}
-		provider, _, err := documentpkg.ParseReference(ref)
-		if err != nil {
-			return nil, err
-		}
-		// The manifest stores MCDR packages in a separate block. A package
-		// provider that does not serve the selected environment would be
-		// written where resolution can never select it.
-		if (provider == catalog.ProviderMCDR) != (ecosystem == catalog.EcosystemMCDR) {
-			return nil, fmt.Errorf(
-				"provider %s cannot supply %s packages",
-				provider,
-				ecosystem,
-			)
-		}
-		packages := d.Server.Packages[ecosystem]
-		if ecosystem == catalog.EcosystemMCDR {
-			if d.MCDR == nil {
-				return nil, fmt.Errorf("manifest has no MCDR runtime")
-			}
-			packages = d.MCDR.Packages
-		}
-		if existing, ok := packages[ref]; ok {
-			// A bare add enables an existing declaration without discarding
-			// its version pin or file pattern. Explicit selectors still edit it.
-			explicit := strings.Contains(raw, "@")
-			if (existing.State == documentpkg.RequirementEnabled) && (!explicit || selector == existing.Selector) {
-				continue
-			}
-			if explicit {
-				existing.Selector = selector
-			}
-			existing.State = documentpkg.RequirementEnabled
-			packages[ref] = existing
-		} else {
-			if packages == nil {
-				packages = make(map[string]documentpkg.Requirement)
-				if ecosystem == catalog.EcosystemMCDR {
-					d.MCDR.Packages = packages
-				} else {
-					d.Server.Packages[ecosystem] = packages
-				}
-			}
-			packages[ref] = documentpkg.Requirement{Selector: selector}
-		}
-		mode.PublishManifest = true
 	}
 	return s.install.Sync(ctx, root, mode)
 }
 
 func (s *Service) Remove(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
-	d, old, err := commandDocuments(root, s.logger)
+	err := s.withWorkspace(root, func(w *workspaceSession) error {
+		d, err := w.manifestRequired()
+		if err != nil {
+			return err
+		}
+		old, err := w.previousDocument()
+		if err != nil {
+			return err
+		}
+		ecosystem, err := servedEcosystem(d, ecosystem)
+		if err != nil {
+			return err
+		}
+		mode.Basis.Manifest = d
+		mode.Basis.Previous = old
+		if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
+			return err
+		}
+		mode.RequirementChange = true
+		for _, raw := range args {
+			ref, _, err := commandReference(old, raw, ecosystem)
+			if err != nil {
+				return err
+			}
+			packages := d.Server.Packages[ecosystem]
+			if ecosystem == catalog.EcosystemMCDR {
+				if d.MCDR == nil {
+					return fmt.Errorf("manifest has no MCDR runtime")
+				}
+				packages = d.MCDR.Packages
+			}
+			if _, ok := packages[ref]; !ok {
+				return fmt.Errorf("direct requirement %s not found in %s", ref, ecosystem)
+			}
+			delete(packages, ref)
+		}
+		mode.PublishManifest = true
+		return w.release()
+	})
 	if err != nil {
 		return nil, err
 	}
-	mode.Basis.Manifest = d
-	mode.Basis.Previous = old
-	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
-		return nil, err
-	}
-	mode.RequirementChange = true
-	ecosystem = selectedEcosystem(d, ecosystem)
-	for _, raw := range args {
-		ref, _, err := commandReference(old, raw, ecosystem)
-		if err != nil {
-			return nil, err
-		}
-		packages := d.Server.Packages[ecosystem]
-		if ecosystem == catalog.EcosystemMCDR {
-			if d.MCDR == nil {
-				return nil, fmt.Errorf("manifest has no MCDR runtime")
-			}
-			packages = d.MCDR.Packages
-		}
-		if _, ok := packages[ref]; !ok {
-			return nil, fmt.Errorf("direct requirement %s not found in %s", ref, ecosystem)
-		}
-		delete(packages, ref)
-	}
-	mode.PublishManifest = true
 	return s.install.Sync(ctx, root, mode)
 }

@@ -17,78 +17,62 @@ const (
 	maxFactDepth      = 32
 )
 
-// genericErrorTypes name wrapping errors that carry no fact of their own.
-// They stay out of the chain so a failure document does not grow a key for
-// every layer the command boundary happens to add.
-var genericErrorTypes = map[string]bool{
-	"report.Detail":      true,
-	"errors.errorString": true,
-	"errors.joinError":   true,
-	"fmt.wrapError":      true,
+// Facts is bounded evidence collected from the entire error tree.
+type Facts struct {
+	Chain       []string      `json:"chain,omitempty"`
+	SearchLimit SearchLimit   `json:"search_limit,omitzero"`
+	Failures    []ResolveFact `json:"failures,omitempty"`
 }
 
-// FailureFacts returns the machine-readable evidence behind a failure: the
-// typed errors on the way to the root cause, and the facts they carry. It
-// walks the whole error tree, including joined children, because errors.As
-// only reaches the first match.
-//
-// The result holds identifiers, enum names, and counts. It never holds free
-// text other than the rejection details the resolver already formats from
-// module identifiers, and it returns nil when the tree holds no typed error,
-// so ordinary failures keep an unchanged error document.
-func FailureFacts(err error) map[string]any {
-	if err == nil {
-		return nil
-	}
-	collector := factCollector{seenTypes: map[string]bool{}}
-	collector.walk(err, 0)
-	return collector.facts()
+type SearchLimit struct {
+	Attempts int `json:"attempts"`
+}
+
+type ResolveFact struct {
+	Project     string          `json:"project,omitempty"`
+	ProjectID   string          `json:"project_id,omitempty"`
+	Provider    string          `json:"provider,omitempty"`
+	Ecosystem   string          `json:"ecosystem,omitempty"`
+	Minecraft   string          `json:"minecraft,omitempty"`
+	Candidates  int             `json:"candidates,omitzero"`
+	Aborted     bool            `json:"aborted,omitzero"`
+	Occurrences int             `json:"occurrences,omitzero"`
+	Rejections  []RejectionFact `json:"rejections,omitempty"`
+}
+
+type RejectionFact struct {
+	Kind         string `json:"kind"`
+	Detail       string `json:"detail,omitempty"`
+	Count        int    `json:"count,omitzero"`
+	FirstVersion string `json:"first_version,omitempty"`
+	LastVersion  string `json:"last_version,omitempty"`
+	RequiredBy   string `json:"required_by,omitempty"`
+	Dependency   string `json:"dependency,omitempty"`
+	Constraint   string `json:"constraint,omitempty"`
+	Selected     string `json:"selected,omitempty"`
+}
+
+func collectFacts(err error) Facts {
+	var c factCollector
+	c.walk(err, 0)
+	return c.facts
 }
 
 type factCollector struct {
-	types     []string
-	seenTypes map[string]bool
-	failures  []failureFacts
-	attempts  int
-}
-
-type failureFacts struct {
-	key         string
-	project     string
-	provider    string
-	projectID   string
-	minecraft   string
-	ecosystem   string
-	candidates  int
-	aborted     bool
-	occurrences int
-	rejections  []rejectionFacts
-}
-
-type rejectionFacts struct {
-	kind         string
-	detail       string
-	count        int
-	firstVersion string
-	lastVersion  string
-	requiredBy   string
-	dependency   string
-	constraint   string
-	selected     string
+	facts Facts
+	keys  []string
 }
 
 func (c *factCollector) walk(err error, depth int) {
 	if err == nil || depth > maxFactDepth {
 		return
 	}
-	c.addType(fmt.Sprintf("%T", err))
+	c.addType(strings.TrimPrefix(fmt.Sprintf("%T", err), "*"))
 	switch node := err.(type) {
 	case *resolve.Failure:
 		c.addFailure(node)
 	case *resolve.SearchLimitError:
-		if node.Attempts > c.attempts {
-			c.attempts = node.Attempts
-		}
+		c.facts.SearchLimit.Attempts = max(node.Attempts, c.facts.SearchLimit.Attempts)
 	}
 	switch node := err.(type) {
 	case interface{ Unwrap() []error }:
@@ -101,12 +85,19 @@ func (c *factCollector) walk(err error, depth int) {
 }
 
 func (c *factCollector) addType(name string) {
-	name = strings.TrimPrefix(name, "*")
-	if name == "" || genericErrorTypes[name] || c.seenTypes[name] || len(c.types) >= maxFactChainTypes {
+	switch name {
+	case "", "report.Detail", "errors.errorString", "errors.joinError", "fmt.wrapError":
 		return
 	}
-	c.seenTypes[name] = true
-	c.types = append(c.types, name)
+	if len(c.facts.Chain) >= maxFactChainTypes {
+		return
+	}
+	for _, existing := range c.facts.Chain {
+		if existing == name {
+			return
+		}
+	}
+	c.facts.Chain = append(c.facts.Chain, name)
 }
 
 func (c *factCollector) addFailure(failure *resolve.Failure) {
@@ -114,150 +105,54 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 		return
 	}
 	key := failureKey(failure)
-	for index := range c.failures {
-		if c.failures[index].key == key {
-			c.failures[index].occurrences++
+	for i, existing := range c.keys {
+		if existing == key {
+			entry := &c.facts.Failures[i]
+			entry.Occurrences = max(1, entry.Occurrences) + 1
 			return
 		}
 	}
-	if len(c.failures) >= maxFactFailures {
+	if len(c.keys) >= maxFactFailures {
 		return
 	}
-	entry := failureFacts{
-		key:         key,
-		project:     factText(failure.Project),
-		provider:    string(failure.Provider),
-		projectID:   factText(failure.ProjectID),
-		minecraft:   factVersion(failure.Minecraft),
-		ecosystem:   string(failure.Ecosystem),
-		candidates:  failure.Candidates,
-		aborted:     failure.Aborted,
-		occurrences: 1,
+	entry := ResolveFact{
+		Project:    factText(failure.Project),
+		Provider:   string(failure.Provider),
+		ProjectID:  factText(failure.ProjectID),
+		Minecraft:  factVersion(failure.Minecraft),
+		Ecosystem:  string(failure.Ecosystem),
+		Candidates: max(0, failure.Candidates),
+		Aborted:    failure.Aborted,
 	}
-	for _, group := range failure.Groups {
-		if len(entry.rejections) >= maxFactRejections {
-			break
-		}
-		facts := rejectionFacts{
-			kind:         group.Rejection.Kind(),
-			detail:       factText(group.Rejection.Describe()),
-			count:        group.Count,
-			firstVersion: factText(group.FirstVersion),
-			lastVersion:  factText(group.LastVersion),
+	for _, group := range failure.Groups[:min(len(failure.Groups), maxFactRejections)] {
+		facts := RejectionFact{
+			Kind:         group.Rejection.Kind(),
+			Detail:       factText(group.Rejection.Describe()),
+			Count:        max(0, group.Count),
+			FirstVersion: factText(group.FirstVersion),
+			LastVersion:  factText(group.LastVersion),
 		}
 		if module, ok := group.Rejection.(resolve.ModuleRejection); ok {
 			problem := module.ModuleProblem()
-			facts.requiredBy = factText(problem.RequiredBy)
-			facts.dependency = factText(problem.Dependency)
-			facts.constraint = factText(problem.Constraint)
-			facts.selected = factText(problem.Selected)
+			facts.RequiredBy = factText(problem.RequiredBy)
+			facts.Dependency = factText(problem.Dependency)
+			facts.Constraint = factText(problem.Constraint)
+			facts.Selected = factText(problem.Selected)
 		}
-		entry.rejections = append(entry.rejections, facts)
+		entry.Rejections = append(entry.Rejections, facts)
 	}
-	c.failures = append(c.failures, entry)
+	c.keys = append(c.keys, key)
+	c.facts.Failures = append(c.facts.Failures, entry)
 }
 
 func failureKey(failure *resolve.Failure) string {
-	parts := []string{
-		failure.Project,
-		failure.ProjectID,
-		fmt.Sprint(failure.Aborted),
-	}
+	parts := []string{failure.Project, failure.ProjectID, fmt.Sprint(failure.Aborted)}
 	for _, group := range failure.Groups {
 		parts = append(parts, group.Rejection.Kind(), group.Rejection.Describe())
 	}
 	return strings.Join(parts, "\x00")
 }
 
-func (c *factCollector) facts() map[string]any {
-	facts := map[string]any{}
-	if len(c.types) > 0 {
-		facts["chain"] = c.types
-	}
-	if c.attempts > 0 {
-		facts["search_limit"] = map[string]any{"attempts": c.attempts}
-	}
-	if len(c.failures) > 0 {
-		entries := make([]map[string]any, 0, len(c.failures))
-		for _, failure := range c.failures {
-			entries = append(entries, failure.entry())
-		}
-		facts["failures"] = entries
-	}
-	if len(facts) == 0 {
-		return nil
-	}
-	return facts
-}
-
-func (f failureFacts) entry() map[string]any {
-	entry := map[string]any{}
-	if f.project != "" {
-		entry["project"] = f.project
-	}
-	if f.projectID != "" {
-		entry["project_id"] = f.projectID
-	}
-	if f.provider != "" {
-		entry["provider"] = f.provider
-	}
-	if f.ecosystem != "" {
-		entry["ecosystem"] = f.ecosystem
-	}
-	if f.minecraft != "" {
-		entry["minecraft"] = f.minecraft
-	}
-	if f.candidates > 0 {
-		entry["candidates"] = f.candidates
-	}
-	if f.aborted {
-		entry["aborted"] = true
-	}
-	if f.occurrences > 1 {
-		entry["occurrences"] = f.occurrences
-	}
-	if len(f.rejections) > 0 {
-		rejections := make([]map[string]any, 0, len(f.rejections))
-		for _, rejection := range f.rejections {
-			rejections = append(rejections, rejection.entry())
-		}
-		entry["rejections"] = rejections
-	}
-	return entry
-}
-
-func (r rejectionFacts) entry() map[string]any {
-	entry := map[string]any{"kind": r.kind}
-	if r.detail != "" {
-		entry["detail"] = r.detail
-	}
-	if r.count > 0 {
-		entry["count"] = r.count
-	}
-	if r.firstVersion != "" {
-		entry["first_version"] = r.firstVersion
-	}
-	if r.lastVersion != "" {
-		entry["last_version"] = r.lastVersion
-	}
-	if r.requiredBy != "" {
-		entry["required_by"] = r.requiredBy
-	}
-	if r.dependency != "" {
-		entry["dependency"] = r.dependency
-	}
-	if r.constraint != "" {
-		entry["constraint"] = r.constraint
-	}
-	if r.selected != "" {
-		entry["selected"] = r.selected
-	}
-	return entry
-}
-
-// factVersion renders a version fact, and drops the values that describe no
-// target: the zero version and the wildcard both mean the failure was not
-// bound to one Minecraft version.
 func factVersion(value versionpkg.Version) string {
 	if value == "" || value == versionpkg.Any {
 		return ""
@@ -265,11 +160,7 @@ func factVersion(value versionpkg.Version) string {
 	return factText(value.String())
 }
 
-// factText bounds one fact string. Identifiers and versions are far shorter
-// than the bound; it only exists so a rejection detail cannot grow the report.
-func factText(value string) string {
-	return truncateFactText(value, maxFactTextBytes)
-}
+func factText(value string) string { return truncateFactText(value, maxFactTextBytes) }
 
 func truncateFactText(value string, limit int) string {
 	value = strings.TrimSpace(value)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 
 	"charm.land/fang/v2"
 	"github.com/mclucy/lucy/app"
@@ -23,7 +24,6 @@ import (
 	"github.com/mclucy/lucy/internal/cli/info"
 	"github.com/mclucy/lucy/internal/cli/search"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
-	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/serverregistry"
@@ -76,7 +76,7 @@ type Runner struct {
 	flagParsingFailed bool
 	agentHelpInjected bool
 	invocation        *cli.Invocation
-	dependencies      *cli.Dependencies
+	services          func() (*app.App, error)
 	app               *app.App
 	httpClient        *http.Client
 	ownsHTTPClient    bool
@@ -85,19 +85,24 @@ type Runner struct {
 	runContext        context.Context
 }
 
+// unconfiguredServices reports that no command ran the composition step.
+func unconfiguredServices() (*app.App, error) {
+	return nil, errors.New("services are not configured")
+}
+
 // NewRunner prepares an isolated invocation with a fresh command tree, fresh
 // JSON contracts, and the given streams.
 func NewRunner(args []string, options RunnerOptions) *Runner {
 	r := &Runner{
-		contracts:    cli.NewJSONContracts(),
-		args:         args,
-		stdin:        options.Stdin,
-		stdout:       options.Stdout,
-		stderr:       options.Stderr,
-		invocation:   cli.NewInvocation(options.Directory, nil),
-		dependencies: &cli.Dependencies{},
-		httpClient:   options.HTTPClient,
-		directory:    options.Directory,
+		contracts:  cli.NewJSONContracts(),
+		args:       args,
+		stdin:      options.Stdin,
+		stdout:     options.Stdout,
+		stderr:     options.Stderr,
+		invocation: cli.NewInvocation(options.Directory, nil),
+		services:   unconfiguredServices,
+		httpClient: options.HTTPClient,
+		directory:  options.Directory,
 	}
 	if r.httpClient == nil {
 		transport, ok := http.DefaultTransport.(*http.Transport)
@@ -107,7 +112,9 @@ func NewRunner(args []string, options RunnerOptions) *Runner {
 		r.httpClient = &http.Client{Transport: transport.Clone()}
 		r.ownsHTTPClient = true
 	}
-	r.root = NewRootCommand(r.contracts, r.invocation, r.dependencies)
+	r.root = NewRootCommand(r.contracts, r.invocation, func() (*app.App, error) {
+		return r.services()
+	})
 	r.registerTelemetryCommands()
 	r.root.SetArgs(r.args)
 	r.root.SetIn(r.stdin)
@@ -119,7 +126,7 @@ func NewRunner(args []string, options RunnerOptions) *Runner {
 
 // NewRootCommand builds a fresh root with its persistent flags and
 // subcommands bound to contracts.
-func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, dependencies *cli.Dependencies) *cobra.Command {
+func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, services func() (*app.App, error)) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "lucy",
 		Short: "The Minecraft server package manager",
@@ -170,33 +177,33 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, de
 	docs := docscli.NewCommand(invocation)
 	contracts.Ignore(docs)
 	root.AddCommand(
-		cli.NewAddCommand(contracts, invocation, dependencies),
-		cli.NewBisectCommand(contracts, invocation, dependencies),
-		cli.NewCacheCommand(contracts, invocation, dependencies),
-		cli.NewConfigCommand(contracts, invocation, dependencies),
-		cli.NewCreateCommand(contracts, invocation, dependencies),
-		cli.NewDeinitCommand(contracts, invocation, dependencies),
+		cli.NewAddCommand(contracts, invocation, services),
+		cli.NewBisectCommand(contracts, invocation, services),
+		cli.NewCacheCommand(contracts, invocation, services),
+		cli.NewConfigCommand(contracts, invocation),
+		cli.NewCreateCommand(contracts, invocation, services),
+		cli.NewDeinitCommand(contracts, invocation, services),
 		docs,
-		file.NewCommand(contracts, invocation, dependencies),
-		cli.NewImportCommand(contracts, invocation, dependencies),
-		cli.NewInitCommand(contracts, invocation, dependencies),
-		cli.NewInstallCommand(contracts, invocation, dependencies),
-		cli.NewJavaCommand(contracts, invocation, dependencies),
-		cli.NewLeavesCommand(contracts, invocation, dependencies),
-		cli.NewRemoveCommand(contracts, invocation, dependencies),
-		cli.NewServerCommand(contracts, invocation, dependencies),
-		cli.NewStoreCommand(contracts, invocation, dependencies),
-		cli.NewTreeCommand(contracts, invocation, dependencies),
-		cli.NewUpgradeCommand(contracts, invocation, dependencies),
+		file.NewCommand(contracts, invocation, services),
+		cli.NewImportCommand(contracts, invocation, services),
+		cli.NewInitCommand(contracts, invocation, services),
+		cli.NewInstallCommand(contracts, invocation, services),
+		cli.NewJavaCommand(contracts, invocation, services),
+		cli.NewLeavesCommand(contracts, invocation, services),
+		cli.NewRemoveCommand(contracts, invocation, services),
+		cli.NewServerCommand(contracts, invocation, services),
+		cli.NewStoreCommand(contracts, invocation, services),
+		cli.NewTreeCommand(contracts, invocation, services),
+		cli.NewUpgradeCommand(contracts, invocation, services),
 		compile.NewCommand(invocation),
-		info.NewCommand(contracts, invocation, dependencies),
-		cli.NewStatusCommand(contracts, invocation, dependencies),
-		search.NewCommand(contracts, invocation, dependencies),
+		info.NewCommand(contracts, invocation, services),
+		cli.NewStatusCommand(contracts, invocation, services),
+		search.NewCommand(contracts, invocation, services),
 		cli.NewSchemaCommand(contracts, invocation),
 		cli.NewSelfUpdateCommand(
 			contracts,
 			invocation,
-			dependencies,
+			services,
 			cli.BuildInfo{
 				Version:  displayVersion,
 				Commit:   displayCommit,
@@ -222,9 +229,20 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	r.loggingReady = true
-	if err := r.configureServices(cmd); err != nil {
+	paths, pathErr := (app.Paths{}).Resolve()
+	if pathErr != nil {
+		usesServer := cmd.Name() != "__complete" && cmd.Name() != "__completeNoDesc" &&
+			cmd.Root().PersistentFlags().Changed(cli.FlagServer)
+		if usesServer || !toleratesUnreadableSettings(cmd) {
+			return pathErr
+		}
+		r.invocation.Logger.Warn(pathErr)
+	} else if err := cli.ResolveServer(cmd, serverregistry.NewAt(paths.Data), r.invocation); err != nil {
 		return err
 	}
+	r.services = sync.OnceValues(func() (*app.App, error) {
+		return r.composeServices(cmd, paths, pathErr)
+	})
 	if n := cmd.Name(); n != "__complete" && n != "__completeNoDesc" {
 		r.invocation.Logger.Info("action invoked", "action", cmd.CommandPath(), "directory", r.invocation.Directory)
 	}
@@ -247,26 +265,40 @@ func (r *Runner) configurePresentation(cmd *cobra.Command) {
 	}
 }
 
-func (r *Runner) configureServices(cmd *cobra.Command) error {
-	paths, pathErr := (app.Paths{}).Resolve()
+// composeServices assembles the machine-scoped application from the paths the
+// command already resolved. Commands that never call the provider pay nothing
+// beyond that path resolution.
+func (r *Runner) composeServices(
+	cmd *cobra.Command,
+	paths app.Paths,
+	pathErr error,
+) (*app.App, error) {
 	if pathErr != nil {
-		if !toleratesUnreadableSettings(cmd) {
-			return pathErr
+		if cmd.Name() != "self-update" {
+			return nil, pathErr
 		}
-		r.invocation.Logger.Warn(pathErr)
-	} else if err := cli.ResolveServer(cmd, serverregistry.NewAt(paths.Data), r.invocation); err != nil {
-		return err
+		// Binary repair only needs the network cache, not machine data.
+		root := cache.DefaultRoot()
+		r.app = &app.App{
+			Paths:   app.Paths{Cache: root},
+			Network: cache.New(root, cache.DefaultCacheConfig(), r.httpClient, r.invocation.Logger),
+		}
+		return r.app, nil
 	}
-	settings, err := config.New(r.invocation.Directory, r.invocation.Logger)
+	settingsPath, settingsPathErr := paths.GlobalSettingsPath()
+	if settingsPathErr != nil {
+		r.invocation.Logger.Debug("global settings unavailable", "error", settingsPathErr)
+	}
+	settings, err := config.Open(r.invocation.Directory, settingsPath, r.invocation.Logger)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	proxy, proxyErr := settings.GitHubProxy()
 	key, keyErr := settings.CurseForgeAPIKey()
 	link, linkErr := configuredLinkMode(settings)
 	if err := errors.Join(proxyErr, keyErr, linkErr); err != nil {
 		if !toleratesUnreadableSettings(cmd) {
-			return fmt.Errorf("%w\nrun `lucy config` to inspect or repair machine settings", err)
+			return nil, fmt.Errorf("%w\nrun `lucy config` to inspect or repair machine settings", err)
 		}
 		r.invocation.Logger.Warn(err)
 	}
@@ -285,24 +317,6 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 		"github_proxy_configured", proxy != "",
 		"curseforge_key_configured", configuredKey,
 	)
-	if pathErr != nil {
-		// Repair surfaces that tolerate an unreadable machine data directory
-		// need no artifact store, registry, or installer. Keep a network
-		// client and a Java host for the surfaces that still use them.
-		network := cache.New(
-			cache.DefaultRoot(),
-			cache.DefaultCacheConfig(),
-			r.httpClient,
-			r.invocation.Logger,
-		)
-		r.dependencies.Network = network
-		r.dependencies.JavaHost = javainstall.NewHost(
-			network,
-			r.invocation.Logger,
-			"",
-		)
-		return nil
-	}
 	machine, err := app.New(app.Options{
 		Paths:         paths,
 		Logger:        r.invocation.Logger,
@@ -312,17 +326,10 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 		CurseForgeKey: key,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	r.app = machine
-	r.dependencies.Network = machine.Network
-	r.dependencies.Router = machine.Router
-	r.dependencies.Files = machine.Files
-	r.dependencies.Operations = machine.Operations
-	r.dependencies.Registry = machine.Registry
-	r.dependencies.RegistryError = nil
-	r.dependencies.JavaHost = machine.JavaHost
-	return nil
+	return machine, nil
 }
 
 // configuredLinkMode reads store.link and names the key in a value the
@@ -401,7 +408,7 @@ func (r *Runner) applyAgentDefaults() {
 	if !r.contracts.Supports(r.invocationCommand()) {
 		return
 	}
-	if cli.JSONFlagsPresent(r.args) {
+	if _, explicit := cli.JSONRequestFromArgs(r.invocationCommand(), r.args); explicit {
 		return
 	}
 	r.setPersistentBoolDefault(cli.FlagJSONCompact, true)
@@ -461,10 +468,10 @@ func (r *Runner) effectiveRendering(cmd *cobra.Command) cli.JSONRendering {
 	if r.contracts.Ignores(cmd) {
 		return cli.JSONNone
 	}
-	mode := cli.JSONModeFromArgs(cmd, r.args)
+	mode, explicit := cli.JSONRequestFromArgs(cmd, r.args)
 	if cmd.Flags().Parsed() && !r.flagParsingFailed {
 		mode = cli.JSONMode(cmd)
-	} else if mode == cli.JSONNone && !cli.JSONFlagsPresent(r.args) {
+	} else if !explicit {
 		if compact, _ := cmd.Root().PersistentFlags().GetBool(cli.FlagJSONCompact); compact {
 			mode = cli.JSONCompact
 		}
@@ -506,29 +513,10 @@ func (r *Runner) renderError(w io.Writer, styles fang.Styles, err error) {
 		r.selectedJSON = mode
 		return
 	}
-	var detail *report.Detail
-	if errors.As(err, &detail) && detail != nil {
-		report.RenderDetail(w, detail, r.invocation.Theme)
-		r.writeLogPath(w)
-		return
-	}
-	if cli.IsFrameworkUsageError(err) {
+	output := cli.NewOutput(command, r.invocation, cli.Operation)
+	output.WriteHumanError(w, err, r.invocation.Logger.FilePath(), func() {
 		fang.DefaultErrorHandler(w, styles, err)
-		// The framework names the rejected flag but never what this command
-		// accepts, which is the fact the caller needs to retry.
-		if hint := cli.UsageHint(command, err); hint != "" {
-			fmt.Fprintf(w, "  %s %s\n", r.invocation.Theme.Note("hint:"), hint)
-		}
-		return
-	}
-	report.New(w, r.invocation.Theme).Error(err)
-	r.writeLogPath(w)
-}
-
-func (r *Runner) writeLogPath(w io.Writer) {
-	if path := r.invocation.Logger.FilePath(); path != "" {
-		fmt.Fprintf(w, "  %s %s\n", r.invocation.Theme.Muted("log:"), path)
-	}
+	})
 }
 
 // Close releases the invocation's diagnostics and owned HTTP connections.
@@ -553,7 +541,7 @@ func (r *Runner) WriteError(err error) {
 	if mode := r.effectiveRendering(command); mode != cli.JSONNone {
 		r.selectedJSON = mode
 	}
-	output := cli.NewOperationOutput(command, r.invocation)
+	output := cli.NewOutput(command, r.invocation, cli.Operation)
 	output.SetJSONRendering(r.selectedJSON)
 	output.WriteError(err, r.invocation.Logger.FilePath())
 }
@@ -586,6 +574,8 @@ func (e *panicError) Error() string {
 	return fmt.Sprintf("internal error: %v", e.value)
 }
 
+func (*panicError) CommandPanicked() {}
+
 // Execute runs the invocation. Per-run state is reset first, so a runner
 // always starts from a clean parse result and output buffer.
 func (r *Runner) Execute(ctx context.Context) (err error) {
@@ -609,6 +599,11 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 	r.executing = nil
 	r.loggingReady = false
 	r.flagParsingFailed = false
+	if r.app != nil {
+		_ = r.app.Close()
+		r.app = nil
+	}
+	r.services = unconfiguredServices
 	r.applyAgentDefaults()
 	r.injectAgentInstructions()
 	command := r.invocationCommand()

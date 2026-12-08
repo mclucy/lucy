@@ -25,17 +25,17 @@ func NewAgentReportCommand(
 			"prerequisite; report unexpected behavior even when a workaround works. Report each distinct\n" +
 			"problem once. The result is queued or rejected, and a rejected report needs no repair.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionAgentReport(cmd, inv, state, drain, args[0])
+			return submitAgentReport(cmd, inv, state, drain, args[0])
 		},
 	}
 	agentReport.Flags().String("agent", "", "Agent name")
 	agentReport.Flags().String("model", "", "Model name")
-	actionJSON.Bind(contracts, agentReport)
+	cli.RegisterResult[*result](contracts, agentReport)
 	cli.MarkTelemetryExempt(agentReport)
 	return agentReport
 }
 
-func actionAgentReport(
+func submitAgentReport(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
 	state *State,
@@ -48,8 +48,7 @@ func actionAgentReport(
 	}
 	agentName, _ := cmd.Flags().GetString("agent")
 	model, _ := cmd.Flags().GetString("model")
-	result, err := client.SubmitReport(cmd.Context(), telem.Report{
-		Kind:  telem.ReportKind("agent_feedback"),
+	submission, err := client.SubmitReport(cmd.Context(), telem.AgentFeedback{
 		Agent: agentName,
 		Model: model,
 		Body:  body,
@@ -57,14 +56,14 @@ func actionAgentReport(
 	if err != nil {
 		return err
 	}
-	if !result.Queued {
-		message := "Report was not queued: " + string(result.Reason) + "."
-		if result.Reason == telem.SkipReason("disabled") || result.Reason == telem.SkipReason("environment_disabled") {
+	if !submission.Queued {
+		message := "Report was not queued: " + string(submission.Reason) + "."
+		if submission.Reason == telem.SkipDisabled || submission.Reason == telem.SkipEnvironment {
 			message = "Telemetry is off; the report was not submitted. This is not an error to repair. Never enable telemetry without explicit user instruction."
 		}
-		return writeAction(cmd, inv, &action{
-			Action:  "agent-report",
-			State:   "rejected",
+		return writeAction(cmd, inv, &result{
+			Action:  actionAgentReport,
+			State:   stateRejected,
 			Message: message,
 		})
 	}
@@ -72,13 +71,13 @@ func actionAgentReport(
 		drain()
 	}
 	message := "Report queued locally; Lucy uploads it in the background."
-	if result.Truncated {
+	if submission.Truncated {
 		message += " The report was truncated to the allowed size."
 	}
-	return writeAction(cmd, inv, &action{
-		Action:   "agent-report",
-		State:    "queued",
-		RecordID: result.RecordID,
+	return writeAction(cmd, inv, &result{
+		Action:   actionAgentReport,
+		State:    stateQueued,
+		RecordID: submission.RecordID,
 		Message:  message,
 	})
 }

@@ -4,16 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/javaruntime"
 	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/upstream/routing"
@@ -39,21 +34,40 @@ func (s *Service) PlanUpgrade(
 	if opts.Offline {
 		return nil, fmt.Errorf("upgrade cannot run with --offline; newer versions require network access")
 	}
-	absolute, err := filepath.Abs(root)
+	root, err := absoluteRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	root = absolute
-	d, err := document.ManifestFile(root).Read()
+	lease, err := s.install.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
 	}
-	old, err := document.LockFile(root).Read()
+	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
+	resultErr = s.withWorkspace(root, func(w *workspaceSession) error {
+		var planErr error
+		plan, planErr = s.planUpgrade(ctx, w, targets, opts)
+		return planErr
+	})
+	return plan, resultErr
+}
+
+// planUpgrade resolves the chosen roots of an opened workspace. The caller
+// holds the writer lock through the preview.
+func (s *Service) planUpgrade(
+	ctx context.Context,
+	w *workspaceSession,
+	targets []string,
+	opts install.Acquisition,
+) (*UpgradePlan, error) {
+	d, old, err := w.documents()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("lucy-lock.yaml is required; run lucy install first")
-		}
 		return nil, err
+	}
+	if d == nil {
+		return nil, fmt.Errorf("lucy.yaml is required; run lucy init first")
+	}
+	if old == nil {
+		return nil, fmt.Errorf("lucy-lock.yaml is required; run lucy install first")
 	}
 	baseManifest, err := d.Fingerprint()
 	if err != nil {
@@ -62,43 +76,15 @@ func (s *Service) PlanUpgrade(
 	if old.ManifestFingerprint != baseManifest {
 		return nil, fmt.Errorf("manifest changed since the lock; run lucy install first")
 	}
-	fixedJava, err := s.upgradePreflight(ctx, root, d, old)
+	fixedJava, err := s.upgradePreflight(ctx, w.Root, d, old)
 	if err != nil {
 		return nil, err
 	}
-	baseLock, err := old.Fingerprint()
+	baseDocuments, err := w.pin()
 	if err != nil {
 		return nil, err
 	}
-	lease, err := artifactstore.AcquireOperation()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
-	writer, err := workspacewrite.Lock(root, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	if err := filetrack.RecoverLocked(root, s.logger); err != nil {
-		return nil, err
-	}
-	// Recovery may have replaced documents, so capture their exact state now:
-	// this is the base the plan answers, and ApplyPlan may write nothing else.
-	baseDocuments, err := install.CaptureWorkspaceDocuments(root)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyRecoveredBase(
-		baseDocuments,
-		baseManifest,
-		d.Name,
-		baseLock,
-		"upgrade",
-	); err != nil {
-		return nil, err
-	}
-	roots, err := upgradeRoots(d, old)
+	roots, err := rootChoices(d, old)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +92,11 @@ func (s *Service) PlanUpgrade(
 	if err != nil {
 		return nil, err
 	}
-	resolutionManifest, err := cloneManifest(d)
+	resolutionManifest, err := d.Clone()
 	if err != nil {
 		return nil, err
 	}
-	finalManifest, err := cloneManifest(d)
+	finalManifest, err := d.Clone()
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +111,7 @@ func (s *Service) PlanUpgrade(
 		} else {
 			selector = upgradeBuildSelector(manifestRoot.Previous)
 		}
-		if err := setRootSelector(
-			resolutionManifest,
+		if err := resolutionManifest.SetRootSelector(
 			manifestRoot.Environment,
 			manifestRoot.Ecosystem,
 			manifestRoot.Reference,
@@ -199,8 +184,7 @@ func (s *Service) PlanUpgrade(
 			continue
 		}
 		pin := upgradePinSelector(manifestRoot.Previous, chosen, selector)
-		if err := setRootSelector(
-			finalManifest,
+		if err := finalManifest.SetRootSelector(
 			manifestRoot.Environment,
 			manifestRoot.Ecosystem,
 			manifestRoot.Reference,
@@ -239,7 +223,7 @@ func (s *Service) PlanUpgrade(
 		PublishManifest: publishManifest,
 		PublishLock:     true,
 	}
-	result, err := s.install.Sync(ctx, root, preview)
+	result, err := s.install.Sync(ctx, w.Root, preview)
 	if err != nil {
 		return nil, err
 	}
@@ -295,53 +279,17 @@ func (s *Service) ApplyUpgrade(
 	return s.install.Sync(ctx, root, apply)
 }
 
-func selectedRootPackage(packages []document.Package, root upgradeRoot) *document.Package {
+func selectedRootPackage(packages []document.Package, choice rootChoice) *document.Package {
 	for i := range packages {
 		p := &packages[i]
-		if p.Environment != root.Environment || p.Ecosystem != root.Ecosystem {
+		if p.Environment != choice.Environment || p.Ecosystem != choice.Ecosystem {
 			continue
 		}
 		for _, binding := range p.Requirements() {
-			if binding.Reference == root.Reference {
+			if binding.Reference == choice.Reference {
 				return p
 			}
 		}
-	}
-	return nil
-}
-
-// verifyRecoveredBase fails when journal recovery left different documents
-// than the early manifest and lock the caller selected its roots from.
-func verifyRecoveredBase(
-	baseDocuments install.WorkspaceDocuments,
-	manifestFingerprint string,
-	manifestName string,
-	lockFingerprint string,
-	action string,
-) error {
-	recoveredManifest, recoveredLock, err := baseDocuments.Decode()
-	if err != nil {
-		return err
-	}
-	recoveredManifestFingerprint, recoveredLockFingerprint := "", ""
-	if recoveredManifest != nil {
-		if recoveredManifestFingerprint, err = recoveredManifest.Fingerprint(); err != nil {
-			return err
-		}
-		if recoveredManifest.Name != manifestName {
-			return fmt.Errorf("manifest name changed during %s planning; retry", action)
-		}
-	}
-	if recoveredLock != nil {
-		if recoveredLockFingerprint, err = recoveredLock.Fingerprint(); err != nil {
-			return err
-		}
-	}
-	if recoveredManifestFingerprint != manifestFingerprint {
-		return fmt.Errorf("manifest changed during %s planning; retry", action)
-	}
-	if recoveredLockFingerprint != lockFingerprint {
-		return fmt.Errorf("lock changed during %s planning; retry", action)
 	}
 	return nil
 }
