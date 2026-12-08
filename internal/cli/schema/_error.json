@@ -1,0 +1,329 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.Failure",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.cli.Facts": {
+      "properties": {
+        "chain": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "search_limit": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.SearchLimit"
+        },
+        "failures": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.ResolveFact"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "github.com.mclucy.lucy.internal.cli.Failure": {
+      "oneOf": [
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "code": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "details": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "facts": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.Facts"
+            },
+            "log": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "usage"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "code",
+            "title",
+            "details",
+            "log",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "code": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "details": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "facts": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.Facts"
+            },
+            "log": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "cancelled"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "code",
+            "title",
+            "details",
+            "log",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "code": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "details": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "facts": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.Facts"
+            },
+            "log": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "resolve"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "code",
+            "title",
+            "details",
+            "log",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "code": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "details": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "facts": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.Facts"
+            },
+            "log": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "panic"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "code",
+            "title",
+            "details",
+            "log",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "schema": {
+              "type": "integer",
+              "const": 1
+            },
+            "code": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "details": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "facts": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.Facts"
+            },
+            "log": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "operation"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "schema",
+            "code",
+            "title",
+            "details",
+            "log",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.internal.cli.RejectionFact": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "first_version": {
+          "type": "string"
+        },
+        "last_version": {
+          "type": "string"
+        },
+        "required_by": {
+          "type": "string"
+        },
+        "dependency": {
+          "type": "string"
+        },
+        "constraint": {
+          "type": "string"
+        },
+        "selected": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.cli.ResolveFact": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "ecosystem": {
+          "type": "string"
+        },
+        "minecraft": {
+          "type": "string"
+        },
+        "candidates": {
+          "type": "integer"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "occurrences": {
+          "type": "integer"
+        },
+        "rejections": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.RejectionFact"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "github.com.mclucy.lucy.internal.cli.SearchLimit": {
+      "properties": {
+        "attempts": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "attempts"
+      ]
+    }
+  },
+  "title": "Lucy JSON failure"
+}

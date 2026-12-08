@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.serverregistry.Entry": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "problem": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "path",
+        "state"
+      ]
+    }
+  },
+  "items": {
+    "$ref": "#/$defs/github.com.mclucy.lucy.serverregistry.Entry"
+  },
+  "type": "array",
+  "title": "lucy server list JSON result"
+}

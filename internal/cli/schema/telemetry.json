@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.telemetry.AcceptedStats": {
+      "properties": {
+        "events": {
+          "type": "integer"
+        },
+        "reports": {
+          "type": "integer"
+        },
+        "records": {
+          "type": "integer"
+        },
+        "event_payload_bytes": {
+          "type": "integer"
+        },
+        "report_body_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "events",
+        "reports",
+        "records",
+        "event_payload_bytes",
+        "report_body_bytes"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.telemetry.DroppedStats": {
+      "properties": {
+        "records": {
+          "type": "integer"
+        },
+        "bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "records",
+        "bytes"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.telemetry.QueueStats": {
+      "properties": {
+        "records": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "integer"
+        },
+        "reports": {
+          "type": "integer"
+        },
+        "payload_bytes": {
+          "type": "integer"
+        },
+        "report_body_bytes": {
+          "type": "integer"
+        },
+        "oldest": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "records",
+        "events",
+        "reports",
+        "payload_bytes",
+        "report_body_bytes"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.telemetry.RejectedStats": {
+      "properties": {
+        "records": {
+          "type": "integer"
+        },
+        "payload_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "records",
+        "payload_bytes"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.telemetry.TransportStats": {
+      "properties": {
+        "requests": {
+          "type": "integer"
+        },
+        "succeeded": {
+          "type": "integer"
+        },
+        "rejected_requests": {
+          "type": "integer"
+        },
+        "uncertain": {
+          "type": "integer"
+        },
+        "throttles": {
+          "type": "integer"
+        },
+        "request_body_bytes": {
+          "type": "integer"
+        },
+        "last_request_body_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "requests",
+        "succeeded",
+        "rejected_requests",
+        "uncertain",
+        "throttles",
+        "request_body_bytes",
+        "last_request_body_bytes"
+      ]
+    }
+  },
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "endpoint": {
+      "type": "string"
+    },
+    "endpoint_configured": {
+      "type": "boolean"
+    },
+    "installation_id": {
+      "type": "string"
+    },
+    "period_start": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "accepted": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.telemetry.AcceptedStats"
+    },
+    "rejected": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.telemetry.RejectedStats"
+    },
+    "dropped": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.telemetry.DroppedStats"
+    },
+    "transport": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.telemetry.TransportStats"
+    },
+    "queue": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.telemetry.QueueStats"
+    },
+    "cooldown_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "last_error": {
+      "type": "string"
+    },
+    "state_directory": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "enabled",
+    "policy",
+    "endpoint_configured",
+    "accepted",
+    "rejected",
+    "dropped",
+    "transport",
+    "queue"
+  ],
+  "title": "lucy telemetry JSON result"
+}

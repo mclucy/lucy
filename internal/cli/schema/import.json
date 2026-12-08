@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/github.com.mclucy.lucy.operation.ImportResult",
+  "$defs": {
+    "github.com.mclucy.lucy.operation.ImportResult": {
+      "oneOf": [
+        {
+          "properties": {
+            "workspace": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "server_files": {
+              "type": "integer"
+            },
+            "skipped_client": {
+              "type": "integer"
+            },
+            "overrides": {
+              "type": "integer"
+            },
+            "skipped": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "unmanaged": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "review": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "extracted"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "workspace",
+            "source",
+            "format",
+            "name",
+            "server_files",
+            "skipped_client",
+            "overrides",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "workspace": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "server_files": {
+              "type": "integer"
+            },
+            "skipped_client": {
+              "type": "integer"
+            },
+            "overrides": {
+              "type": "integer"
+            },
+            "skipped": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "unmanaged": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "review": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "minecraft": {
+              "type": "string"
+            },
+            "product": {
+              "type": "string"
+            },
+            "core_version": {
+              "type": "string"
+            },
+            "managed_packages": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "imported"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "workspace",
+            "source",
+            "format",
+            "name",
+            "server_files",
+            "skipped_client",
+            "overrides",
+            "minecraft",
+            "product",
+            "core_version",
+            "managed_packages",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "title": "lucy import JSON result"
+}

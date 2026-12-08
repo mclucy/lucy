@@ -1,0 +1,311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.cli.javaRuntimeView": {
+      "properties": {
+        "home": {
+          "type": "string"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "major": {
+          "type": "integer"
+        },
+        "distribution": {
+          "type": "string"
+        },
+        "implementor": {
+          "type": "string"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "problems": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "home",
+        "executable",
+        "version",
+        "major",
+        "selected"
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Check": {
+      "oneOf": [
+        {
+          "properties": {
+            "home": {
+              "type": "string"
+            },
+            "config_path": {
+              "type": "string"
+            },
+            "runtime": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Runtime"
+            },
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "target": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Target"
+            },
+            "kind": {
+              "const": "configured"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "home",
+            "config_path",
+            "target",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "runtime": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Runtime"
+            },
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "target": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Target"
+            },
+            "kind": {
+              "const": "installed"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "runtime",
+            "target",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "problems": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "target": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Target"
+            },
+            "kind": {
+              "const": "unavailable"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "target",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Constraint": {
+      "oneOf": [
+        {
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "minimum": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "advisory"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "source",
+            "minimum",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "major": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "pin"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "source",
+            "major",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "range": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "incompatible"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "source",
+            "range",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "range": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "package"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "source",
+            "range",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Requirement": {
+      "properties": {
+        "advisory": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "distribution": {
+          "type": "string"
+        },
+        "constraints": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Constraint"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "advisory",
+        "constraints",
+        "version"
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Runtime": {
+      "properties": {
+        "home": {
+          "type": "string"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "major": {
+          "type": "integer"
+        },
+        "distribution": {
+          "type": "string"
+        },
+        "implementor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "home",
+        "executable",
+        "version",
+        "major"
+      ]
+    },
+    "github.com.mclucy.lucy.javaruntime.Target": {
+      "properties": {
+        "major": {
+          "type": "integer"
+        },
+        "distribution": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "major"
+      ]
+    }
+  },
+  "properties": {
+    "requirement": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Requirement"
+    },
+    "selection": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.javaruntime.Check"
+    },
+    "runtimes": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.javaRuntimeView"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "runtimes"
+  ],
+  "title": "lucy java list JSON result"
+}

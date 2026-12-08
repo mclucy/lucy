@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.filetrack.Status": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "immutable": {
+          "type": "boolean"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "actual_hash": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "recover_url": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path",
+        "state"
+      ]
+    }
+  },
+  "properties": {
+    "statuses": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Status"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "statuses",
+    "warnings"
+  ],
+  "title": "lucy file list JSON result"
+}

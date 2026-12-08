@@ -1,16 +1,21 @@
+//go:build !schemagen
+
 package cli
 
 import (
+	"embed"
 	"encoding/json/jsontext"
-	"errors"
 
 	"github.com/spf13/cobra"
 )
+
+//go:embed schema/*.json
+var schemaFiles embed.FS
 
 type contractTypes struct{}
 
 func recordContract[R any](*JSONContracts, *cobra.Command) {}
 
-func readSchema(string) (jsontext.Value, error) {
-	return nil, errors.New("generated schema unavailable")
+func readSchema(name string) (jsontext.Value, error) {
+	return schemaFiles.ReadFile("schema/" + name)
 }

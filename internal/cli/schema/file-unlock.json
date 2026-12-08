@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.document.FilePolicy": {
+      "oneOf": [
+        {
+          "properties": {
+            "hash": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "observed"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "hash": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "immutable"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "hash",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "hash": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "drift": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "recoverable"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "hash",
+            "url",
+            "drift",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "github.com.mclucy.lucy.document.TrackedFile": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.document.FilePolicy"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path",
+        "policy"
+      ]
+    },
+    "github.com.mclucy.lucy.filetrack.Change": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "before": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.document.TrackedFile"
+        },
+        "after": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.document.TrackedFile"
+        },
+        "backup_hash": {
+          "type": "string"
+        },
+        "backup_mode": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "parent": {
+          "type": "integer"
+        },
+        "accepted": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path"
+      ]
+    },
+    "github.com.mclucy.lucy.filetrack.Reclaimed": {
+      "properties": {
+        "objects": {
+          "type": "integer"
+        },
+        "bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "properties": {
+    "operation": {
+      "type": "string"
+    },
+    "changes": {
+      "items": {
+        "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Change"
+      },
+      "type": "array"
+    },
+    "skipped": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reclaimed": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Reclaimed"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "operation"
+  ],
+  "title": "lucy file unlock JSON result"
+}

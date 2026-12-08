@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.internal.bisect.Mod": {
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "ecosystem": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "environment",
+        "ecosystem",
+        "reference"
+      ]
+    },
+    "github.com.mclucy.lucy.internal.bisect.View": {
+      "properties": {
+        "total": {
+          "type": "integer"
+        },
+        "left": {
+          "type": "integer"
+        },
+        "right": {
+          "type": "integer"
+        },
+        "midpoint": {
+          "type": "integer"
+        },
+        "candidate": {
+          "$ref": "#/$defs/github.com.mclucy.lucy.internal.bisect.Mod"
+        },
+        "remaining": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "total",
+        "left",
+        "right",
+        "remaining",
+        "midpoint"
+      ]
+    }
+  },
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "pending": {
+      "type": "string"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "found": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.bisect.Mod"
+    },
+    "state": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.bisect.View"
+    },
+    "enabled": {
+      "type": "integer"
+    },
+    "disabled": {
+      "type": "integer"
+    },
+    "restored": {
+      "type": "integer"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "message",
+    "phase",
+    "complete",
+    "state",
+    "enabled",
+    "disabled",
+    "restored"
+  ],
+  "title": "lucy bisect good JSON result"
+}
