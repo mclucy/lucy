@@ -13,25 +13,9 @@ vars:
     sh: go env GOARCH
   DEV_BINARY: dist/lucy-{{.DEV_GOOS}}-{{.DEV_GOARCH}}
   DEV_SYMLINK: dist/lucy
-  # Syntax highlighting is stripped at build time; see _patches/glamour.
-  GLAMOUR_BUILD_DIR: .build/glamour
-  GLAMOUR_MODFILE: "{{.GLAMOUR_BUILD_DIR}}/build.mod"
+  SNAPSHOT_ARGS: ""
 
 tasks:
-  glamour:patch:
-    desc: Materialize the chroma-free glamour module used by size-trimmed builds
-    internal: true
-    cmds:
-      - sh _patches/glamour/materialize.sh
-    sources:
-      - "_patches/glamour/*"
-      - go.mod
-      - go.sum
-    generates:
-      - "{{.GLAMOUR_MODFILE}}"
-      - "{{.GLAMOUR_BUILD_DIR}}/build.sum"
-      - "{{.GLAMOUR_BUILD_DIR}}/module/go.mod"
-
   prepare:
     desc: Install the development tools and enable the repository Git configuration
     silent: true
@@ -59,15 +43,12 @@ tasks:
 
   build:
     desc: Build the local development binary for the host platform
-    deps:
-      - glamour:patch
     cmds:
-      - bash scripts/build/dev.sh
+      - bash -c 'set -euo pipefail; . scripts/lib.sh; load_cipher_key; mkdir -p dist; GOOS="{{.DEV_GOOS}}" GOARCH="{{.DEV_GOARCH}}" go build -ldflags "$(lucy_ldflags)" -tags nethttpomithttp2 -o "{{.DEV_BINARY}}"; ln -sf "lucy-{{.DEV_GOOS}}-{{.DEV_GOARCH}}" "{{.DEV_SYMLINK}}"'
     sources: &build_sources
       - "./**/*.go"
       - "./internal/cli/compile/*.gradle"
       - "./docs/**/*.mdx"
-      - "./_patches/glamour/*"
       - "./scripts/**/*.sh"
       - "./go.mod"
       - "./go.sum"
@@ -89,45 +70,22 @@ tasks:
     sources: *build_sources
     method: timestamp
 
-  build:release:
-    desc: Build release binaries for Windows, Linux, and macOS
-    deps:
-      - clean:release
-      - docs:pack
-      - glamour:patch
-    cmds:
-      - bash scripts/build/release.sh
-
   clean:
     desc: Remove all generated build artifacts
     deps:
-      - clean:build
       - clean:dist
-      - clean:release
-
-  clean:build:
-    desc: Remove the generated glamour module
-    cmds:
-      - rm -rf .build
 
   clean:dist:
     desc: Remove development build artifacts
     cmds:
       - rm -rf dist
 
-  clean:release:
-    desc: Remove release build artifacts
-    cmds:
-      - rm -rf release
-
   run:
     silent: true
     dir: "{{.USER_WORKING_DIR}}"
     desc: Run the local latest codebase with the provided arguments
-    deps:
-      - glamour:patch
     cmds:
-      - go run -modfile={{.TASKFILE_DIR}}/{{.GLAMOUR_MODFILE}} {{.TASKFILE_DIR}} {{.CLI_ARGS}}
+      - go run {{.TASKFILE_DIR}} {{.CLI_ARGS}}
 
   cipher:generate:
     silent: true
@@ -212,11 +170,15 @@ tasks:
     cmds:
       - .build/bin/genlogo -check
 
-  docs:pack:
-    desc: "Pack the site pages into docs/docs.tar.gz"
-    dir: "{{.TASKFILE_DIR}}"
+  glamour:vendor:
+    desc: Regenerate the vendored glamour copy with the subset syntax highlighter
     cmds:
-      - go run scripts/build/docs.go {{.CLI_ARGS}}
+      - go -C scripts run ./vendorglamour
+
+  glamour:check:
+    desc: Fail when the vendored glamour copy differs from regeneration
+    cmds:
+      - go -C scripts run ./vendorglamour -check
 
   docs:wiki:
     desc: "Render the GitHub wiki mirror into dist/wiki"
@@ -284,12 +246,9 @@ tasks:
         if [ -n "${CURSEFORGE_API_KEY:-}" ]; then
           task cipher:generate
         fi
-      - task: build:release
-      - gzip -f release/lucy-linux-amd64
-      - gzip -f release/lucy-linux-arm64
-      - gzip -f release/lucy-windows-amd64.exe
-      - gzip -f release/lucy-darwin-amd64
-      - gzip -f release/lucy-darwin-arm64
+      - task: release:snapshot
+        vars:
+          SNAPSHOT_ARGS: "--skip=docker"
 
   release:check:
     desc: Validate .goreleaser.yaml without building or publishing
@@ -299,4 +258,4 @@ tasks:
   release:snapshot:
     desc: Build a local GoReleaser snapshot without publishing (unbound cipher identity)
     cmds:
-      - bash scripts/release/snapshot.sh
+      - bash scripts/release/snapshot.sh {{.SNAPSHOT_ARGS}}
