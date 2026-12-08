@@ -49,15 +49,18 @@ func (r hangarProjectRef) ProjectURL() string {
 	return hangarSiteBaseURL + "/" + r.Owner + "/" + r.Slug
 }
 
-// ToSearchResults preserves the owner-qualified identity, which is the
-// coordinate an install can resolve without relying on a display name that
-// two projects could share.
-func (s *projectSearchResponse) ToSearchResults(source catalog.Provider) upstream.SearchResponse {
+// ToSearchResults preserves the owner-qualified identity, which an install can
+// resolve without relying on a display name that two projects could share.
+func (s *projectSearchResponse) ToSearchResults(
+	source catalog.Provider,
+) upstream.SearchResponse {
 	return providerapi.SearchResults(source, s.Result)
 }
 
 // SearchHit exposes one Hangar project under its owner-qualified identity.
-func (p hangarProject) SearchHit(source catalog.Provider) (upstream.SearchResult, bool) {
+func (p hangarProject) SearchHit(
+	source catalog.Provider,
+) (upstream.SearchResult, bool) {
 	return upstream.SearchResult{
 		ProjectName: p.ProjectRef().LookupPath(),
 		Provider:    source,
@@ -79,37 +82,29 @@ func (p *hangarProject) ToProjectInformation() catalog.Metadata {
 		Authors: make([]catalog.Person, 0, len(p.MemberNames)),
 		URLs:    make([]catalog.URL, 0, len(p.Settings.Links)+1),
 	}
-
 	if projectURL := p.ProjectRef().ProjectURL(); projectURL != "" {
-		info.URLs = append(
-			info.URLs, catalog.URL{
-				Name: "Hangar",
-				Type: catalog.URLHome,
-				URL:  projectURL,
-			},
-		)
+		info.URLs = append(info.URLs, catalog.URL{
+			Name: "Hangar",
+			Type: catalog.URLHome,
+			URL:  projectURL,
+		})
 	}
-
 	for _, memberName := range p.MemberNames {
 		info.Authors = append(info.Authors, catalog.Person{Name: memberName})
 	}
-
 	for _, section := range p.Settings.Links {
 		for _, link := range section.Links {
 			linkURL := safeHangarURL(link.URL)
 			if linkURL == "" {
 				continue
 			}
-			info.URLs = append(
-				info.URLs, catalog.URL{
-					Name: link.Name,
-					Type: classifyHangarURL(link.Name),
-					URL:  linkURL,
-				},
-			)
+			info.URLs = append(info.URLs, catalog.URL{
+				Name: link.Name,
+				Type: classifyHangarURL(link.Name),
+				URL:  linkURL,
+			})
 		}
 	}
-
 	return info
 }
 
@@ -118,7 +113,6 @@ func (p *hangarProject) ToProjectInformation() catalog.Metadata {
 func (v *hangarVersion) ToBuilds() []upstream.Build {
 	channel := strings.ToLower(strings.TrimSpace(v.Channel.Name))
 	published := hangarPublishedAt(v.CreatedAt)
-
 	platforms := make(map[string]struct{})
 	for platform := range v.PlatformDependencies {
 		platforms[strings.ToLower(platform)] = struct{}{}
@@ -126,7 +120,6 @@ func (v *hangarVersion) ToBuilds() []upstream.Build {
 	for platform := range v.Downloads {
 		platforms[strings.ToLower(platform)] = struct{}{}
 	}
-
 	if len(platforms) == 0 {
 		return []upstream.Build{{
 			Version:   v.Name,
@@ -134,29 +127,22 @@ func (v *hangarVersion) ToBuilds() []upstream.Build {
 			Published: published,
 		}}
 	}
-
 	builds := make([]upstream.Build, 0, len(platforms))
-	for _, platform := range sortedMapKeys(platforms) {
-		builds = append(
-			builds, upstream.Build{
-				Version:      v.Name,
-				GameVersions: v.platformGameVersions(platform),
-				Loaders:      []string{platform},
-				Channel:      channel,
-				Published:    published,
-			},
-		)
+	for _, platform := range slices.Sorted(maps.Keys(platforms)) {
+		builds = append(builds, upstream.Build{
+			Version:      v.Name,
+			GameVersions: v.platformGameVersions(platform),
+			Loaders:      []string{platform},
+			Channel:      channel,
+			Published:    published,
+		})
 	}
 	return builds
 }
 
 func (v *hangarVersion) platformGameVersions(platform string) []string {
-	for key, versions := range v.PlatformDependencies {
-		if strings.EqualFold(key, platform) {
-			return versions
-		}
-	}
-	return nil
+	versions, _ := v.platformDependenciesFor(platform)
+	return versions
 }
 
 func hangarPublishedAt(raw string) time.Time {
@@ -170,10 +156,9 @@ func hangarPublishedAt(raw string) time.Time {
 // platformPluginDependencies returns the plugin dependencies Hangar declared
 // for one platform. known is false only when the response carried no
 // dependency object at all, which is different from an empty declaration.
-func (v *hangarVersion) platformPluginDependencies(platformKey string) (
-	[]hangarPluginDependency,
-	bool,
-) {
+func (v *hangarVersion) platformPluginDependencies(
+	platformKey string,
+) ([]hangarPluginDependency, bool) {
 	if v.PluginDependencies == nil {
 		return []hangarPluginDependency{}, false
 	}
@@ -195,12 +180,11 @@ func (v *hangarVersion) platformPluginDependencies(platformKey string) (
 }
 
 // platformDependenciesFor returns the Minecraft versions declared for one
-// platform. ok is false when the response carried no entry for the platform,
-// which leaves compatibility unverified rather than incompatible.
-func (v *hangarVersion) platformDependenciesFor(platformKey string) (
-	[]string,
-	bool,
-) {
+// platform. ok is false when the response carried no entry, which leaves
+// compatibility unverified rather than incompatible.
+func (v *hangarVersion) platformDependenciesFor(
+	platformKey string,
+) ([]string, bool) {
 	if len(v.PlatformDependencies) == 0 {
 		return nil, false
 	}
@@ -220,23 +204,19 @@ func safeHangarURL(raw string) string {
 		return ""
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || parsed.Host == "" {
 		return ""
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
-	default:
-		return ""
+		return parsed.String()
 	}
-	if parsed.Host == "" {
-		return ""
-	}
-	return parsed.String()
+	return ""
 }
 
-// hangarArtifactFilename accepts a single path segment only. Download
-// metadata is the only filename source: a URL path can change independently
-// of the uploaded artifact and must not rename what the lock pins.
+// hangarArtifactFilename accepts a single path segment only. Download metadata
+// is the only filename source: a URL path can change independently of the
+// uploaded artifact and must not rename what the lock pins.
 func hangarArtifactFilename(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" || name == "." || name == ".." {
@@ -295,8 +275,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func sortedMapKeys[T any](m map[string]T) []string {
-	return slices.Sorted(maps.Keys(m))
 }

@@ -35,8 +35,7 @@ func (p *Provider) reader() providerapi.Reader {
 	}
 }
 
-// get performs an authenticated GET request to the CurseForge API and
-// unmarshals the JSON response into dest.
+// get performs an authenticated GET and unmarshals the JSON response.
 func (p *Provider) get(ctx context.Context, url string, dest any) error {
 	if p.apiKey == "" {
 		return ErrNoApiKey
@@ -44,17 +43,15 @@ func (p *Provider) get(ctx context.Context, url string, dest any) error {
 	return p.reader().GetJSON(ctx, url, dest, nil)
 }
 
-// readPost performs an authenticated read-only JSON POST lookup to the
-// CurseForge API and unmarshals a 200 response into dest. Successful responses
-// are cached by URL, body, and credential. Transient statuses are retried with
-// bounded backoff. A final non-200 status is returned as ApiResponseError so
-// callers can tell a missing resource (404) from a failed lookup.
-//
-// Only lookups may use it. A request that mutates remote state must go through
-// the transport directly so a repeated attempt cannot repeat the mutation.
+// readPost performs an authenticated read-only JSON POST lookup and unmarshals
+// a 200 response into dest. Successful responses are cached by URL, body, and
+// credential; transient statuses are retried with bounded backoff. A final
+// non-200 status is an ApiResponseError so callers can tell a missing resource
+// (404) from a failed lookup. Only lookups may use it: a mutation must go
+// through the transport directly so a repeated attempt cannot repeat it.
 //
 // validate may reject decoded data before cache publication. A rejected
-// response still reaches dest so callers can handle a partial lookup.
+// response still reaches dest.
 func (p *Provider) readPost[T any](
 	ctx context.Context,
 	url string,

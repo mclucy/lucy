@@ -13,13 +13,13 @@ func FoldHint(hidden int, theme Theme) string {
 	return theme.Muted(fmt.Sprintf("… %d more, use --long to expand", hidden))
 }
 
-func foldLinesHint(hidden int, theme Theme) string {
-	return theme.Muted(fmt.Sprintf("… %d more lines, use --long to expand", hidden))
-}
-
 // BlankLine reports whether a rendered line holds only styling and padding.
 func BlankLine(line string) bool {
 	return strings.TrimSpace(ansi.Strip(line)) == ""
+}
+
+func foldLinesHint(hidden int, theme Theme) string {
+	return theme.Muted(fmt.Sprintf("… %d more lines, use --long to expand", hidden))
 }
 
 // CenterElide keeps both ends of prose and prefers complete paragraphs.

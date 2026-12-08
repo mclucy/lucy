@@ -141,7 +141,7 @@ func (p *Provider) candidateFromVersion(
 				Provider:  catalog.ProviderModrinth,
 				ProjectID: projectID,
 				ReleaseID: d.VersionId,
-				Role:      catalog.ParseDependencyRole(string(d.DependencyType)),
+				Role:      catalog.ParseDependencyRole(d.DependencyType),
 			})
 		}
 	}

@@ -10,8 +10,8 @@ import (
 
 // ProviderError pairs a provider identity with the failure it reported.
 type ProviderError struct {
-	// Provider identifies the semantic upstream label for user-facing diagnostics.
-	// The failed runtime executor is a Registry or HashLookup implementation.
+	// Provider is the semantic upstream label shown to the user. The failed
+	// runtime executor is a Registry or HashLookup implementation.
 	Provider catalog.Provider
 	Err      error
 }
@@ -32,9 +32,8 @@ type HashLookup interface {
 		ctx context.Context,
 		artifacts []ArtifactFingerprint,
 	) []ArtifactReleaseLookup
-	// ServerSideByName reports the dedicated-server label of a project name
-	// the artifact descriptor provides. Providers that publish no side labels
-	// answer found=false.
+	// ServerSideByName reports the dedicated-server label of a project the
+	// artifact descriptor names. Providers without side labels answer false.
 	ServerSideByName(
 		ctx context.Context,
 		name string,
@@ -81,7 +80,6 @@ func (Failed) isLookup() {}
 var errUnnamedMatch = errors.New("returned a match that names no project")
 
 // LookupArtifacts resolves fingerprints to published releases in input order.
-// It returns one outcome per input, or nil when there are none.
 //
 // Lookups run in policy order. After each lookup only the fingerprints it did
 // not resolve continue to the next one, so a provider is asked about an
@@ -101,79 +99,78 @@ func LookupArtifacts(
 		return nil
 	}
 
-	releases := make([]Release, len(fingerprints))
-	providers := make([]catalog.Provider, len(fingerprints))
-	failures := make([][]ProviderError, len(fingerprints))
-	matched := make([]bool, len(fingerprints))
-	pending := len(fingerprints)
-	positions := make([]int, 0, len(fingerprints))
-	pendingArtifacts := make([]ArtifactFingerprint, 0, len(fingerprints))
+	type resolution struct {
+		release  Release
+		provider catalog.Provider
+		failures []ProviderError
+		matched  bool
+	}
+	resolutions := make([]resolution, len(fingerprints))
+	pending := make([]int, len(fingerprints))
+	for i := range pending {
+		pending[i] = i
+	}
+	artifacts := make([]ArtifactFingerprint, len(pending))
 
 	for _, lookup := range lookups {
-		if pending == 0 {
+		if len(pending) == 0 {
 			break
 		}
-		artifacts := fingerprints
-		if pending != len(fingerprints) {
-			positions = positions[:0]
-			pendingArtifacts = pendingArtifacts[:0]
-			for i := range fingerprints {
-				if matched[i] {
-					continue
-				}
-				positions = append(positions, i)
-				pendingArtifacts = append(pendingArtifacts, fingerprints[i])
-			}
-			artifacts = pendingArtifacts
-		} else {
-			positions = positions[:0]
-			for i := range fingerprints {
-				positions = append(positions, i)
-			}
+		for k, i := range pending {
+			artifacts[k] = fingerprints[i]
 		}
-
-		answers := lookup.ReleasesByHash(ctx, artifacts)
+		answers := lookup.ReleasesByHash(ctx, artifacts[:len(pending)])
 		provider := lookup.Provider()
-		for k, answer := range answers {
-			position := positions[k]
+		unresolved := pending[:0]
+		for k, position := range pending {
+			var answer ArtifactReleaseLookup
+			if k < len(answers) {
+				answer = answers[k]
+			}
+			state := &resolutions[position]
 			switch {
 			case answer.Err != nil:
-				failures[position] = append(
-					failures[position],
+				state.failures = append(
+					state.failures,
 					ProviderError{Provider: provider, Err: answer.Err},
 				)
+				unresolved = append(unresolved, position)
 			case answer.Matched:
 				// A release that names no project cannot identify the
 				// artifact, so a later provider still gets a chance.
 				if answer.Release.Ref.Name == "" {
-					failures[position] = append(
-						failures[position],
+					state.failures = append(
+						state.failures,
 						ProviderError{Provider: provider, Err: errUnnamedMatch},
 					)
+					unresolved = append(unresolved, position)
 					continue
 				}
 				if accept != nil && !accept(answer.Release) {
+					unresolved = append(unresolved, position)
 					continue
 				}
-				releases[position] = answer.Release
-				providers[position] = provider
-				matched[position] = true
-				pending--
+				state.release = answer.Release
+				state.provider = provider
+				state.matched = true
+			default:
+				unresolved = append(unresolved, position)
 			}
 		}
+		pending = unresolved
 	}
 
 	outcomes := make([]Lookup, len(fingerprints))
-	for i := range outcomes {
+	for i, resolution := range resolutions {
 		switch {
-		case matched[i]:
+		case resolution.matched:
 			outcomes[i] = Resolved{
-				Release:  releases[i],
-				Provider: providers[i],
-				Errors:   failures[i],
+				Release:  resolution.release,
+				Provider: resolution.provider,
+				Errors:   resolution.failures,
 			}
-		case len(failures[i]) > 0:
-			outcomes[i] = Failed{Errors: failures[i]}
+		case len(resolution.failures) > 0:
+			outcomes[i] = Failed{Errors: resolution.failures}
 		default:
 			outcomes[i] = Miss{}
 		}

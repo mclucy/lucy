@@ -13,34 +13,22 @@ import (
 )
 
 // ErrAmbiguousProject reports a display-name lookup that matches more than one
-// Spiget resource. SpigotMC publishes distinct resources under identical names,
-// so the catalogue refuses to pick one of them.
+// Spiget resource.
 var ErrAmbiguousProject = errors.New("spiget: project name is ambiguous")
 
 // Candidates lists the downloadable version of one Spiget resource.
 //
-// Spiget exposes exactly one download per resource that Lucy can fetch:
-//
-//   - The resource-scoped endpoint (/resources/{id}/download) redirects to the
-//     CDN copy of the CURRENT file. It accepts no version selector, so it can
-//     only ever serve resource.Version.ID.
-//   - The version-scoped endpoint (/versions/{id}/download) redirects to
-//     spigotmc.org, which answers automated clients with a Cloudflare challenge,
-//     so it yields no bytes and no usable pinned URL.
-//
-// Candidates therefore reports the current version only, identified by the
-// numeric resource and version IDs. Listing older versions would resolve
-// metadata and then fail during materialization. The candidate URL is mutable
-// upstream, so the lock records the SHA-256 of the bytes actually fetched and a
-// later re-download that differs fails verification instead of installing
-// different bytes under the pinned version.
+// Spiget exposes exactly one download per resource that Lucy can fetch: the
+// resource-scoped endpoint redirects to the CDN copy of the CURRENT file and
+// takes no version selector, while the version-scoped endpoint answers
+// automated clients with a Cloudflare challenge. Reporting older versions
+// would resolve metadata and then fail during materialization. The URL is
+// mutable upstream, so the lock records the bytes it actually fetched.
 //
 // Spiget reports no hashes, release channel, dependency declarations, or
-// per-version game and loader compatibility. Candidates therefore assert none of
-// them: Channel stays unknown and both dependency and compatibility knowledge
-// stay unknown. Resource-level testedVersions describe the resource as a whole,
-// not one published version, so they are not used as compatibility evidence;
-// the requested Minecraft version cannot be verified or filtered here.
+// per-version game and loader compatibility, so candidates assert none of
+// them. Resource-level tested versions describe the resource as a whole and
+// are not compatibility evidence.
 func (p *Provider) Candidates(
 	ctx context.Context,
 	project, _ string,
@@ -55,7 +43,6 @@ func (p *Provider) Candidates(
 			loader,
 		)
 	}
-
 	resource, err := p.resolveCatalogueResource(ctx, catalog.Name(project))
 	if err != nil {
 		return nil, err
@@ -63,18 +50,15 @@ func (p *Provider) Candidates(
 	if err := downloadCapabilityError(*resource); err != nil {
 		return nil, err
 	}
-
 	currentVersionID := resource.currentVersionID()
 	versions, err := p.listVersions(ctx, resource.ID)
 	if err != nil {
 		return nil, err
 	}
-
 	downloadURL := resourceDownloadURL(resource.ID)
 	if resource.External {
 		downloadURL = strings.TrimSpace(resource.File.ExternalURL)
 	}
-
 	for _, version := range versions {
 		if version.ID != currentVersionID {
 			continue
@@ -103,7 +87,6 @@ func (p *Provider) Candidates(
 				upstream.KnowledgeCompatibilityUnknown,
 		}}, nil
 	}
-
 	return nil, fmt.Errorf(
 		"spiget: resource %d (%s) does not publish its current version %d in its version history",
 		resource.ID,
@@ -113,8 +96,7 @@ func (p *Provider) Candidates(
 }
 
 // spigetServesLoader reports whether Lucy may hand this ecosystem to Spiget.
-// SpigotMC publishes Bukkit plugins, which Paper also loads; an unspecified
-// ecosystem states no constraint to check.
+// SpigotMC publishes Bukkit plugins, which Paper also loads.
 func spigetServesLoader(loader catalog.Ecosystem) bool {
 	switch loader {
 	case catalog.EcosystemUnspecified, catalog.EcosystemBukkit,

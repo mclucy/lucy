@@ -89,19 +89,7 @@ func (r Release) SupportsLoader(loader catalog.Ecosystem) bool {
 }
 
 func knownEcosystem(ecosystem catalog.Ecosystem) bool {
-	switch ecosystem {
-	case catalog.EcosystemFabric,
-		catalog.EcosystemQuilt,
-		catalog.EcosystemForge,
-		catalog.EcosystemNeoForge,
-		catalog.EcosystemBukkit,
-		catalog.EcosystemPaper,
-		catalog.EcosystemSponge,
-		catalog.EcosystemBungeeCord,
-		catalog.EcosystemVelocity,
-		catalog.EcosystemMCDR:
-		return true
-	case catalog.EcosystemUnspecified, catalog.EcosystemMinecraft:
-	}
-	return false
+	return ecosystem.Valid() &&
+		ecosystem != catalog.EcosystemMinecraft &&
+		ecosystem != catalog.EcosystemUnspecified
 }

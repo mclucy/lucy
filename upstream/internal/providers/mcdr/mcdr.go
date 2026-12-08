@@ -61,7 +61,6 @@ func (m mcdrSearchResult) ToSearchResults(source catalog.Provider) upstream.Sear
 }
 
 // Search returns the provider's default result set.
-
 func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.SearchResponse, error) {
 	// MCDR publishes server plugins only; the audience needs no filter.
 	if q.FilterEcosystem != catalog.EcosystemMCDR && q.FilterEcosystem != catalog.EcosystemUnspecified {
@@ -78,9 +77,8 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.Searc
 	return res.ToSearchResults(p.Provider()), nil
 }
 
-// Info resolves plugin metadata from the catalogue's per-plugin aggregate
-// document in one request, plus the shared author index when the plugin lists
-// authors. Sections the catalogue marks null stay absent.
+// Info resolves plugin metadata from the per-plugin aggregate document in one
+// request, plus the shared author index when the plugin lists authors.
 func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error) {
 	_, all, err := withPluginNameFallback(ctx, ref.Name.String(), p.getPlugin)
 	if err != nil {

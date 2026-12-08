@@ -254,14 +254,12 @@ func isMinecraftPrereleaseVersion(value version.Version) bool {
 	if err != nil || parsed == nil {
 		return false
 	}
-	switch typed := parsed.(type) {
-	case *version.Pre26MinecraftSnapshotVersion,
-		*version.Post26MinecraftSnapshotVersion:
-		return true
-	case *version.MinecraftVersion:
-		return typed.Prerelease != ""
+	if release, ok := parsed.(*version.MinecraftVersion); ok {
+		return release.Prerelease != ""
 	}
-	return false
+	// The dialect parses releases and snapshots only, so the remaining type
+	// is a snapshot.
+	return true
 }
 
 // minecraftVersionFromName returns the first Minecraft release token in a

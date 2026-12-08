@@ -11,8 +11,8 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// loaderRuntime is the routing definition of one Fabric-style loader: its
-// meta client definition, ecosystem, and bootstrap method.
+// loaderRuntime is the routing definition of one Fabric-style loader: its meta
+// client definition, ecosystem, and bootstrap method.
 type loaderRuntime struct {
 	meta      loadermeta.Definition
 	ecosystem catalog.Ecosystem
@@ -68,27 +68,23 @@ func loaderProfileInputs(
 			continue
 		}
 		input, downloadable, err := libraryInput(
-			mavenLibrary{
-				Name: lib.Name,
-				URL:  lib.URL,
-			},
+			mavenLibrary{Name: lib.Name, URL: lib.URL},
 			nil,
 			loader,
 		)
 		if err != nil {
 			return nil, err
 		}
-		if !downloadable {
-			continue
+		if downloadable {
+			inputs = append(inputs, input)
 		}
-		inputs = append(inputs, input)
 	}
 	return inputs, nil
 }
 
-// resolveLoaderProduct resolves a loader product through the shared meta
-// flow: select the loader version, read its profile, pin the core artifact,
-// and pin every profile library.
+// resolveLoaderProduct resolves a loader product through the shared meta flow:
+// select the loader version, read its profile, pin the core artifact, and pin
+// every profile library.
 func (r *Router) resolveLoaderProduct(
 	ctx context.Context,
 	req upstream.ServerProductRequest,
@@ -106,7 +102,6 @@ func (r *Router) resolveLoaderProduct(
 		return err
 	}
 	out.ProductVersion = selected.Version
-
 	profile, err := provider.ServerProfile(
 		ctx,
 		req.Minecraft,
@@ -115,7 +110,6 @@ func (r *Router) resolveLoaderProduct(
 	if err != nil {
 		return err
 	}
-
 	artifact, err := provider.LoaderArtifact(selected)
 	if err != nil {
 		return err
@@ -125,7 +119,6 @@ func (r *Router) resolveLoaderProduct(
 	}
 	out.Artifact = artifact
 	out.Bootstrap = definition.bootstrap
-
 	inputs, err := loaderProfileInputs(provider, profile, out.ProductVersion)
 	if err != nil {
 		return err
@@ -136,17 +129,11 @@ func (r *Router) resolveLoaderProduct(
 		func(i int) string { return hostFromURL(inputs[i].URL) },
 		func(i int) error { return r.trustMavenChecksum(ctx, &inputs[i]) },
 	)
-	if err := firstError(errs); err != nil {
-		return err
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
 	}
 	out.Inputs = append(out.Inputs, inputs...)
-
-	r.logger.Debug(
-		"routing: server product route selected",
-		"product", req.Product,
-		"provider", definition.meta.Provider,
-		"version", out.ProductVersion,
-		"libraries", len(inputs),
-	)
 	return nil
 }

@@ -1,8 +1,8 @@
 // Package progress presents command progress on stderr.
 //
 // A renderer is safe for concurrent use. Long phases announce themselves with
-// PhaseStarted and PhaseDone, transient work with Status and Download, and
-// permanent findings with Println, which keeps them above the progress lines.
+// PhaseStarted and PhaseDone, transient work with Status, and permanent
+// findings with Println, which keeps them above the progress lines.
 package progress
 
 import (
@@ -14,12 +14,12 @@ import (
 	"github.com/mclucy/lucy/terminal/style"
 )
 
+// Status cadence. A changed line prints at most once per heartbeat, so live
+// byte counts cannot flood the terminal; an unchanged line repeats only after
+// statusRepeat.
 const (
-	heartbeat = 10 * time.Second
-	// statusRepeat bounds how often an unchanged status line repeats. A long
-	// phase without counter updates still shows elapsed progress, but a silent
-	// minute does not flood an append-only log.
-	statusRepeat = 30 * time.Second
+	statusHeartbeat = 10 * time.Second
+	statusRepeat    = 30 * time.Second
 )
 
 // Mode selects whether a renderer prints.
@@ -55,8 +55,6 @@ type Renderer struct {
 	lastPrint  time.Time
 	logPending string
 	closed     bool
-	stop       chan struct{}
-	done       chan struct{}
 }
 
 // New starts a renderer in the requested mode.
@@ -65,56 +63,8 @@ func New(options Options) *Renderer {
 	if options.Mode == Off || renderer.out == nil {
 		renderer.off = true
 		renderer.out = io.Discard
-		return renderer
 	}
-	renderer.stop = make(chan struct{})
-	renderer.done = make(chan struct{})
-	go renderer.heartbeat()
 	return renderer
-}
-
-func (r *Renderer) heartbeat() {
-	defer close(r.done)
-	ticker := time.NewTicker(heartbeat)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.stop:
-			return
-		case <-ticker.C:
-			r.mu.Lock()
-			if r.closed || r.phase == "" {
-				r.mu.Unlock()
-				continue
-			}
-			now := time.Now()
-			// A status that changed prints at the next heartbeat. An unchanged
-			// one repeats only after statusRepeat, which still advances elapsed
-			// time for a silent phase.
-			if r.status == r.lastStatus && now.Sub(r.lastPrint) < statusRepeat {
-				r.mu.Unlock()
-				continue
-			}
-			r.lastStatus = r.status
-			r.lastPrint = now
-			// The line is written while the state lock is held: PhaseDone
-			// clears the phase under the same lock and prints the completion
-			// under it, so a heartbeat can never land after its phase ended.
-			line := "  " + r.phase + r.elapsedSuffix(now)
-			if r.status != "" {
-				line = "  " + r.phase + ": " + r.status + r.elapsedSuffix(now)
-			}
-			r.writeLineLocked(line)
-			r.mu.Unlock()
-		}
-	}
-}
-
-func (r *Renderer) elapsedSuffix(now time.Time) string {
-	if r.phaseStart.IsZero() {
-		return ""
-	}
-	return r.theme.Muted(" (" + formatElapsed(now.Sub(r.phaseStart)) + ")")
 }
 
 // PhaseStarted announces a long-running stage.
@@ -129,8 +79,7 @@ func (r *Renderer) PhaseStarted(text string) {
 	}
 	r.phase = text
 	r.phaseStart = time.Now()
-	r.status = ""
-	r.lastStatus = ""
+	r.status, r.lastStatus = "", ""
 	r.lastPrint = r.phaseStart
 	if text != "" {
 		r.writeLineLocked(phaseStartLine(text, r.theme))
@@ -151,32 +100,51 @@ func (r *Renderer) PhaseDone(text string, elapsed time.Duration) {
 	}
 	r.phase = ""
 	r.phaseStart = time.Time{}
-	r.status = ""
-	r.lastStatus = ""
+	r.status, r.lastStatus = "", ""
 	if text != "" {
 		r.writeLineLocked(phaseLine(text, elapsed, r.theme))
 	}
 }
 
-// Status replaces the live status line. Plain output prints it at most once
-// per heartbeat interval.
+// Status reports the live status line. A changed line prints at most once per
+// heartbeat interval, and an unchanged line at most once per statusRepeat.
 func (r *Renderer) Status(text string) {
 	if r.off {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.phase == "" {
 		return
 	}
-	r.status = text
+	now := time.Now()
+	elapsed := now.Sub(r.lastPrint)
+	if elapsed < statusHeartbeat {
+		return
+	}
+	if text == r.lastStatus && elapsed < statusRepeat {
+		return
+	}
+	r.status, r.lastStatus, r.lastPrint = text, text, now
+	line := "  " + r.phase + r.elapsedSuffix(now)
+	if text != "" {
+		line = "  " + r.phase + ": " + text + r.elapsedSuffix(now)
+	}
+	r.writeLineLocked(line)
+}
+
+func (r *Renderer) elapsedSuffix(now time.Time) string {
+	if r.phaseStart.IsZero() {
+		return ""
+	}
+	return r.theme.Muted(" (" + formatElapsed(now.Sub(r.phaseStart)) + ")")
 }
 
 // Download reports byte progress for the artifact being transferred.
-func (r *Renderer) Download(string, int64, int64) {}
+func (*Renderer) Download(string, int64, int64) {}
 
 // DownloadDone clears the artifact progress.
-func (r *Renderer) DownloadDone() {}
+func (*Renderer) DownloadDone() {}
 
 // Println writes permanent lines.
 func (r *Renderer) Println(lines ...string) {
@@ -205,22 +173,13 @@ func (r *Renderer) LogWriter() io.Writer {
 
 // Close stops the renderer. It is safe to call more than once.
 func (r *Renderer) Close() {
-	if r.off {
-		return
-	}
 	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return
-	}
 	r.closed = true
 	if r.logPending != "" {
 		r.writeLogLineLocked(r.logPending)
 		r.logPending = ""
 	}
 	r.mu.Unlock()
-	close(r.stop)
-	<-r.done
 }
 
 func (r *Renderer) writeLineLocked(line string) {

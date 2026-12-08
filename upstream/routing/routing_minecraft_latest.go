@@ -38,17 +38,18 @@ func (r *Router) MinecraftReleases(
 	}
 	releases := make([]version.Version, 0, len(manifest.Versions))
 	for _, entry := range manifest.Versions {
-		if entry.Type != "release" {
-			continue
+		if entry.Type == "release" {
+			releases = append(releases, version.Version(entry.ID))
 		}
-		releases = append(releases, version.Version(entry.ID))
 	}
 	return releases, nil
 }
 
 // latestPaperMinecraft reports the newest release Paper builds. The project
 // endpoint groups versions by major line and lists prereleases beside them.
-func (r *Router) latestPaperMinecraft(ctx context.Context) (version.Version, error) {
+func (r *Router) latestPaperMinecraft(
+	ctx context.Context,
+) (version.Version, error) {
 	var project struct {
 		Versions map[string][]string `json:"versions"`
 	}

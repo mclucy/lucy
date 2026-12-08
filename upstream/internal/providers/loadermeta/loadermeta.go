@@ -5,6 +5,7 @@ package loadermeta
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 
@@ -106,7 +107,7 @@ func (p *Provider) LoaderArtifact(
 		Version:   selected.Version,
 		Filename:  path.Base(repositoryPath),
 		URL:       p.definition.MavenBase + repositoryPath,
-		Hashes:    cloneHashes(selected.Hashes),
+		Hashes:    maps.Clone(selected.Hashes),
 	}, nil
 }
 
@@ -117,12 +118,4 @@ func (p *Provider) IsLoaderLibrary(coordinate string) bool {
 	parts := strings.Split(base, ":")
 	return len(parts) >= 2 &&
 		parts[0]+":"+parts[1] == p.definition.Coordinate
-}
-
-func cloneHashes(hashes map[string]string) map[string]string {
-	clone := make(map[string]string, len(hashes))
-	for name, value := range hashes {
-		clone[name] = value
-	}
-	return clone
 }

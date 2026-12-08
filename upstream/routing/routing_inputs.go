@@ -10,17 +10,14 @@ import (
 )
 
 const (
-	// inputWorkers bounds acquisitions in flight for one server product. The
-	// set is a few dozen small files, so a wider pool adds contention without
-	// shortening the wait.
+	// inputWorkers bounds acquisitions in flight for one server product.
 	inputWorkers = 8
-	// hostWorkers bounds requests in flight to one upstream host, so a wide
-	// input set does not open one connection per file to the same server.
+	// hostWorkers bounds requests in flight to one upstream host.
 	hostWorkers = 4
 )
 
 // acquireInputs acquires every input that is not embedded and records the
-// digests each acquisition proved. Results keep input order. The first failure
+// digests each acquisition proved. Results keep input order; the first failure
 // in input order is returned after every started acquisition ends.
 func acquireInputs(
 	ctx context.Context,
@@ -49,20 +46,12 @@ func acquireInputs(
 			return nil
 		},
 	)
-	if err := firstError(errs); err != nil {
-		return err
-	}
-	return ctx.Err()
-}
-
-// firstError reports the failure with the lowest input index.
-func firstError(errs []error) error {
 	for _, err := range errs {
 		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 // runBounded calls visit for every index below count with at most inputWorkers

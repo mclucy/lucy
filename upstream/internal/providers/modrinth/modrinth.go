@@ -8,10 +8,7 @@ package modrinth
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"net/http"
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
@@ -36,45 +33,22 @@ func (p *Provider) Provider() catalog.Provider {
 	return catalog.ProviderModrinth
 }
 
-func (p *Provider) Search(ctx context.Context, q upstream.Query) (
-	resp upstream.SearchResponse,
-	err error,
-) {
-	var facets []facetItems
-	facets = append(facets, loaderFacets(q.FilterEcosystem))
-
+func (p *Provider) Search(
+	ctx context.Context,
+	q upstream.Query,
+) (upstream.SearchResponse, error) {
+	facets := []facetGroup{loaderFacets(q.FilterEcosystem)}
 	if q.Audience == upstream.AudienceServer {
 		facets = append(facets, facetServerSupported)
 	}
-
-	internalOptions := searchOptions{
-		index:  "relevance",
-		facets: facets,
-	}
-	searchUrl := searchUrl(q.Keyword, internalOptions)
-
-	p.logger.Debug("searching via modrinth api: " + searchUrl)
-	res, err := p.requestBytes(ctx, searchUrl)
-	if res != nil && res.StatusCode != http.StatusOK {
-		statusErr := fmt.Errorf(
-			"%w: %w",
-			ErrInvalidAPIResponse,
-			responseStatusError(res),
-		)
-		if err != nil {
-			return resp, errors.Join(statusErr, err)
-		}
-		return resp, statusErr
-	}
-	if err != nil {
-		return resp, fmt.Errorf("modrinth: search request failed: %w", err)
-	}
 	result := &searchResultResponse{}
-	err = json.Unmarshal(res.Data, result)
-	if err != nil {
-		return resp, err
+	searchURL := searchUrl(
+		q.Keyword,
+		searchOptions{index: "relevance", facets: facets},
+	)
+	if err := p.requestJSON(ctx, searchURL, result, nil); err != nil {
+		return upstream.SearchResponse{}, err
 	}
-
 	items := make([]upstream.SearchResult, len(result.Hits))
 	for i, hit := range result.Hits {
 		items[i] = upstream.SearchResult{
@@ -86,12 +60,7 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (
 			LastUpdated: hit.DateModified,
 		}
 	}
-	resp = upstream.SearchResponse{
-		Provider: p.Provider(),
-		Items:    items,
-	}
-
-	return
+	return upstream.SearchResponse{Provider: p.Provider(), Items: items}, nil
 }
 
 func (p *Provider) Info(
@@ -102,8 +71,7 @@ func (p *Provider) Info(
 	if err != nil {
 		return catalog.Metadata{}, err
 	}
-	info := project.ToProjectInformation()
-	return info, nil
+	return project.ToProjectInformation(), nil
 }
 
 var ErrInvalidAPIResponse = errors.New("received non-200 code from modrinth api")

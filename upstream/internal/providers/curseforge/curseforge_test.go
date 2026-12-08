@@ -170,7 +170,7 @@ func TestModLoaderType(t *testing.T) {
 }
 
 func TestSearchUrl_ContainsRequiredParams(t *testing.T) {
-	u := searchUrl("fabric-api", catalog.EcosystemFabric)
+	u := searchUrlForLoader("fabric-api", modLoaderType(catalog.EcosystemFabric))
 
 	mustContain := []string{
 		"gameId=432",
@@ -189,7 +189,7 @@ func TestSearchUrl_ContainsRequiredParams(t *testing.T) {
 }
 
 func TestSearchURLNoLoaderForUnspecifiedEcosystem(t *testing.T) {
-	u := searchUrl("test", catalog.EcosystemUnspecified)
+	u := searchUrlForLoader("test", 0)
 
 	if containsSubstring(u, "modLoaderType") {
 		t.Errorf(
@@ -200,7 +200,7 @@ func TestSearchURLNoLoaderForUnspecifiedEcosystem(t *testing.T) {
 }
 
 func TestSlugSearchUrl_ContainsSlug(t *testing.T) {
-	u := slugSearchUrl("jei")
+	u := slugSearchUrlForClass("jei", modsClassId)
 
 	mustContain := []string{
 		"gameId=432",

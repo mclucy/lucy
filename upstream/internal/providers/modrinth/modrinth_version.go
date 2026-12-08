@@ -69,10 +69,8 @@ func (p *Provider) getVersionsBatch(
 }
 
 // getVersionsByIds resolves version IDs in deterministic bounded batches. A
-// failed batch records its error against every ID it carried; an ID the API
-// omits has neither an entry nor an error. A throttle ends the fan-out; the
-// batches not yet sent record the same throttle instead of asking the provider
-// again before its delay passes.
+// failed batch records its error against every ID it carried; an omitted ID
+// has neither an entry nor an error. A throttle ends the fan-out.
 func (p *Provider) getVersionsByIds(
 	ctx context.Context,
 	ids []string,
@@ -129,16 +127,12 @@ func requireVersionProject(
 }
 
 // pinnedVersionLookup resolves every pinned dependency version across versions
-// in one bounded fan-out. A nil result means no version pins a dependency, so
-// the caller makes no request. A version the batch left without a project is
-// malformed, so the caller reads that ID from the single-version endpoint
-// instead; the retry is remembered so duplicate dependency edges share one
-// request. A failed batch also retries that way when a caller asks for it. A
-// valid bulk result stays authoritative, an ID the API omitted is not found,
-// and a failed retry keeps both causes. A throttled batch is reported as-is
-// instead of retrying the ID individually, so no request reaches the provider
-// before its delay. A retry that resolves no project is an invalid response,
-// never a usable dependency.
+// in one bounded fan-out. A nil result means no version pins a dependency. A
+// version the batch left without a project is malformed, so the caller reads
+// that ID from the single-version endpoint; the retry is remembered so
+// duplicate dependency edges share one request. A valid bulk result stays
+// authoritative, and a throttled batch is reported as-is instead of retrying
+// the ID individually.
 func (p *Provider) pinnedVersionLookup(
 	ctx context.Context,
 	versions []*versionResponse,

@@ -13,19 +13,15 @@ import (
 // with New; every method returns rendered text and never mutates the theme.
 // The zero value renders plain text without attributes.
 type Theme struct {
-	colors bool
-
-	bold      lipgloss.Style
+	colors    bool
 	dim       lipgloss.Style
-	italic    lipgloss.Style
 	underline lipgloss.Style
 	red       lipgloss.Style
 	green     lipgloss.Style
 	yellow    lipgloss.Style
-	blue      lipgloss.Style
-	magenta   lipgloss.Style
 	cyan      lipgloss.Style
 	key       lipgloss.Style
+	bold      lipgloss.Style
 }
 
 // New builds a theme. When colors is false, foreground colors are dropped
@@ -41,33 +37,19 @@ func New(colors bool) Theme {
 	}
 	return Theme{
 		colors:    colors,
-		bold:      lipgloss.NewStyle().Bold(true),
 		dim:       lipgloss.NewStyle().Faint(true),
-		italic:    lipgloss.NewStyle().Italic(true),
 		underline: lipgloss.NewStyle().Underline(true),
 		red:       colored(lipgloss.Red),
 		green:     colored(lipgloss.Green),
 		yellow:    colored(lipgloss.Yellow),
-		blue:      colored(lipgloss.Blue),
-		magenta:   colored(lipgloss.Magenta),
 		cyan:      colored(lipgloss.Cyan),
 		key:       colored(lipgloss.Magenta).Bold(true),
+		bold:      lipgloss.NewStyle().Bold(true),
 	}
 }
 
 // Colors reports whether the theme may carry ANSI foreground colors.
 func (t Theme) Colors() bool { return t.colors }
-
-func (t Theme) Bold(v any) string      { return renderStyle(t.bold, v) }
-func (t Theme) Dim(v any) string       { return renderStyle(t.dim, v) }
-func (t Theme) Italic(v any) string    { return renderStyle(t.italic, v) }
-func (t Theme) Underline(v any) string { return renderStyle(t.underline, v) }
-func (t Theme) Red(v any) string       { return renderStyle(t.red, v) }
-func (t Theme) Green(v any) string     { return renderStyle(t.green, v) }
-func (t Theme) Yellow(v any) string    { return renderStyle(t.yellow, v) }
-func (t Theme) Blue(v any) string      { return renderStyle(t.blue, v) }
-func (t Theme) Magenta(v any) string   { return renderStyle(t.magenta, v) }
-func (t Theme) Cyan(v any) string      { return renderStyle(t.cyan, v) }
 
 // Semantic roles — use these instead of raw colors.
 
@@ -96,10 +78,8 @@ func (t Theme) Link(v any) string { return renderStyle(t.underline, v) }
 func (t Theme) Note(v any) string { return renderStyle(t.cyan, v) }
 
 func renderStyle(s lipgloss.Style, v any) string {
-	switch v := v.(type) {
-	case rune:
-		return s.Render(string(v))
-	default:
-		return s.Render(fmt.Sprintf("%v", v))
+	if r, ok := v.(rune); ok {
+		return s.Render(string(r))
 	}
+	return s.Render(fmt.Sprintf("%v", v))
 }

@@ -7,100 +7,32 @@ import (
 	"github.com/mclucy/lucy/catalog"
 )
 
+// searchOptions is one Modrinth search request.
 type searchOptions struct {
 	index  string
-	facets []facetItems
+	facets []facetGroup
 }
 
-type facetItemOperation uint8
+// facetGroup is one OR-joined Modrinth facet expression. Groups are AND-joined.
+// See https://docs.modrinth.com/api/operations/searchprojects/.
+type facetGroup []string
 
-const (
-	operationEq facetItemOperation = iota
-	operationNeq
-	operationLeq
-	operationGeq
-	operationLt
-	operationGt
-)
-
-func (op facetItemOperation) String() string {
-	switch op {
-	case operationEq:
-		return ":"
-	case operationNeq:
-		return "!="
-	case operationLeq:
-		return "<="
-	case operationGeq:
-		return ">="
-	case operationLt:
-		return "<"
-	case operationGt:
-		return ">"
-	default:
-		return ""
-	}
-}
-
-// facet is the data structure to construct an advanced Modrinth search. It
-// covers the search options this program expects.
-//
-// From Modrinth docs:
-//
-// In order to then use these facets, you need a value to filter by, as well as
-// an operation to perform on this value. The most common operation is ':'
-// (same as =), though you can also use !=, >=, >, <=, and <. Join together the
-// type, operation, and value, and you’ve got your string.
-//
-// {type} {operation} {value}
-//
-// categories = adventure
-// versions != 1.20.1
-// downloads <= 100
-//
-// You then join these strings together in arrays to signal AND OR operators.
-//
-// OR
-// All elements in a single array are considered to be joined by OR statements.
-// For example, the search [["versions:1.16.5", "versions:1.17.1"]] translates
-// to Projects that support 1.16.5 OR 1.17.1.
-//
-// AND
-// Separate arrays are considered to be joined by AND statements. For example,
-// the search [["versions:1.16.5"], ["project_type:modpack"]] translates to
-// Projects that support 1.16.5 AND are modpacks.
-//
-// API Docs: https://docs.modrinth.com/api/operations/searchprojects/
-type facetItem struct {
-	Type      string
-	Operation facetItemOperation
-	Match     string
-}
-
-func (f *facetItem) String() string {
-	return `"` + f.Type + f.Operation.String() + f.Match + `"`
-}
-
-// facetItems is an array of facetItem. It represents an expression joined by
-// OR statements. A complete facet is an array of facetItems, with each array
-// joined by AND statements.
-type facetItems []facetItem
-
-// serializeFacet renders expressions as Modrinth's nested JSON arrays; see
-// facetItems for the OR/AND semantics.
-func serializeFacet(expressions ...facetItems) string {
+// serializeFacet renders groups as Modrinth's nested JSON array of strings.
+func serializeFacet(groups ...facetGroup) string {
 	var sb strings.Builder
 	sb.WriteRune('[')
-	for i, expression := range expressions {
+	for i, group := range groups {
 		if i > 0 {
 			sb.WriteRune(',')
 		}
 		sb.WriteRune('[')
-		for j, item := range expression {
+		for j, item := range group {
 			if j > 0 {
 				sb.WriteRune(',')
 			}
-			sb.WriteString(item.String())
+			sb.WriteRune('"')
+			sb.WriteString(item)
+			sb.WriteRune('"')
 		}
 		sb.WriteRune(']')
 	}
@@ -108,105 +40,36 @@ func serializeFacet(expressions ...facetItems) string {
 	return sb.String()
 }
 
-var facetAllLoaders = facetItems{
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "forge",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "fabric",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "quilt",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "liteloader",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "modloader",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "rift",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "neoforge",
-	},
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "bukkit",
-	},
+func categoryFacet(name string) facetGroup {
+	return facetGroup{"categories:" + name}
 }
 
-var facetForgeOnly = facetItems{
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "forge",
-	},
-}
-
-var facetFabricOnly = facetItems{
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "fabric",
-	},
-}
-
-// facetQuiltOnly selects projects published under the Quilt loader category.
-var facetQuiltOnly = facetItems{
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "quilt",
-	},
-}
-
-var facetNeoforgeOnly = facetItems{
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "neoforge",
-	},
-}
-
-var facetBukkitOnly = facetItems{
-	{
-		Type:      "categories",
-		Operation: operationEq,
-		Match:     "bukkit",
-	},
+var facetAllLoaders = facetGroup{
+	"categories:forge",
+	"categories:fabric",
+	"categories:quilt",
+	"categories:liteloader",
+	"categories:modloader",
+	"categories:rift",
+	"categories:neoforge",
+	"categories:bukkit",
 }
 
 // loaderFacetsByEcosystem maps an ecosystem to the loader category that
 // identifies its packages. An ecosystem absent from the table searches every
 // loader.
-var loaderFacetsByEcosystem = map[catalog.Ecosystem]facetItems{
-	catalog.EcosystemForge:    facetForgeOnly,
-	catalog.EcosystemFabric:   facetFabricOnly,
-	catalog.EcosystemQuilt:    facetQuiltOnly,
-	catalog.EcosystemNeoForge: facetNeoforgeOnly,
-	catalog.EcosystemBukkit:   facetBukkitOnly,
+var loaderFacetsByEcosystem = map[catalog.Ecosystem]facetGroup{
+	catalog.EcosystemForge:    categoryFacet("forge"),
+	catalog.EcosystemFabric:   categoryFacet("fabric"),
+	catalog.EcosystemQuilt:    categoryFacet("quilt"),
+	catalog.EcosystemNeoForge: categoryFacet("neoforge"),
+	catalog.EcosystemBukkit:   categoryFacet("bukkit"),
 }
 
 // loaderFacets returns the loader categories a runtime of ecosystem loads, in
 // descriptor precedence order. A runtime that loads more than one ecosystem
 // (Quilt loads Fabric) matches their union.
-func loaderFacets(ecosystem catalog.Ecosystem) facetItems {
+func loaderFacets(ecosystem catalog.Ecosystem) facetGroup {
 	facets, ok := loaderFacetsByEcosystem[ecosystem]
 	if !ok {
 		return facetAllLoaders
@@ -221,15 +84,7 @@ func loaderFacets(ecosystem catalog.Ecosystem) facetItems {
 	return facets
 }
 
-var facetServerSupported = facetItems{
-	{
-		Type:      "server_side",
-		Operation: operationEq,
-		Match:     "required",
-	},
-	{
-		Type:      "server_side",
-		Operation: operationEq,
-		Match:     "optional",
-	},
+var facetServerSupported = facetGroup{
+	"server_side:required",
+	"server_side:optional",
 }

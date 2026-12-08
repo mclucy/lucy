@@ -22,9 +22,8 @@ const (
 
 // ResolveImportPack resolves a Modrinth modpack and an optional version
 // selector to its downloadable .mrpack file. project accepts a slug or a
-// project ID. version accepts a version number or a version ID; an empty
-// version selects the newest release, falling back to the newest version of
-// any type when the project has no release.
+// project ID; version accepts a version number or ID. An empty version selects
+// the newest release, falling back to the newest version of any type.
 func (p *Provider) ResolveImportPack(
 	ctx context.Context,
 	project, version string,
@@ -120,9 +119,8 @@ func newestVersion(
 	return newest
 }
 
-// mrpackFile chooses the .mrpack file of a version: the primary one when it
-// is marked, otherwise the first downloadable .mrpack. The bool is false when
-// the version has no such file.
+// mrpackFile chooses the primary .mrpack file, or the first downloadable one.
+// The bool is false when the version has no such file.
 func mrpackFile(files []fileResponse) (fileResponse, bool) {
 	var found fileResponse
 	ok := false

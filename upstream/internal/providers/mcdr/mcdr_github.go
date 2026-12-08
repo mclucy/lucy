@@ -12,17 +12,9 @@ import (
 
 var errCannotDecode = errors.New("failed to decode GitHub API response")
 
-// ghItem is one file or directory entry returned by GitHub's API.
+// ghItem is one file entry returned by GitHub's contents API.
 type ghItem struct {
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	Sha         string `json:"sha"`
-	Size        int    `json:"size"`
-	URL         string `json:"url"`
-	HtmlUrl     string `json:"html_url"`
-	GitUrl      string `json:"git_url"`
-	DownloadUrl string `json:"download_url"`
-	Type        string `json:"type"` // "file", "dir", etc.
+	Name string `json:"name"`
 }
 
 // ghApiMessage is GitHub's API error envelope.
@@ -35,8 +27,13 @@ type ghApiMessage struct {
 func (p *Provider) getDirectoryFromGitHub(
 	ctx context.Context,
 	apiEndpoint string,
-) (msg *ghApiMessage, items []ghItem, err error) {
-	res, err := p.githubGet(ctx, apiEndpoint)
+) (*ghApiMessage, []ghItem, error) {
+	p.logger.Debug("github api: GET " + apiEndpoint)
+	res, err := p.network.CachedGetRequest(
+		ctx,
+		apiEndpoint,
+		cache.BytesRequestOptions{Kind: cache.KindMetadata},
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -46,32 +43,13 @@ func (p *Provider) getDirectoryFromGitHub(
 			res.StatusCode,
 		)
 	}
-	if msg := checkGitHubMessage(res.Data); msg != nil {
+	var msg *ghApiMessage
+	if json.Unmarshal(res.Data, &msg) == nil && msg != nil && msg.Message != "" {
 		return msg, nil, nil
 	}
+	var items []ghItem
 	if err := json.Unmarshal(res.Data, &items); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", errCannotDecode, err)
 	}
 	return nil, items, nil
-}
-
-func (p *Provider) githubGet(
-	ctx context.Context,
-	rawURL string,
-) (*cache.BytesResponse, error) {
-	p.logger.Debug("github api: GET " + rawURL)
-	return p.network.CachedGetRequest(
-		ctx,
-		rawURL,
-		cache.BytesRequestOptions{Kind: cache.KindMetadata},
-	)
-}
-
-func checkGitHubMessage(data []byte) *ghApiMessage {
-	var msg *ghApiMessage
-	err := json.Unmarshal(data, &msg)
-	if err == nil && msg != nil && msg.Message != "" {
-		return msg
-	}
-	return nil
 }

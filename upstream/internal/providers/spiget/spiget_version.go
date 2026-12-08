@@ -11,16 +11,13 @@ import (
 	"github.com/mclucy/lucy/input"
 )
 
-// resolveResourceByProjectName resolves a resource for identity lookups such as
-// info and build listing. It keeps the lenient single-search-hit fallback that
-// explicit installs do not use.
+// resolveResourceByProjectName resolves a resource for identity lookups such
+// as info and build listing. It keeps the lenient single-search-hit fallback
+// that explicit installs do not use.
 func (p *Provider) resolveResourceByProjectName(
 	ctx context.Context,
 	name catalog.Name,
-) (
-	*resourceResponse,
-	error,
-) {
+) (*resourceResponse, error) {
 	resource, err := p.resolveCatalogueResource(ctx, name)
 	if err == nil {
 		return resource, nil
@@ -28,7 +25,6 @@ func (p *Provider) resolveResourceByProjectName(
 	if !errors.Is(err, ErrNoProject) {
 		return nil, err
 	}
-
 	// A lone search hit is accepted even when its name differs slightly; one
 	// result cannot be confused with another project.
 	results, err := p.searchResources(ctx, name.String())
@@ -38,31 +34,24 @@ func (p *Provider) resolveResourceByProjectName(
 	if len(results) == 1 && results[0].ID > 0 {
 		return p.getResource(ctx, results[0].ID)
 	}
-
 	return nil, ErrNoProject
 }
 
 // resolveCatalogueResource resolves the explicit identity a package request
-// carries. A numeric resource ID is Spiget's only stable, installable identity.
-// A display name is accepted only when exactly one resource matches it:
-// SpigotMC publishes distinct resources under identical names, and choosing one
-// of them would install an arbitrary project.
+// carries. A numeric resource ID is the only stable, installable identity. A
+// display name is accepted only when exactly one resource matches it, because
+// SpigotMC publishes distinct resources under identical names.
 func (p *Provider) resolveCatalogueResource(
 	ctx context.Context,
 	name catalog.Name,
-) (
-	*resourceResponse,
-	error,
-) {
+) (*resourceResponse, error) {
 	if id, ok := parseNumericResourceID(name); ok {
 		return p.getResource(ctx, id)
 	}
-
 	results, err := p.searchResources(ctx, name.String())
 	if err != nil {
 		return nil, err
 	}
-
 	wanted := input.UnicodeSlug(name.String())
 	matches := make([]resourceResponse, 0, 1)
 	seen := make(map[int64]struct{}, len(results))
@@ -80,31 +69,28 @@ func (p *Provider) resolveCatalogueResource(
 		seen[candidate.ID] = struct{}{}
 		matches = append(matches, candidate)
 	}
-
 	switch len(matches) {
 	case 0:
 		return nil, ErrNoProject
 	case 1:
 		return p.getResource(ctx, matches[0].ID)
-	default:
-		ids := make([]string, 0, len(matches))
-		for _, match := range matches {
-			ids = append(ids, strconv.FormatInt(match.ID, 10))
-		}
-		return nil, fmt.Errorf(
-			"%w: %q matches resources %s; use one Spiget resource ID",
-			ErrAmbiguousProject,
-			name,
-			strings.Join(ids, ", "),
-		)
 	}
+	ids := make([]string, 0, len(matches))
+	for _, match := range matches {
+		ids = append(ids, strconv.FormatInt(match.ID, 10))
+	}
+	return nil, fmt.Errorf(
+		"%w: %q matches resources %s; use one Spiget resource ID",
+		ErrAmbiguousProject,
+		name,
+		strings.Join(ids, ", "),
+	)
 }
 
 // downloadCapabilityError reports why a resource cannot provide a pinned
-// artifact at all. Premium resources have no public file; every resource must
-// report which version its single download URL serves; and an external URL must
-// name a plugin archive, because SpigotMC external resources sometimes point at
-// release pages instead.
+// artifact: a premium resource has no public file, every resource must report
+// which version its single download URL serves, and an external URL must name
+// a plugin archive.
 func downloadCapabilityError(resource resourceResponse) error {
 	if resource.Premium {
 		return fmt.Errorf(

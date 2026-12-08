@@ -7,9 +7,8 @@ import (
 	"github.com/mclucy/lucy/upstream"
 )
 
-// Builds lists every file published by a CurseForge project. project accepts
-// either a numeric mod ID or a slug. The list is unfiltered: no game version,
-// loader, channel, availability flag, or download URL state is excluded.
+// Builds lists every file published by a project. project accepts either a
+// numeric mod ID or a slug. The list is unfiltered.
 func (p *Provider) Builds(
 	ctx context.Context,
 	project string,
@@ -43,8 +42,7 @@ func (p *Provider) Builds(
 }
 
 // curseForgeLoaderMarkers holds the loader names CurseForge mixes into a
-// file's gameVersions list. Keys are the lowercase loader identifiers used by
-// the other providers.
+// file's gameVersions list.
 var curseForgeLoaderMarkers = map[string]struct{}{
 	"forge":      {},
 	"cauldron":   {},
@@ -66,10 +64,9 @@ var curseForgeLoaderMarkers = map[string]struct{}{
 	"travertine": {},
 }
 
-// splitGameVersions separates CurseForge's mixed gameVersions list into game
-// versions and loader identifiers. Game versions start with a digit; loader
-// markers are matched case-insensitively against the known loader names.
-// Unrecognized markers are left out rather than being misreported as either.
+// splitGameVersions separates the mixed gameVersions list into game versions
+// and loader identifiers. Game versions start with a digit; loader markers are
+// matched case-insensitively. Unrecognized markers are left out.
 func splitGameVersions(entries []string) (
 	gameVersions []string,
 	loaders []string,

@@ -63,7 +63,7 @@ func (k *Knowledge) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// ProjectDependency identifies one upstream project that a candidate declares.
+// ProjectDependency identifies one upstream project a candidate declares.
 type ProjectDependency struct {
 	Provider  catalog.Provider       `json:"provider" yaml:"provider"`
 	ProjectID string                 `json:"project_id" yaml:"project_id"`

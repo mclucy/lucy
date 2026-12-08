@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -36,7 +37,7 @@ func (p *Provider) ResolveLoaderVersion(
 	return LoaderVersion{
 		Version: version.Version(entry.Version),
 		Maven:   entry.Maven,
-		Hashes:  cloneHashes(entry.Hashes),
+		Hashes:  maps.Clone(entry.Hashes),
 	}, nil
 }
 

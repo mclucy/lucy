@@ -123,11 +123,15 @@ func TestDialectMatching(t *testing.T) {
 			if err != nil {
 				t.Fatalf("dialect: %v", err)
 			}
-			got, err := dialect.MatchText(testCase.constraint, Version(testCase.actual))
+			expr, err := dialect.ParseConstraint(testCase.constraint)
 			if err != nil {
-				t.Fatalf("match %q: %v", testCase.constraint, err)
+				t.Fatalf("parse %q: %v", testCase.constraint, err)
 			}
-			if got != testCase.want {
+			actual, err := dialect.ParseVersion(Version(testCase.actual))
+			if err != nil {
+				t.Fatalf("parse %q: %v", testCase.actual, err)
+			}
+			if got := dialect.Match(expr, actual); got != testCase.want {
 				t.Fatalf("match %q against %q = %v, want %v",
 					testCase.constraint, testCase.actual, got, testCase.want)
 			}

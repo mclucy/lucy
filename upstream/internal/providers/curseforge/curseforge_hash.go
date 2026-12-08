@@ -20,57 +20,30 @@ type fingerprintRequest struct {
 	Fingerprints []uint32 `json:"fingerprints"`
 }
 
-// fingerprintMatch is one exact fingerprint match. The response's top-level
-// ID is a project identity the official schema leaves unspecified, so matching
-// correlates on the file's own fileFingerprint and takes project ownership
-// from its modId.
+// fingerprintMatch is one exact fingerprint match. Matching correlates on the
+// file's own fileFingerprint and takes project ownership from its modId.
 type fingerprintMatch struct {
-	ID   int32        `json:"id"`
 	File fileResponse `json:"file"`
 }
 
-// fingerprintResponse wraps the /v1/fingerprints/432 response.
-// Verified against https://docs.curseforge.com/rest-api/#get-fingerprints-matches
-// Only exactMatches are decoded: partial and fuzzy matches do not describe the
-// exact artifact on disk and must never stand in for one.
+// fingerprintResponse wraps the /v1/fingerprints/432 response. Only
+// exactMatches are decoded: partial and fuzzy matches do not describe the
+// exact artifact on disk.
+// https://docs.curseforge.com/rest-api/#get-fingerprints-matches
 type fingerprintResponse struct {
 	Data struct {
 		ExactMatches []fingerprintMatch `json:"exactMatches"`
 	} `json:"data"`
 }
 
-// ReleaseByHash identifies the installed artifact by its MurmurHash
-// fingerprint and returns the release it was published as, in one lookup.
-// A fingerprint with no exact match is a miss with no error.
-func (p *Provider) ReleaseByHash(
-	ctx context.Context,
-	artifact upstream.ArtifactFingerprint,
-) (
-	upstream.Release,
-	bool,
-	error,
-) {
-	lookups := p.ReleasesByHash(
-		ctx,
-		[]upstream.ArtifactFingerprint{artifact},
-	)
-	result := lookups[0]
-	return result.Release, result.Matched, result.Err
-}
-
 // ReleasesByHash resolves every fingerprint into the release it was published
 // as, returning one result per input in input order.
 //
-// Fingerprints are deduplicated and looked up in bounded batches, so identical
-// inputs share one lookup and the number of requests does not grow with a
-// project's file count. Only exact matches count. An unknown fingerprint is a
-// miss, not an error. A transient batch failure is retried with backoff and
-// then isolated by splitting the batch within a bounded split budget; a part
-// that still fails is an error for every input it covered. A throttle that
-// asks for a delay ends the lookup: no smaller batch, refetch, or project
-// fan-out is sent before that delay passes. An exact match whose file or
-// project details cannot be completed is an incomplete lookup, reported as an
-// error rather than a miss.
+// Fingerprints are deduplicated and looked up in bounded batches. Only exact
+// matches count; an unknown fingerprint is a miss. A transient batch failure is
+// retried and then isolated by splitting; a throttle ends the lookup. An exact
+// match whose file or project details cannot be completed is an incomplete
+// lookup, reported as an error rather than a miss.
 func (p *Provider) ReleasesByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
@@ -86,36 +59,6 @@ func (p *Provider) ReleasesByHash(
 		return results
 	}
 
-	unique, indexByFingerprint := fingerprintIndex(artifacts, results)
-	files, fileErrors, throttle := retry.Batch[uint32, fileResponse]{
-		Size:    lookupBatchSize,
-		Split:   retry.SplitBatches,
-		Resolve: p.resolveFingerprintBatch,
-	}.All(ctx, unique)
-	for fingerprint, err := range fileErrors {
-		failFingerprint(results, indexByFingerprint, fingerprint, err)
-	}
-	if throttle != nil {
-		// Matched files still need requests to become releases.
-		failFiles(results, indexByFingerprint, files, throttle)
-		return results
-	}
-	throttle = p.refetchIncompleteFiles(ctx, files, indexByFingerprint, results)
-	if throttle != nil {
-		failFiles(results, indexByFingerprint, files, throttle)
-		return results
-	}
-	p.fillReleases(ctx, files, indexByFingerprint, results)
-	return results
-}
-
-// fingerprintIndex computes every artifact fingerprint and records computation
-// failures on their results. It returns the distinct fingerprints in first-seen
-// order and maps each fingerprint to the input positions that asked for it.
-func fingerprintIndex(
-	artifacts []upstream.ArtifactFingerprint,
-	results []upstream.ArtifactReleaseLookup,
-) ([]uint32, map[uint32][]int) {
 	unique := make([]uint32, 0, len(artifacts))
 	indexByFingerprint := make(map[uint32][]int, len(artifacts))
 	for i, artifact := range artifacts {
@@ -132,11 +75,34 @@ func fingerprintIndex(
 			i,
 		)
 	}
-	return unique, indexByFingerprint
+
+	files, fileErrors, throttle := retry.Batch[uint32, fileResponse]{
+		Size:    lookupBatchSize,
+		Split:   retry.SplitBatches,
+		Resolve: p.resolveFingerprintBatch,
+	}.All(ctx, unique)
+	for fingerprint, err := range fileErrors {
+		failFingerprint(results, indexByFingerprint, fingerprint, err)
+	}
+	if throttle != nil {
+		// Matched files still need requests to become releases.
+		failFiles(results, indexByFingerprint, files, throttle)
+		return results
+	}
+	if throttle = p.refetchIncompleteFiles(
+		ctx,
+		files,
+		indexByFingerprint,
+		results,
+	); throttle != nil {
+		failFiles(results, indexByFingerprint, files, throttle)
+		return results
+	}
+	p.fillReleases(ctx, files, indexByFingerprint, results)
+	return results
 }
 
-// failFingerprint records one error for every input that asked for fingerprint,
-// naming the fingerprint so a shared batch failure stays correlated per input.
+// failFingerprint records one error for every input that asked for fingerprint.
 func failFingerprint(
 	results []upstream.ArtifactReleaseLookup,
 	indexByFingerprint map[uint32][]int,
@@ -149,26 +115,8 @@ func failFingerprint(
 	}
 }
 
-// failMatchedFile records err for every input whose exact match resolved to
-// fingerprints and drops those matches so they cannot produce a release. A
-// matched artifact whose details cannot be completed is an incomplete lookup,
-// not a clean miss.
-func failMatchedFile(
-	results []upstream.ArtifactReleaseLookup,
-	indexByFingerprint map[uint32][]int,
-	files map[uint32]fileResponse,
-	fingerprints []uint32,
-	err error,
-) {
-	for _, fingerprint := range fingerprints {
-		failFingerprint(results, indexByFingerprint, fingerprint, err)
-		delete(files, fingerprint)
-	}
-}
-
 // failFiles records err for every matched file and drops it, so a lookup that
-// stops before its project fan-out reports an incomplete lookup instead of a
-// clean miss.
+// stops early reports an incomplete lookup instead of a clean miss.
 func failFiles(
 	results []upstream.ArtifactReleaseLookup,
 	indexByFingerprint map[uint32][]int,
@@ -181,13 +129,26 @@ func failFiles(
 	}
 }
 
+// failThese records err for the given fingerprints and drops their matches.
+func failThese(
+	results []upstream.ArtifactReleaseLookup,
+	indexByFingerprint map[uint32][]int,
+	files map[uint32]fileResponse,
+	fingerprints []uint32,
+	err error,
+) {
+	for _, fingerprint := range fingerprints {
+		failFingerprint(results, indexByFingerprint, fingerprint, err)
+		delete(files, fingerprint)
+	}
+}
+
 // resolveFingerprintBatch resolves one request's fingerprints into files. A
-// match is kept only when its wire fingerprint is in the uint32 fingerprint
-// space, names a requested input, and the record carries file identity. A
-// fingerprint the API omits stays a miss, unless the batch carries a match it
-// cannot correlate: such a match proves the batch matched something, so any
-// input it leaves undetermined is an incomplete lookup rather than a clean
-// miss.
+// match is kept only when its wire fingerprint is in the uint32 space, names a
+// requested input, and carries file identity. A fingerprint the API omits
+// stays a miss, unless the batch carries a match it cannot correlate: such a
+// match proves the batch matched something, so any input it leaves
+// undetermined is an incomplete lookup rather than a clean miss.
 func (p *Provider) resolveFingerprintBatch(
 	ctx context.Context,
 	batch []uint32,
@@ -223,22 +184,18 @@ func (p *Provider) resolveFingerprintBatch(
 			)
 			continue
 		}
-		if _, seen := files[fingerprint]; seen {
-			continue
+		if _, seen := files[fingerprint]; !seen {
+			files[fingerprint] = match.File
 		}
-		files[fingerprint] = match.File
 	}
 	if uncorrelated == 0 {
 		return files, errs, nil
 	}
-	// The batch matched at least one file, but this record cannot be tied
-	// to an input. Correlated matches stay matchable and inputs with a
-	// more specific error keep it; the rest are undetermined, not missing.
+	// The batch matched at least one file, but this record cannot be tied to
+	// an input. Correlated matches stay matchable and inputs with a more
+	// specific error keep it; the rest are undetermined, not missing.
 	for _, fingerprint := range batch {
-		if _, matched := files[fingerprint]; matched {
-			continue
-		}
-		if errs[fingerprint] != nil {
+		if _, matched := files[fingerprint]; matched || errs[fingerprint] != nil {
 			continue
 		}
 		errs[fingerprint] = fmt.Errorf(
@@ -252,11 +209,10 @@ func (p *Provider) resolveFingerprintBatch(
 }
 
 // refetchIncompleteFiles replaces inline match records that lack release
-// details with authoritative records from POST /v1/mods/files, batched by file
-// ID. Once a refetch is required, an omitted, incomplete or contradictory
-// authoritative record is an incomplete lookup for that input, never a
-// fallback to partial inline data and never a clean miss. A throttle ends the
-// fan-out; batches that were not sent report the same throttle.
+// details with authoritative records from POST /v1/mods/files. Once a refetch
+// is required, an omitted, incomplete or contradictory authoritative record is
+// an incomplete lookup, never a fallback to partial inline data and never a
+// clean miss. A throttle ends the fan-out; unsent batches report it.
 func (p *Provider) refetchIncompleteFiles(
 	ctx context.Context,
 	files map[uint32]fileResponse,
@@ -277,7 +233,6 @@ func (p *Provider) refetchIncompleteFiles(
 			fingerprint,
 		)
 	}
-
 	authoritative, fileErrors, throttle := retry.Batch[int32, fileResponse]{
 		Size:  lookupBatchSize,
 		Split: retry.SplitBatches,
@@ -290,7 +245,7 @@ func (p *Provider) refetchIncompleteFiles(
 		},
 	}.All(ctx, fileIDs)
 	for fileID, err := range fileErrors {
-		failMatchedFile(
+		failThese(
 			results,
 			indexByFingerprint,
 			files,
@@ -305,7 +260,7 @@ func (p *Provider) refetchIncompleteFiles(
 		}
 		file, ok := authoritative[fileID]
 		if !ok {
-			failMatchedFile(
+			failThese(
 				results,
 				indexByFingerprint,
 				files,
@@ -317,7 +272,7 @@ func (p *Provider) refetchIncompleteFiles(
 			)
 			continue
 		}
-		p.applyAuthoritativeFile(
+		validateAuthoritativeFile(
 			results,
 			indexByFingerprint,
 			files,
@@ -328,17 +283,21 @@ func (p *Provider) refetchIncompleteFiles(
 	return throttle
 }
 
-// applyAuthoritativeFile validates one authoritative file record against the
+// validateAuthoritativeFile checks one authoritative file record against the
 // exact matches that asked for it and replaces their inline records.
-func (p *Provider) applyAuthoritativeFile(
+func validateAuthoritativeFile(
 	results []upstream.ArtifactReleaseLookup,
 	indexByFingerprint map[uint32][]int,
 	files map[uint32]fileResponse,
 	fingerprints []uint32,
 	file fileResponse,
 ) {
+	fail := func(fingerprint uint32, err error) {
+		failFingerprint(results, indexByFingerprint, fingerprint, err)
+		delete(files, fingerprint)
+	}
 	if file.ModId == 0 {
-		failMatchedFile(
+		failThese(
 			results,
 			indexByFingerprint,
 			files,
@@ -351,52 +310,31 @@ func (p *Provider) applyAuthoritativeFile(
 		return
 	}
 	for _, fingerprint := range fingerprints {
-		if file.FileFingerprint != nil &&
-			*file.FileFingerprint != int64(fingerprint) {
-			failFingerprint(
-				results,
-				indexByFingerprint,
-				fingerprint,
-				fmt.Errorf(
-					"curseforge: file %d has fingerprint %d, exact match reported %d",
-					file.ID,
-					*file.FileFingerprint,
-					fingerprint,
-				),
-			)
-			delete(files, fingerprint)
-			continue
-		}
 		exactModID := files[fingerprint].ModId
-		if file.ModId != exactModID {
-			failFingerprint(
-				results,
-				indexByFingerprint,
+		switch {
+		case file.FileFingerprint != nil &&
+			*file.FileFingerprint != int64(fingerprint):
+			fail(fingerprint, fmt.Errorf(
+				"curseforge: file %d has fingerprint %d, exact match reported %d",
+				file.ID,
+				*file.FileFingerprint,
 				fingerprint,
-				fmt.Errorf(
-					"curseforge: file %d belongs to mod %d, exact match reported mod %d",
-					file.ID,
-					file.ModId,
-					exactModID,
-				),
-			)
-			delete(files, fingerprint)
-			continue
+			))
+		case file.ModId != exactModID:
+			fail(fingerprint, fmt.Errorf(
+				"curseforge: file %d belongs to mod %d, exact match reported mod %d",
+				file.ID,
+				file.ModId,
+				exactModID,
+			))
+		case !file.completeForRelease():
+			fail(fingerprint, fmt.Errorf(
+				"curseforge: file %d lookup returned incomplete release details",
+				file.ID,
+			))
+		default:
+			files[fingerprint] = file
 		}
-		if !file.completeForRelease() {
-			failFingerprint(
-				results,
-				indexByFingerprint,
-				fingerprint,
-				fmt.Errorf(
-					"curseforge: file %d lookup returned incomplete release details",
-					file.ID,
-				),
-			)
-			delete(files, fingerprint)
-			continue
-		}
-		files[fingerprint] = file
 	}
 }
 
@@ -415,13 +353,11 @@ func (p *Provider) fillReleases(
 	modIDs := make([]int32, 0, len(files))
 	seen := make(map[int32]struct{}, len(files))
 	for _, file := range files {
-		if _, ok := seen[file.ModId]; ok {
-			continue
+		if _, ok := seen[file.ModId]; !ok {
+			seen[file.ModId] = struct{}{}
+			modIDs = append(modIDs, file.ModId)
 		}
-		seen[file.ModId] = struct{}{}
-		modIDs = append(modIDs, file.ModId)
 	}
-
 	mods, modErrors, throttle := retry.Batch[int32, modResponse]{
 		Size:  lookupBatchSize,
 		Split: retry.SplitBatches,
@@ -440,7 +376,6 @@ func (p *Provider) fillReleases(
 			return byID, nil, nil
 		},
 	}.All(ctx, modIDs)
-
 	for fingerprint, file := range files {
 		if err := modErrors[file.ModId]; err != nil {
 			failFingerprint(results, indexByFingerprint, fingerprint, err)
@@ -449,24 +384,14 @@ func (p *Provider) fillReleases(
 		mod, ok := mods[file.ModId]
 		if !ok {
 			if throttle != nil {
-				failFingerprint(
-					results,
-					indexByFingerprint,
-					fingerprint,
-					throttle,
-				)
+				failFingerprint(results, indexByFingerprint, fingerprint, throttle)
 				continue
 			}
-			failFingerprint(
-				results,
-				indexByFingerprint,
-				fingerprint,
-				fmt.Errorf(
-					"curseforge: project %d is missing from the mods lookup for exact file %d",
-					file.ModId,
-					file.ID,
-				),
-			)
+			failFingerprint(results, indexByFingerprint, fingerprint, fmt.Errorf(
+				"curseforge: project %d is missing from the mods lookup for exact file %d",
+				file.ModId,
+				file.ID,
+			))
 			continue
 		}
 		if mod.Slug == "" {
@@ -491,9 +416,9 @@ func (p *Provider) fillReleases(
 	}
 }
 
-// fingerprintMatches returns CurseForge's exact matches for a sorted batch.
-// A 404 reports an empty match set. A partial result must be correlated per input.
-// Docs: https://docs.curseforge.com/rest-api/#get-fingerprints-matches
+// fingerprintMatches returns CurseForge's exact matches for a sorted batch. A
+// 404 reports an empty match set.
+// https://docs.curseforge.com/rest-api/#get-fingerprints-matches
 func (p *Provider) fingerprintMatches(
 	ctx context.Context,
 	fingerprints []uint32,
@@ -501,16 +426,17 @@ func (p *Provider) fingerprintMatches(
 	if len(fingerprints) == 0 {
 		return nil, nil
 	}
-	u := fmt.Sprintf("%s/v1/fingerprints/%d", baseUrl, minecraftGameId)
 	var resp fingerprintResponse
 	err := p.readPost(
 		ctx,
-		u,
+		fmt.Sprintf("%s/v1/fingerprints/%d", baseUrl, minecraftGameId),
 		fingerprintRequest{Fingerprints: fingerprints},
 		&resp,
 		func(resp *fingerprintResponse) error {
 			if resp.Data.ExactMatches == nil {
-				return fmt.Errorf("curseforge: fingerprint response has no exactMatches array")
+				return fmt.Errorf(
+					"curseforge: fingerprint response has no exactMatches array",
+				)
 			}
 			for _, match := range resp.Data.ExactMatches {
 				if _, requested := match.requestedFingerprint(fingerprints); !requested ||

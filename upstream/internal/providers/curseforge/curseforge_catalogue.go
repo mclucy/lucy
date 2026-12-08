@@ -18,9 +18,9 @@ func (p *Provider) Candidates(ctx context.Context, project, minecraft string, lo
 	if err != nil {
 		return nil, err
 	}
-	// Pagination is required: exact older files are not necessarily on page one.
-	// A Quilt request accepts both Quilt and Fabric files, so each loader
-	// filter is listed and the union is deduplicated by file identity.
+	// Pagination is required: older files are not necessarily on page one. A
+	// Quilt request accepts both Quilt and Fabric files, so each loader filter
+	// is listed and the union is deduplicated by file identity.
 	var files []fileResponse
 	seen := make(map[int32]bool)
 	for _, loaderType := range modLoaderTypes(loader) {

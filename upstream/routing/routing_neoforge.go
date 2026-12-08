@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/cache"
-	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
 	versionpkg "github.com/mclucy/lucy/version"
 )
@@ -22,8 +21,6 @@ var (
 
 type neoForgeMavenMetadata struct {
 	Versioning struct {
-		Latest   string   `xml:"latest"`
-		Release  string   `xml:"release"`
 		Versions []string `xml:"versions>version"`
 	} `xml:"versioning"`
 }
@@ -66,8 +63,8 @@ func (r *Router) neoForgeMetadata(
 }
 
 // neoForgePrefix names the loader version prefix for a Minecraft version. A
-// 1.x release drops the leading 1 (1.21.4 → 21.4.), while a year-based
-// release keeps its full version (26.3 → 26.3.).
+// 1.x release drops the leading 1 (1.21.4 → 21.4.), while a year-based release
+// keeps its full version (26.3 → 26.3.).
 func neoForgePrefix(gameVersion versionpkg.Version) (string, bool) {
 	parts := strings.Split(gameVersion.String(), ".")
 	if len(parts) < 2 {
@@ -118,18 +115,22 @@ func minecraftVersionOf(loader string) (versionpkg.Version, bool) {
 func (r *Router) neoForgePackage(
 	ctx context.Context,
 	minecraft versionpkg.Version,
-	id catalog.VersionedRef,
+	selector versionpkg.Version,
 ) (upstream.ResolvedPackage, error) {
 	gameVersion, err := minecraftVersionForInstall(minecraft, "neoforge")
 	if err != nil {
 		return upstream.ResolvedPackage{}, err
 	}
-
-	neoForgeVersion, err := r.neoForgeVersionFromPackageRef(ctx, id, gameVersion)
-	if err != nil {
-		return upstream.ResolvedPackage{}, err
+	neoForgeVersion := selector.String()
+	if floatingSelector(selector) {
+		if neoForgeVersion, err = r.neoForgeVersion(
+			ctx,
+			gameVersion,
+			selector,
+		); err != nil {
+			return upstream.ResolvedPackage{}, err
+		}
 	}
-
 	return upstream.ResolvedPackage{
 		FileURL: neoForgeInstallerURL(neoForgeVersion),
 		Filename: fmt.Sprintf(
@@ -137,20 +138,6 @@ func (r *Router) neoForgePackage(
 			neoForgeVersion,
 		),
 	}, nil
-}
-
-func (r *Router) neoForgeVersionFromPackageRef(
-	ctx context.Context,
-	ref catalog.VersionedRef,
-	gameVersion versionpkg.Version,
-) (string, error) {
-	if ref.Version != versionpkg.Beta &&
-		ref.Version != versionpkg.Stable &&
-		ref.Version != versionpkg.Any &&
-		ref.Version != versionpkg.Unknown {
-		return ref.Version.String(), nil
-	}
-	return r.neoForgeVersion(ctx, gameVersion, ref.Version)
 }
 
 // neoForgeVersion selects the newest NeoForge version for the Minecraft
@@ -165,7 +152,6 @@ func (r *Router) neoForgeVersion(
 	if err != nil {
 		return "", err
 	}
-
 	neoPrefix, ok := neoForgePrefix(gameVersion)
 	if !ok {
 		return "", fmt.Errorf(
@@ -173,7 +159,6 @@ func (r *Router) neoForgeVersion(
 			gameVersion,
 		)
 	}
-
 	matching := make([]string, 0, len(meta.Versioning.Versions))
 	for _, v := range meta.Versioning.Versions {
 		if strings.HasPrefix(v, neoPrefix) {
@@ -188,29 +173,22 @@ func (r *Router) neoForgeVersion(
 			neoForgeDocsURL,
 		)
 	}
-
-	switch selector {
-	case versionpkg.Stable:
-		for _, v := range slices.Backward(matching) {
-			if !isPrereleaseVersion(v) {
-				return v, nil
-			}
+	if selector == versionpkg.Beta {
+		return matching[len(matching)-1], nil
+	}
+	for _, v := range slices.Backward(matching) {
+		if !isPrereleaseVersion(v) {
+			return v, nil
 		}
+	}
+	if selector == versionpkg.Stable {
 		return "", fmt.Errorf(
 			"no stable NeoForge release found for Minecraft %s; see %s",
 			gameVersion,
 			neoForgeDocsURL,
 		)
-	case versionpkg.Beta:
-		return matching[len(matching)-1], nil
-	default:
-		for _, v := range slices.Backward(matching) {
-			if !isPrereleaseVersion(v) {
-				return v, nil
-			}
-		}
-		return matching[len(matching)-1], nil
 	}
+	return matching[len(matching)-1], nil
 }
 
 func isPrereleaseVersion(version string) bool {

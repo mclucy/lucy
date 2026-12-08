@@ -6,58 +6,28 @@ import (
 	"github.com/mclucy/lucy/catalog"
 )
 
-// projectResponse
-//
-// API Example:
-//   - https://api.modrinth.com/v2/project/P7dR8mSH
-//     (Fabric API)
-//   - https://api.modrinth.com/v2/project/1IjD5062
-//     (Continuity)
+// projectResponse is the Modrinth project schema, limited to the fields Lucy
+// reads. See https://api.modrinth.com/v2/project/P7dR8mSH.
 type projectResponse struct {
-	ClientSide       string    `json:"client_side"`
-	ServerSide       string    `json:"server_side"`
-	GameVersions     []string  `json:"game_versions"`
-	ID               string    `json:"id"`
-	Slug             string    `json:"slug"`
-	ProjectType      string    `json:"project_type"`
-	Team             string    `json:"team"`
-	Organization     string    `json:"organization"`
-	Title            string    `json:"title"`
-	Description      string    `json:"description"`
-	Body             string    `json:"body"`
-	BodyUrl          string    `json:"body_url"`
-	PublishedAt      time.Time `json:"published"`
-	Updated          time.Time `json:"updated"`
-	Approved         time.Time `json:"approved"`
-	Queued           any       `json:"queued"`
-	Status           string    `json:"status"`
-	RequestedStatus  any       `json:"requested_status"`
-	ModeratorMessage any       `json:"moderator_message"`
-	License          struct {
-		ID   string `json:"id"`
+	ClientSide  string `json:"client_side"`
+	ServerSide  string `json:"server_side"`
+	ID          string `json:"id"`
+	Slug        string `json:"slug"`
+	ProjectType string `json:"project_type"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Body        string `json:"body"`
+	DiscordUrl  string `json:"discord_url"`
+	IssuesUrl   string `json:"issues_url"`
+	SourceUrl   string `json:"source_url"`
+	WikiUrl     string `json:"wiki_url"`
+	License     struct {
 		Name string `json:"name"`
-		URL  any    `json:"url"`
 	} `json:"license"`
-	Downloads            int      `json:"downloads"`
-	Followers            int      `json:"followers"`
-	Categories           []string `json:"categories"`
-	AdditionalCategories []string `json:"additional_categories"`
-	Loaders              []string `json:"loaders"`
-	Versions             []string `json:"versions"`
-	IconUrl              string   `json:"icon_url"`
-	IssuesUrl            string   `json:"issues_url"`
-	SourceUrl            string   `json:"source_url"`
-	WikiUrl              string   `json:"wiki_url"`
-	DiscordUrl           string   `json:"discord_url"`
-	DonationUrls         []struct {
-		ID       string `json:"id"`
+	DonationUrls []struct {
 		Platform string `json:"platform"`
 		URL      string `json:"url"`
 	} `json:"donation_urls"`
-	Gallery            []any  `json:"gallery"`
-	Color              int    `json:"color"`
-	ThreadId           string `json:"thread_id"`
-	MonetizationStatus string `json:"monetization_status"`
 }
 
 func (p *projectResponse) ToProjectInformation() (info catalog.Metadata) {
@@ -68,126 +38,58 @@ func (p *projectResponse) ToProjectInformation() (info catalog.Metadata) {
 		License:     p.License.Name,
 		URLs:        make([]catalog.URL, 0),
 	}
-
-	if p.DiscordUrl != "" {
-		info.URLs = append(
-			info.URLs, catalog.URL{
-				Name: "Discord",
-				Type: catalog.URLForum,
-				URL:  p.DiscordUrl,
-			},
-		)
+	appendURL := func(name string, kind catalog.URLType, url string) {
+		if url == "" {
+			return
+		}
+		info.URLs = append(info.URLs, catalog.URL{Name: name, Type: kind, URL: url})
 	}
-
+	appendURL("Discord", catalog.URLForum, p.DiscordUrl)
 	if p.IssuesUrl != "" {
-		info.URLs = append(
-			info.URLs, catalog.URL{
-				Name: "Issues",
-				Type: catalog.URLSource,
-				URL:  "",
-			},
-		)
+		info.URLs = append(info.URLs, catalog.URL{
+			Name: "Issues",
+			Type: catalog.URLSource,
+		})
 	}
-
-	if p.SourceUrl != "" {
-		info.URLs = append(
-			info.URLs, catalog.URL{
-				Name: "Source",
-				Type: catalog.URLSource,
-				URL:  p.SourceUrl,
-			},
-		)
+	appendURL("Source", catalog.URLSource, p.SourceUrl)
+	appendURL("Wiki", catalog.URLWiki, p.WikiUrl)
+	for _, donation := range p.DonationUrls {
+		info.URLs = append(info.URLs, catalog.URL{
+			Name: donation.Platform,
+			Type: catalog.URLSponsor,
+			URL:  donation.URL,
+		})
 	}
-
-	if p.WikiUrl != "" {
-		info.URLs = append(
-			info.URLs, catalog.URL{
-				Name: "Wiki",
-				Type: catalog.URLWiki,
-				URL:  p.WikiUrl,
-			},
-		)
-	}
-
-	for _, donationUrl := range p.DonationUrls {
-		info.URLs = append(
-			info.URLs, catalog.URL{
-				Name: donationUrl.Platform,
-				Type: catalog.URLSponsor,
-				URL:  donationUrl.URL,
-			},
-		)
-	}
-
 	return info
 }
 
-// searchResultResponse
-//
-// Docs
-// https://docs.modrinth.com/api/operations/searchprojects/
-//
-// Example
-// https://api.modrinth.com/v2/search?query=carpet&limit=100&index=relevance&facets=%5B%5B%22server_side:required%22,%22server_side:optional%22%5D%5D
+// searchResultResponse is the Modrinth search payload.
 type searchResultResponse struct {
-	Hits      []*hit `json:"hits"`
-	Offset    int    `json:"offset"`
-	Limit     int    `json:"limit"`
-	TotalHits int    `json:"total_hits"`
+	Hits []*hit `json:"hits"`
 }
 
 type hit struct {
-	ProjectId         string    `json:"project_id"`
-	ProjectType       string    `json:"project_type"`
-	Slug              string    `json:"slug"`
-	Author            string    `json:"author"`
-	Title             string    `json:"title"`
-	Description       string    `json:"description"`
-	Categories        []string  `json:"categories"`
-	DisplayCategories []string  `json:"display_categories"`
-	Versions          []string  `json:"versions"`
-	Downloads         int       `json:"downloads"`
-	Follows           int       `json:"follows"`
-	IconUrl           string    `json:"icon_url"`
-	DateCreated       time.Time `json:"date_created"`
-	DateModified      time.Time `json:"date_modified"`
-	LatestVersion     string    `json:"latest_version"`
-	License           string    `json:"license"`
-	ClientSide        string    `json:"client_side"`
-	ServerSide        string    `json:"server_side"`
-	Gallery           []string  `json:"gallery"`
-	FeaturedGallery   *string   `json:"featured_gallery"`
-	Color             *int      `json:"color"`
+	Slug         string    `json:"slug"`
+	Title        string    `json:"title"`
+	Description  string    `json:"description"`
+	Downloads    int       `json:"downloads"`
+	DateModified time.Time `json:"date_modified"`
 }
 
-// versionResponse
-//
-// Docs
-// https://docs.modrinth.com/api/operations/getversion/
-//
-// Example
-// https://api.modrinth.com/v2/version/F7LVluUL
+// versionResponse is the Modrinth version schema, limited to the fields Lucy
+// reads. See https://api.modrinth.com/v2/version/F7LVluUL.
 type versionResponse struct {
-	GameVersions    []string               `json:"game_versions"`
-	Loaders         []string               `json:"loaders"`
-	ID              string                 `json:"id"`
-	ProjectId       string                 `json:"project_id"`
-	AuthorId        string                 `json:"author_id"`
-	Featured        bool                   `json:"featured"`
-	Name            string                 `json:"name"`
-	VersionNumber   string                 `json:"version_number"`
-	Changelog       string                 `json:"changelog"`
-	ChangelogUrl    string                 `json:"changelog_url"`
-	DatePublished   time.Time              `json:"date_published"`
-	Downloads       int                    `json:"downloads"`
-	VersionType     string                 `json:"version_type"`
-	Status          string                 `json:"status"`
-	RequestedStatus any                    `json:"requested_status"`
-	Files           []fileResponse         `json:"files"`
-	Dependencies    []dependenciesResponse `json:"dependencies"`
+	GameVersions  []string               `json:"game_versions"`
+	Loaders       []string               `json:"loaders"`
+	ID            string                 `json:"id"`
+	ProjectId     string                 `json:"project_id"`
+	VersionNumber string                 `json:"version_number"`
+	DatePublished time.Time              `json:"date_published"`
+	VersionType   string                 `json:"version_type"`
+	Status        string                 `json:"status"`
+	Files         []fileResponse         `json:"files"`
+	Dependencies  []dependenciesResponse `json:"dependencies"`
 }
-
-type dependencyType string
 
 type fileResponse struct {
 	ID     string `json:"id"`
@@ -198,13 +100,11 @@ type fileResponse struct {
 	URL       string `json:"url"`
 	Filename  string `json:"filename"`
 	IsPrimary bool   `json:"primary"`
-	Size      int    `json:"size"`
 	FileType  string `json:"file_type"`
 }
 
 type dependenciesResponse struct {
-	VersionId      string         `json:"version_id"`
-	ProjectId      string         `json:"project_id"`
-	FileName       string         `json:"file_name"`
-	DependencyType dependencyType `json:"dependency_type"`
+	VersionId      string `json:"version_id"`
+	ProjectId      string `json:"project_id"`
+	DependencyType string `json:"dependency_type"`
 }

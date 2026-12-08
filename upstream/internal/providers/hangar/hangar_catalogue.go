@@ -12,11 +12,10 @@ import (
 )
 
 // Candidates lists Hangar releases for one explicit project identity. Each
-// candidate comes from the requested Hangar platform only: Hangar publishes
-// platform-specific downloads, so another platform's file is never a
-// substitute. Minecraft compatibility is enforced only where Hangar's
-// platformDependencies enumerate Minecraft versions; otherwise the candidate
-// marks compatibility unknown instead of claiming it.
+// candidate comes from the requested Hangar platform only, because Hangar
+// publishes platform-specific downloads. Minecraft compatibility is enforced
+// only where Hangar's platformDependencies enumerate Minecraft versions;
+// otherwise the candidate marks compatibility unknown.
 func (p *Provider) Candidates(
 	ctx context.Context,
 	project, minecraft string,
@@ -25,7 +24,6 @@ func (p *Provider) Candidates(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
 	platformKeys, supported := hangarPlatformKeysFor(loader)
 	if !supported {
 		return nil, fmt.Errorf(
@@ -33,7 +31,6 @@ func (p *Provider) Candidates(
 			loader,
 		)
 	}
-
 	resolved, err := p.getProject(ctx, catalog.Name(project))
 	if err != nil {
 		return nil, err
@@ -45,32 +42,25 @@ func (p *Provider) Candidates(
 			project,
 		)
 	}
-
 	versions, err := p.listProjectVersions(ctx, resolved)
 	if err != nil {
 		return nil, err
 	}
-
 	projectID := strconv.FormatInt(resolved.ID, 10)
-	minecraftVersion := versionpkg.Version(
-		strings.TrimSpace(minecraft),
-	)
+	minecraftVersion := versionpkg.Version(strings.TrimSpace(minecraft))
 	minecraftKnown := minecraftVersion != "" &&
 		!minecraftVersion.CanInfer() &&
 		!minecraftVersion.IsInvalid()
-
 	candidates := make([]upstream.Candidate, 0, len(versions))
 	for i := range versions {
 		version := &versions[i]
 		if version.ProjectID != 0 && version.ProjectID != resolved.ID {
 			continue
 		}
-
 		platformKey, download, ok := version.candidateDownload(platformKeys)
 		if !ok {
 			continue
 		}
-
 		filename := download.metadataFilename()
 		fileURL := download.URL()
 		if filename == "" || fileURL == "" ||
@@ -79,14 +69,11 @@ func (p *Provider) Candidates(
 			// from Hangar metadata, so the lock could not pin them honestly.
 			continue
 		}
-
 		compatibilityUnknown := false
 		if hangarPlatformTracksMinecraft(platformKey) {
 			declared, present := version.platformDependenciesFor(platformKey)
 			switch {
-			case !present:
-				compatibilityUnknown = true
-			case !minecraftKnown:
+			case !present || !minecraftKnown:
 				compatibilityUnknown = true
 			case !containsMinecraft(declared, string(minecraftVersion)):
 				continue
@@ -96,7 +83,6 @@ func (p *Provider) Candidates(
 			// Minecraft versions, so Hangar cannot verify this claim.
 			compatibilityUnknown = true
 		}
-
 		dependencies, dependenciesKnown := version.candidateDependencies(
 			platformKey,
 		)
@@ -104,7 +90,6 @@ func (p *Provider) Candidates(
 		if hash := download.SHA256(); hash != "" {
 			hashes["sha256"] = hash
 		}
-
 		knowledge := upstream.KnowledgeKnown
 		if !dependenciesKnown {
 			knowledge |= upstream.KnowledgeDependenciesUnknown
@@ -112,7 +97,6 @@ func (p *Provider) Candidates(
 		if compatibilityUnknown {
 			knowledge |= upstream.KnowledgeCompatibilityUnknown
 		}
-
 		candidates = append(candidates, upstream.Candidate{
 			Artifact: catalog.Artifact{
 				Provider:  catalog.ProviderHangar,
@@ -131,7 +115,6 @@ func (p *Provider) Candidates(
 			Knowledge:    knowledge,
 		})
 	}
-
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf(
 			"hangar project %s has no downloadable %s build for Minecraft %s",
@@ -144,8 +127,8 @@ func (p *Provider) Candidates(
 }
 
 // candidateDownload selects the download for exactly the requested platform.
-// An unspecified ecosystem uses the documented preferred-platform order. It
-// never crosses from an explicitly requested platform to another platform.
+// An unspecified ecosystem uses the documented preferred-platform order and
+// never crosses from an explicitly requested platform to another.
 func (v *hangarVersion) candidateDownload(
 	requested []string,
 ) (string, hangarDownload, bool) {
@@ -155,10 +138,7 @@ func (v *hangarVersion) candidateDownload(
 	}
 	for _, platform := range platforms {
 		download, ok := v.downloadForPlatformKey(platform)
-		if !ok {
-			continue
-		}
-		if download.URL() == "" {
+		if !ok || download.URL() == "" {
 			continue
 		}
 		return platform, download, true

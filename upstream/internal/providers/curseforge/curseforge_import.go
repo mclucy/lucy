@@ -61,8 +61,7 @@ func (p *Provider) ResolveImportPack(
 	}, nil
 }
 
-// resolveModpack resolves project to a mod in the modpack class. A numeric
-// project is a mod ID; anything else is a slug.
+// resolveModpack resolves project to a mod in the modpack class.
 func (p *Provider) resolveModpack(
 	ctx context.Context,
 	project string,
@@ -85,21 +84,27 @@ func (p *Provider) resolveModpack(
 	return mod, nil
 }
 
-// resolveModpackSlug looks up a modpack by slug within the modpack class. It
-// mirrors resolveSlug, which searches the mod class only.
 func (p *Provider) resolveModpackSlug(
 	ctx context.Context,
 	slug catalog.Name,
 ) (*modResponse, error) {
-	return resolveProjectCandidates(ctx, slug, p.lookupModpackSlug)
+	return resolveProjectCandidates(ctx, slug, func(
+		ctx context.Context,
+		slug catalog.Name,
+	) (*modResponse, error) {
+		return p.resolveSlugInClass(ctx, slug, modpacksClassId)
+	})
 }
 
-func (p *Provider) lookupModpackSlug(
+// resolveSlugInClass resolves a slug within one project class and requires an
+// exact match. CurseForge has no get-by-slug endpoint.
+func (p *Provider) resolveSlugInClass(
 	ctx context.Context,
 	slug catalog.Name,
+	classID int,
 ) (*modResponse, error) {
 	var resp searchResponse
-	if err := p.get(ctx, slugSearchUrlForClass(slug, modpacksClassId), &resp); err != nil {
+	if err := p.get(ctx, slugSearchUrlForClass(slug, classID), &resp); err != nil {
 		return nil, err
 	}
 	if len(resp.Data) == 0 {
@@ -148,24 +153,25 @@ func (p *Provider) selectModpackFile(
 	}
 	file := newestReleaseFile(files)
 	if file == nil {
-		return nil, fmt.Errorf("%w: %s has no available files", ErrFileUnavailable, mod.Slug)
+		return nil, fmt.Errorf(
+			"%w: %s has no available files",
+			ErrFileUnavailable,
+			mod.Slug,
+		)
 	}
 	return file, nil
 }
 
 // newestReleaseFile returns the newest available file, preferring release
-// channel files over beta and alpha ones. Newest means the latest FileDate,
-// with the higher file ID breaking ties. It returns nil when no file is
-// available.
+// channel files. Ties break on the higher file ID.
 func newestReleaseFile(files []fileResponse) *fileResponse {
 	var best *fileResponse
 	for i := range files {
-		f := &files[i]
-		if !f.IsAvailable {
+		if !files[i].IsAvailable {
 			continue
 		}
-		if best == nil || fileRanksAbove(f, best) {
-			best = f
+		if best == nil || fileRanksAbove(&files[i], best) {
+			best = &files[i]
 		}
 	}
 	return best
@@ -185,8 +191,8 @@ func fileRanksAbove(a, b *fileResponse) bool {
 	return a.ID > b.ID
 }
 
-// serverPackFor returns the server pack for file: the file itself when it is
-// a server pack, otherwise the file named by its serverPackFileId.
+// serverPackFor returns the server pack for file: the file itself when it is a
+// server pack, otherwise the file named by its serverPackFileId.
 func (p *Provider) serverPackFor(
 	ctx context.Context,
 	modID int32,
