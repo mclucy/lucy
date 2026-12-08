@@ -12,18 +12,12 @@ func discoverCatServer(s *scan) ([]Installation, []Finding) {
 	return discoverProductCandidates(s, inspectCatServerInstallation)
 }
 
-func inspectCatServerInstallation(
-	s *scan,
-	primary *artifact,
-) ([]Installation, error) {
-	manifest, ok, err := readProductManifest(s, primary)
-	if err != nil || !ok {
-		return nil, err
-	}
+func inspectCatServerInstallation(p *probe) []Installation {
+	manifest := p.manifest()
 	if manifestMainValue(manifest, "implementation-title") != "CatServer" ||
 		manifestMainValue(manifest, "main-class") !=
 			"catserver.server.CatServerLaunch" {
-		return nil, nil
+		return nil
 	}
 
 	version := versionpkg.Version(
@@ -36,11 +30,13 @@ func inspectCatServerInstallation(
 			"git-CatServer-",
 		)
 	}
-	if !hasConcreteVersion(gameVersion) {
-		return nil, nil
+	if !concreteVersion(gameVersion) {
+		return nil
 	}
-
-	identity := NewHybridIdentity("catserver", version, gameVersion)
-	installation := NewInstallation(identity, primary.Path())
-	return []Installation{installation}, nil
+	return []Installation{
+		NewInstallation(
+			NewHybridIdentity("catserver", version, gameVersion),
+			p.primary.Path(),
+		),
+	}
 }

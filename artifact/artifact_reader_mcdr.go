@@ -49,7 +49,6 @@ func mcdrDecodedDescriptor(
 		VersionDialect: version.DialectMCDR,
 		NestedPath:     member,
 		DescriptorPath: "mcdreforged.plugin.json",
-		Dependencies:   []catalog.DescriptorDependency{},
 	}
 	for id, rangeText := range descriptor.Dependencies {
 		module.Dependencies = append(module.Dependencies, catalog.DescriptorDependency{
@@ -77,21 +76,14 @@ func mcdrDecodedDescriptor(
 			if err != nil {
 				return nil, err
 			}
-			if content == nil {
-				continue
-			}
 			for _, requirement := range mcdrRequirements(content) {
-				module.Dependencies = append(
-					module.Dependencies,
-					catalog.DescriptorDependency{
-						ID:   requirement,
-						Role: catalog.DependencyPython,
-					},
-				)
+				module.Dependencies = append(module.Dependencies, catalog.DescriptorDependency{
+					ID:   requirement,
+					Role: catalog.DependencyPython,
+				})
 			}
 		}
 	}
-
 	var decoded decodedModule = moduleOnly{Module: module}
 	if view == packageDescriptors {
 		dependencies, err := packageDependenciesFromModule(
@@ -117,16 +109,13 @@ func mcdrMetadata(descriptor *fileschema.FileMcdrPluginIdentifier) catalog.Metad
 	for i, author := range descriptor.Author {
 		authors[i] = catalog.Person{Name: author}
 	}
-	urls := make([]catalog.URL, 0, 1)
+	var urls []catalog.URL
 	if descriptor.Link != "" {
-		urls = append(
-			urls,
-			catalog.URL{
-				Name: "Link",
-				Type: catalog.URLSource,
-				URL:  descriptor.Link,
-			},
-		)
+		urls = []catalog.URL{{
+			Name: "Link",
+			Type: catalog.URLSource,
+			URL:  descriptor.Link,
+		}}
 	}
 	return catalog.Metadata{
 		Title:       descriptor.Name,

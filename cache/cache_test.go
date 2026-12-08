@@ -24,15 +24,12 @@ func TestClientCloseUnusedDoesNotCreateRoot(t *testing.T) {
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("closing an unused client created %s: %v", root, err)
 	}
-	if client.Exist("anything") {
-		t.Fatal("closed unused client reported a hit")
+	if entries := client.All(); len(entries) != 0 {
+		t.Fatal("closed unused client reported entries")
 	}
 	hit, reader, _, err := client.Get("anything")
 	if err != nil || hit || reader != nil {
 		t.Fatalf("closed unused Get = %v, %v, %v", hit, reader, err)
-	}
-	if err := client.Flush(); err != nil {
-		t.Fatalf("flush closed unused client: %v", err)
 	}
 }
 
@@ -129,7 +126,7 @@ func TestClientGetRejectsExpiredEntry(t *testing.T) {
 	}
 }
 
-func TestClientFlushPersistsIndex(t *testing.T) {
+func TestIndexSnapshotPersists(t *testing.T) {
 	t.Parallel()
 	fixture := newCacheFixture(t)
 	root := filepath.Join(t.TempDir(), "cache")
@@ -153,7 +150,7 @@ func TestClientFlushPersistsIndex(t *testing.T) {
 	entry.Key = "key-flushed"
 	client.cache().index.delete(original)
 	client.cache().index.put("key-flushed", &entry)
-	if err := client.Flush(); err != nil {
+	if err := client.cache().index.writeSnapshot(); err != nil {
 		t.Fatalf("flush index: %v", err)
 	}
 
@@ -182,7 +179,7 @@ func TestClientCloseDisablesOpenedStore(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatalf("close client: %v", err)
 	}
-	if client.Exist(entryKey) {
+	if hit, _, _, _ := client.Get(entryKey); hit {
 		t.Fatal("closed client reported a hit")
 	}
 	hit, reader, _, err := client.Get(entryKey)
@@ -191,9 +188,6 @@ func TestClientCloseDisablesOpenedStore(t *testing.T) {
 	}
 	if entries := client.All(); len(entries) != 0 {
 		t.Fatalf("closed client lists %d entries", len(entries))
-	}
-	if err := client.Flush(); err != nil {
-		t.Fatalf("flush closed client: %v", err)
 	}
 	if err := client.Close(); err != nil {
 		t.Fatalf("close client twice: %v", err)

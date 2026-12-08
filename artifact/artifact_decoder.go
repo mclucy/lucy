@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -13,7 +14,10 @@ import (
 // reader view.
 //
 //sumtype:decl
-type decodedModule interface{ isDecodedModule() }
+type decodedModule interface {
+	isDecodedModule()
+	descriptor() catalog.DescriptorModule
+}
 
 // moduleOnly is the resolver view of one descriptor module.
 type moduleOnly struct {
@@ -35,16 +39,10 @@ type packageView struct {
 
 func (moduleOnly) isDecodedModule()  {}
 func (packageView) isDecodedModule() {}
-
-func descriptorModule(module decodedModule) catalog.DescriptorModule {
-	switch module := module.(type) {
-	case moduleOnly:
-		return module.Module
-	case packageView:
-		return module.Module
-	}
-	return catalog.DescriptorModule{}
+func (m moduleOnly) descriptor() catalog.DescriptorModule {
+	return m.Module
 }
+func (m packageView) descriptor() catalog.DescriptorModule { return m.Module }
 
 // decodedDescriptor is one descriptor file together with the archive entries
 // that carry further descriptors.
@@ -59,29 +57,21 @@ type decodedDescriptor struct {
 func (d decodedDescriptor) catalogModules() []catalog.DescriptorModule {
 	modules := make([]catalog.DescriptorModule, 0, len(d.Modules))
 	for _, decoded := range d.Modules {
-		modules = append(modules, descriptorModule(decoded))
+		modules = append(modules, decoded.descriptor())
 	}
 	return modules
 }
 
 // packageInfo projects the reader view into a discovered package.
 func (view packageView) packageInfo(filePath string) PackageInfo {
-	ecosystem := view.Ecosystem
-	if ecosystem == "" {
-		ecosystem = view.Module.Ecosystem
-	}
-	packageVersion := view.Version
-	if packageVersion == "" {
-		packageVersion = view.Module.Version
-	}
 	return PackageInfo{
 		Ref: catalog.VersionedRef{
 			Ref: catalog.Ref{
 				Name:     input.ToProjectName(view.Module.ID),
 				Provider: catalog.ProviderUnknown,
 			},
-			Ecosystem: ecosystem,
-			Version:   packageVersion,
+			Ecosystem: cmp.Or(view.Ecosystem, view.Module.Ecosystem),
+			Version:   cmp.Or(view.Version, view.Module.Version),
 		},
 		FilePath:     filePath,
 		Dependencies: view.Dependencies,
@@ -98,19 +88,12 @@ func packageDependenciesFromModule(
 	roles map[string]catalog.DependencyRole,
 	names map[string]string,
 ) ([]catalog.Dependency, error) {
-	dependencies := make(
-		[]catalog.Dependency,
-		0,
-		len(module.Dependencies),
-	)
+	dependencies := make([]catalog.Dependency, 0, len(module.Dependencies))
 	for _, dependency := range module.Dependencies {
 		if dependency.Role == catalog.DependencyPython {
 			continue
 		}
-		constraint, err := dependencyExpr(
-			dependency,
-			module.VersionDialect,
-		)
+		constraint, err := dependencyExpr(dependency, module.VersionDialect)
 		if err != nil {
 			return nil, err
 		}
@@ -125,8 +108,9 @@ func packageDependenciesFromModule(
 			catalog.DependencySuggested, catalog.DependencyEmbedded,
 			catalog.DependencyServerProvided, catalog.DependencyPython:
 			role = cmp.Or(delivery, role)
+		default:
+			role = cmp.Or(delivery, role)
 		}
-
 		name := dependency.ID
 		if mapped, ok := names[dependency.ID]; ok {
 			name = mapped
@@ -148,6 +132,68 @@ func packageDependenciesFromModule(
 	return dependencies, nil
 }
 
+// packageInfosFromDecoded projects the reader view of every module, except
+// those the loader keeps out of the package listing.
+func packageInfosFromDecoded(
+	filePath string,
+	decoded *decodedDescriptor,
+) []PackageInfo {
+	if decoded == nil {
+		return nil
+	}
+	infos := make([]PackageInfo, 0, len(decoded.Modules))
+	for _, module := range decoded.Modules {
+		view, ok := module.(packageView)
+		if !ok || view.Skip {
+			continue
+		}
+		infos = append(infos, view.packageInfo(filePath))
+	}
+	return infos
+}
+
+// persons keeps the declared author names, in order.
+func persons(names []string) []catalog.Person {
+	people := make([]catalog.Person, len(names))
+	for i, name := range names {
+		people[i] = catalog.Person{Name: name}
+	}
+	return people
+}
+
+// trimmedPersons keeps the names that identify a person. A descriptor that
+// separates authors by commas leaves surrounding whitespace.
+func trimmedPersons(names []string) []catalog.Person {
+	people := make([]catalog.Person, 0, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			people = append(people, catalog.Person{Name: name})
+		}
+	}
+	return people
+}
+
+// contactURLs maps a descriptor contact table onto the three link types Lucy
+// reports.
+func contactURLs(contact map[string]string) []catalog.URL {
+	specs := [...]struct {
+		key, name string
+		kind      catalog.URLType
+	}{
+		{"homepage", "Homepage", catalog.URLHome},
+		{"sources", "Source", catalog.URLSource},
+		{"issues", "Issues", catalog.URLIssues},
+	}
+	urls := make([]catalog.URL, 0, len(specs))
+	for _, spec := range specs {
+		if url := contact[spec.key]; url != "" {
+			urls = append(urls, catalog.URL{Name: spec.name, Type: spec.kind, URL: url})
+		}
+	}
+	return urls
+}
+
+// clientSideOnly reports a descriptor that applies only to the physical client.
 func clientSideOnly(side string) bool {
 	return strings.EqualFold(strings.TrimSpace(side), "client")
 }
@@ -195,33 +241,8 @@ func conjunctionExpr(left, right version.Expr) version.Expr {
 	result := make(version.Expr, 0, len(left)*len(right))
 	for _, leftClause := range left {
 		for _, rightClause := range right {
-			clause := make(
-				[]version.SubExpr,
-				0,
-				len(leftClause)+len(rightClause),
-			)
-			clause = append(clause, leftClause...)
-			clause = append(clause, rightClause...)
-			result = append(result, clause)
+			result = append(result, slices.Concat(leftClause, rightClause))
 		}
 	}
 	return result
-}
-
-func packageInfosFromDecoded(
-	filePath string,
-	decoded *decodedDescriptor,
-) []PackageInfo {
-	if decoded == nil {
-		return nil
-	}
-	infos := make([]PackageInfo, 0, len(decoded.Modules))
-	for _, module := range decoded.Modules {
-		view, ok := module.(packageView)
-		if !ok || view.Skip {
-			continue
-		}
-		infos = append(infos, view.packageInfo(filePath))
-	}
-	return infos
 }

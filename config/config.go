@@ -50,44 +50,35 @@ type WriteResult struct {
 // path disables the global scope, so workspace settings and Java selection
 // still work without a user configuration directory.
 func Open(workspaceRoot, globalPath string, logger *log.Logger) (*Service, error) {
-	if globalPath == "" {
-		return newService(workspaceRoot, "", errors.New("global configuration path is unavailable"), logger)
-	}
-	return newService(workspaceRoot, globalPath, nil, logger)
-}
-
-// New resolves the user configuration directory and opens the service for
-// root. An unavailable directory only fails requests for the global scope.
-func New(root string, logger *log.Logger) (*Service, error) {
-	directory, err := os.UserConfigDir()
-	if err != nil {
-		return newService(root, "", fmt.Errorf("locate global config directory: %w", err), logger)
-	}
-	return Open(root, filepath.Join(directory, "lucy", "config.yaml"), logger)
-}
-
-func newService(workspaceRoot, globalPath string, globalPathErr error, logger *log.Logger) (*Service, error) {
 	absolute, err := filepath.Abs(workspaceRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace directory: %w", err)
 	}
-	service := &Service{
-		root:   absolute,
-		logger: logger,
-		global: loadLayer(globalPath, globalPathErr),
-		workspace: loadLayer(
-			filepath.Join(absolute, filepath.FromSlash(WorkspaceFilename)),
-			nil,
-		),
+	service := &Service{root: absolute, logger: logger}
+	if globalPath == "" {
+		service.global = layer{
+			values:  &Values{},
+			pathErr: errors.New("global configuration path is unavailable"),
+		}
+	} else {
+		service.global = loadLayer(globalPath)
 	}
+	service.workspace = loadLayer(filepath.Join(absolute, filepath.FromSlash(WorkspaceFilename)))
 	service.refresh()
 	return service, nil
 }
 
-func loadLayer(path string, pathErr error) layer {
-	if pathErr != nil {
-		return layer{path: path, values: &Values{}, pathErr: pathErr}
+// New opens configuration at the default user and workspace paths. An
+// unavailable user directory does not disable workspace settings.
+func New(root string, logger *log.Logger) (*Service, error) {
+	directory, err := os.UserConfigDir()
+	if err != nil {
+		return Open(root, "", logger)
 	}
+	return Open(root, filepath.Join(directory, "lucy", "config.yaml"), logger)
+}
+
+func loadLayer(path string) layer {
 	values, err := configFile(path).Read()
 	switch {
 	case err == nil:
@@ -105,20 +96,17 @@ func loadLayer(path string, pathErr error) layer {
 
 func (s *Service) refresh() {
 	s.effective = overlay(s.global.values, s.workspace.values)
-	s.globalEffective = overlay(s.global.values, &Values{})
+	s.globalEffective = overlay(s.global.values, nil)
 }
 
 func (s *Service) remember(scope Scope, values *Values) {
-	switch scope {
-	case WorkspaceScope:
-		s.workspace.values = values
-		s.workspace.exists = true
-		s.workspace.readErr = nil
-	case GlobalScope:
-		s.global.values = values
-		s.global.exists = true
-		s.global.readErr = nil
+	loaded := &s.workspace
+	if scope == GlobalScope {
+		loaded = &s.global
 	}
+	loaded.values = values
+	loaded.exists = true
+	loaded.readErr = nil
 	s.refresh()
 }
 
@@ -139,9 +127,8 @@ func (s *Service) file(scope Scope) (document.Service[Values], error) {
 			return document.Service[Values]{}, s.global.pathErr
 		}
 		return configFile(s.global.path), nil
-	default:
-		return document.Service[Values]{}, fmt.Errorf("unknown config scope")
 	}
+	return document.Service[Values]{}, fmt.Errorf("unknown config scope")
 }
 
 // view returns the effective configuration of scope. A global view excludes
@@ -170,9 +157,8 @@ func (s *Service) view(scope Scope) (*Values, error) {
 			return nil, s.global.readErr
 		}
 		return s.effective, nil
-	default:
-		return nil, fmt.Errorf("unknown config scope")
 	}
+	return nil, fmt.Errorf("unknown config scope")
 }
 
 func missingConfigError(path string, scope Scope) error {

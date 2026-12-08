@@ -2,7 +2,6 @@ package discovery
 
 import (
 	"slices"
-	"sort"
 )
 
 // Finding is one typed observation condition.
@@ -141,8 +140,7 @@ func installationMatchesMembers(
 		return false
 	}
 	for _, file := range installation.Files {
-		role, ok := members[file.Path]
-		if !ok || role != file.Role {
+		if role, ok := members[file.Path]; !ok || role != file.Role {
 			return false
 		}
 	}
@@ -156,8 +154,6 @@ func (r *Result) SelectionFindings() []Finding {
 		return nil
 	}
 	switch selection := r.Selection.(type) {
-	case NoSelection, UnsupportedSelection:
-		return nil
 	case Selected:
 		return r.selectedFindings(selection)
 	case AmbiguousSelection:
@@ -170,8 +166,7 @@ func (r *Result) SelectionFindings() []Finding {
 		}}
 	case MissingDeclaredSelection:
 		return []Finding{MissingDeclaredInstallation{}}
-	case InvalidSelection:
-		return nil
+	case InvalidSelection, NoSelection, UnsupportedSelection:
 	}
 	return nil
 }
@@ -189,8 +184,7 @@ func (r *Result) selectedFindings(selected Selected) []Finding {
 	}
 	for index := range r.Installations {
 		installation := &r.Installations[index]
-		if installation == selected.Installation ||
-			!launchableInstallation(installation) {
+		if installation == selected.Installation || !launchableInstallation(installation) {
 			continue
 		}
 		entry := chooseEntryPoint(installation)
@@ -205,15 +199,12 @@ func (r *Result) selectedFindings(selected Selected) []Finding {
 	return findings
 }
 
-// observedIdentities lists every valid identity a filter could have matched.
-func (r *Result) observedIdentities() []Identity {
+func (r *Result) identitiesWhere(include func(*Installation) bool) []Identity {
 	identities := make([]Identity, 0, len(r.Installations))
 	for index := range r.Installations {
-		installation := &r.Installations[index]
-		if !installation.Identity.IsValid() {
-			continue
+		if include(&r.Installations[index]) {
+			identities = append(identities, r.Installations[index].Identity)
 		}
-		identities = append(identities, installation.Identity)
 	}
 	return uniqueIdentities(identities)
 }
@@ -232,57 +223,37 @@ func installationIdentities(installations []Installation) []Identity {
 	return uniqueIdentities(identities)
 }
 
+// observedIdentities lists every valid identity a filter could have matched.
+func (r *Result) observedIdentities() []Identity {
+	return r.identitiesWhere(func(installation *Installation) bool {
+		return installation.Identity.IsValid()
+	})
+}
+
+func (r *Result) candidateIdentities() []Identity {
+	return r.identitiesWhere(launchableInstallation)
+}
+
 func (r *Result) competingIdentities() []Identity {
-	if r == nil {
-		return nil
-	}
 	selected := r.Selected()
 	if selected == nil {
 		return nil
 	}
-	identities := make([]Identity, 0, len(r.Installations))
-	for index := range r.Installations {
-		installation := &r.Installations[index]
-		if installation == selected.Installation ||
-			!launchableInstallation(installation) {
-			continue
-		}
-		identities = append(identities, installation.Identity)
-	}
-	return uniqueIdentities(identities)
+	return r.identitiesWhere(func(installation *Installation) bool {
+		return installation != selected.Installation && launchableInstallation(installation)
+	})
 }
 
 // uniqueIdentities sorts the caller-owned slice and compacts equal canonical
 // identities in place.
 func uniqueIdentities(identities []Identity) []Identity {
-	sort.SliceStable(identities, func(i, j int) bool {
-		return compareIdentities(identities[i], identities[j]) < 0
+	slices.SortStableFunc(identities, compareIdentities)
+	return slices.CompactFunc(identities, func(left, right Identity) bool {
+		return identityKey(left) == identityKey(right)
 	})
-	unique := identities[:0]
-	last := ""
-	for _, identity := range identities {
-		key := identityKey(identity)
-		if len(unique) > 0 && key == last {
-			continue
-		}
-		last = key
-		unique = append(unique, identity)
-	}
-	clear(identities[len(unique):])
-	return unique
 }
 
 func sortedUnique(paths []string) []string {
-	if len(paths) == 0 {
-		return nil
-	}
 	slices.Sort(paths)
-	unique := paths[:0]
-	for _, path := range paths {
-		if len(unique) > 0 && unique[len(unique)-1] == path {
-			continue
-		}
-		unique = append(unique, path)
-	}
-	return unique
+	return slices.Compact(paths)
 }

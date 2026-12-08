@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/server"
@@ -37,7 +38,6 @@ const (
 )
 
 // ReadInstaller identifies a supported installer archive from its contents.
-//
 // The archive name and extension are not evidence. A caller that scans a
 // directory can log an error and continue: a non-archive or an archive without
 // installer metadata yields no error.
@@ -50,7 +50,6 @@ func ReadInstaller(filePath string) (inst Installer, found bool, err error) {
 		return Installer{}, false, fmt.Errorf("open installer archive: %w", err)
 	}
 	defer archive.Close()
-
 	raw, err := readZipEntryBytes(&archive.Reader, installerProfilePath)
 	if err != nil {
 		return Installer{}, false, fmt.Errorf("read installer profile: %w", err)
@@ -65,24 +64,19 @@ func ReadInstaller(filePath string) (inst Installer, found bool, err error) {
 // keep the identifying fields at the top level. Installers that predate the
 // spec nest the same fields under install.
 type installerProfile struct {
-	Spec      int                    `json:"spec"`
-	Profile   string                 `json:"profile"`
-	Version   string                 `json:"version"`
-	Minecraft string                 `json:"minecraft"`
-	JSON      string                 `json:"json"`
-	Path      string                 `json:"path"`
-	Install   installerLegacyInstall `json:"install"`
-}
-
-// installerLegacyInstall is the declaration that installers before the install
-// profile spec write. Upstream reads these fields in place of the top-level
-// ones.
-type installerLegacyInstall struct {
-	ProfileName string `json:"profileName"`
-	Version     string `json:"version"`
-	Minecraft   string `json:"minecraft"`
-	JSON        string `json:"json"`
-	Path        string `json:"path"`
+	Spec      int    `json:"spec"`
+	Profile   string `json:"profile"`
+	Version   string `json:"version"`
+	Minecraft string `json:"minecraft"`
+	JSON      string `json:"json"`
+	Path      string `json:"path"`
+	Install   struct {
+		ProfileName string `json:"profileName"`
+		Version     string `json:"version"`
+		Minecraft   string `json:"minecraft"`
+		JSON        string `json:"json"`
+		Path        string `json:"path"`
+	} `json:"install"`
 }
 
 // installerDeclaration is the identifying part of an install profile with
@@ -98,13 +92,14 @@ type installerDeclaration struct {
 
 // declaration unifies the top-level declaration and the legacy nested one.
 func (profile installerProfile) declaration() installerDeclaration {
-	if profile.Install.ProfileName != "" {
+	install := profile.Install
+	if install.ProfileName != "" {
 		return installerDeclaration{
-			Product:     profile.Install.ProfileName,
-			Version:     profile.Install.Version,
-			Minecraft:   profile.Install.Minecraft,
-			VersionJSON: profile.Install.JSON,
-			Path:        profile.Install.Path,
+			Product:     install.ProfileName,
+			Version:     install.Version,
+			Minecraft:   install.Minecraft,
+			VersionJSON: install.JSON,
+			Path:        install.Path,
 			legacy:      true,
 		}
 	}
@@ -142,29 +137,24 @@ func readInstallerProfile(
 		return Installer{}, false, nil
 	}
 	product := server.Product(strings.ToLower(declaration.Product))
-	if product.InstallerVersionArgument() == "" {
+	argument := product.InstallerVersionArgument()
+	if argument == "" {
 		return Installer{}, false, nil
 	}
-
-	minecraft := declaration.Minecraft
-	versionProfile, err := readInstallerVersionProfile(
-		zipRdr,
-		declaration.VersionJSON,
-	)
+	versionProfile, err := readInstallerVersionProfile(zipRdr, declaration.VersionJSON)
 	if err != nil {
 		return Installer{}, false, err
 	}
+	minecraft := declaration.Minecraft
 	if minecraft == "" && versionProfile != nil {
 		minecraft = versionProfile.InheritsFrom
 	}
-
 	loaderVersion := installerLoaderVersion(
 		declaration,
 		versionProfile,
 		minecraft,
 		product,
 	)
-
 	return Installer{
 		Kind:          InstallerKind(product.String() + "-installer"),
 		Product:       product,
@@ -184,8 +174,7 @@ func readInstallerVersionProfile(
 	if name == "" {
 		name = installerVersionPath
 	}
-	name = strings.TrimPrefix(name, "/")
-	raw, err := readZipEntryBytes(zipRdr, name)
+	raw, err := readZipEntryBytes(zipRdr, strings.TrimPrefix(name, "/"))
 	if err != nil {
 		return nil, fmt.Errorf("read installer version profile: %w", err)
 	}
@@ -214,7 +203,8 @@ func installerLoaderVersion(
 		installerVersionFromCoordinates(declaration.Path, minecraft, product),
 	}
 	for _, candidate := range candidates {
-		if concrete := concreteInstallerVersion(candidate); concrete != "" {
+		concrete := version.Version(strings.TrimSpace(candidate))
+		if concrete != "" && !concrete.IsInvalid() {
 			return concrete
 		}
 	}
@@ -234,15 +224,13 @@ func installerArgumentValue(
 	tokens := make([]string, 0, len(profile.Arguments.Game))
 	for _, raw := range profile.Arguments.Game {
 		var token string
-		if err := json.Unmarshal(raw, &token); err != nil {
-			continue
+		if err := json.Unmarshal(raw, &token); err == nil {
+			tokens = append(tokens, token)
 		}
-		tokens = append(tokens, token)
 	}
-	for index := 0; index+1 < len(tokens); index++ {
-		if tokens[index] == name {
-			return tokens[index+1]
-		}
+	index := slices.Index(tokens, name)
+	if index >= 0 && index+1 < len(tokens) {
+		return tokens[index+1]
 	}
 	return ""
 }
@@ -267,16 +255,18 @@ func installerVersionFromDeclaration(
 		if index := strings.Index(strings.ToLower(declared), infix); index >= 0 {
 			return declared[index+len(infix):]
 		}
-	case server.ProductUnknown, server.ProductMinecraft, server.ProductFabric,
-		server.ProductQuilt, server.ProductMCDReforged, server.ProductCraftBukkit,
+	case server.ProductUnknown, server.ProductMinecraft,
+		server.ProductFabric, server.ProductQuilt,
+		server.ProductMCDReforged, server.ProductCraftBukkit,
 		server.ProductSpigot, server.ProductPaper, server.ProductPurpur,
 		server.ProductFolia, server.ProductLeaves, server.ProductArclight,
 		server.ProductArclightForge, server.ProductArclightNeoForge,
-		server.ProductArclightFabric, server.ProductCatServer, server.ProductYouer,
-		server.ProductSpongeVanilla, server.ProductSpongeForge, server.ProductSpongeNeo,
-		server.ProductBungeeCord, server.ProductVelocity, server.ProductWaterfall,
-		server.ProductReaper, server.ProductLeaf, server.ProductDivine,
-		server.ProductPufferfish:
+		server.ProductArclightFabric, server.ProductCatServer,
+		server.ProductYouer, server.ProductSpongeVanilla,
+		server.ProductSpongeForge, server.ProductSpongeNeo,
+		server.ProductBungeeCord, server.ProductVelocity,
+		server.ProductWaterfall, server.ProductReaper, server.ProductLeaf,
+		server.ProductDivine, server.ProductPufferfish:
 	}
 	return ""
 }
@@ -306,13 +296,4 @@ func installerVersionFromCoordinates(
 		}
 	}
 	return versionPart
-}
-
-// concreteInstallerVersion rejects values that name no exact version.
-func concreteInstallerVersion(raw string) version.Version {
-	concrete := version.Version(strings.TrimSpace(raw))
-	if concrete == "" || concrete.IsInvalid() {
-		return ""
-	}
-	return concrete
 }

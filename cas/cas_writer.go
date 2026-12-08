@@ -70,9 +70,7 @@ func (w *Writer) Write(data []byte) (int, error) {
 	}
 	count, err := w.file.Write(data)
 	if count > 0 {
-		if _, hashErr := w.hash.Write(data[:count]); hashErr != nil {
-			return count, errors.Join(err, hashErr)
-		}
+		w.hash.Write(data[:count])
 		w.size += int64(count)
 	}
 	return count, err
@@ -218,14 +216,4 @@ func (w *Writer) MoveTo(destination *Store) (replacement *Writer, resultErr erro
 	replacement.size = w.size
 	complete = true
 	return replacement, nil
-}
-
-// DetachHash transfers a partial stream's hash state for a consumer's memory-only fallback.
-// The original writer can only be aborted after this call.
-func (w *Writer) DetachHash() (hash.Hash, error) {
-	if w.state != writerOpen && w.state != writerSealed {
-		return nil, os.ErrClosed
-	}
-	w.state = writerTransferred
-	return w.hash, nil
 }

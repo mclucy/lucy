@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/receipt"
@@ -50,7 +51,7 @@ func (r *Result) ObserveOwnership(workspaceRoot string) {
 		if !filepath.IsLocal(relative) || relative == "." {
 			continue
 		}
-		recorded[relative] = normalizeHash(entry.SHA256)
+		recorded[relative] = strings.ToLower(strings.TrimSpace(entry.SHA256))
 	}
 
 	absoluteRoot, err := filepath.Abs(workspaceRoot)
@@ -158,10 +159,6 @@ func hashRootFile(root *os.Root, relative string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func normalizeHash(hash string) string {
-	return strings.ToLower(strings.TrimSpace(hash))
-}
-
 func (r *Result) appendReceiptError(path string, err error) {
 	if r == nil {
 		return
@@ -170,26 +167,17 @@ func (r *Result) appendReceiptError(path string, err error) {
 }
 
 func (r *Result) clearOwnershipDiagnostics() {
-	if r == nil || len(r.Diagnostics) == 0 {
+	if r == nil {
 		return
 	}
-	kept := r.Diagnostics[:0]
-	for _, finding := range r.Diagnostics {
+	r.Diagnostics = slices.DeleteFunc(r.Diagnostics, func(finding Finding) bool {
 		switch finding.(type) {
 		case ReceiptError, OwnershipError, ModifiedFile:
-			continue
-		case UnreadableFile,
-			ConflictingIdentities,
-			InvalidIdentity,
-			UnknownArtifact,
-			UnmanagedInstallation,
-			AutomaticSelection,
-			AmbiguousInstallations,
-			UnmatchedInstallations,
-			MissingDeclaredInstallation:
+			return true
+		case AmbiguousInstallations, AutomaticSelection, ConflictingIdentities,
+			InvalidIdentity, MissingDeclaredInstallation, UnknownArtifact,
+			UnmanagedInstallation, UnmatchedInstallations, UnreadableFile:
 		}
-		kept = append(kept, finding)
-	}
-	clear(r.Diagnostics[len(kept):])
-	r.Diagnostics = kept
+		return false
+	})
 }

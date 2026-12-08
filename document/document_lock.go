@@ -184,19 +184,8 @@ func validateLockedPackage(pkg *Package) error {
 // DecodeLock validates lock bytes from a reader.
 func DecodeLock(reader io.Reader) (*Lock, error) {
 	l := &Lock{}
-	loader, err := yaml.NewLoader(reader, yaml.WithKnownFields())
-	if err != nil {
-		return nil, fmt.Errorf("decode lock: %w", err)
-	}
-	if err := loader.Load(l); err != nil {
-		return nil, fmt.Errorf("decode lock: %w", err)
-	}
-	var extra any
-	if err := loader.Load(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("lock must contain one YAML document")
-		}
-		return nil, fmt.Errorf("decode lock tail: %w", err)
+	if err := decodeDocument(reader, "lock", l); err != nil {
+		return nil, err
 	}
 	if err := l.Validate(); err != nil {
 		return nil, err
@@ -216,9 +205,6 @@ func (l *Lock) Fingerprint() (string, error) {
 }
 
 func (l *Lock) canonical() (*Lock, error) {
-	if l == nil {
-		return nil, nil
-	}
 	clone := *l
 	clone.Files = slices.Clone(l.Files)
 	if err := clone.Validate(); err != nil {

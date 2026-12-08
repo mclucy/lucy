@@ -46,32 +46,16 @@ func decodeBukkitDescriptor(
 	zipRdr *zip.Reader,
 	request descriptorRead,
 ) (*decodedDescriptor, error) {
+	path := paperPluginDescriptorPath
 	if request.view == packageDescriptors {
-		descriptor, name, err := readBukkitPluginDescriptor(
-			zipRdr,
-			bukkitPluginDescriptorPath,
-			request.inputs,
-		)
-		if err != nil || descriptor == nil {
-			return nil, err
-		}
-		return bukkitDecodedDescriptor(
-			descriptor,
-			name,
-			request.member,
-			request.view,
-		)
+		path = bukkitPluginDescriptorPath
 	}
-	descriptor, name, err := readBukkitPluginDescriptor(
-		zipRdr,
-		paperPluginDescriptorPath,
-		request.inputs,
-	)
+	descriptor, path, err := readBukkitPluginDescriptor(zipRdr, path, request.inputs)
 	if err != nil {
 		return nil, err
 	}
-	if descriptor == nil {
-		descriptor, name, err = readBukkitPluginDescriptor(
+	if descriptor == nil && request.view != packageDescriptors {
+		descriptor, path, err = readBukkitPluginDescriptor(
 			zipRdr,
 			bukkitPluginDescriptorPath,
 			request.inputs,
@@ -83,12 +67,7 @@ func decodeBukkitDescriptor(
 	if descriptor == nil {
 		return nil, nil
 	}
-	return bukkitDecodedDescriptor(
-		descriptor,
-		name,
-		request.member,
-		request.view,
-	)
+	return bukkitDecodedDescriptor(descriptor, path, request.member, request.view)
 }
 
 func readBukkitPluginDescriptor(
@@ -97,21 +76,17 @@ func readBukkitPluginDescriptor(
 	inputs *descriptorInputs,
 ) (*bukkitPluginDescriptor, string, error) {
 	descriptor, err := descriptorInput(inputs, name, func() (*bukkitPluginDescriptor, error) {
-		return parseBukkitPluginDescriptor(zipRdr, name)
+		raw, err := readZipEntryBytes(zipRdr, name)
+		if err != nil || raw == nil {
+			return nil, err
+		}
+		descriptor := &bukkitPluginDescriptor{}
+		if err := yaml.Load(raw, descriptor); err != nil {
+			return nil, err
+		}
+		return descriptor, nil
 	})
 	return descriptor, name, err
-}
-
-func parseBukkitPluginDescriptor(zipRdr *zip.Reader, name string) (*bukkitPluginDescriptor, error) {
-	raw, err := readZipEntryBytes(zipRdr, name)
-	if err != nil || raw == nil {
-		return nil, err
-	}
-	descriptor := &bukkitPluginDescriptor{}
-	if err := yaml.Load(raw, descriptor); err != nil {
-		return nil, err
-	}
-	return descriptor, nil
 }
 
 func bukkitDecodedDescriptor(
@@ -126,7 +101,6 @@ func bukkitDecodedDescriptor(
 			strings.TrimSpace(descriptor.Main) == "") {
 		return nil, nil
 	}
-
 	module := catalog.DescriptorModule{
 		ID:             descriptor.Name,
 		Version:        version.Version(descriptor.Version),
@@ -144,22 +118,20 @@ func bukkitDecodedDescriptor(
 		}, nil
 	}
 	platform := detectBukkitPluginPlatform(descriptor)
-	decoded := packageView{
+	return &decodedDescriptor{Modules: []decodedModule{packageView{
 		Module:    module,
 		Ecosystem: platform,
 		Version:   version.Version(strings.TrimSpace(descriptor.Version)),
 		Metadata: catalog.Metadata{
 			Title:       strings.TrimSpace(descriptor.Name),
 			Description: strings.TrimSpace(descriptor.Description),
-			Authors: bukkitDescriptorAuthors(
-				descriptor.Author,
-				descriptor.Authors,
+			Authors: trimmedPersons(
+				append([]string{descriptor.Author}, descriptor.Authors...),
 			),
 			URLs: bukkitDescriptorURLs(descriptor.Website),
 		},
 		Dependencies: bukkitPackageDependencies(descriptor, platform),
-	}
-	return &decodedDescriptor{Modules: []decodedModule{decoded}}, nil
+	}}}, nil
 }
 
 func bukkitModuleDependencies(
@@ -171,65 +143,40 @@ func bukkitModuleDependencies(
 		len(descriptor.Depend)+len(descriptor.SoftDepend)+
 			len(descriptor.LoadBefore),
 	)
-	dependencies = appendBukkitModuleDependencies(
-		dependencies,
-		descriptor.Depend,
-		catalog.DependencyRequired,
-		"AFTER",
-	)
-	dependencies = appendBukkitModuleDependencies(
-		dependencies,
-		descriptor.SoftDepend,
-		catalog.DependencyOptional,
-		"AFTER",
-	)
-	dependencies = appendBukkitModuleDependencies(
-		dependencies,
-		descriptor.LoadBefore,
-		catalog.DependencyOptional,
-		"BEFORE",
-	)
+	for _, group := range []struct {
+		names    []string
+		role     catalog.DependencyRole
+		ordering string
+	}{
+		{descriptor.Depend, catalog.DependencyRequired, "AFTER"},
+		{descriptor.SoftDepend, catalog.DependencyOptional, "AFTER"},
+		{descriptor.LoadBefore, catalog.DependencyOptional, "BEFORE"},
+	} {
+		for _, name := range group.names {
+			if name = strings.TrimSpace(name); name == "" {
+				continue
+			}
+			dependencies = append(dependencies, catalog.DescriptorDependency{
+				ID:       name,
+				Role:     group.role,
+				Ordering: group.ordering,
+			})
+		}
+	}
 	for phase, deps := range descriptor.Dependencies {
 		for id, dep := range deps {
 			kind := catalog.DependencyRequired
 			if dep.Required != nil && !*dep.Required {
 				kind = catalog.DependencyOptional
 			}
-			join := dep.JoinClasspath == nil || *dep.JoinClasspath
-			dependencies = append(
-				dependencies,
-				catalog.DescriptorDependency{
-					ID:            id,
-					Role:          kind,
-					Phase:         phase,
-					Load:          dep.Load,
-					JoinClasspath: join,
-				},
-			)
+			dependencies = append(dependencies, catalog.DescriptorDependency{
+				ID:            id,
+				Role:          kind,
+				Phase:         phase,
+				Load:          dep.Load,
+				JoinClasspath: dep.JoinClasspath == nil || *dep.JoinClasspath,
+			})
 		}
-	}
-	return dependencies
-}
-
-func appendBukkitModuleDependencies(
-	dependencies []catalog.DescriptorDependency,
-	names []string,
-	kind catalog.DependencyRole,
-	ordering string,
-) []catalog.DescriptorDependency {
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		dependencies = append(
-			dependencies,
-			catalog.DescriptorDependency{
-				ID:       name,
-				Role:     kind,
-				Ordering: ordering,
-			},
-		)
 	}
 	return dependencies
 }
@@ -245,35 +192,18 @@ func bukkitPackageDependencies(
 		0,
 		len(descriptor.Depend)+len(descriptor.SoftDepend),
 	)
-	dependencies = appendBukkitPackageDependencies(
-		dependencies,
-		platform,
-		descriptor.Depend,
-		catalog.DependencyRequired,
-	)
-	dependencies = appendBukkitPackageDependencies(
-		dependencies,
-		platform,
-		descriptor.SoftDepend,
-		catalog.DependencyOptional,
-	)
-	return dependencies
-}
-
-func appendBukkitPackageDependencies(
-	dependencies []catalog.Dependency,
-	platform catalog.Ecosystem,
-	names []string,
-	role catalog.DependencyRole,
-) []catalog.Dependency {
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		dependencies = append(
-			dependencies,
-			catalog.Dependency{
+	for _, group := range []struct {
+		names []string
+		role  catalog.DependencyRole
+	}{
+		{descriptor.Depend, catalog.DependencyRequired},
+		{descriptor.SoftDepend, catalog.DependencyOptional},
+	} {
+		for _, name := range group.names {
+			if name = strings.TrimSpace(name); name == "" {
+				continue
+			}
+			dependencies = append(dependencies, catalog.Dependency{
 				Ref: catalog.VersionedRef{
 					Ref: catalog.Ref{
 						Name:     input.ToProjectName(name),
@@ -281,9 +211,9 @@ func appendBukkitPackageDependencies(
 					},
 					Ecosystem: platform,
 				},
-				Role: role,
-			},
-		)
+				Role: group.role,
+			})
+		}
 	}
 	return dependencies
 }
@@ -309,30 +239,10 @@ func detectBukkitPluginPlatform(
 	return catalog.EcosystemBukkit
 }
 
-func bukkitDescriptorAuthors(author string, authors []string) []catalog.Person {
-	people := make([]catalog.Person, 0, len(authors)+1)
-	if trimmed := strings.TrimSpace(author); trimmed != "" {
-		people = append(people, catalog.Person{Name: trimmed})
-	}
-	for _, item := range authors {
-		if trimmed := strings.TrimSpace(item); trimmed != "" {
-			people = append(people, catalog.Person{Name: trimmed})
-		}
-	}
-	return people
-}
-
 func bukkitDescriptorURLs(website string) []catalog.URL {
 	website = strings.TrimSpace(website)
 	if website == "" {
 		return nil
 	}
-
-	return []catalog.URL{
-		{
-			Name: "Website",
-			Type: catalog.URLHome,
-			URL:  website,
-		},
-	}
+	return []catalog.URL{{Name: "Website", Type: catalog.URLHome, URL: website}}
 }

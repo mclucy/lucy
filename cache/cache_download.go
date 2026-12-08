@@ -3,9 +3,7 @@ package cache
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -106,13 +104,7 @@ func (c *Client) CachedDownload(
 		c.logger.Debug(fmt.Errorf("cache lookup failed, proceeding with download: %w", err))
 	}
 	if hit && cachedReader != nil {
-		result, copyErr := copyCachedFile(
-			ctx,
-			cachedReader,
-			cachedFilename,
-			dir,
-			opts,
-		)
+		result, copyErr := copyCachedFile(ctx, cachedReader, cachedFilename, dir, opts)
 		closeErr := cachedReader.Close()
 		if copyErr == nil {
 			if closeErr != nil {
@@ -121,19 +113,13 @@ func (c *Client) CachedDownload(
 			return result, nil
 		}
 		copyErr = errors.Join(copyErr, closeErr)
-		if !errors.Is(copyErr, cas.ErrCorrupt) &&
-			!errors.Is(copyErr, cas.ErrRead) {
+		if !errors.Is(copyErr, cas.ErrCorrupt) && !errors.Is(copyErr, cas.ErrRead) {
 			return nil, copyErr
 		}
 		c.logger.Warn(
-			fmt.Errorf(
-				"cached contents unreadable, refetching %s: %w",
-				url,
-				copyErr,
-			),
+			fmt.Errorf("cached contents unreadable, refetching %s: %w", url, copyErr),
 		)
 	}
-
 	return c.downloadAndCache(ctx, url, requestURL, dir, opts)
 }
 
@@ -153,10 +139,7 @@ func copyCachedFile(
 	}
 	destPath := filepath.Join(dir, resolvedName)
 	if !containedUnder(dir, destPath) {
-		return nil, fmt.Errorf(
-			"cached filename %q escapes destination directory",
-			resolvedName,
-		)
+		return nil, fmt.Errorf("cached filename %q escapes destination directory", resolvedName)
 	}
 	destFile, err := copyFileContext(
 		ctx,
@@ -165,10 +148,7 @@ func copyCachedFile(
 		opts.FileMode,
 	)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"failed to copy cached file to destination: %w",
-			err,
-		)
+		return nil, fmt.Errorf("failed to copy cached file to destination: %w", err)
 	}
 	if opts.OnCacheHit != nil {
 		opts.OnCacheHit()
@@ -176,11 +156,7 @@ func copyCachedFile(
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, destFile.Close())
 	}
-	return &DownloadResult{
-		File:     destFile,
-		CacheHit: true,
-		Verified: false,
-	}, nil
+	return &DownloadResult{File: destFile, CacheHit: true}, nil
 }
 
 // limitDownloadReader fails once a stream produces more than limit bytes.
@@ -202,12 +178,7 @@ func (r *limitedDownloadReader) Read(p []byte) (int, error) {
 	n, err := r.reader.Read(p)
 	r.total += int64(n)
 	if r.total > r.limit {
-		return n, fmt.Errorf(
-			"%w: %d bytes exceeds %d",
-			ErrDownloadTooLarge,
-			r.total,
-			r.limit,
-		)
+		return n, fmt.Errorf("%w: %d bytes exceeds %d", ErrDownloadTooLarge, r.total, r.limit)
 	}
 	return n, err
 }
@@ -258,7 +229,12 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func copyFileContext(ctx context.Context, reader io.Reader, path string, mode os.FileMode) (file *os.File, resultErr error) {
+func copyFileContext(
+	ctx context.Context,
+	reader io.Reader,
+	path string,
+	mode os.FileMode,
+) (file *os.File, resultErr error) {
 	dir := filepath.Dir(path)
 	if err := fsutil.MkdirAllPrivate(dir); err != nil {
 		return nil, err
@@ -375,12 +351,10 @@ func (c *Client) cachedBytesRequest(
 	if err := validateDownloadURL(url); err != nil {
 		return nil, err
 	}
-
 	maxBytes := opts.MaxBytes
 	if maxBytes == 0 {
 		maxBytes = 50 * 1024 * 1024
 	}
-
 	hit, data, digest, err := c.cache().getBytesContext(ctx, cacheKey)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -390,12 +364,9 @@ func (c *Client) cachedBytesRequest(
 	}
 	if hit && data != nil {
 		if int64(len(data)) > maxBytes {
-			return nil, fmt.Errorf(
-				"response too large: exceeded %d bytes",
-				maxBytes,
-			)
+			return nil, fmt.Errorf("response too large: exceeded %d bytes", maxBytes)
 		}
-		if c.verifyCachedBytes(opts, url, data, digest) == nil &&
+		if verifyCachedBytes(opts, data, digest) == nil &&
 			(validate == nil || validate(data) == nil) {
 			return &BytesResponse{
 				StatusCode: http.StatusOK,
@@ -419,7 +390,6 @@ func (c *Client) cachedBytesRequest(
 			req.Header.Add(key, value)
 		}
 	}
-
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch failed: %w", err)
@@ -427,9 +397,11 @@ func (c *Client) cachedBytesRequest(
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errorBody, err := readLimitedBytes(contextReader{ctx, resp.Body}, maxBytes)
+		errorBody, err := fsutil.CopyBytes(contextReader{ctx, resp.Body}, maxBytes)
 		if err == nil {
 			err = ctx.Err()
+		} else {
+			err = fmt.Errorf("read failed: %w", err)
 		}
 		return &BytesResponse{
 			StatusCode: resp.StatusCode,
@@ -438,39 +410,21 @@ func (c *Client) cachedBytesRequest(
 		}, err
 	}
 
-	stage := c.newByteStage()
-	defer func() {
-		if err := stage.Close(); err != nil {
-			c.logger.Debug(fmt.Errorf("could not remove the download stage: %w", err))
-		}
-	}()
 	expected := integrityOf(opts.HashAlgorithm, opts.ExpectedHash)
-	writers := []io.Writer{stage}
-	upstreamHasher := integrityHasher(expected)
-	if upstreamHasher != nil {
-		writers = append(writers, upstreamHasher)
-	}
-
-	var bodyBuf bytes.Buffer
-	writers = append(writers, &bodyBuf)
-	limitedReader := io.LimitReader(contextReader{ctx, resp.Body}, min(maxBytes, math.MaxInt64-1)+1)
-	if _, err := io.Copy(io.MultiWriter(writers...), limitedReader); err != nil {
+	limited := io.LimitReader(contextReader{ctx, resp.Body}, min(maxBytes, math.MaxInt64-1)+1)
+	responseBody, err := io.ReadAll(limited)
+	if err != nil {
 		return nil, fmt.Errorf("read failed: %w", err)
 	}
-
-	responseBody := bodyBuf.Bytes()
 	if int64(len(responseBody)) > maxBytes {
-		return nil, fmt.Errorf(
-			"response too large: exceeded %d bytes",
-			maxBytes,
-		)
+		return nil, fmt.Errorf("response too large: exceeded %d bytes", maxBytes)
 	}
-
-	object, err := stage.Seal()
-	if err != nil {
-		return nil, err
+	contentDigest := cas.Digest(sha256.Sum256(responseBody))
+	hasher := expected.hash()
+	if hasher != nil {
+		hasher.Write(responseBody)
 	}
-	if _, err := c.verifyIntegrity(expected, object.Digest, upstreamHasher, url); err != nil {
+	if _, err := c.verifyIntegrity(expected, contentDigest, hasher, url); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -481,12 +435,9 @@ func (c *Client) cachedBytesRequest(
 			return nil, err
 		}
 	}
-
-	if stage.cacheable() &&
-		(cacheStatus == 0 || resp.StatusCode == cacheStatus) {
-		if err := c.cache().commitEntryContext(
-			ctx,
-			stage.Writer(), "", cacheKey, opts.Kind, expected, opts.TTL,
+	if cacheStatus == 0 || resp.StatusCode == cacheStatus {
+		if err := c.cache().commitBytesContext(
+			ctx, responseBody, "", cacheKey, opts.Kind, expected, opts.TTL,
 		); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -497,7 +448,6 @@ func (c *Client) cachedBytesRequest(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
 	return &BytesResponse{
 		StatusCode: resp.StatusCode,
 		Data:       responseBody,
@@ -506,31 +456,16 @@ func (c *Client) cachedBytesRequest(
 	}, nil
 }
 
-func (c *Client) verifyCachedBytes(
-	opts BytesRequestOptions,
-	url string,
-	data []byte,
-	digest cas.Digest,
-) error {
+func verifyCachedBytes(opts BytesRequestOptions, data []byte, digest cas.Digest) error {
 	expected := integrityOf(opts.HashAlgorithm, opts.ExpectedHash)
 	if _, unverified := expected.(Unverified); unverified {
 		return nil
 	}
-	// The store already verified the content address as it read the bytes.
-	hasher := integrityHasher(expected)
+	hasher := expected.hash()
 	if hasher != nil {
 		hasher.Write(data)
 	}
-	_, err := c.verifyIntegrity(expected, digest, hasher, url)
-	return err
-}
-
-func readLimitedBytes(reader io.Reader, maxBytes int64) ([]byte, error) {
-	data, err := fsutil.CopyBytes(reader, maxBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read failed: %w", err)
-	}
-	return data, nil
+	return expected.verify(digest, hasher)
 }
 
 // downloadAndCache streams requestURL into dir. The destination write and
@@ -541,13 +476,6 @@ func (c *Client) downloadAndCache(
 	url, requestURL, dir string,
 	opts DownloadOptions,
 ) (*DownloadResult, error) {
-	if err := validateDownloadURL(url); err != nil {
-		return nil, err
-	}
-	if err := validateDownloadURL(requestURL); err != nil {
-		return nil, err
-	}
-
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("download failed: %w", err)
@@ -557,7 +485,6 @@ func (c *Client) downloadAndCache(
 		return nil, fmt.Errorf("download failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("download failed: status %d", resp.StatusCode)
 	}
@@ -566,12 +493,11 @@ func (c *Client) downloadAndCache(
 	if filename == "" {
 		filename = speculateFilename(resp)
 	}
-
 	if opts.OnResolvedFilename != nil && filename != "" {
 		opts.OnResolvedFilename(filename)
 	}
 
-	stage, err := c.newDownloadStage()
+	stage, err := c.newStage()
 	if err != nil {
 		return nil, err
 	}
@@ -581,12 +507,11 @@ func (c *Client) downloadAndCache(
 		}
 	}()
 	expected := integrityOf(opts.HashAlgorithm, opts.ExpectedHash)
+	hasher := expected.hash()
 	writers := []io.Writer{stage}
-	upstreamHasher := integrityHasher(expected)
-	if upstreamHasher != nil {
-		writers = append(writers, upstreamHasher)
+	if hasher != nil {
+		writers = append(writers, hasher)
 	}
-
 	var reader io.Reader = resp.Body
 	if opts.WrapReader != nil {
 		reader = opts.WrapReader(reader, resp.ContentLength)
@@ -594,53 +519,42 @@ func (c *Client) downloadAndCache(
 	if opts.MaxBytes > 0 && resp.ContentLength > opts.MaxBytes {
 		return nil, fmt.Errorf(
 			"%w: %d bytes exceeds %d",
-			ErrDownloadTooLarge,
-			resp.ContentLength,
-			opts.MaxBytes,
+			ErrDownloadTooLarge, resp.ContentLength, opts.MaxBytes,
 		)
 	}
 	reader = limitDownloadReader(reader, opts.MaxBytes)
-
 	if _, err := io.Copy(io.MultiWriter(writers...), contextReader{ctx, reader}); err != nil {
 		return nil, fmt.Errorf("download stream failed: %w", err)
 	}
-
 	object, err := stage.Seal()
 	if err != nil {
 		return nil, err
 	}
 	contentDigest := object.Digest
-
-	verified, err := c.verifyIntegrity(expected, contentDigest, upstreamHasher, url)
+	verified, err := c.verifyIntegrity(expected, contentDigest, hasher, url)
 	if err != nil {
 		return nil, err
 	}
 
 	filename = sanitizeFilename(filename, contentDigest.Hex())
-
 	destPath := filepath.Join(dir, filename)
 	if !containedUnder(dir, destPath) {
-		return nil, fmt.Errorf(
-			"downloaded filename %q escapes destination directory",
-			filename,
-		)
+		return nil, fmt.Errorf("downloaded filename %q escapes destination directory", filename)
 	}
-
 	if err := stage.Rewind(); err != nil {
 		return nil, fmt.Errorf("rewind staged download: %w", err)
 	}
-	destFile, err := copyFileContext(ctx, stage.Writer(), destPath, opts.FileMode)
+	destFile, err := copyFileContext(ctx, stage.Reader(), destPath, opts.FileMode)
 	if err != nil {
 		return nil, fmt.Errorf("write downloaded file: %w", err)
 	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, destFile.Close())
 	}
 	if stage.cacheable() {
 		if err := c.cache().commitEntryContext(
 			ctx,
-			stage.Writer(), filename, url, opts.Kind, expected, opts.TTL,
+			stage.writer, filename, url, opts.Kind, expected, opts.TTL,
 		); err != nil {
 			if ctx.Err() != nil {
 				return nil, errors.Join(ctx.Err(), destFile.Close())
@@ -651,26 +565,11 @@ func (c *Client) downloadAndCache(
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, destFile.Close())
 	}
-
 	return &DownloadResult{
 		File:     destFile,
 		CacheHit: false,
 		Verified: verified,
 	}, nil
-}
-
-// integrityHasher creates the hasher for an upstream digest that is not the
-// content address. SHA-256 and unverified content need none.
-func integrityHasher(expected Integrity) hash.Hash {
-	switch expected.(type) {
-	case Unverified, SHA256:
-		return nil
-	case SHA1:
-		return sha1.New()
-	case SHA512:
-		return sha512.New()
-	}
-	return nil
 }
 
 func (c *Client) verifyIntegrity(
@@ -679,36 +578,13 @@ func (c *Client) verifyIntegrity(
 	hasher hash.Hash,
 	url string,
 ) (bool, error) {
-	switch expected := expected.(type) {
-	case Unverified:
+	if _, unverified := expected.(Unverified); unverified {
 		return false, nil
-	case SHA1:
-		return c.confirmIntegrity("sha1", expected.Expected, hasherHex(hasher), url)
-	case SHA256:
-		return c.confirmIntegrity("sha256", expected.Expected, content.Hex(), url)
-	case SHA512:
-		return c.confirmIntegrity("sha512", expected.Expected, hasherHex(hasher), url)
 	}
-	return false, nil
-}
-
-func hasherHex(hasher hash.Hash) string {
-	if hasher == nil {
-		return ""
+	if err := expected.verify(content, hasher); err != nil {
+		return false, err
 	}
-	return hex.EncodeToString(hasher.Sum(nil))
-}
-
-func (c *Client) confirmIntegrity(
-	algorithm, expected, actual, url string,
-) (bool, error) {
-	if actual != expected {
-		return false, fmt.Errorf(
-			"integrity verification failed (%s): expected %s, got %s",
-			algorithm, expected, actual,
-		)
-	}
-	c.logger.Debug(fmt.Sprintf("integrity verified (%s): %s", algorithm, url))
+	c.logger.Debug(fmt.Sprintf("integrity verified: %s", url))
 	return true, nil
 }
 
@@ -718,10 +594,7 @@ func validateDownloadURL(rawURL string) error {
 		return fmt.Errorf("invalid download URL: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf(
-			"unsupported URL scheme %q (only http/https)",
-			u.Scheme,
-		)
+		return fmt.Errorf("unsupported URL scheme %q (only http/https)", u.Scheme)
 	}
 	return nil
 }

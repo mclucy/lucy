@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -28,7 +29,8 @@ type Store struct {
 	directory string
 }
 
-// New rejects a symlink store root and creates private object and staging namespaces.
+// New rejects a symlink store root and creates private object and staging
+// namespaces.
 func New(path string) (*Store, error) {
 	if err := fsutil.MkdirAllPrivate(path); err != nil {
 		return nil, fmt.Errorf("create cas root: %w", err)
@@ -45,12 +47,20 @@ func New(path string) (*Store, error) {
 		if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, errors.Join(err, root.Close())
 		}
-		info, err := root.Lstat(name)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.Join(fmt.Errorf("invalid cas namespace %s", name), err, root.Close())
+		if err := privateDirectory(root, name); err != nil {
+			return nil, errors.Join(err, root.Close())
 		}
 	}
 	return &Store{root: root, directory: path}, nil
+}
+
+// privateDirectory rejects a namespace that is a symbolic link or a file.
+func privateDirectory(root *os.Root, name string) error {
+	info, err := root.Lstat(name)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.Join(fmt.Errorf("invalid cas namespace %s", name), err)
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -81,7 +91,8 @@ func objectPath(digest Digest) string {
 	return "objects/sha256/" + hex[:2] + "/" + hex
 }
 
-// Open verifies the digest as the stream reaches EOF. Discard copied bytes on error.
+// Open verifies the digest as the stream reaches EOF. Discard copied bytes on
+// error.
 func (s *Store) Open(digest Digest) (io.ReadCloser, error) {
 	name := objectPath(digest)
 	info, err := s.root.Lstat(name)
@@ -95,11 +106,7 @@ func (s *Store) Open(digest Digest) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, errors.Join(ErrRead, err)
 	}
-	return &verifiedReader{
-		file:     file,
-		expected: digest,
-		hash:     sha256.New(),
-	}, nil
+	return &verifiedReader{file: file, expected: digest, hash: sha256.New()}, nil
 }
 
 // Put computes the address while writing and never publishes a failed stream.
@@ -115,7 +122,8 @@ func (s *Store) Put(reader io.Reader, expected *Digest) (object Object, resultEr
 	return writer.Commit(expected)
 }
 
-// Walk visits physical objects once. Consumers must coordinate retention with their metadata.
+// Walk visits physical objects once. Consumers must coordinate retention with
+// their metadata.
 func (s *Store) Walk(visit func(Object) error) error {
 	return fs.WalkDir(s.root.FS(), "objects/sha256", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -148,7 +156,6 @@ func (s *Store) Verify(digest Digest) error {
 }
 
 // Remove is for consumer-approved reclamation, not automatic retention.
-// Readers already opened on systems that allow to unlink can finish reading their handles.
 func (s *Store) Remove(digest Digest) (size int64, resultErr error) {
 	lock, err := s.lock()
 	if err != nil {
@@ -244,53 +251,55 @@ func (s *Store) Cleanup() (resultErr error) {
 		return errors.Join(err, closeErr)
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "gc-") && entry.Type().IsRegular() {
-			if err := s.removePrivateFile("tmp/" + entry.Name()); err != nil {
-				return err
-			}
-			continue
-		}
-		if strings.HasPrefix(entry.Name(), "stage-") && strings.HasSuffix(entry.Name(), ".data") {
-			dataName := "tmp/" + entry.Name()
-			leaseName := strings.TrimSuffix(dataName, ".data") + ".lease"
-			if _, err := s.root.Lstat(leaseName); errors.Is(err, os.ErrNotExist) {
-				if err := s.removePrivateFile(dataName); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-			continue
-		}
-		if !strings.HasPrefix(entry.Name(), "stage-") || !strings.HasSuffix(entry.Name(), ".lease") {
-			continue
-		}
-		if !entry.Type().IsRegular() {
-			continue
-		}
-		leaseName := "tmp/" + entry.Name()
-		file, err := s.root.OpenFile(leaseName, os.O_RDWR, 0)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
+		if err := s.cleanupEntry(entry); err != nil {
 			return err
 		}
-		lease, err := fsutil.LockOpenedFile(file, false)
-		if errors.Is(err, fsutil.ErrLocked) {
-			continue
-		}
-		if err != nil {
+	}
+	return nil
+}
+
+func (s *Store) cleanupEntry(entry fs.DirEntry) error {
+	name := entry.Name()
+	if strings.HasPrefix(name, "gc-") && entry.Type().IsRegular() {
+		return s.removePrivateFile("tmp/" + name)
+	}
+	if !strings.HasPrefix(name, "stage-") {
+		return nil
+	}
+	if data, ok := strings.CutSuffix(name, ".data"); ok {
+		leaseName := "tmp/" + data + ".lease"
+		if _, err := s.root.Lstat(leaseName); errors.Is(err, os.ErrNotExist) {
+			return s.removePrivateFile("tmp/" + name)
+		} else if err != nil {
 			return err
 		}
-		if err := lease.Close(); err != nil {
+		return nil
+	}
+	lease, ok := strings.CutSuffix(name, ".lease")
+	if !ok || !entry.Type().IsRegular() {
+		return nil
+	}
+	leaseName := "tmp/" + name
+	file, err := s.root.OpenFile(leaseName, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	held, err := fsutil.LockOpenedFile(file, false)
+	if errors.Is(err, fsutil.ErrLocked) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := held.Close(); err != nil {
+		return err
+	}
+	for _, stale := range []string{"tmp/" + lease + ".data", leaseName} {
+		if err := s.removePrivateFile(stale); err != nil {
 			return err
-		}
-		dataName := strings.TrimSuffix(leaseName, ".lease") + ".data"
-		for _, name := range []string{dataName, leaseName} {
-			if err := s.removePrivateFile(name); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -308,4 +317,41 @@ func (s *Store) removePrivateFile(name string) error {
 		return fmt.Errorf("refuse non-regular cas cleanup path")
 	}
 	return s.root.Remove(name)
+}
+
+type verifiedReader struct {
+	file     *os.File
+	expected Digest
+	hash     hash.Hash
+	finished bool
+	err      error
+}
+
+func (r *verifiedReader) Read(data []byte) (int, error) {
+	if r.finished {
+		return 0, r.err
+	}
+	count, err := r.file.Read(data)
+	if count > 0 {
+		r.hash.Write(data[:count])
+	}
+	if errors.Is(err, io.EOF) {
+		r.finished = true
+		var actual Digest
+		r.hash.Sum(actual[:0])
+		if actual != r.expected {
+			r.err = fmt.Errorf("%w: expected %s, got %s", ErrCorrupt, r.expected.String(), actual.String())
+		} else {
+			r.err = io.EOF
+		}
+		return count, r.err
+	}
+	if err != nil {
+		return count, errors.Join(ErrRead, err)
+	}
+	return count, nil
+}
+
+func (r *verifiedReader) Close() error {
+	return r.file.Close()
 }

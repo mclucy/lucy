@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	snapshotsDirectoryName = "snapshots"
 	snapshotManifestSuffix = ".json"
 	// snapshotManifestLimit bounds a manifest read so a damaged file cannot
 	// exhaust memory.
@@ -28,7 +27,10 @@ const (
 
 // LookupSnapshot reads the manifest for key. A missing or unreadable manifest
 // reports a miss; the caller then stages the bootstrap from scratch.
-func (s *Store) LookupSnapshot(ctx context.Context, key cas.Digest) (snapshot.Snapshot, bool, error) {
+func (s *Store) LookupSnapshot(
+	ctx context.Context,
+	key cas.Digest,
+) (snapshot.Snapshot, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return snapshot.Snapshot{}, false, err
 	}
@@ -55,7 +57,11 @@ func (s *Store) LookupSnapshot(ctx context.Context, key cas.Digest) (snapshot.Sn
 // SaveSnapshot publishes every entry's contents to the store, then writes the
 // manifest. A failure before the manifest write leaves the published objects
 // unreferenced.
-func (s *Store) SaveSnapshot(ctx context.Context, snap snapshot.Snapshot, sourceDir string) error {
+func (s *Store) SaveSnapshot(
+	ctx context.Context,
+	snap snapshot.Snapshot,
+	sourceDir string,
+) error {
 	if err := snap.Validate(); err != nil {
 		return err
 	}
@@ -67,7 +73,7 @@ func (s *Store) SaveSnapshot(ctx context.Context, snap snapshot.Snapshot, source
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		digest, err := cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256))
+		digest, err := entryDigest(entry)
 		if err != nil {
 			return fmt.Errorf("snapshot entry %s: %w", entry.ServerPath, err)
 		}
@@ -81,6 +87,10 @@ func (s *Store) SaveSnapshot(ctx context.Context, snap snapshot.Snapshot, source
 		return fmt.Errorf("encode bootstrap snapshot: %w", err)
 	}
 	return s.writeSnapshotManifest(snap.Key, raw)
+}
+
+func entryDigest(entry bootstrap.Output) (cas.Digest, error) {
+	return cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256))
 }
 
 // storeObject publishes source at the digest address unless the object is
@@ -101,10 +111,8 @@ func (s *Store) storeObject(digest cas.Digest, source string) error {
 		return err
 	}
 	defer file.Close()
-	if _, err := s.Put(file, &digest); err != nil {
-		return err
-	}
-	return nil
+	_, err = s.Put(file, &digest)
+	return err
 }
 
 // RestoreSnapshot materializes every entry into destination with link. Each
@@ -129,11 +137,20 @@ func (s *Store) RestoreSnapshot(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		digest, err := cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256))
+		digest, err := entryDigest(entry)
 		if err != nil {
 			return fmt.Errorf("snapshot entry %s: %w", entry.ServerPath, err)
 		}
-		if err := s.restoreEntry(digest, entry, destination, link); err != nil {
+		err = s.content.Verify(digest)
+		if err == nil {
+			mode := os.FileMode(entry.Mode)
+			if mode == 0 {
+				mode = 0o644
+			}
+			target := filepath.Join(destination, filepath.FromSlash(entry.ServerPath))
+			err = fsutil.Materialize(s.Path(digest), target, link.Perm(mode), link)
+		}
+		if err != nil {
 			failure := fmt.Errorf("restore %s: %w", entry.ServerPath, err)
 			if errors.Is(err, cas.ErrCorrupt) {
 				// Drop every corrupt object in this restore so one cold
@@ -150,29 +167,6 @@ func (s *Store) RestoreSnapshot(
 	return recoverable
 }
 
-func (s *Store) restoreEntry(
-	digest cas.Digest,
-	entry bootstrap.Output,
-	destination string,
-	link linkmode.Mode,
-) error {
-	if err := s.verifyObject(digest); err != nil {
-		return err
-	}
-	mode := os.FileMode(entry.Mode)
-	if mode == 0 {
-		mode = 0o644
-	}
-	target := filepath.Join(destination, filepath.FromSlash(entry.ServerPath))
-	return fsutil.Materialize(s.Path(digest), target, link.Perm(mode), link)
-}
-
-// verifyObject hashes a stored object before a restore places it, because a
-// clone or a hardlink never reads the bytes it publishes.
-func (s *Store) verifyObject(digest cas.Digest) error {
-	return s.content.Verify(digest)
-}
-
 // SnapshotKeys lists the keys whose manifests are present, in ascending order.
 func (s *Store) SnapshotKeys() ([]cas.Digest, error) {
 	entries, err := os.ReadDir(s.snapshots)
@@ -185,10 +179,9 @@ func (s *Store) SnapshotKeys() ([]cas.Digest, error) {
 	keys := make([]cas.Digest, 0, len(entries))
 	for _, entry := range entries {
 		key, ok := manifestKey(entry.Name())
-		if !ok || !entry.Type().IsRegular() {
-			continue
+		if ok && entry.Type().IsRegular() {
+			keys = append(keys, key)
 		}
-		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b cas.Digest) int {
 		return strings.Compare(a.Hex(), b.Hex())
@@ -238,7 +231,7 @@ func (s *Store) SnapshotReferences(
 			continue
 		}
 		for _, entry := range snap.Entries {
-			digest, parseErr := cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256))
+			digest, parseErr := entryDigest(entry)
 			if parseErr != nil {
 				return nil, removed, fmt.Errorf(
 					"bootstrap snapshot %s entry %s: %w",
@@ -279,30 +272,10 @@ func (s *Store) readSnapshotManifest(key cas.Digest) ([]byte, bool, error) {
 }
 
 func (s *Store) writeSnapshotManifest(key cas.Digest, raw []byte) error {
-	file, err := os.CreateTemp(s.snapshots, ".snapshot-*")
-	if err != nil {
-		return err
+	path := filepath.Join(s.snapshots, key.Hex()+snapshotManifestSuffix)
+	if err := fsutil.AtomicWrite(path, raw, 0o600); err != nil {
+		return fmt.Errorf("publish bootstrap snapshot %s: %w", key.Hex(), err)
 	}
-	temporary := file.Name()
-	complete := false
-	defer func() {
-		if !complete {
-			_ = os.Remove(temporary)
-		}
-	}()
-	if err := file.Chmod(0o600); err != nil {
-		return errors.Join(err, file.Close())
-	}
-	if _, err := file.Write(raw); err != nil {
-		return errors.Join(err, file.Close())
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, filepath.Join(s.snapshots, key.Hex()+snapshotManifestSuffix)); err != nil {
-		return err
-	}
-	complete = true
 	return nil
 }
 
@@ -316,19 +289,4 @@ func manifestKey(name string) (cas.Digest, bool) {
 		return cas.Digest{}, false
 	}
 	return digest, true
-}
-
-// createSnapshots creates the private namespace that holds snapshot manifests.
-func createSnapshots(directory string) error {
-	if err := fsutil.MkdirAllPrivate(directory); err != nil {
-		return err
-	}
-	info, err := os.Lstat(directory)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("snapshots namespace must be a regular directory")
-	}
-	return nil
 }

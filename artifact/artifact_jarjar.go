@@ -19,13 +19,9 @@ const jarjarMetadataPath = "META-INF/jarjar/metadata.json"
 // the archive and its bundled identities never load. A missing file is valid.
 func readJarjarMetadata(zipRdr *zip.Reader) (*fileschema.FileJarjar, error) {
 	raw, err := readZipEntryBytes(zipRdr, jarjarMetadataPath)
-	if err != nil {
+	if err != nil || raw == nil {
 		return nil, err
 	}
-	if raw == nil {
-		return nil, nil
-	}
-
 	var meta fileschema.FileJarjar
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return nil, fmt.Errorf("decode JarJar metadata: %w", err)
@@ -56,7 +52,6 @@ func jarjarEmbeddedModIDs(
 	if meta == nil {
 		return nil
 	}
-
 	modIDs := make(map[string]bool)
 	_ = nestedArchives(
 		zipRdr,
@@ -88,7 +83,6 @@ func jarjarEmbeddedDependencies(
 	if meta == nil {
 		return nil, nil
 	}
-
 	dependencies := make([]catalog.Dependency, 0, len(meta.Jars))
 	for _, entry := range meta.Jars {
 		constraint, err := version.ParseConstraint(
@@ -98,24 +92,20 @@ func jarjarEmbeddedDependencies(
 		if err != nil {
 			return nil, err
 		}
-		dependencies = append(
-			dependencies,
-			catalog.Dependency{
-				Ref: catalog.VersionedRef{
-					Ref: catalog.Ref{
-						Name: input.ToProjectName(
-							entry.Identifier.Group + ":" +
-								entry.Identifier.Artifact,
-						),
-						Provider: catalog.ProviderUnknown,
-					},
-					Ecosystem: catalog.EcosystemUnspecified,
+		dependencies = append(dependencies, catalog.Dependency{
+			Ref: catalog.VersionedRef{
+				Ref: catalog.Ref{
+					Name: input.ToProjectName(
+						entry.Identifier.Group + ":" + entry.Identifier.Artifact,
+					),
+					Provider: catalog.ProviderUnknown,
 				},
-				Constraint: constraint,
-				Role:       catalog.DependencyEmbedded,
-				Mandatory:  true,
+				Ecosystem: catalog.EcosystemUnspecified,
 			},
-		)
+			Constraint: constraint,
+			Role:       catalog.DependencyEmbedded,
+			Mandatory:  true,
+		})
 	}
 	return dependencies, nil
 }

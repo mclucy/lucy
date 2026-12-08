@@ -26,8 +26,7 @@ type bungeeCordPluginDescriptor struct {
 	Website     string   `yaml:"website"`
 }
 
-// decodeVelocityDescriptor reads velocity-plugin.json. The descriptor carries
-// package metadata only.
+// decodeVelocityDescriptor reads velocity-plugin.json.
 func decodeVelocityDescriptor(
 	zipRdr *zip.Reader,
 	request descriptorRead,
@@ -35,63 +34,35 @@ func decodeVelocityDescriptor(
 	if request.view != packageDescriptors {
 		return nil, nil
 	}
-	for _, f := range zipRdr.File {
-		if f.Name != "velocity-plugin.json" {
-			continue
-		}
-
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-
-		descriptor := &velocityPluginDescriptor{}
-		decodeErr := readDescriptorJSON(rc, descriptor)
-		closeErr := rc.Close()
-		if decodeErr != nil {
-			return nil, decodeErr
-		}
-		if closeErr != nil {
-			return nil, closeErr
-		}
-
-		authors := make([]catalog.Person, 0, len(descriptor.Authors))
-		for _, author := range descriptor.Authors {
-			authors = append(authors, catalog.Person{Name: author})
-		}
-
-		urls := make([]catalog.URL, 0, 1)
-		if descriptor.URL != "" {
-			urls = append(
-				urls, catalog.URL{
-					Name: "Homepage",
-					Type: catalog.URLHome,
-					URL:  descriptor.URL,
-				},
-			)
-		}
-
-		return &decodedDescriptor{Modules: []decodedModule{packageView{
-			Module: catalog.DescriptorModule{
-				ID:             descriptor.ID,
-				Version:        version.Version(descriptor.Version),
-				Ecosystem:      catalog.EcosystemVelocity,
-				DescriptorPath: "velocity-plugin.json",
-			},
-			Metadata: catalog.Metadata{
-				Title:       descriptor.Name,
-				Description: descriptor.Description,
-				Authors:     authors,
-				URLs:        urls,
-			},
-		}}}, nil
+	raw, err := readZipEntryBytes(zipRdr, "velocity-plugin.json")
+	if err != nil || raw == nil {
+		return nil, err
 	}
-
-	return nil, nil
+	var descriptor velocityPluginDescriptor
+	if err := unmarshalDescriptor(raw, &descriptor); err != nil {
+		return nil, err
+	}
+	var urls []catalog.URL
+	if descriptor.URL != "" {
+		urls = append(urls, catalog.URL{
+			Name: "Homepage",
+			Type: catalog.URLHome,
+			URL:  descriptor.URL,
+		})
+	}
+	return proxyDescriptorView(
+		descriptor.ID,
+		descriptor.Name,
+		descriptor.Description,
+		descriptor.Version,
+		"velocity-plugin.json",
+		catalog.EcosystemVelocity,
+		persons(descriptor.Authors),
+		urls,
+	), nil
 }
 
-// decodeBungeeCordDescriptor reads bungee.yml. The descriptor carries package
-// metadata only.
+// decodeBungeeCordDescriptor reads bungee.yml.
 func decodeBungeeCordDescriptor(
 	zipRdr *zip.Reader,
 	request descriptorRead,
@@ -99,64 +70,63 @@ func decodeBungeeCordDescriptor(
 	if request.view != packageDescriptors {
 		return nil, nil
 	}
-	for _, f := range zipRdr.File {
-		if f.Name != "bungee.yml" {
-			continue
-		}
-
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-
-		descriptor := &bungeeCordPluginDescriptor{}
-		loader, err := yaml.NewLoader(rc)
-		if err != nil {
-			_ = rc.Close()
-			return nil, err
-		}
-		if err := loader.Load(descriptor); err != nil {
-			_ = rc.Close()
-			return nil, err
-		}
-		if err := rc.Close(); err != nil {
-			return nil, err
-		}
-
-		authors := make([]catalog.Person, 0, len(descriptor.Authors)+1)
-		if descriptor.Author != "" {
-			authors = append(authors, catalog.Person{Name: descriptor.Author})
-		}
-		for _, author := range descriptor.Authors {
-			authors = append(authors, catalog.Person{Name: author})
-		}
-
-		urls := make([]catalog.URL, 0, 1)
-		if descriptor.Website != "" {
-			urls = append(
-				urls, catalog.URL{
-					Name: "Website",
-					Type: catalog.URLHome,
-					URL:  descriptor.Website,
-				},
-			)
-		}
-
-		return &decodedDescriptor{Modules: []decodedModule{packageView{
-			Module: catalog.DescriptorModule{
-				ID:             descriptor.Name,
-				Version:        version.Version(descriptor.Version),
-				Ecosystem:      catalog.EcosystemBungeeCord,
-				DescriptorPath: "bungee.yml",
-			},
-			Metadata: catalog.Metadata{
-				Title:       descriptor.Name,
-				Description: descriptor.Description,
-				Authors:     authors,
-				URLs:        urls,
-			},
-		}}}, nil
+	raw, err := readZipEntryBytes(zipRdr, "bungee.yml")
+	if err != nil || raw == nil {
+		return nil, err
 	}
+	var descriptor bungeeCordPluginDescriptor
+	if err := yaml.Load(raw, &descriptor); err != nil {
+		return nil, err
+	}
+	var urls []catalog.URL
+	if descriptor.Website != "" {
+		urls = append(urls, catalog.URL{
+			Name: "Website",
+			Type: catalog.URLHome,
+			URL:  descriptor.Website,
+		})
+	}
+	return proxyDescriptorView(
+		descriptor.Name,
+		descriptor.Name,
+		descriptor.Description,
+		descriptor.Version,
+		"bungee.yml",
+		catalog.EcosystemBungeeCord,
+		bungeePersons(descriptor.Author, descriptor.Authors),
+		urls,
+	), nil
+}
 
-	return nil, nil
+// bungeePersons lists the single author before the author array, as bungee.yml
+// declares both.
+func bungeePersons(author string, authors []string) []catalog.Person {
+	if author == "" {
+		return persons(authors)
+	}
+	return persons(append([]string{author}, authors...))
+}
+
+// proxyDescriptorView builds the package-only view both proxy descriptors
+// share.
+func proxyDescriptorView(
+	id, title, description, versionText, descriptorPath string,
+	ecosystem catalog.Ecosystem,
+	authors []catalog.Person,
+	urls []catalog.URL,
+) *decodedDescriptor {
+	return &decodedDescriptor{Modules: []decodedModule{packageView{
+		Module: catalog.DescriptorModule{
+			ID:             id,
+			Version:        version.Version(versionText),
+			Ecosystem:      ecosystem,
+			DescriptorPath: descriptorPath,
+		},
+		Metadata: catalog.Metadata{
+			Title:       title,
+			Description: description,
+			Authors:     authors,
+			URLs:        urls,
+		},
+	}}}
 }

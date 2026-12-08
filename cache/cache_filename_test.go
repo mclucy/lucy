@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestGetFilenameFromURL(t *testing.T) {
+func TestSpeculateFilenameUsesURLPath(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -19,13 +19,17 @@ func TestGetFilenameFromURL(t *testing.T) {
 		{name: "trailing slash", raw: "https://example.com/a/", want: ""},
 		{name: "empty path", raw: "https://example.com", want: ""},
 		{name: "single segment", raw: "https://example.com", want: ""},
-		{name: "invalid", raw: "https://example.com/%zz", want: ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := getFilenameFromURL(test.raw); got != test.want {
-				t.Fatalf("getFilenameFromURL(%q) = %q, want %q", test.raw, got, test.want)
+			parsed, err := url.Parse(test.raw)
+			if err != nil {
+				t.Fatalf("parse %q: %v", test.raw, err)
+			}
+			response := &http.Response{Header: http.Header{}, Request: &http.Request{URL: parsed}}
+			if got := speculateFilename(response); got != test.want {
+				t.Fatalf("speculateFilename(%q) = %q, want %q", test.raw, got, test.want)
 			}
 		})
 	}
@@ -53,6 +57,11 @@ func TestSpeculateFilenamePrefersHeaderThenURL(t *testing.T) {
 	response.Header.Set("Content-Disposition", "not a media type")
 	if got := speculateFilename(response); got != "url-name.jar" {
 		t.Fatalf("malformed header fell back to %q, want the URL name", got)
+	}
+
+	response.Header.Set("Content-Disposition", "attachment")
+	if got := speculateFilename(response); got != "url-name.jar" {
+		t.Fatalf("header without a filename fell back to %q, want the URL name", got)
 	}
 }
 

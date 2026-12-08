@@ -55,28 +55,13 @@ func (idx *PackageIndex) Merge(pkgs []DiscoveredPackage) {
 // Packages returns the index in identity and path order.
 func (idx *PackageIndex) Packages() []DiscoveredPackage {
 	slices.SortFunc(idx.packages, func(left, right DiscoveredPackage) int {
-		if result := cmp.Compare(
-			left.ID.Ecosystem.String(),
-			right.ID.Ecosystem.String(),
-		); result != 0 {
-			return result
-		}
-		if result := cmp.Compare(
-			left.ID.Name.String(),
-			right.ID.Name.String(),
-		); result != 0 {
-			return result
-		}
-		if result := cmp.Compare(
-			left.ID.Version.String(),
-			right.ID.Version.String(),
-		); result != 0 {
-			return result
-		}
-		if result := cmp.Compare(left.ID.Provider, right.ID.Provider); result != 0 {
-			return result
-		}
-		return cmp.Compare(left.Path, right.Path)
+		return cmp.Or(
+			cmp.Compare(left.ID.Ecosystem.String(), right.ID.Ecosystem.String()),
+			cmp.Compare(left.ID.Name.String(), right.ID.Name.String()),
+			cmp.Compare(left.ID.Version.String(), right.ID.Version.String()),
+			cmp.Compare(left.ID.Provider, right.ID.Provider),
+			cmp.Compare(left.Path, right.Path),
+		)
 	})
 	return slices.Clone(idx.packages)
 }

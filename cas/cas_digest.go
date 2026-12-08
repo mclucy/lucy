@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // Digest is an SHA-256 address. Its serialized form includes the algorithm name.
@@ -36,36 +37,19 @@ func DigestReader(reader io.Reader) (Digest, error) {
 // ParseDigest accepts only the canonical sha256:<lowercase-hex> representation.
 func ParseDigest(value string) (Digest, error) {
 	var digest Digest
-	if len(value) != 7+sha256.Size*2 || value[:7] != "sha256:" {
+	raw, ok := strings.CutPrefix(value, "sha256:")
+	if !ok || len(raw) != sha256.Size*2 || strings.ToLower(raw) != raw {
 		return digest, fmt.Errorf("expected sha256:<64 lowercase hexadecimal characters>")
 	}
-	for i := range digest {
-		high, highOK := hexDigit(value[7+i*2])
-		low, lowOK := hexDigit(value[8+i*2])
-		if !highOK || !lowOK {
-			return Digest{}, fmt.Errorf("invalid sha256 digest")
-		}
-		digest[i] = high<<4 | low
+	if _, err := hex.Decode(digest[:], []byte(raw)); err != nil {
+		return Digest{}, fmt.Errorf("invalid sha256 digest")
 	}
 	return digest, nil
 }
 
-func hexDigit(value byte) (byte, bool) {
-	switch {
-	case value >= '0' && value <= '9':
-		return value - '0', true
-	case value >= 'a' && value <= 'f':
-		return value - 'a' + 10, true
-	default:
-		return 0, false
-	}
-}
-
 func (d Digest) String() string {
-	var text [7 + sha256.Size*2]byte
-	copy(text[:], "sha256:")
-	hex.Encode(text[7:], d[:])
-	return string(text[:])
+	text, _ := d.MarshalText()
+	return string(text)
 }
 
 // Hex is the filename-safe digest without its algorithm prefix.

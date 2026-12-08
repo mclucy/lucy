@@ -15,10 +15,7 @@ const quiltModPath = "quilt.mod.json"
 // interpret instead of guessing at a newer layout.
 func validateQuiltDescriptor(descriptor *quiltModFile) error {
 	if descriptor.SchemaVersion != 1 {
-		return fmt.Errorf(
-			"unsupported Quilt schema_version %d",
-			descriptor.SchemaVersion,
-		)
+		return fmt.Errorf("unsupported Quilt schema_version %d", descriptor.SchemaVersion)
 	}
 	if descriptor.Loader.ID == "" {
 		return fmt.Errorf("Quilt descriptor is missing quilt_loader.id")
@@ -26,10 +23,7 @@ func validateQuiltDescriptor(descriptor *quiltModFile) error {
 	return nil
 }
 
-// quiltModFile is the schema_version 1 quilt.mod.json document. The schema
-// keeps dependency, license, and contributor values in several shapes, so the
-// flexible fields decode into any and are interpreted through the helpers in
-// this file.
+// quiltModFile is the schema_version 1 quilt.mod.json document.
 type quiltModFile struct {
 	SchemaVersion int         `json:"schema_version"`
 	Loader        quiltLoader `json:"quilt_loader"`
@@ -114,10 +108,8 @@ func (l *quiltLicense) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &object); err != nil {
 		return fmt.Errorf("invalid Quilt license: %w", err)
 	}
-	switch {
-	case object.ID != "":
-		*l = quiltLicense(object.ID)
-	case object.Name != "":
+	*l = quiltLicense(object.ID)
+	if object.ID == "" {
 		*l = quiltLicense(object.Name)
 	}
 	return nil
@@ -171,31 +163,20 @@ func (e *quiltDependencyEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// alternatives flattens nested dependency arrays into the alternatives their
-// enclosing entry offers. depends arrays match when any alternative matches.
-func (e quiltDependencyEntry) alternatives() []quiltDependencyEntry {
+// serverAlternatives flattens nested arrays and drops alternatives that apply
+// only to the physical client, which a dedicated server does not enforce.
+func (e quiltDependencyEntry) serverAlternatives() []quiltDependencyEntry {
 	if !e.array {
-		return []quiltDependencyEntry{e}
+		if quiltDependencyAppliesToServer(e) {
+			return []quiltDependencyEntry{e}
+		}
+		return nil
 	}
 	var alternatives []quiltDependencyEntry
 	for _, element := range e.Elements {
-		alternatives = append(alternatives, element.alternatives()...)
+		alternatives = append(alternatives, element.serverAlternatives()...)
 	}
 	return alternatives
-}
-
-// serverAlternatives drops alternatives that apply only to the physical
-// client. The Minecraft game provider adds the environment option, and a
-// dedicated server does not enforce client-only dependencies.
-func (e quiltDependencyEntry) serverAlternatives() []quiltDependencyEntry {
-	alternatives := e.alternatives()
-	applicable := alternatives[:0]
-	for _, alternative := range alternatives {
-		if quiltDependencyAppliesToServer(alternative) {
-			applicable = append(applicable, alternative)
-		}
-	}
-	return applicable
 }
 
 func quiltDependencyAppliesToServer(entry quiltDependencyEntry) bool {
@@ -208,53 +189,71 @@ func quiltDependencyAppliesToServer(entry quiltDependencyEntry) bool {
 }
 
 // quiltVersionNode converts one versions value into a descriptor dependency
-// node. Quilt states every version condition as a range: the deprecated array
-// and the any form are alternatives, and the all form is a conjunction. Both
-// lower to one constraint, because the module carries the Quilt dialect that
-// spells alternatives with || and a conjunction with spaces. The nesting keeps
-// each alternative's conjunction intact, which a dependency node cannot.
+// node. Quilt states every version condition as a range, so the nesting of the
+// any and all forms lowers to one Quilt range with || and spaces.
 func quiltVersionNode(
 	raw any,
 	id string,
 	kind catalog.DependencyRole,
 ) (catalog.DescriptorDependency, error) {
-	clauses, err := quiltVersionClauses(raw)
+	constraint, err := quiltConstraint(raw)
 	if err != nil {
 		return catalog.DescriptorDependency{}, err
 	}
-	return catalog.DescriptorDependency{
-		ID:         id,
-		Role:       kind,
-		Constraint: quiltConstraint(clauses),
-	}, nil
+	return catalog.DescriptorDependency{ID: id, Role: kind, Constraint: constraint}, nil
+}
+
+// quiltConstraint joins the disjunctive normal form of a versions value. An
+// empty conjunction accepts every version, so it imposes no constraint.
+func quiltConstraint(raw any) (string, error) {
+	clauses, err := quiltVersionClauses(raw)
+	if err != nil {
+		return "", err
+	}
+	alternatives := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		terms := make([]string, 0, len(clause))
+		for _, term := range clause {
+			if term = strings.TrimSpace(term); term != "" {
+				terms = append(terms, term)
+			}
+		}
+		if len(terms) == 0 {
+			return "", nil
+		}
+		alternatives = append(alternatives, strings.Join(terms, " "))
+	}
+	return strings.Join(alternatives, " || "), nil
 }
 
 // quiltVersionClauses returns the disjunctive normal form of a versions value:
-// alternatives, each a conjunction of range terms. An absent value accepts
-// every version.
+// alternatives, each a conjunction of range terms.
 func quiltVersionClauses(raw any) ([][]string, error) {
 	switch value := raw.(type) {
 	case nil:
 		return [][]string{{}}, nil
 	case string:
-		return quiltRangeClauses(value), nil
+		parts := strings.Split(value, "||")
+		clauses := make([][]string, 0, len(parts))
+		for _, alternative := range parts {
+			if alternative = strings.TrimSpace(alternative); alternative != "" {
+				clauses = append(clauses, []string{alternative})
+			}
+		}
+		return clauses, nil
 	case []any:
 		return quiltAnyClauses(value)
 	case map[string]any:
 		if len(value) != 1 {
-			return nil, fmt.Errorf(
-				"Quilt versions object must hold exactly one of any or all",
-			)
+			return nil, fmt.Errorf("Quilt versions object must hold exactly one of any or all")
 		}
-		if anyRaw, ok := value["any"]; ok {
-			return quiltAnyClauses(quiltVersionItems(anyRaw))
+		if items, ok := value["any"]; ok {
+			return quiltAnyClauses(quiltVersionItems(items))
 		}
-		if allRaw, ok := value["all"]; ok {
-			return quiltAllClauses(quiltVersionItems(allRaw))
+		if items, ok := value["all"]; ok {
+			return quiltAllClauses(quiltVersionItems(items))
 		}
-		return nil, fmt.Errorf(
-			"Quilt versions object must hold exactly one of any or all",
-		)
+		return nil, fmt.Errorf("Quilt versions object must hold exactly one of any or all")
 	default:
 		return nil, fmt.Errorf("invalid Quilt versions value %T", raw)
 	}
@@ -291,71 +290,13 @@ func quiltAllClauses(items []any) ([][]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		clauses = quiltConjunction(clauses, itemClauses)
+		product := make([][]string, 0, len(clauses)*len(itemClauses))
+		for _, left := range clauses {
+			for _, right := range itemClauses {
+				product = append(product, append(append([]string{}, left...), right...))
+			}
+		}
+		clauses = product
 	}
 	return clauses, nil
-}
-
-// quiltRangeClauses splits one range into its alternatives. Each alternative
-// stays a conjunction the Quilt grammar spells with spaces.
-func quiltRangeClauses(raw string) [][]string {
-	alternatives := strings.Split(raw, "||")
-	clauses := make([][]string, 0, len(alternatives))
-	for _, alternative := range alternatives {
-		alternative = strings.TrimSpace(alternative)
-		if alternative == "" {
-			continue
-		}
-		clauses = append(clauses, []string{alternative})
-	}
-	return clauses
-}
-
-func quiltConjunction(left, right [][]string) [][]string {
-	product := make([][]string, 0, len(left)*len(right))
-	for _, leftClause := range left {
-		for _, rightClause := range right {
-			clause := make([]string, 0, len(leftClause)+len(rightClause))
-			clause = append(clause, leftClause...)
-			clause = append(clause, rightClause...)
-			product = append(product, clause)
-		}
-	}
-	return product
-}
-
-// quiltConstraint joins the normal form back into a Quilt range. An empty
-// conjunction accepts every version, so it imposes no constraint.
-func quiltConstraint(clauses [][]string) string {
-	alternatives := make([]string, 0, len(clauses))
-	for _, clause := range clauses {
-		terms := make([]string, 0, len(clause))
-		for _, term := range clause {
-			if term = strings.TrimSpace(term); term != "" {
-				terms = append(terms, term)
-			}
-		}
-		if len(terms) == 0 {
-			return ""
-		}
-		alternatives = append(alternatives, strings.Join(terms, " "))
-	}
-	return strings.Join(alternatives, " || ")
-}
-
-func quiltRole(value any) string {
-	switch roles := value.(type) {
-	case string:
-		return roles
-	case []any:
-		parts := make([]string, 0, len(roles))
-		for _, role := range roles {
-			if text, ok := role.(string); ok && text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, ", ")
-	default:
-		return ""
-	}
 }

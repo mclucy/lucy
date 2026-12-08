@@ -3,7 +3,6 @@ package artifact
 import (
 	"archive/zip"
 	"cmp"
-	"errors"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -23,77 +22,45 @@ func decodeSpongeDescriptor(
 	if request.view != packageDescriptors {
 		return nil, nil
 	}
-	for _, f := range zipRdr.File {
-		if f.Name != spongePluginMetadataPath {
-			continue
-		}
-
-		rc, err := f.Open()
+	raw, err := readZipEntryBytes(zipRdr, spongePluginMetadataPath)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var metadata fileschema.FileSpongePluginsIdentifier
+	if err := unmarshalDescriptor(raw, &metadata); err != nil {
+		return nil, err
+	}
+	modules := make([]decodedModule, 0, len(metadata.Plugins))
+	for _, plugin := range metadata.Plugins {
+		view, err := spongePluginView(&metadata, plugin)
 		if err != nil {
 			return nil, err
 		}
-
-		var metadata fileschema.FileSpongePluginsIdentifier
-		decodeErr := readDescriptorJSON(rc, &metadata)
-		if err := errors.Join(decodeErr, rc.Close()); err != nil {
-			return nil, err
+		if view != nil {
+			modules = append(modules, *view)
 		}
-
-		if !validSpongeMetadata(&metadata) {
-			return &decodedDescriptor{}, nil
-		}
-
-		modules := make([]decodedModule, 0, len(metadata.Plugins))
-		for _, plugin := range metadata.Plugins {
-			view, ok, err := translateSpongePlugin(&metadata, plugin)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				modules = append(modules, view)
-			}
-		}
-		return &decodedDescriptor{Modules: modules}, nil
 	}
-
-	return nil, nil
+	return &decodedDescriptor{Modules: modules}, nil
 }
 
-func validSpongeMetadata(metadata *fileschema.FileSpongePluginsIdentifier) bool {
+// spongePluginView reports the plugins the server loads. A loader entry and an
+// entrypoint identify a loadable plugin; a plugin without either stays out of
+// the inventory.
+func spongePluginView(
+	metadata *fileschema.FileSpongePluginsIdentifier,
+	plugin fileschema.FileSpongePluginMetadata,
+) (*packageView, error) {
+	pluginVersion := strings.TrimSpace(plugin.Version)
+	if pluginVersion == "" {
+		pluginVersion = strings.TrimSpace(metadata.Global.Version)
+	}
 	if strings.TrimSpace(metadata.Loader.Name) == "" ||
 		strings.TrimSpace(metadata.Loader.Version) == "" ||
-		len(metadata.Plugins) == 0 {
-		return false
+		strings.TrimSpace(plugin.ID) == "" ||
+		strings.TrimSpace(plugin.Entrypoint) == "" ||
+		pluginVersion == "" {
+		return nil, nil
 	}
-
-	for _, plugin := range metadata.Plugins {
-		if hasConcreteSpongePluginIdentity(metadata, plugin) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func hasConcreteSpongePluginIdentity(
-	metadata *fileschema.FileSpongePluginsIdentifier,
-	plugin fileschema.FileSpongePluginMetadata,
-) bool {
-	if strings.TrimSpace(plugin.ID) == "" || strings.TrimSpace(plugin.Entrypoint) == "" {
-		return false
-	}
-	return strings.TrimSpace(resolveSpongePluginVersion(metadata, plugin)) != ""
-}
-
-func translateSpongePlugin(
-	metadata *fileschema.FileSpongePluginsIdentifier,
-	plugin fileschema.FileSpongePluginMetadata,
-) (packageView, bool, error) {
-	if !hasConcreteSpongePluginIdentity(metadata, plugin) {
-		return packageView{}, false, nil
-	}
-
-	pluginVersion := resolveSpongePluginVersion(metadata, plugin)
 	view := packageView{
 		Module: catalog.DescriptorModule{
 			ID:             plugin.ID,
@@ -105,217 +72,96 @@ func translateSpongePlugin(
 			Title:       cmp.Or(plugin.Name, plugin.ID),
 			Description: plugin.Description,
 			License:     strings.Join(metadata.License, ", "),
-			Authors: translateSpongeContributors(
-				resolveSpongePluginContributors(metadata, plugin),
-			),
-			URLs: translateSpongeLinks(
-				resolveSpongePluginLinks(metadata, plugin),
-			),
+			Authors:     spongeContributors(metadata, plugin),
+			URLs:        spongeLinks(metadata, plugin),
 		},
 	}
-
-	deps, err := translateSpongeDependencies(
-		resolveSpongePluginDependencies(metadata, plugin),
-	)
+	dependencies, err := spongeDependencies(metadata, plugin)
 	if err != nil {
-		return packageView{}, false, err
+		return nil, err
 	}
-	if len(deps) > 0 {
-		view.Dependencies = deps
-	}
-
-	return view, true, nil
+	view.Dependencies = dependencies
+	return &view, nil
 }
 
-func resolveSpongePluginVersion(
+// spongeContributors prefers the plugin list over the global one.
+func spongeContributors(
 	metadata *fileschema.FileSpongePluginsIdentifier,
 	plugin fileschema.FileSpongePluginMetadata,
-) string {
-	if v := strings.TrimSpace(plugin.Version); v != "" {
-		return v
-	}
-	return strings.TrimSpace(metadata.Global.Version)
-}
-
-func resolveSpongePluginLinks(
-	metadata *fileschema.FileSpongePluginsIdentifier,
-	plugin fileschema.FileSpongePluginMetadata,
-) struct {
-	Homepage string
-	Source   string
-	Issues   string
-} {
-	links := struct {
-		Homepage string
-		Source   string
-		Issues   string
-	}{
-		Homepage: metadata.Global.Links.Homepage,
-		Source:   metadata.Global.Links.Source,
-		Issues:   metadata.Global.Links.Issues,
-	}
-	if strings.TrimSpace(plugin.Links.Homepage) != "" {
-		links.Homepage = plugin.Links.Homepage
-	}
-	if strings.TrimSpace(plugin.Links.Source) != "" {
-		links.Source = plugin.Links.Source
-	}
-	if strings.TrimSpace(plugin.Links.Issues) != "" {
-		links.Issues = plugin.Links.Issues
-	}
-	return links
-}
-
-func resolveSpongePluginContributors(
-	metadata *fileschema.FileSpongePluginsIdentifier,
-	plugin fileschema.FileSpongePluginMetadata,
-) []struct {
-	Name        string
-	Description string
-} {
+) []catalog.Person {
 	contributors := metadata.Global.Contributors
 	if len(plugin.Contributors) > 0 {
 		contributors = plugin.Contributors
 	}
-	resolved := make(
-		[]struct {
-			Name        string
-			Description string
-		}, 0, len(contributors),
-	)
-	for _, contributor := range contributors {
-		resolved = append(
-			resolved, struct {
-				Name        string
-				Description string
-			}{
-				Name:        contributor.Name,
-				Description: contributor.Description,
-			},
-		)
-	}
-	return resolved
-}
-
-func resolveSpongePluginDependencies(
-	metadata *fileschema.FileSpongePluginsIdentifier,
-	plugin fileschema.FileSpongePluginMetadata,
-) []struct {
-	ID        string
-	Version   string
-	LoadOrder string
-	Optional  bool
-} {
-	deps := metadata.Global.Dependencies
-	if len(plugin.Dependencies) > 0 {
-		deps = plugin.Dependencies
-	}
-	resolved := make(
-		[]struct {
-			ID        string
-			Version   string
-			LoadOrder string
-			Optional  bool
-		}, 0, len(deps),
-	)
-	for _, dep := range deps {
-		resolved = append(
-			resolved, struct {
-				ID        string
-				Version   string
-				LoadOrder string
-				Optional  bool
-			}{
-				ID:        dep.ID,
-				Version:   dep.Version,
-				LoadOrder: dep.LoadOrder,
-				Optional:  dep.Optional,
-			},
-		)
-	}
-	return resolved
-}
-
-func translateSpongeContributors(
-	contributors []struct {
-		Name        string
-		Description string
-	},
-) []catalog.Person {
 	people := make([]catalog.Person, 0, len(contributors))
 	for _, contributor := range contributors {
 		if strings.TrimSpace(contributor.Name) == "" {
 			continue
 		}
-		people = append(
-			people, catalog.Person{
-				Name: contributor.Name,
-				Role: contributor.Description,
-			},
-		)
+		people = append(people, catalog.Person{
+			Name: contributor.Name,
+			Role: contributor.Description,
+		})
 	}
 	return people
 }
 
-func translateSpongeLinks(
-	links struct {
-		Homepage string
-		Source   string
-		Issues   string
-	},
+// spongeLinks prefers a plugin link over the global one for each field.
+func spongeLinks(
+	metadata *fileschema.FileSpongePluginsIdentifier,
+	plugin fileschema.FileSpongePluginMetadata,
 ) []catalog.URL {
-	urls := make([]catalog.URL, 0, 3)
-	if homepage := strings.TrimSpace(links.Homepage); homepage != "" {
-		urls = append(
-			urls,
-			catalog.URL{Name: "Homepage", Type: catalog.URLHome, URL: homepage},
-		)
+	links := [][3]string{
+		{"homepage", "Homepage", cmp.Or(strings.TrimSpace(plugin.Links.Homepage), strings.TrimSpace(metadata.Global.Links.Homepage))},
+		{"source", "Source", cmp.Or(strings.TrimSpace(plugin.Links.Source), strings.TrimSpace(metadata.Global.Links.Source))},
+		{"issues", "Issues", cmp.Or(strings.TrimSpace(plugin.Links.Issues), strings.TrimSpace(metadata.Global.Links.Issues))},
 	}
-	if source := strings.TrimSpace(links.Source); source != "" {
-		urls = append(
-			urls,
-			catalog.URL{Name: "Source", Type: catalog.URLSource, URL: source},
-		)
-	}
-	if issues := strings.TrimSpace(links.Issues); issues != "" {
-		urls = append(
-			urls,
-			catalog.URL{Name: "Issues", Type: catalog.URLIssues, URL: issues},
-		)
+	kinds := []catalog.URLType{catalog.URLHome, catalog.URLSource, catalog.URLIssues}
+	urls := make([]catalog.URL, 0, len(links))
+	for i, link := range links {
+		if link[2] != "" {
+			urls = append(urls, catalog.URL{Name: link[1], Type: kinds[i], URL: link[2]})
+		}
 	}
 	return urls
 }
 
-func translateSpongeDependencies(
-	deps []struct {
-		ID        string
-		Version   string
-		LoadOrder string
-		Optional  bool
-	},
+// spongeDependencies prefers the plugin list over the global one. SpongeAPI
+// pins the platform, not a package.
+func spongeDependencies(
+	metadata *fileschema.FileSpongePluginsIdentifier,
+	plugin fileschema.FileSpongePluginMetadata,
 ) ([]catalog.Dependency, error) {
-	translated := make([]catalog.Dependency, 0, len(deps))
-	for _, dep := range deps {
-		id := strings.TrimSpace(dep.ID)
-		v := strings.TrimSpace(dep.Version)
-		if id == "" || v == "" || strings.EqualFold(id, "spongeapi") {
+	specs := metadata.Global.Dependencies
+	if len(plugin.Dependencies) > 0 {
+		specs = plugin.Dependencies
+	}
+	dependencies := make([]catalog.Dependency, 0, len(specs))
+	for _, spec := range specs {
+		id := strings.TrimSpace(spec.ID)
+		versionText := strings.TrimSpace(spec.Version)
+		if id == "" || versionText == "" || strings.EqualFold(id, "spongeapi") {
 			continue
 		}
-		constraint, err := version.ParseConstraint(v, version.DialectMaven)
+		constraint, err := version.ParseConstraint(versionText, version.DialectMaven)
 		if err != nil {
 			return nil, err
 		}
 		role := catalog.DependencyRequired
-		if dep.Optional {
+		if spec.Optional {
 			role = catalog.DependencyOptional
 		}
-		translated = append(
-			translated, catalog.Dependency{
-				Ref:        catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(id), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemSponge},
-				Constraint: constraint,
-				Role:       role,
+		dependencies = append(dependencies, catalog.Dependency{
+			Ref: catalog.VersionedRef{
+				Ref: catalog.Ref{
+					Name:     input.ToProjectName(id),
+					Provider: catalog.ProviderUnknown,
+				},
+				Ecosystem: catalog.EcosystemSponge,
 			},
-		)
+			Constraint: constraint,
+			Role:       role,
+		})
 	}
-	return translated, nil
+	return dependencies, nil
 }

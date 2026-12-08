@@ -3,7 +3,6 @@ package artifact
 import (
 	"archive/zip"
 	"cmp"
-	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
@@ -28,33 +27,86 @@ func readModsToml(
 	inputs *descriptorInputs,
 ) (*decodedModsToml, error) {
 	return descriptorInput(inputs, name, func() (*decodedModsToml, error) {
-		return parseModsToml(zipRdr, name)
+		raw, err := readZipEntryBytes(zipRdr, name)
+		if err != nil || raw == nil {
+			return nil, err
+		}
+		identifier, err := fileschema.ParseFileModLoaderIdentifier(raw)
+		if err != nil {
+			return nil, err
+		}
+		return &decodedModsToml{Identifier: identifier, Path: name}, nil
 	})
 }
 
-func parseModsToml(zipRdr *zip.Reader, name string) (*decodedModsToml, error) {
-	raw, err := readZipEntryBytes(zipRdr, name)
-	if err != nil || raw == nil {
-		return nil, err
-	}
-	identifier, err := fileschema.ParseFileModLoaderIdentifier(raw)
-	if err != nil {
-		return nil, err
-	}
-	return &decodedModsToml{Identifier: identifier, Path: name}, nil
+// fmlDescriptor names the differences between the Forge and NeoForge readers
+// that share one FML declaration format.
+type fmlDescriptor struct {
+	ecosystem catalog.Ecosystem
+	loaderID  string
+	services  []string
+	read      func(*zip.Reader, string, *descriptorInputs) (*decodedModsToml, error)
 }
+
+var (
+	forgeDescriptorSpec = fmlDescriptor{
+		ecosystem: catalog.EcosystemForge,
+		loaderID:  "forge",
+		services: []string{
+			"META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
+			"META-INF/services/net.minecraftforge.forgespi.locating.IModLocator",
+			"META-INF/services/net.minecraftforge.forgespi.locating.IDependencyLocator",
+			"META-INF/services/net.minecraftforge.fml.loading.ImmediateWindowProvider",
+		},
+		read: func(zipRdr *zip.Reader, _ string, inputs *descriptorInputs) (*decodedModsToml, error) {
+			return readModsToml(zipRdr, forgeModsTomlPath, inputs)
+		},
+	}
+	neoforgeDescriptorSpec = fmlDescriptor{
+		ecosystem: catalog.EcosystemNeoForge,
+		loaderID:  "neoforge",
+		services: []string{
+			"META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
+			"META-INF/services/net.neoforged.neoforgespi.locating.IModLocator",
+			"META-INF/services/net.neoforged.neoforgespi.locating.IDependencyLocator",
+			"META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator",
+			"META-INF/services/net.neoforged.fml.loading.ImmediateWindowProvider",
+		},
+		read: readNeoforgeDescriptor,
+	}
+)
 
 // decodeForgeDescriptor reads META-INF/mods.toml and every archive Forge adds
 // from it. Forge ignores neoforge.mods.toml, so a jar carrying both descriptors
-// stays a Forge mod. A library or language-provider jar may have no descriptor;
-// its JarJar children still carry modules. A jar with an
-// Embedded-Dependencies-Mod attribute contributes that archive, as Connector's
-// locator does.
+// stays a Forge mod.
 func decodeForgeDescriptor(
 	zipRdr *zip.Reader,
 	request descriptorRead,
 ) (*decodedDescriptor, error) {
-	descriptor, err := readModsToml(zipRdr, forgeModsTomlPath, request.inputs)
+	return decodeFMLDescriptor(zipRdr, request, forgeDescriptorSpec)
+}
+
+// decodeNeoForgeDescriptor reads the NeoForge descriptor and its JarJar
+// containers.
+func decodeNeoForgeDescriptor(
+	zipRdr *zip.Reader,
+	request descriptorRead,
+) (*decodedDescriptor, error) {
+	return decodeFMLDescriptor(zipRdr, request, neoforgeDescriptorSpec)
+}
+
+// decodeFMLDescriptor reads one FML loader's declaration and the archives it
+// bundles. A library or language-provider jar may have no descriptor; its
+// JarJar children still carry modules. A jar with an
+// Embedded-Dependencies-Mod attribute contributes that archive, as Connector's
+// locator does. FML loads a jar that supplies a service into its service layer
+// and excludes it from the mods-folder scan, so the jar itself is not a mod.
+func decodeFMLDescriptor(
+	zipRdr *zip.Reader,
+	request descriptorRead,
+	spec fmlDescriptor,
+) (*decodedDescriptor, error) {
+	descriptor, err := spec.read(zipRdr, request.minecraft, request.inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -70,10 +122,8 @@ func decodeForgeDescriptor(
 	if err != nil {
 		return nil, err
 	}
-	service := forgeServiceProvider(zipRdr)
+	service := suppliesService(zipRdr, spec.services)
 	if service {
-		// Connector's locator names its mod archive here; FML itself reads
-		// only JarJar metadata.
 		if embedded := manifestAttribute(attributes, "Embedded-Dependencies-Mod"); embedded != "" {
 			nested = append(nested, embedded)
 		}
@@ -95,7 +145,7 @@ func decodeForgeDescriptor(
 			zipRdr,
 			jarjarMeta,
 			func(nested *zip.Reader) (*decodedModsToml, error) {
-				return readModsToml(nested, forgeModsTomlPath, nil)
+				return spec.read(nested, request.minecraft, nil)
 			},
 		)
 		embeddedDependencies, err = jarjarEmbeddedDependencies(jarjarMeta)
@@ -103,12 +153,11 @@ func decodeForgeDescriptor(
 			return nil, err
 		}
 	}
-
 	decoded, err := forgeDecodedDescriptor(
 		descriptor,
 		attributes,
 		request.member,
-		catalog.EcosystemForge,
+		spec,
 		request.view,
 		embeddedModIDs,
 		embeddedDependencies,
@@ -131,30 +180,24 @@ func forgeLoadsWithoutDescriptor(modType string) bool {
 	}
 }
 
-// forgeServiceProvider reports whether the jar supplies a ModLauncher or FML
-// service. FML loads such a jar into its service layer and excludes it from
-// the mods-folder scan, so the jar itself is not a mod. Connector uses this
-// path and points at its mod archive through Embedded-Dependencies-Mod.
-func forgeServiceProvider(zipRdr *zip.Reader) bool {
+func suppliesService(zipRdr *zip.Reader, services []string) bool {
 	for _, file := range zipRdr.File {
-		switch file.Name {
-		case "META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
-			"META-INF/services/net.minecraftforge.forgespi.locating.IModLocator",
-			"META-INF/services/net.minecraftforge.forgespi.locating.IDependencyLocator",
-			"META-INF/services/net.minecraftforge.fml.loading.ImmediateWindowProvider":
-			return true
+		for _, service := range services {
+			if file.Name == service {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// forgeDecodedDescriptor converts the shared Forge-family declaration. A
-// package read adds metadata and reader-only dependencies.
+// forgeDecodedDescriptor converts the shared FML declaration. A package read
+// adds metadata and reader-only dependencies.
 func forgeDecodedDescriptor(
 	descriptor *decodedModsToml,
 	attributes map[string]string,
 	member string,
-	ecosystem catalog.Ecosystem,
+	spec fmlDescriptor,
 	view descriptorView,
 	embeddedModIDs map[string]bool,
 	extras []catalog.Dependency,
@@ -168,21 +211,19 @@ func forgeDecodedDescriptor(
 				version.Unknown,
 			)
 		}
-
 		module := catalog.DescriptorModule{
 			ID:             mod.ModID,
 			Version:        value,
-			Ecosystem:      ecosystem,
+			Ecosystem:      spec.ecosystem,
 			VersionDialect: version.DialectMaven,
 			NestedPath:     member,
 			DescriptorPath: descriptor.Path,
 			ClientSideOnly: descriptor.Identifier.ClientSideOnly || mod.ClientSideOnly,
-			Dependencies:   []catalog.DescriptorDependency{},
 		}
 		dependencies, packageDependencies, err := forgeDependencies(
 			descriptor.Identifier,
 			mod.ModID,
-			ecosystem,
+			spec.ecosystem,
 			view,
 			embeddedModIDs,
 		)
@@ -197,14 +238,10 @@ func forgeDecodedDescriptor(
 				Metadata: catalog.Metadata{
 					Title:       mod.DisplayName,
 					Description: mod.Description,
-					Authors:     forgeAuthors(mod.Authors),
+					Authors:     trimmedPersons(mod.Authors),
 					License:     descriptor.Identifier.License,
 					URLs: []catalog.URL{
-						{
-							Name: "URL",
-							Type: catalog.URLHome,
-							URL:  mod.DisplayURL,
-						},
+						{Name: "URL", Type: catalog.URLHome, URL: mod.DisplayURL},
 						{
 							Name: "Issue Tracker",
 							Type: catalog.URLIssues,
@@ -213,31 +250,12 @@ func forgeDecodedDescriptor(
 					},
 				},
 				Dependencies: append(packageDependencies, extras...),
-				Skip:         forgeLoaderModID(ecosystem) == mod.ModID,
+				Skip:         spec.loaderID == mod.ModID,
 			}
 		}
 		modules = append(modules, decoded)
 	}
 	return &decodedDescriptor{Modules: modules}, nil
-}
-
-func forgeLoaderModID(ecosystem catalog.Ecosystem) string {
-	if ecosystem == catalog.EcosystemNeoForge {
-		return "neoforge"
-	}
-	return "forge"
-}
-
-// forgeAuthors keeps every declared author. FML does not read the field, but
-// package metadata presents it.
-func forgeAuthors(authors fileschema.FileModLoaderAuthors) []catalog.Person {
-	people := make([]catalog.Person, 0, len(authors))
-	for _, author := range authors {
-		if name := strings.TrimSpace(author); name != "" {
-			people = append(people, catalog.Person{Name: name})
-		}
-	}
-	return people
 }
 
 func forgeDependencies(
@@ -260,17 +278,13 @@ func forgeDependencies(
 			}
 		}
 		if !isClientOnly {
-			moduleDependencies = append(
-				moduleDependencies,
-				catalog.DescriptorDependency{
-					ID:         dep.ModID,
-					Constraint: dep.VersionRange,
-					Role:       role,
-					Ordering:   dep.Ordering,
-				},
-			)
+			moduleDependencies = append(moduleDependencies, catalog.DescriptorDependency{
+				ID:         dep.ModID,
+				Constraint: dep.VersionRange,
+				Role:       role,
+				Ordering:   dep.Ordering,
+			})
 		}
-
 		if view != packageDescriptors {
 			continue
 		}
@@ -283,14 +297,13 @@ func forgeDependencies(
 				continue
 			}
 		}
-		constraint, err := version.ParseConstraint(
-			dep.VersionRange,
-			version.DialectMaven,
-		)
+		constraint, err := version.ParseConstraint(dep.VersionRange, version.DialectMaven)
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, embedded := embeddedModIDs[dep.ModID]; embedded && role != catalog.DependencyConflict && role != catalog.DependencyIncompatible {
+		if _, embedded := embeddedModIDs[dep.ModID]; embedded &&
+			role != catalog.DependencyConflict &&
+			role != catalog.DependencyIncompatible {
 			role = catalog.DependencyEmbedded
 		}
 		if role == catalog.DependencyConflict || role == catalog.DependencyIncompatible {

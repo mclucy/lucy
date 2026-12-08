@@ -30,22 +30,15 @@ func (ws *Workspace) ServedEcosystems() []ServedEcosystem {
 		return nil
 	}
 	offers := selectionServedEcosystems(ws.Runtime())
-
-	if hasDirectOffer(offers, catalog.EcosystemForge) ||
-		hasDirectOffer(offers, catalog.EcosystemNeoForge) {
-		for _, pkg := range ws.Packages {
-			if !isConnectorBridgePackage(pkg) {
-				continue
-			}
-			offers = appendServedEcosystem(
-				offers,
-				catalog.EcosystemFabric,
-				CompatDegraded,
-			)
-			break
+	if !hasDirectOffer(offers, catalog.EcosystemForge) &&
+		!hasDirectOffer(offers, catalog.EcosystemNeoForge) {
+		return offers
+	}
+	for _, pkg := range ws.Packages {
+		if isConnectorBridgePackage(pkg) {
+			return appendServedEcosystem(offers, catalog.EcosystemFabric, CompatDegraded)
 		}
 	}
-
 	return offers
 }
 
@@ -66,7 +59,6 @@ func selectionServedEcosystems(
 	if selection == nil || !selection.IsValid() || selection.Installation == nil {
 		return nil
 	}
-
 	identity := selection.Installation.Identity
 	return productServedEcosystems(
 		identity.PrimaryRef().Name.String(),
@@ -75,99 +67,67 @@ func selectionServedEcosystems(
 	)
 }
 
+// fixedProductOffers lists the ecosystems a hybrid product serves with no
+// dependency on its observed components.
+var fixedProductOffers = map[string][]catalog.Ecosystem{
+	"catserver":  {catalog.EcosystemForge, catalog.EcosystemBukkit},
+	"youer":      {catalog.EcosystemNeoForge, catalog.EcosystemPaper, catalog.EcosystemBukkit},
+	"velocity":   {catalog.EcosystemVelocity},
+	"bungeecord": {catalog.EcosystemBungeeCord},
+	"waterfall":  {catalog.EcosystemBungeeCord},
+}
+
 func productServedEcosystems(
 	name string,
 	primary catalog.VersionedRef,
 	components []catalog.VersionedRef,
 ) []ServedEcosystem {
-	offers := make([]ServedEcosystem, 0, 3)
 	name = strings.ToLower(strings.TrimSpace(name))
-
-	// Hybrid products bridge ecosystems that no loader table row expresses,
-	// such as Arclight serving both Forge and Bukkit.
-	switch name {
-	case "arclight", "arclight-forge", "arclight-neoforge", "arclight-fabric":
-		switch name {
-		case "arclight-forge":
-			offers = appendServedEcosystem(offers, catalog.EcosystemForge, CompatFull)
-		case "arclight-neoforge":
-			offers = appendServedEcosystem(offers, catalog.EcosystemNeoForge, CompatFull)
-		case "arclight-fabric":
-			offers = appendServedEcosystem(offers, catalog.EcosystemFabric, CompatFull)
-		default:
-			for _, ecosystem := range selectedLoaderEcosystems(components) {
+	offers := make([]ServedEcosystem, 0, 3)
+	switch {
+	case name == "arclight" || name == "arclight-forge" ||
+		name == "arclight-neoforge" || name == "arclight-fabric":
+		// Hybrid products bridge ecosystems that no loader table row
+		// expresses, such as Arclight serving both Forge and Bukkit.
+		offers = arclightOffers(name, components)
+	case name == "spongevanilla" || name == "spongeforge" ||
+		name == "spongeneo":
+		offers = appendServedEcosystem(offers, catalog.EcosystemSponge, CompatFull)
+		for _, ecosystem := range selectedLoaderEcosystems(components) {
+			if ecosystem != catalog.EcosystemFabric {
 				offers = appendServedEcosystem(offers, ecosystem, CompatFull)
 			}
 		}
-		if len(offers) > 0 {
-			offers = appendServedEcosystem(
-				offers,
-				catalog.EcosystemBukkit,
-				CompatFull,
-			)
-		}
-	case "catserver":
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemForge,
-			CompatFull,
-		)
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemBukkit,
-			CompatFull,
-		)
-	case "youer":
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemNeoForge,
-			CompatFull,
-		)
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemPaper,
-			CompatFull,
-		)
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemBukkit,
-			CompatFull,
-		)
-	case "spongevanilla", "spongeforge", "spongeneo":
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemSponge,
-			CompatFull,
-		)
-		for _, ecosystem := range selectedLoaderEcosystems(
-			components,
-		) {
-			if ecosystem == catalog.EcosystemFabric {
-				continue
-			}
-			offers = appendServedEcosystem(
-				offers,
-				ecosystem,
-				CompatFull,
-			)
-		}
-	case "velocity":
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemVelocity,
-			CompatFull,
-		)
-	case "bungeecord", "waterfall":
-		offers = appendServedEcosystem(
-			offers,
-			catalog.EcosystemBungeeCord,
-			CompatFull,
-		)
 	default:
+		if ecosystems, ok := fixedProductOffers[name]; ok {
+			for _, ecosystem := range ecosystems {
+				offers = appendServedEcosystem(offers, ecosystem, CompatFull)
+			}
+			break
+		}
 		offers = appendProductOffers(offers, primary, name)
 	}
-
 	return offers
+}
+
+func arclightOffers(name string, components []catalog.VersionedRef) []ServedEcosystem {
+	var offers []ServedEcosystem
+	switch name {
+	case "arclight-forge":
+		offers = appendServedEcosystem(offers, catalog.EcosystemForge, CompatFull)
+	case "arclight-neoforge":
+		offers = appendServedEcosystem(offers, catalog.EcosystemNeoForge, CompatFull)
+	case "arclight-fabric":
+		offers = appendServedEcosystem(offers, catalog.EcosystemFabric, CompatFull)
+	default:
+		for _, ecosystem := range selectedLoaderEcosystems(components) {
+			offers = appendServedEcosystem(offers, ecosystem, CompatFull)
+		}
+	}
+	if len(offers) == 0 {
+		return nil
+	}
+	return appendServedEcosystem(offers, catalog.EcosystemBukkit, CompatFull)
 }
 
 // appendProductOffers adds the ecosystems a product serves on its own. A
@@ -246,13 +206,9 @@ func hasDirectOffer(
 	offers []ServedEcosystem,
 	ecosystem catalog.Ecosystem,
 ) bool {
-	for _, offer := range offers {
-		if offer.Ecosystem == ecosystem &&
-			offer.Compatibility == CompatFull {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(offers, func(offer ServedEcosystem) bool {
+		return offer.Ecosystem == ecosystem && offer.Compatibility == CompatFull
+	})
 }
 
 // isConnectorBridgePackage reports whether pkg is Sinytra Connector. The
@@ -271,7 +227,6 @@ func isConnectorBridgePackage(pkg DiscoveredPackage) bool {
 	switch strings.ToLower(strings.TrimSpace(pkg.ID.Name.String())) {
 	case "sinytra-connector", "connector", "connectormod":
 		return true
-	default:
-		return false
 	}
+	return false
 }

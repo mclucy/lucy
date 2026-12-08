@@ -74,38 +74,6 @@ func manifestValue(manifest []map[string]string, key string) string {
 	return ""
 }
 
-// readProductManifest reads and parses the manifest of a jar or unpacked
-// layout artifact.
-func readProductManifest(
-	s *scan,
-	primary *artifact,
-) ([]map[string]string, bool, error) {
-	data, ok, err := readProductEntry(s, primary, jarManifestPath)
-	if err != nil || !ok {
-		return nil, ok, err
-	}
-	return manifestSections(data), true, nil
-}
-
-// readArchiveManifest parses the manifest inside a ZIP archive.
-func readArchiveManifest(zipReader *zip.Reader) ([]map[string]string, bool) {
-	data, ok, err := readArchiveEntry(zipReader, jarManifestPath)
-	if err != nil || !ok {
-		return nil, false
-	}
-	return manifestSections(data), true
-}
-
-// readArchiveManifestValue returns one attribute of the archive manifest.
-func readArchiveManifestValue(zipReader *zip.Reader, key string) (string, bool) {
-	manifest, ok := readArchiveManifest(zipReader)
-	if !ok {
-		return "", false
-	}
-	value := manifestValue(manifest, key)
-	return value, value != ""
-}
-
 // readArchiveMainManifestValue returns one attribute of the main manifest
 // section.
 func readArchiveMainManifestValue(
@@ -170,15 +138,15 @@ func readVersionJSON(data []byte) (versionJSON, error) {
 	}, nil
 }
 
+func (v versionJSON) versionCandidates() [3]version.Version {
+	return [3]version.Version{v.ID, v.Name, v.ReleaseTarget}
+}
+
 // version returns the raw version the spec names, preferring id and then the
 // human-readable fields. It keeps snapshots observable.
 func (v versionJSON) version() version.Version {
-	for _, candidate := range [...]version.Version{
-		v.ID,
-		v.Name,
-		v.ReleaseTarget,
-	} {
-		if hasConcreteVersion(candidate) {
+	for _, candidate := range v.versionCandidates() {
+		if concreteVersion(candidate) {
 			return candidate
 		}
 	}
@@ -189,11 +157,7 @@ func (v versionJSON) version() version.Version {
 // id field is authoritative; name and release_target cover legacy ids that
 // append a build hash.
 func (v versionJSON) gameVersion() version.Version {
-	for _, candidate := range [...]version.Version{
-		v.ID,
-		v.Name,
-		v.ReleaseTarget,
-	} {
+	for _, candidate := range v.versionCandidates() {
 		if isMinecraftReleaseVersion(string(candidate)) {
 			return candidate
 		}
@@ -281,10 +245,6 @@ func minecraftVersionFromName(name string) version.Version {
 	return version.Unknown
 }
 
-func hasConcreteVersion(version version.Version) bool {
-	return version != "" && !version.IsInvalid() && !version.CanInfer()
-}
-
 // minecraftVersionPrefix returns the Minecraft release a version string
 // starts with, after removing any product prefixes. It is the anchored form
 // for manifest and property fields, where only the leading token is a
@@ -329,9 +289,76 @@ func productCandidate(s *scan, primary *artifact) bool {
 	return ok && !manifest.IsDirectory()
 }
 
+// probe reads content from one candidate artifact. It records the first read
+// error so a recognizer can run every gate without checking each read; the
+// driver reports the error as one finding and drops the partial result.
+type probe struct {
+	s       *scan
+	primary *artifact
+	err     error
+}
+
+func newProbe(s *scan, primary *artifact) *probe {
+	return &probe{s: s, primary: primary}
+}
+
+func (p *probe) fail(err error) {
+	if err != nil && p.err == nil {
+		p.err = err
+	}
+}
+
+func (p *probe) entry(name string) ([]byte, bool) {
+	data, ok, err := readProductEntry(p.s, p.primary, name)
+	p.fail(err)
+	return data, ok
+}
+
+func (p *probe) manifest() []map[string]string {
+	data, ok := p.entry(jarManifestPath)
+	if !ok {
+		return nil
+	}
+	return manifestSections(data)
+}
+
+func (p *probe) text(name string) string {
+	data, ok := p.entry(name)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func (p *probe) properties(name string) map[string]string {
+	data, ok := p.entry(name)
+	if !ok {
+		return nil
+	}
+	return parseProperties(data)
+}
+
+func (p *probe) lines(name string) []string {
+	data, ok := p.entry(name)
+	if !ok {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+func (p *probe) has(name string) bool {
+	ok, err := productEntryExists(p.s, p.primary, name)
+	p.fail(err)
+	return ok
+}
+
 // productInspection recognizes zero or more installations in one root
 // artifact.
-type productInspection func(*scan, *artifact) ([]Installation, error)
+type productInspection func(*probe) []Installation
 
 // discoverProductCandidates runs inspection over every root artifact that
 // can carry an executable server layout.
@@ -345,11 +372,12 @@ func discoverProductCandidates(
 		if !productCandidate(s, primary) {
 			continue
 		}
-		detected, err := inspect(s, primary)
-		if err != nil {
+		probe := newProbe(s, primary)
+		detected := inspect(probe)
+		if probe.err != nil {
 			findings = append(findings, UnreadableFile{
 				Path:  primary.Path(),
-				Cause: err,
+				Cause: probe.err,
 			})
 			continue
 		}
@@ -384,56 +412,10 @@ func readProductEntry(
 	}
 
 	archive, err := primary.Archive()
-	if err != nil {
+	if err != nil || archive == nil {
 		return nil, false, err
 	}
-	if archive == nil {
-		return nil, false, nil
-	}
 	return readArchiveEntry(archive, entryPath)
-}
-
-// readProductText reads one trimmed text entry from an artifact.
-func readProductText(
-	s *scan,
-	primary *artifact,
-	entryPath string,
-) (string, error) {
-	data, ok, err := readProductEntry(s, primary, entryPath)
-	if err != nil || !ok {
-		return "", err
-	}
-	return strings.TrimSpace(string(data)), nil
-}
-
-// readProductProperties parses one .properties entry from an artifact.
-func readProductProperties(
-	s *scan,
-	primary *artifact,
-	entryPath string,
-) (map[string]string, error) {
-	data, ok, err := readProductEntry(s, primary, entryPath)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return parseProperties(data), nil
-}
-
-// readProductLines reads one line-oriented entry from an artifact.
-func readProductLines(
-	s *scan,
-	primary *artifact,
-	entryPath string,
-) ([]string, error) {
-	data, ok, err := readProductEntry(s, primary, entryPath)
-	if err != nil || !ok {
-		return nil, err
-	}
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
-		return nil, nil
-	}
-	return strings.Split(trimmed, "\n"), nil
 }
 
 // productEntryExists reports whether one entry is present without loading its
@@ -454,11 +436,8 @@ func productEntryExists(
 	}
 
 	archive, err := primary.Archive()
-	if err != nil {
+	if err != nil || archive == nil {
 		return false, err
-	}
-	if archive == nil {
-		return false, nil
 	}
 	return archiveContains(archive, entryPath), nil
 }
@@ -526,4 +505,23 @@ func archiveClassPath(zipReader *zip.Reader) []string {
 
 func readArchiveEntry(zipReader *zip.Reader, name string) ([]byte, bool, error) {
 	return fsutil.ReadZipEntry(zipReader, name, fsutil.MaxZipEntryBytes)
+}
+
+// readArchiveManifest parses the manifest inside a ZIP archive.
+func readArchiveManifest(zipReader *zip.Reader) ([]map[string]string, bool) {
+	data, ok, err := readArchiveEntry(zipReader, jarManifestPath)
+	if err != nil || !ok {
+		return nil, false
+	}
+	return manifestSections(data), true
+}
+
+// readArchiveManifestValue returns one attribute of the archive manifest.
+func readArchiveManifestValue(zipReader *zip.Reader, key string) (string, bool) {
+	manifest, ok := readArchiveManifest(zipReader)
+	if !ok {
+		return "", false
+	}
+	value := manifestValue(manifest, key)
+	return value, value != ""
 }

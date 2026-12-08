@@ -150,35 +150,40 @@ func (r *Receipt) Validate() error {
 		if err != nil {
 			return err
 		}
-		lower := strings.ToLower(clean)
-		if len(entry.SHA256) != 64 {
+		switch {
+		case len(entry.SHA256) != 64:
 			return fmt.Errorf("receipt entry %s has invalid sha256 digest %q", entry.Path, entry.SHA256)
-		}
-		for _, c := range entry.SHA256 {
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return fmt.Errorf("receipt entry %s has non-hex sha256 digest %q", entry.Path, entry.SHA256)
-			}
+		case strings.IndexFunc(entry.SHA256, func(c rune) bool {
+			return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
+		}) >= 0:
+			return fmt.Errorf("receipt entry %s has non-hex sha256 digest %q", entry.Path, entry.SHA256)
 		}
 		r.Entries[i].SHA256 = strings.ToLower(entry.SHA256)
-		if prior, exists := seen[lower]; exists {
-			return fmt.Errorf("receipt path collision: %s and %s", prior, entry.Path)
+		if err := addPath(seen, clean, entry.Path, "receipt path collision: %s and %s"); err != nil {
+			return err
 		}
-		seen[lower] = clean
 	}
 	for _, seed := range r.SeedPaths {
 		clean, err := validateReceiptPath("seed path", seed)
 		if err != nil {
 			return err
 		}
-		lower := strings.ToLower(clean)
-		if prior, exists := seen[lower]; exists {
-			return fmt.Errorf("receipt seed path %s collides with managed output %s", seed, prior)
+		if _, exists := seen[strings.ToLower(clean)]; exists {
+			return fmt.Errorf("receipt seed path %s collides with managed output %s", seed, seen[strings.ToLower(clean)])
 		}
-		if prior, exists := seeds[lower]; exists {
-			return fmt.Errorf("receipt seed path collision: %s and %s", prior, seed)
+		if err := addPath(seeds, clean, seed, "receipt seed path collision: %s and %s"); err != nil {
+			return err
 		}
-		seeds[lower] = clean
 	}
+	return nil
+}
+
+func addPath(set map[string]string, clean, path, collision string) error {
+	lower := strings.ToLower(clean)
+	if prior, exists := set[lower]; exists {
+		return fmt.Errorf(collision, prior, path)
+	}
+	set[lower] = clean
 	return nil
 }
 
@@ -221,9 +226,10 @@ func decode(reader io.Reader) (*Receipt, error) {
 		return nil, fmt.Errorf("decode receipt YAML: %w", err)
 	}
 	var trailing any
-	if err := loader.Load(&trailing); err == nil {
+	switch err := loader.Load(&trailing); {
+	case err == nil:
 		return nil, errors.New("receipt contains unexpected trailing documents")
-	} else if !errors.Is(err, io.EOF) {
+	case !errors.Is(err, io.EOF):
 		return nil, fmt.Errorf("check trailing receipt documents: %w", err)
 	}
 	if err := result.Validate(); err != nil {

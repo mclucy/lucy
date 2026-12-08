@@ -204,28 +204,31 @@ func (b *Binding) UnmarshalYAML(n *yaml.Node) error {
 
 func (p Package) Requirements() []RequirementBinding {
 	switch bound := p.Binding.Selection().(type) {
-	case Ambient:
-		return nil
 	case Direct:
 		return bound.Requirements
 	case Dependency:
 		return bound.Requirements
+	case Ambient:
 	}
 	return nil
+}
+
+func (p Package) dependency() (Dependency, bool) {
+	bound, ok := p.Binding.Selection().(Dependency)
+	return bound, ok
 }
 
 func (p Package) Dependents() []catalog.Ref {
-	if bound, ok := p.Binding.Selection().(Dependency); ok {
-		return bound.Of
-	}
-	return nil
+	bound, _ := p.dependency()
+	return bound.Of
 }
 
 func (p Package) Demand() DependencyDemand {
-	if bound, ok := p.Binding.Selection().(Dependency); ok {
-		return bound.Demand
+	bound, ok := p.dependency()
+	if !ok {
+		return DependencyDormant
 	}
-	return DependencyDormant
+	return bound.Demand
 }
 
 // Enabled reports whether the package is selected for installation.

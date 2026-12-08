@@ -83,6 +83,68 @@ func forgeLaunchArgs(
 	return args
 }
 
+// loaderMember is one optional member a proven loader layout claims.
+type loaderMember struct {
+	file *artifact
+	role FileRole
+}
+
+// loaderInstallation builds one installation from a launch proof. Entry points
+// come from the layout; every other member keeps its role unless the layout
+// already launches it.
+func loaderInstallation(
+	identity Identity,
+	layout LaunchLayout,
+	members []loaderMember,
+) Installation {
+	entries := launchEntryPoints(layout)
+	installation := NewInstallation(identity, entries[0].Path())
+	for _, entry := range entries[1:] {
+		installation.AddFile(entry.Path(), RoleEntryPoint)
+	}
+	for _, member := range members {
+		if member.file == nil || containsArtifact(entries, member.file) {
+			continue
+		}
+		installation.AddFile(member.file.Path(), member.role)
+	}
+	return installation
+}
+
+// chooseLoaderLayout applies the shared launch precedence: a complete shim,
+// then validated generated arguments, then a runnable server jar, then a
+// legacy universal jar with its own launch class.
+func chooseLoaderLayout(
+	shim *artifact,
+	shimValid bool,
+	unixArgs *artifact,
+	winArgs *artifact,
+	unixValid bool,
+	winValid bool,
+	complete bool,
+	server *artifact,
+	serverRunnable bool,
+	universal *artifact,
+	universalRunnable bool,
+) LaunchLayout {
+	switch {
+	case shimValid && complete:
+		return shimLaunch{
+			shim: shim,
+			args: forgeLaunchArgs(unixArgs, winArgs, unixValid, winValid),
+		}
+	case (unixValid || winValid) && complete:
+		return generatedArgsLaunch{
+			args: forgeLaunchArgs(unixArgs, winArgs, unixValid, winValid),
+		}
+	case serverRunnable:
+		return runnableServerLaunch{server: server}
+	case universalRunnable:
+		return universalLegacyLaunch{universal: universal}
+	}
+	return noLaunch{}
+}
+
 // parseForgeManifest reads the Forge and Minecraft versions from the
 // per-section attributes of a Forge universal jar manifest.
 func parseForgeManifest(

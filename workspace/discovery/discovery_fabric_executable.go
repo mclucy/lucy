@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/json/v2"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/internal/fileschema"
@@ -46,7 +47,7 @@ func parseFabricInstallProperties(zipReader *zip.Reader) (
 	gameVersion = versionpkg.Version(
 		strings.TrimSpace(properties["game-version"]),
 	)
-	if !hasConcreteVersion(loaderVersion) || !hasConcreteVersion(gameVersion) {
+	if !concreteVersion(loaderVersion) || !concreteVersion(gameVersion) {
 		return versionpkg.Unknown, versionpkg.Unknown, false
 	}
 	return loaderVersion, gameVersion, true
@@ -71,27 +72,28 @@ func parseFabricLauncherManifest(zipReader *zip.Reader) (
 	gameVersion = versionpkg.Unknown
 	classPath = archiveClassPath(zipReader)
 	for _, entry := range classPath {
-		if parsed, found := fabricClassPathVersion(entry, "fabric-loader"); found {
+		if parsed, found := libraryVersion(entry, "net/fabricmc/fabric-loader"); found {
 			loaderVersion = parsed
-		} else if parsed, found := fabricClassPathVersion(entry, "intermediary"); found {
+		} else if parsed, found := libraryVersion(entry, "net/fabricmc/intermediary"); found {
 			gameVersion = parsed
 		}
 	}
 	return loaderVersion, gameVersion, classPath
 }
 
-// fabricClassPathVersion extracts the version segment after
-// libraries/net/fabricmc/<artifact>/ in a manifest Class-Path entry.
-func fabricClassPathVersion(classPath, artifact string) (versionpkg.Version, bool) {
+// libraryVersion extracts the version segment that follows a Maven group
+// directory in a manifest Class-Path entry.
+func libraryVersion(classPath, group string) (versionpkg.Version, bool) {
 	segments := strings.Split(filepath.ToSlash(classPath), "/")
-	for i := 0; i+4 < len(segments); i++ {
-		if segments[i] != "libraries" || segments[i+1] != "net" ||
-			segments[i+2] != "fabricmc" || segments[i+3] != artifact {
+	groups := strings.Split(group, "/")
+	for i := 0; i+len(groups)+1 < len(segments); i++ {
+		if segments[i] != "libraries" ||
+			!slices.Equal(segments[i+1:i+1+len(groups)], groups) {
 			continue
 		}
-		candidate := segments[i+4]
+		candidate := segments[i+1+len(groups)]
 		if candidate == "" || candidate == "." || candidate == ".." {
-			return versionpkg.Unknown, false
+			continue
 		}
 		return versionpkg.Version(candidate), true
 	}
@@ -155,12 +157,10 @@ func parseServerJarGameVersion(file *artifact) versionpkg.Version {
 	return spec.gameVersion()
 }
 
-// fabricLauncherServerJarPath returns the server jar that the launch shim at
-// primaryPath boots. FabricServerLauncher reads serverJar from
-// fabric-server-launcher.properties beside the shim and falls back to
-// server.jar when the file or the entry is missing.
-func fabricLauncherServerJarPath(
-	primaryPath string,
+// launcherServerJarPath returns the server jar a launch shim boots. The shim
+// reads serverJar from its properties sidecar and falls back to server.jar.
+func launcherServerJarPath(
+	launcherPath string,
 	properties map[string]string,
 ) string {
 	name := minecraftServerJarName
@@ -170,5 +170,5 @@ func fabricLauncherServerJarPath(
 	if filepath.IsAbs(name) {
 		return filepath.Clean(name)
 	}
-	return filepath.Join(filepath.Dir(primaryPath), name)
+	return filepath.Join(filepath.Dir(launcherPath), name)
 }

@@ -1,10 +1,10 @@
 package cache
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 
 	"github.com/mclucy/lucy/cas"
@@ -13,60 +13,28 @@ import (
 
 const indexVersion = 3
 
-const (
-	// journalSuffix names the append-only record log published beside the
-	// snapshot. A process replays it after loading the snapshot.
-	journalSuffix = ".journal"
-	// journalEntryLimit and journalByteLimit bound the replay a reader pays
-	// before the next publish compacts the journal into the snapshot.
-	journalEntryLimit = 256
-	journalByteLimit  = 1 << 20
-)
-
-const (
-	journalOpPut    = "put"
-	journalOpDelete = "delete"
-)
-
 type indexManifest struct {
 	Version int            `json:"version"`
 	Entries map[key]*Entry `json:"entries"`
 }
 
-// journalRecord is one durable index change. A snapshot rewrite replaces the
-// whole journal, so records only describe changes made after the snapshot.
-type journalRecord struct {
-	Op    string `json:"op"`
-	Key   key    `json:"key"`
-	Entry *Entry `json:"entry,omitempty"`
-}
-
-// index holds the cache index in memory for the process. A process takes the
-// cache file lock to load changes another process published and to publish its
-// own changes; a read only stats the snapshot and journal and reloads when
-// their identity changed.
+// index holds the cache index in memory for one process. The snapshot file is
+// replaced atomically under the cache file lock, so a reader sees a complete
+// index or the previous one. A read only stats the snapshot and reloads when
+// another process replaced it.
 type index struct {
 	path    string
-	journal string
 	entries map[key]*Entry
-	// info and journalInfo are the stat identities the in-memory state was
-	// loaded from. A write that replaces the snapshot changes its inode, and
-	// an append changes the journal size.
-	info           os.FileInfo
-	journalInfo    os.FileInfo
-	journalRecords int
+	// info is the stat identity the in-memory state was loaded from.
+	info os.FileInfo
 }
 
 func newIndex(path string) *index {
-	return &index{
-		path:    path,
-		journal: path + journalSuffix,
-		entries: make(map[key]*Entry),
-	}
+	return &index{path: path, entries: make(map[key]*Entry)}
 }
 
-// load brings the in-memory index up to date with the published snapshot and
-// journal. It runs under cache ownership when it may repair a broken index.
+// load brings the in-memory index up to date with the published snapshot. It
+// runs under cache ownership when it may repair a broken index.
 func (idx *index) load() (bool, error) {
 	changed, err := idx.changed()
 	if err != nil {
@@ -84,14 +52,11 @@ func (idx *index) load() (bool, error) {
 			return false, err
 		}
 	}
-	if err := idx.replayJournal(); err != nil {
-		return false, err
-	}
 	return repair, nil
 }
 
-// changed reports whether the published state differs from the state this
-// process holds. It only stats both files. A missing snapshot counts as a
+// changed reports whether the published snapshot differs from the state this
+// process holds. It only stats the file. A missing snapshot counts as a
 // change, because a loaded index always has one.
 func (idx *index) changed() (bool, error) {
 	info, err := os.Stat(idx.path)
@@ -101,20 +66,7 @@ func (idx *index) changed() (bool, error) {
 	if err != nil {
 		return true, nil
 	}
-	if idx.info == nil || !sameFileStamp(info, idx.info) {
-		return true, nil
-	}
-	journalInfo, journalErr := os.Stat(idx.journal)
-	if errors.Is(journalErr, os.ErrNotExist) {
-		return idx.journalInfo != nil, nil
-	}
-	if journalErr != nil {
-		return true, nil
-	}
-	if idx.journalInfo == nil || !sameFileStamp(journalInfo, idx.journalInfo) {
-		return true, nil
-	}
-	return false, nil
+	return idx.info == nil || !sameFileStamp(info, idx.info), nil
 }
 
 // sameFileStamp matches the identity a file was loaded from against its
@@ -132,8 +84,7 @@ func sameFileStamp(current, cached os.FileInfo) bool {
 func (idx *index) loadSnapshot() (bool, error) {
 	file, err := os.Open(idx.path)
 	if errors.Is(err, os.ErrNotExist) {
-		idx.entries = make(map[key]*Entry)
-		idx.info = nil
+		idx.reset()
 		return true, nil
 	}
 	if err != nil {
@@ -147,19 +98,21 @@ func (idx *index) loadSnapshot() (bool, error) {
 		return false, errors.Join(statErr, closeErr)
 	}
 	if decodeErr != nil || manifest.Version != indexVersion || manifest.Entries == nil {
-		idx.entries = make(map[key]*Entry)
-		idx.info = nil
+		idx.reset()
 		return true, nil
 	}
-	entries := make(map[key]*Entry, len(manifest.Entries))
-	for k, entry := range manifest.Entries {
-		if validEntry(k, entry) {
-			entries[k] = entry
-		}
-	}
+	count := len(manifest.Entries)
+	maps.DeleteFunc(manifest.Entries, func(k key, entry *Entry) bool {
+		return !validEntry(k, entry)
+	})
 	idx.info = info
-	idx.entries = entries
-	return len(entries) != len(manifest.Entries), nil
+	idx.entries = manifest.Entries
+	return len(idx.entries) != count, nil
+}
+
+func (idx *index) reset() {
+	idx.entries = make(map[key]*Entry)
+	idx.info = nil
 }
 
 func validEntry(k key, entry *Entry) bool {
@@ -173,74 +126,7 @@ func validEntry(k key, entry *Entry) bool {
 		validIntegrity(entry.Integrity)
 }
 
-// replayJournal applies the records published after the snapshot. A torn or
-// invalid tail is discarded, so a crashed writer costs at most the entries it
-// had not finished publishing.
-func (idx *index) replayJournal() error {
-	idx.journalRecords = 0
-	data, err := os.ReadFile(idx.journal)
-	if errors.Is(err, os.ErrNotExist) {
-		idx.journalInfo = nil
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	offset := 0
-	for offset < len(data) {
-		end := bytes.IndexByte(data[offset:], '\n')
-		if end < 0 {
-			break
-		}
-		var record journalRecord
-		line := data[offset : offset+end]
-		if json.Unmarshal(line, &record) != nil || !applyJournalRecord(idx.entries, record) {
-			break
-		}
-		offset += end + 1
-		idx.journalRecords++
-	}
-	if offset < len(data) {
-		if err := os.Truncate(idx.journal, int64(offset)); err != nil {
-			return err
-		}
-	}
-	info, err := os.Stat(idx.journal)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			idx.journalInfo = nil
-			return nil
-		}
-		return err
-	}
-	idx.journalInfo = info
-	return nil
-}
-
-func applyJournalRecord(entries map[key]*Entry, record journalRecord) bool {
-	switch record.Op {
-	case journalOpPut:
-		if !validEntry(record.Key, record.Entry) {
-			return false
-		}
-		entries[record.Key] = record.Entry
-	case journalOpDelete:
-		delete(entries, record.Key)
-	default:
-		return false
-	}
-	return true
-}
-
-// flush publishes the whole in-memory index as a new snapshot and drops the
-// journal that is now redundant.
-func (idx *index) flush() error {
-	if err := idx.writeSnapshot(); err != nil {
-		return err
-	}
-	return idx.removeJournal()
-}
-
+// writeSnapshot publishes the whole in-memory index in one atomic replace.
 func (idx *index) writeSnapshot() error {
 	data, err := json.Marshal(indexManifest{
 		Version: indexVersion,
@@ -256,62 +142,6 @@ func (idx *index) writeSnapshot() error {
 	}
 	idx.info, err = os.Stat(idx.path)
 	return err
-}
-
-func (idx *index) removeJournal() error {
-	idx.journalRecords = 0
-	idx.journalInfo = nil
-	if err := os.Remove(idx.journal); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clear cache journal: %w", err)
-	}
-	return nil
-}
-
-// publishRecords appends records for changes already applied in memory. When
-// the journal outgrows its replay bound, the same call compacts it.
-func (idx *index) publishRecords(records []journalRecord) error {
-	idx.journalRecords += len(records)
-	if err := idx.appendJournal(records); err != nil {
-		return err
-	}
-	if idx.journalRecords >= journalEntryLimit ||
-		idx.journalInfo != nil && idx.journalInfo.Size() >= journalByteLimit {
-		return idx.flush()
-	}
-	return nil
-}
-
-// appendJournal writes one batch of records. The caller holds the cache lock,
-// so records from different processes never interleave.
-func (idx *index) appendJournal(records []journalRecord) error {
-	if len(records) == 0 {
-		return nil
-	}
-	var buffer bytes.Buffer
-	for _, record := range records {
-		line, err := json.Marshal(record)
-		if err != nil {
-			return fmt.Errorf("encode cache journal record: %w", err)
-		}
-		buffer.Write(line)
-		buffer.WriteByte('\n')
-	}
-	file, err := os.OpenFile(
-		idx.journal,
-		os.O_WRONLY|os.O_CREATE|os.O_APPEND,
-		0o600,
-	)
-	if err != nil {
-		return fmt.Errorf("open cache journal: %w", err)
-	}
-	_, writeErr := file.Write(buffer.Bytes())
-	info, statErr := file.Stat()
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, statErr, closeErr); err != nil {
-		return fmt.Errorf("append cache journal: %w", err)
-	}
-	idx.journalInfo = info
-	return nil
 }
 
 func (idx *index) get(k key) (*Entry, bool) {

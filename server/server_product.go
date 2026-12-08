@@ -44,15 +44,11 @@ const (
 	ProductPufferfish       Product = "pufferfish"
 )
 
-func (p Product) String() string {
-	return string(p)
-}
+func (p Product) String() string { return string(p) }
 
 // Ecosystem returns the package ecosystem p natively serves, or
 // catalog.EcosystemUnspecified when p serves none on its own.
-func (p Product) Ecosystem() catalog.Ecosystem {
-	return productDefinitions[p].Ecosystem
-}
+func (p Product) Ecosystem() catalog.Ecosystem { return productDefinitions[p].Ecosystem }
 
 // Title returns the presentation name of p.
 func (p Product) Title() string {
@@ -68,18 +64,14 @@ func (p Product) LoaderComponent() catalog.Name {
 	return productDefinitions[p].Loader.Component
 }
 
-func (p Product) SupportsCreate() bool {
-	return productDefinitions[p].SupportsCreate
-}
+func (p Product) SupportsCreate() bool { return productDefinitions[p].SupportsCreate }
 
 // TracksMinecraftChannels reports whether p supports new releases and snapshots as they ship.
 func (p Product) TracksMinecraftChannels() bool {
 	return productDefinitions[p].TracksMinecraftChannels
 }
 
-func (p Product) CoreVersionExample() string {
-	return productDefinitions[p].CoreVersionExample
-}
+func (p Product) CoreVersionExample() string { return productDefinitions[p].CoreVersionExample }
 
 func (p Product) SupportsStableCoreVersion() bool {
 	return productDefinitions[p].SupportsStableCoreVersion
@@ -106,10 +98,7 @@ func LoaderEcosystem(spelling string) catalog.Ecosystem {
 // LoaderComponentName returns the component name that the mod loader of
 // ecosystem reports for spelling. The second result reports whether spelling
 // names that loader.
-func LoaderComponentName(
-	ecosystem catalog.Ecosystem,
-	spelling string,
-) (catalog.Name, bool) {
+func LoaderComponentName(ecosystem catalog.Ecosystem, spelling string) (catalog.Name, bool) {
 	name := catalog.Name(strings.ToLower(strings.TrimSpace(spelling)))
 	for _, definition := range productDefinitions {
 		if definition.Ecosystem != ecosystem || !definition.Loader.recognizes(name) {
@@ -162,179 +151,145 @@ type preferenceRank struct {
 	Order int
 }
 
+func rank(tier, order int) *preferenceRank { return &preferenceRank{Tier: tier, Order: order} }
+
 // Canonical names and aliases match with or without the native ecosystem.
 // QualifiedAliases require it, so "forge" can identify SpongeForge only in Sponge.
 var productDefinitions = map[Product]productDefinition{
 	ProductMinecraft: {
-		Preference:              &preferenceRank{Tier: 4, Order: 0},
-		Title:                   "Minecraft",
-		Ecosystem:               catalog.EcosystemMinecraft,
-		Aliases:                 []catalog.Name{"mc", "vanilla"},
-		SupportsCreate:          true,
-		TracksMinecraftChannels: true,
+		Title: "Minecraft", Ecosystem: catalog.EcosystemMinecraft,
+		Preference:     rank(4, 0),
+		Aliases:        []catalog.Name{"mc", "vanilla"},
+		SupportsCreate: true, TracksMinecraftChannels: true,
 	},
 	ProductFabric: {
-		Preference: &preferenceRank{Tier: 1, Order: 2},
-		Title:      "Fabric",
-		Ecosystem:  catalog.EcosystemFabric,
+		Title: "Fabric", Ecosystem: catalog.EcosystemFabric,
+		Preference: rank(1, 2),
 		Loader: loaderDefinition{
 			Component: "fabric-loader",
 			Spellings: []catalog.Name{"fabric", "fabricloader"},
 		},
-		Aliases:                 []catalog.Name{"fabric-loader"},
-		SupportsCreate:          true,
-		TracksMinecraftChannels: true,
-		CoreVersionExample:      "0.16.9",
+		Aliases:        []catalog.Name{"fabric-loader"},
+		SupportsCreate: true, TracksMinecraftChannels: true,
+		CoreVersionExample: "0.16.9",
 	},
 	ProductQuilt: {
-		Preference: &preferenceRank{Tier: 1, Order: 3},
-		Title:      "Quilt",
-		Ecosystem:  catalog.EcosystemQuilt,
+		Title: "Quilt", Ecosystem: catalog.EcosystemQuilt,
+		Preference: rank(1, 3),
 		Loader: loaderDefinition{
 			Component: "quilt-loader",
 			Spellings: []catalog.Name{"quilt", "quiltloader"},
 		},
-		Aliases:                 []catalog.Name{"quilt-loader"},
-		SupportsCreate:          true,
-		TracksMinecraftChannels: true,
-		CoreVersionExample:      "0.27.1",
+		Aliases:        []catalog.Name{"quilt-loader"},
+		SupportsCreate: true, TracksMinecraftChannels: true,
+		CoreVersionExample: "0.27.1",
 	},
 	ProductForge: {
-		Preference:               &preferenceRank{Tier: 1, Order: 1},
-		Title:                    "Forge",
-		Ecosystem:                catalog.EcosystemForge,
+		Title: "Forge", Ecosystem: catalog.EcosystemForge,
+		Preference:               rank(1, 1),
 		Loader:                   loaderDefinition{Component: "forge"},
 		SupportsCreate:           true,
 		CoreVersionExample:       "47.3.0",
 		InstallerVersionArgument: "--fml.forgeVersion",
 	},
 	ProductNeoForge: {
-		Preference:               &preferenceRank{Tier: 1, Order: 0},
-		Title:                    "NeoForge",
-		Ecosystem:                catalog.EcosystemNeoForge,
+		Title: "NeoForge", Ecosystem: catalog.EcosystemNeoForge,
+		Preference:               rank(1, 0),
 		Loader:                   loaderDefinition{Component: "neoforge"},
 		SupportsCreate:           true,
 		CoreVersionExample:       "21.1.233",
 		InstallerVersionArgument: "--fml.neoForgeVersion",
 	},
 	ProductMCDReforged: {
-		Title:     "MCDReforged",
-		Ecosystem: catalog.EcosystemMCDR,
-		Aliases:   []catalog.Name{"mcdr"},
+		Title: "MCDReforged", Ecosystem: catalog.EcosystemMCDR,
+		Aliases: []catalog.Name{"mcdr"},
 	},
 	ProductCraftBukkit: {
-		Preference: &preferenceRank{Tier: 3, Order: 2},
-		Title:      "CraftBukkit",
-		Ecosystem:  catalog.EcosystemBukkit,
+		Title: "CraftBukkit", Ecosystem: catalog.EcosystemBukkit,
+		Preference: rank(3, 2),
 		Aliases:    []catalog.Name{"bukkit"},
 	},
 	ProductSpigot: {
-		Preference: &preferenceRank{Tier: 3, Order: 1},
-		Title:      "Spigot",
-		Ecosystem:  catalog.EcosystemBukkit,
+		Title: "Spigot", Ecosystem: catalog.EcosystemBukkit,
+		Preference: rank(3, 1),
 	},
 	ProductPaper: {
-		Preference:                &preferenceRank{Tier: 3, Order: 0},
-		Title:                     "Paper",
-		Ecosystem:                 catalog.EcosystemPaper,
-		SupportsCreate:            true,
-		CoreVersionExample:        "232",
-		SupportsStableCoreVersion: true,
+		Title: "Paper", Ecosystem: catalog.EcosystemPaper,
+		Preference:     rank(3, 0),
+		SupportsCreate: true, SupportsStableCoreVersion: true,
+		CoreVersionExample: "232",
 	},
 	ProductPurpur: {
-		Preference:         &preferenceRank{Tier: 2, Order: 4},
-		Title:              "Purpur",
-		Ecosystem:          catalog.EcosystemPaper,
+		Title: "Purpur", Ecosystem: catalog.EcosystemPaper,
+		Preference:         rank(2, 4),
 		SupportsCreate:     true,
 		CoreVersionExample: "latest",
 	},
 	ProductFolia: {
-		Preference: &preferenceRank{Tier: 2, Order: 5},
-		Title:      "Folia",
-		Ecosystem:  catalog.EcosystemPaper,
+		Title: "Folia", Ecosystem: catalog.EcosystemPaper,
+		Preference: rank(2, 5),
 	},
 	ProductLeaves: {
-		Preference: &preferenceRank{Tier: 2, Order: 6},
-		Title:      "Leaves",
-		Ecosystem:  catalog.EcosystemPaper,
+		Title: "Leaves", Ecosystem: catalog.EcosystemPaper,
+		Preference: rank(2, 6),
 	},
 	ProductArclight: {
-		Title:      "Arclight",
-		Preference: &preferenceRank{Tier: 0, Order: 1},
+		Title: "Arclight", Preference: rank(0, 1),
 	},
 	ProductArclightForge: {
-		Title:      "Arclight Forge",
-		Preference: &preferenceRank{Tier: 0, Order: 1},
+		Title: "Arclight Forge", Preference: rank(0, 1),
 	},
 	ProductArclightNeoForge: {
-		Title:      "Arclight NeoForge",
-		Preference: &preferenceRank{Tier: 0, Order: 1},
+		Title: "Arclight NeoForge", Preference: rank(0, 1),
 	},
 	ProductArclightFabric: {
-		Title:      "Arclight Fabric",
-		Preference: &preferenceRank{Tier: 0, Order: 1},
+		Title: "Arclight Fabric", Preference: rank(0, 1),
 	},
 	ProductCatServer: {
-		Title:      "CatServer",
-		Preference: &preferenceRank{Tier: 0, Order: 2},
+		Title: "CatServer", Preference: rank(0, 2),
 	},
 	ProductYouer: {
-		Title:      "Youer",
-		Preference: &preferenceRank{Tier: 0, Order: 0},
+		Title: "Youer", Preference: rank(0, 0),
 	},
 	ProductReaper: {
-		Title:      "Reaper",
-		Ecosystem:  catalog.EcosystemPaper,
-		Preference: &preferenceRank{Tier: 2, Order: 0},
+		Title: "Reaper", Ecosystem: catalog.EcosystemPaper, Preference: rank(2, 0),
 	},
 	ProductLeaf: {
-		Title:      "Leaf",
-		Ecosystem:  catalog.EcosystemPaper,
-		Preference: &preferenceRank{Tier: 2, Order: 1},
+		Title: "Leaf", Ecosystem: catalog.EcosystemPaper, Preference: rank(2, 1),
 	},
 	ProductDivine: {
-		Title:      "Divine",
-		Ecosystem:  catalog.EcosystemPaper,
-		Preference: &preferenceRank{Tier: 2, Order: 2},
+		Title: "Divine", Ecosystem: catalog.EcosystemPaper, Preference: rank(2, 2),
 	},
 	ProductPufferfish: {
-		Title:      "Pufferfish",
-		Ecosystem:  catalog.EcosystemPaper,
-		Preference: &preferenceRank{Tier: 2, Order: 3},
+		Title: "Pufferfish", Ecosystem: catalog.EcosystemPaper, Preference: rank(2, 3),
 	},
 	ProductSpongeVanilla: {
-		Preference:       &preferenceRank{Tier: 3, Order: 3},
-		Title:            "SpongeVanilla",
-		Ecosystem:        catalog.EcosystemSponge,
+		Title: "SpongeVanilla", Ecosystem: catalog.EcosystemSponge,
+		Preference:       rank(3, 3),
 		Aliases:          []catalog.Name{"sponge"},
 		QualifiedAliases: []catalog.Name{"vanilla", "minecraft", "mc"},
 	},
 	ProductSpongeForge: {
-		Preference:       &preferenceRank{Tier: 0, Order: 4},
-		Title:            "SpongeForge",
-		Ecosystem:        catalog.EcosystemSponge,
+		Title: "SpongeForge", Ecosystem: catalog.EcosystemSponge,
+		Preference:       rank(0, 4),
 		QualifiedAliases: []catalog.Name{"forge"},
 	},
 	ProductSpongeNeo: {
-		Preference:       &preferenceRank{Tier: 0, Order: 3},
-		Title:            "SpongeNeo",
-		Ecosystem:        catalog.EcosystemSponge,
+		Title: "SpongeNeo", Ecosystem: catalog.EcosystemSponge,
+		Preference:       rank(0, 3),
 		QualifiedAliases: []catalog.Name{"neo", "neoforge"},
 	},
 	ProductBungeeCord: {
-		Preference: &preferenceRank{Tier: 5, Order: 0},
-		Title:      "BungeeCord",
-		Ecosystem:  catalog.EcosystemBungeeCord,
+		Title: "BungeeCord", Ecosystem: catalog.EcosystemBungeeCord,
+		Preference: rank(5, 0),
 	},
 	ProductVelocity: {
-		Preference: &preferenceRank{Tier: 5, Order: 0},
-		Title:      "Velocity",
-		Ecosystem:  catalog.EcosystemVelocity,
+		Title: "Velocity", Ecosystem: catalog.EcosystemVelocity,
+		Preference: rank(5, 0),
 	},
 	ProductWaterfall: {
-		Preference: &preferenceRank{Tier: 5, Order: 0},
-		Title:      "Waterfall",
-		Ecosystem:  catalog.EcosystemBungeeCord,
+		Title: "Waterfall", Ecosystem: catalog.EcosystemBungeeCord,
+		Preference: rank(5, 0),
 	},
 }
 
@@ -343,17 +298,17 @@ var productDefinitions = map[Product]productDefinition{
 func NormalizeProduct(request catalog.VersionedRef) (Match, bool) {
 	name := strings.ToLower(request.Name.String())
 	ecosystem := request.Ecosystem
-	product := Product(name)
-	if definition, ok := productDefinitions[product]; ok &&
+	if definition, ok := productDefinitions[Product(name)]; ok &&
 		(ecosystem.IsUnspecified() || ecosystem == definition.Ecosystem) {
-		return Match{Product: product, Ecosystem: definition.Ecosystem}, true
+		return Match{Product: Product(name), Ecosystem: definition.Ecosystem}, true
 	}
 	for product, definition := range productDefinitions {
 		if !ecosystem.IsUnspecified() && ecosystem != definition.Ecosystem {
 			continue
 		}
 		if slices.Contains(definition.Aliases, catalog.Name(name)) ||
-			(!ecosystem.IsUnspecified() && slices.Contains(definition.QualifiedAliases, catalog.Name(name))) {
+			(!ecosystem.IsUnspecified() &&
+				slices.Contains(definition.QualifiedAliases, catalog.Name(name))) {
 			return Match{Product: product, Ecosystem: definition.Ecosystem}, true
 		}
 	}
@@ -368,11 +323,10 @@ func PreferenceRank(spelling string) (tier, order int, ok bool) {
 	if !known {
 		name := catalog.Name(strings.ToLower(strings.TrimSpace(spelling)))
 		for candidate, definition := range productDefinitions {
-			if !definition.Loader.recognizes(name) {
-				continue
+			if definition.Loader.recognizes(name) {
+				product, known = candidate, true
+				break
 			}
-			product, known = candidate, true
-			break
 		}
 	}
 	if !known {

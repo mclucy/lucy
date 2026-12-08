@@ -382,7 +382,7 @@ func TestCacheRepairsCorruptObject(t *testing.T) {
 	requireDirEntries(t, second, "indexed-tool.jar")
 	requireFileBytes(t, filepath.Join(second, "indexed-tool.jar"), payload)
 
-	hit, data, err := h.GetBytes(url)
+	hit, data, _, err := h.cache().getBytesContext(context.Background(), url)
 	if err != nil {
 		t.Fatalf("read repaired cache entry: %v", err)
 	}
@@ -577,41 +577,6 @@ func TestValidateDownloadURL(t *testing.T) {
 		if err := validateDownloadURL(value); err == nil {
 			t.Fatalf("validateDownloadURL(%q) accepted a non-HTTP URL", value)
 		}
-	}
-}
-
-func TestReadLimitedBytesEnforcesLimit(t *testing.T) {
-	t.Parallel()
-	content := []byte("1234")
-	tests := []struct {
-		name     string
-		maximum  int64
-		wantData []byte
-		wantErr  bool
-	}{
-		{name: "under limit", maximum: 5, wantData: content},
-		{name: "at limit", maximum: 4, wantData: content},
-		{name: "over limit", maximum: 3, wantErr: true},
-		{name: "unlimited", maximum: 0, wantData: content},
-		{name: "largest limit", maximum: math.MaxInt64, wantData: content},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			data, err := readLimitedBytes(bytes.NewReader(content), test.maximum)
-			if test.wantErr {
-				if err == nil {
-					t.Fatalf("readLimitedBytes accepted %d bytes with a %d byte limit", len(content), test.maximum)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("readLimitedBytes: %v", err)
-			}
-			if !bytes.Equal(data, test.wantData) {
-				t.Fatalf("readLimitedBytes = %q, want %q", data, test.wantData)
-			}
-		})
 	}
 }
 

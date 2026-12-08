@@ -37,29 +37,19 @@ func discoverSponge(s *scan) ([]Installation, []Finding) {
 	return discoverProductCandidates(s, inspectSpongeInstallation)
 }
 
-func inspectSpongeInstallation(
-	s *scan,
-	primary *artifact,
-) ([]Installation, error) {
+func inspectSpongeInstallation(p *probe) []Installation {
 	if !spongeUniversalJarPattern.MatchString(
-		strings.ToLower(filepath.Base(primary.Path())),
+		strings.ToLower(filepath.Base(p.primary.Path())),
 	) {
-		return nil, nil
+		return nil
 	}
-
-	manifest, ok, err := readProductManifest(s, primary)
-	if err != nil || !ok {
-		return nil, err
-	}
-
-	signals := parseSpongeManifest(manifest)
+	signals := parseSpongeManifest(p.manifest())
 	if !signals.valid() {
-		return nil, nil
+		return nil
 	}
-
-	identity := buildSpongeIdentity(signals)
-	installation := NewInstallation(identity, primary.Path())
-	return []Installation{installation}, nil
+	return []Installation{
+		NewInstallation(buildSpongeIdentity(signals), p.primary.Path()),
+	}
 }
 
 type spongeManifestSignals struct {
@@ -79,13 +69,13 @@ func (s spongeManifestSignals) valid() bool {
 	if s.flavor == spongeFlavorUnknown {
 		return false
 	}
-	if !hasConcreteVersion(s.gameVersion) {
+	if !concreteVersion(s.gameVersion) {
 		return false
 	}
-	if !hasConcreteVersion(s.spongeVersion) {
+	if !concreteVersion(s.spongeVersion) {
 		return false
 	}
-	if s.flavor != spongeFlavorVanilla && !hasConcreteVersion(s.loaderVersion) {
+	if s.flavor != spongeFlavorVanilla && !concreteVersion(s.loaderVersion) {
 		return false
 	}
 

@@ -93,7 +93,7 @@ func Observe(
 	if err != nil {
 		return &Workspace{}
 	}
-	wrappers, warnings := detectWrappers(ctx, anchor)
+	wrappers, warnings := detectMCDRWrapper(ctx, anchor)
 	declaration, locked := applicableDeclaration(anchor)
 
 	ws := &Workspace{

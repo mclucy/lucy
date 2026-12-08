@@ -27,9 +27,9 @@ type handler struct {
 	mu     sync.Mutex
 	on     bool
 	dir    string
+	config Config
 	store  *cas.Store
 	index  *index
-	policy Policy
 	logger *log.Logger
 }
 
@@ -37,7 +37,7 @@ func newHandler(root string, cfg Config, logger *log.Logger) *handler {
 	h := &handler{
 		on:     cfg.Enabled,
 		dir:    root,
-		policy: cfg.toPolicy(),
+		config: cfg,
 		logger: logger,
 	}
 	if !h.on {
@@ -81,7 +81,7 @@ func (h *handler) initialize(cfg Config) (resultErr error) {
 		return err
 	}
 	if len(removed) != 0 {
-		if err := h.index.flush(); err != nil {
+		if err := h.index.writeSnapshot(); err != nil {
 			return err
 		}
 	}
@@ -96,9 +96,6 @@ func (h *handler) acquireIndexLock() (*fsutil.FileLock, error) {
 }
 
 func (h *handler) lockIndex() (*fsutil.FileLock, error) {
-	if !h.on {
-		return nil, ErrDisabled
-	}
 	lock, err := h.acquireIndexLock()
 	if err != nil {
 		return nil, err
@@ -117,9 +114,6 @@ func (h *handler) lockIndex() (*fsutil.FileLock, error) {
 // A read that finds the published identity unchanged costs one stat and no
 // file lock, because this process holds the same entries it last loaded.
 func (h *handler) refresh() (resultErr error) {
-	if !h.on {
-		return ErrDisabled
-	}
 	changed, err := h.index.changed()
 	if err != nil || !changed {
 		return err
@@ -148,7 +142,14 @@ func (h *handler) newWriter() (*cas.Writer, error) {
 	return h.store.NewWriter()
 }
 
-func (h *handler) commitEntryContext(ctx context.Context, writer *cas.Writer, filename, k string, kind EntryKind, integrity Integrity, expiration time.Duration) (resultErr error) {
+func (h *handler) commitEntryContext(
+	ctx context.Context,
+	writer *cas.Writer,
+	filename, k string,
+	kind EntryKind,
+	integrity Integrity,
+	expiration time.Duration,
+) (resultErr error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	lock, err := h.lockIndex()
@@ -164,7 +165,7 @@ func (h *handler) commitEntryContext(ctx context.Context, writer *cas.Writer, fi
 		return err
 	}
 	if expiration == 0 {
-		expiration = h.policy.ConfigFor(kind).TTL
+		expiration = h.config.ttl(kind)
 	}
 	ckey := canonicalizeKey(k)
 	now := time.Now()
@@ -191,56 +192,16 @@ func (h *handler) commitEntryContext(ctx context.Context, writer *cas.Writer, fi
 		Key:         string(ckey),
 		CreatedAt:   created,
 	})
-	removed, dropped, err := h.maintainLocked(removed)
+	// Maintenance may drop the entry just added, so the snapshot decides what
+	// the index publishes.
+	removed, _, err = h.maintainLocked(removed)
 	if err != nil {
 		return err
 	}
-	// Publish the entry and the maintenance deletions with one append. The
-	// new entry may itself be the one maintenance dropped.
-	records := make([]journalRecord, 0, len(dropped)+1)
-	if entry, ok := h.index.get(ckey); ok {
-		records = append(records, journalRecord{
-			Op:    journalOpPut,
-			Key:   ckey,
-			Entry: entry,
-		})
-	}
-	for _, k := range dropped {
-		records = append(records, journalRecord{Op: journalOpDelete, Key: k})
-	}
-	if err := h.index.publishRecords(records); err != nil {
+	if err := h.index.writeSnapshot(); err != nil {
 		return err
 	}
 	return h.collectCandidatesLocked(removed)
-}
-
-func (h *handler) flush() (resultErr error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.on {
-		return nil
-	}
-	lock, err := h.lockIndex()
-	if err != nil {
-		return err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	return h.index.flush()
-}
-
-func (h *handler) exist(k string) bool {
-	hit, reader, _, _, err := h.get(k)
-	if err != nil {
-		h.logger.Warn(err)
-		return false
-	}
-	if reader != nil {
-		if err := reader.Close(); err != nil {
-			h.logger.Warn(err)
-			return false
-		}
-	}
-	return hit
 }
 
 func (h *handler) get(k string) (
@@ -289,11 +250,6 @@ func (h *handler) get(k string) (
 	}
 }
 
-func (h *handler) getBytes(k string) (bool, []byte, error) {
-	hit, data, _, err := h.getBytesContext(context.Background(), k)
-	return hit, data, err
-}
-
 func (h *handler) getBytesContext(ctx context.Context, k string) (
 	hit bool,
 	data []byte,
@@ -310,35 +266,6 @@ func (h *handler) getBytesContext(ctx context.Context, k string) (
 		return false, nil, cas.Digest{}, err
 	}
 	return true, data, digest, nil
-}
-
-func (h *handler) remove(k string) (resultErr error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.on {
-		return nil
-	}
-	lock, err := h.lockIndex()
-	if err != nil {
-		return err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	entry, ok := h.index.get(canonicalizeKey(k))
-	if !ok {
-		return nil
-	}
-	digest, err := cas.ParseDigest(entry.ContentHash)
-	if err != nil {
-		return err
-	}
-	h.index.delete(canonicalizeKey(k))
-	if err := h.index.publishRecords([]journalRecord{{
-		Op:  journalOpDelete,
-		Key: canonicalizeKey(k),
-	}}); err != nil {
-		return err
-	}
-	return h.collectCandidatesLocked([]cas.Digest{digest})
 }
 
 func (h *handler) all() []*Entry {
@@ -372,11 +299,35 @@ func (h *handler) clearAll() (report ResetReport, resultErr error) {
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	h.index.entries = make(map[key]*Entry)
-	if err := h.index.flush(); err != nil {
+	if err := h.index.writeSnapshot(); err != nil {
 		return report, err
 	}
 	if err := h.collectAllLocked(&report); err != nil {
 		return report, err
 	}
 	return report, h.store.Cleanup()
+}
+
+// commitBytesContext publishes an in-memory response to the cache. A disabled
+// cache accepts the bytes without storing them.
+func (h *handler) commitBytesContext(
+	ctx context.Context,
+	data []byte,
+	filename, k string,
+	kind EntryKind,
+	integrity Integrity,
+	expiration time.Duration,
+) error {
+	writer, err := h.newWriter()
+	if errors.Is(err, ErrDisabled) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = writer.Abort() }()
+	if _, err := writer.Write(data); err != nil {
+		return err
+	}
+	return h.commitEntryContext(ctx, writer, filename, k, kind, integrity, expiration)
 }

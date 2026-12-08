@@ -48,8 +48,6 @@ func discoverNeoForge(s *scan) ([]Installation, []Finding) {
 	return installations, nil
 }
 
-// neoForgeInstallation builds one installation from a
-// libraries/net/neoforged/neoforge/<version>/ directory.
 func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 	loaderVersion := versionpkg.Version(filepath.Base(versionDir))
 	tupleGameVersion, _, ok := neoforgeVersionTuple(versionDir)
@@ -57,18 +55,16 @@ func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 		return Installation{}, false
 	}
 
-	universal, hasUniversal := neoForgeArtifact(
-		s,
-		versionDir,
+	universal, hasUniversal := artifactAt(
+		s, versionDir,
 		"neoforge-"+string(loaderVersion)+"-universal.jar",
 	)
-	server, hasServer := neoForgeArtifact(
-		s,
-		versionDir,
+	server, hasServer := artifactAt(
+		s, versionDir,
 		"neoforge-"+string(loaderVersion)+"-server.jar",
 	)
-	unixArgs, hasUnixArgs := neoForgeArtifact(s, versionDir, "unix_args.txt")
-	winArgs, hasWinArgs := neoForgeArtifact(s, versionDir, "win_args.txt")
+	unixArgs, hasUnixArgs := artifactAt(s, versionDir, "unix_args.txt")
+	winArgs, hasWinArgs := artifactAt(s, versionDir, "win_args.txt")
 
 	universalGameVersion, universalValid := versionpkg.Unknown, false
 	if hasUniversal {
@@ -89,25 +85,22 @@ func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 
 	gameVersion := tupleGameVersion
 	switch {
-	case universalValid && hasConcreteVersion(universalGameVersion):
+	case universalValid && concreteVersion(universalGameVersion):
 		gameVersion = universalGameVersion
 	default:
-		if argsGameVersion := neoForgeArgsGameVersion(
+		if candidate := neoForgeArgsGameVersion(
 			s,
 			versionDir,
 			loaderVersion,
 			hasUnixArgs,
 			hasWinArgs,
-		); hasConcreteVersion(argsGameVersion) {
-			gameVersion = argsGameVersion
-		} else if installerGameVersion := neoForgeInstallerGameVersion(
-			s,
-			loaderVersion,
-		); hasConcreteVersion(installerGameVersion) {
-			gameVersion = installerGameVersion
-		} else if hasConcreteVersion(serverGameVersion) {
+		); concreteVersion(candidate) {
+			gameVersion = candidate
+		} else if candidate := neoForgeInstallerGameVersion(s, loaderVersion); concreteVersion(candidate) {
+			gameVersion = candidate
+		} else if concreteVersion(serverGameVersion) {
 			gameVersion = serverGameVersion
-		} else if hasConcreteVersion(patchedGameVersion) {
+		} else if concreteVersion(patchedGameVersion) {
 			gameVersion = patchedGameVersion
 		}
 	}
@@ -120,68 +113,37 @@ func neoForgeInstallation(s *scan, versionDir string) (Installation, bool) {
 		verifyNeoForgeServerArtifact(server, loaderVersion)
 	universalRunnable := universalValid && artifactHasLaunchMainClass(universal)
 
-	var layout LaunchLayout = noLaunch{}
-	switch {
-	case (unixArgsValid || winArgsValid) &&
-		(universalValid || serverReadable || patchedReadable):
-		// The generated argument sidecar is the Java launch target for an
-		// installed NeoForge server.
-		layout = generatedArgsLaunch{args: forgeLaunchArgs(
-			unixArgs,
-			winArgs,
-			unixArgsValid,
-			winArgsValid,
-		)}
-	case serverRunnable:
-		layout = runnableServerLaunch{server: server}
-	case universalRunnable:
-		// A universal jar is bootable only when it declares its own launch
-		// entry class; otherwise it is a runtime library.
-		layout = universalLegacyLaunch{universal: universal}
-	}
-
-	entries := launchEntryPoints(layout)
-	if len(entries) == 0 {
+	layout := chooseLoaderLayout(
+		nil,
+		false,
+		unixArgs,
+		winArgs,
+		unixArgsValid,
+		winArgsValid,
+		universalValid || serverReadable || patchedReadable,
+		server,
+		serverRunnable,
+		universal,
+		universalRunnable,
+	)
+	if len(launchEntryPoints(layout)) == 0 {
 		return Installation{}, false
 	}
 
-	installation := NewInstallation(
+	installation := loaderInstallation(
 		NewNeoForgeIdentity(loaderVersion, gameVersion),
-		entries[0].Path(),
+		layout,
+		[]loaderMember{
+			{optional(universal, universalValid), RoleLibrary},
+			{optional(server, serverReadable), RolePayload},
+			{optional(patched, patchedReadable), RolePayload},
+			{optional(unixArgs, hasUnixArgs && !unixArgsValid), RoleConfiguration},
+			{optional(winArgs, hasWinArgs && !winArgsValid), RoleConfiguration},
+		},
 	)
-	for _, entry := range entries[1:] {
-		installation.AddFile(entry.Path(), RoleEntryPoint)
-	}
-	if universalValid && !containsArtifact(entries, universal) {
-		installation.AddFile(universal.Path(), RoleLibrary)
-	}
-	if serverReadable && !containsArtifact(entries, server) {
-		installation.AddFile(server.Path(), RolePayload)
-	}
-	if patchedReadable && !containsArtifact(entries, patched) {
-		installation.AddFile(patched.Path(), RolePayload)
-	}
-	if hasUnixArgs && !unixArgsValid {
-		installation.AddFile(unixArgs.Path(), RoleConfiguration)
-	}
-	if hasWinArgs && !winArgsValid {
-		installation.AddFile(winArgs.Path(), RoleConfiguration)
-	}
 	addMatchingMinecraftPayload(s, &installation, gameVersion)
 	addMinecraftServerLibraryPayload(s, &installation, gameVersion)
 	return installation, true
-}
-
-func neoForgeArtifact(
-	s *scan,
-	versionDir string,
-	name string,
-) (*artifact, bool) {
-	file, ok := s.File(filepath.Join(versionDir, name))
-	if !ok || file.IsDirectory() {
-		return nil, false
-	}
-	return file, true
 }
 
 // neoForgePatchedServerArtifact resolves the patched Minecraft server jar
@@ -212,39 +174,26 @@ func verifyNeoForgeServerArtifact(
 	file *artifact,
 	loaderVersion versionpkg.Version,
 ) bool {
-	archive, err := file.Archive()
-	if err != nil {
-		return false
-	}
-	if installerArtifact(archive) {
-		return false
-	}
-	if data, ok, err := readArchiveEntry(
-		archive,
-		neoForgeVersionPropertiesPath,
-	); err == nil && ok {
-		recorded := versionpkg.Version(
-			parseProperties(data)["neoforge_version"],
-		)
-		return recorded == loaderVersion
-	}
-	if data, ok, err := readArchiveEntry(
-		archive,
-		neoForgeModsTomlPath,
-	); err == nil && ok {
-		if modVersion, found := parseTomlModVersion(data, "neoforge"); found {
-			return versionpkg.Version(modVersion) == loaderVersion
-		}
-	}
-	manifest, ok := readArchiveManifest(archive)
-	return ok && manifestDeclaresSystemMod(manifest, "neoforge")
+	_, valid := neoForgeArchiveEvidence(file, loaderVersion, false)
+	return valid
 }
 
-// neoForgeUniversalEvidence validates a NeoForge universal jar and returns
-// the Minecraft version the archive records locally, when it records one.
+// neoForgeUniversalEvidence validates a NeoForge universal jar and returns the
+// Minecraft version the archive records locally, when it records one.
 func neoForgeUniversalEvidence(
 	file *artifact,
 	loaderVersion versionpkg.Version,
+) (versionpkg.Version, bool) {
+	return neoForgeArchiveEvidence(file, loaderVersion, true)
+}
+
+// neoForgeArchiveEvidence reads the loader declaration a NeoForge archive
+// carries. classpathProof accepts the loader classpath marker that only a
+// universal jar carries.
+func neoForgeArchiveEvidence(
+	file *artifact,
+	loaderVersion versionpkg.Version,
+	classpathProof bool,
 ) (versionpkg.Version, bool) {
 	archive, err := file.Archive()
 	if err != nil {
@@ -253,40 +202,44 @@ func neoForgeUniversalEvidence(
 	if installerArtifact(archive) {
 		return versionpkg.Unknown, false
 	}
-
 	if data, ok, err := readArchiveEntry(
 		archive,
 		neoForgeVersionPropertiesPath,
 	); err == nil && ok {
 		properties := parseProperties(data)
-		recordedLoader := versionpkg.Version(properties["neoforge_version"])
-		if recordedLoader != loaderVersion {
+		if versionpkg.Version(properties["neoforge_version"]) != loaderVersion {
 			return versionpkg.Unknown, false
 		}
-		gameVersion := versionpkg.Version(properties["minecraft_version"])
-		if hasConcreteVersion(gameVersion) &&
-			isMinecraftReleaseVersion(string(gameVersion)) {
-			return gameVersion, true
-		}
-		return versionpkg.Unknown, true
+		return neoForgeMinecraftVersion(properties["minecraft_version"]), true
 	}
-
 	if data, ok, err := readArchiveEntry(
 		archive,
 		neoForgeModsTomlPath,
 	); err == nil && ok {
 		if modVersion, found := parseTomlModVersion(data, "neoforge"); found {
-			if versionpkg.Version(modVersion) != loaderVersion {
-				return versionpkg.Unknown, false
-			}
-			return versionpkg.Unknown, true
+			return versionpkg.Unknown, versionpkg.Version(modVersion) == loaderVersion
 		}
 	}
-
-	if !verifyNeoForgeUniversalManifest(archive, loaderVersion) {
-		return versionpkg.Unknown, false
+	if manifest, ok := readArchiveManifest(archive); ok &&
+		manifestDeclaresSystemMod(manifest, "neoforge") {
+		return versionpkg.Unknown, true
 	}
-	return versionpkg.Unknown, true
+	if classpathProof {
+		return versionpkg.Unknown, verifyNeoForgeUniversalManifest(
+			archive,
+			loaderVersion,
+		)
+	}
+	return versionpkg.Unknown, false
+}
+
+func neoForgeMinecraftVersion(value string) versionpkg.Version {
+	candidate := versionpkg.Version(strings.TrimSpace(value))
+	if concreteVersion(candidate) &&
+		isMinecraftReleaseVersion(string(candidate)) {
+		return candidate
+	}
+	return versionpkg.Unknown
 }
 
 // neoForgeServerEvidence validates a NeoForge server jar and reads the
@@ -310,7 +263,7 @@ func neoForgeServerEvidence(
 		return versionpkg.Unknown, true
 	}
 	gameVersion := spec.version()
-	if !hasConcreteVersion(gameVersion) ||
+	if !concreteVersion(gameVersion) ||
 		!isMinecraftReleaseVersion(string(gameVersion)) {
 		return versionpkg.Unknown, true
 	}
@@ -334,7 +287,7 @@ func neoForgeArgsGameVersion(
 		names = append(names, "win_args.txt")
 	}
 	for _, name := range names {
-		file, ok := neoForgeArtifact(s, versionDir, name)
+		file, ok := artifactAt(s, versionDir, name)
 		if !ok {
 			continue
 		}
@@ -343,10 +296,10 @@ func neoForgeArgsGameVersion(
 			continue
 		}
 		argsLoader, argsGame := parseLoaderArgs(data)
-		if hasConcreteVersion(argsLoader) && argsLoader != loaderVersion {
+		if concreteVersion(argsLoader) && argsLoader != loaderVersion {
 			continue
 		}
-		if hasConcreteVersion(argsGame) &&
+		if concreteVersion(argsGame) &&
 			isMinecraftReleaseVersion(string(argsGame)) {
 			return argsGame
 		}
@@ -391,15 +344,15 @@ func neoForgeInstallerGameVersion(
 	argsLoader, argsGame := parseLoaderArgs(
 		[]byte(strings.Join(spec.Arguments.Game, " ")),
 	)
-	if hasConcreteVersion(argsLoader) && argsLoader != loaderVersion {
+	if concreteVersion(argsLoader) && argsLoader != loaderVersion {
 		return versionpkg.Unknown
 	}
-	if hasConcreteVersion(argsGame) &&
+	if concreteVersion(argsGame) &&
 		isMinecraftReleaseVersion(string(argsGame)) {
 		return argsGame
 	}
 	inherited := versionpkg.Version(strings.TrimSpace(spec.InheritsFrom))
-	if hasConcreteVersion(inherited) &&
+	if concreteVersion(inherited) &&
 		isMinecraftReleaseVersion(string(inherited)) {
 		return inherited
 	}
