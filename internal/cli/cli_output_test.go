@@ -185,7 +185,7 @@ func TestInstallRenderReportsWarnings(t *testing.T) {
 			trace.ReportPhase(install.PhaseInfo{Name: "files", Count: 3})
 
 			result := &install.Result{
-				Warnings: []error{errors.New("result warning"), nil},
+				Warnings: []string{"result warning"},
 				Java: javaruntime.Configured{
 					Misses: []string{"Java 17 is too old"},
 				},

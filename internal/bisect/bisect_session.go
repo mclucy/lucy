@@ -9,7 +9,6 @@ import (
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/operation"
-	"github.com/mclucy/lucy/workspace/identify"
 )
 
 // Start begins a session, or completes an interrupted start. It captures the
@@ -19,26 +18,25 @@ func Start(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-	lookup identify.HashLookup,
-) (result Result, resultErr error) {
+) (result Outcome, resultErr error) {
 	lock, err := lockSession(ctx, workDir, requireStartWorkspace)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	existing, err := readState(workDir)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if existing != nil {
-		if existing.Pending != nil && existing.Pending.Step == StepStart {
+		if _, interrupted := sessionCommon(existing).Pending.(*PendingStart); interrupted {
 			return completeTransition(ctx, ops, workDir, logger, existing)
 		}
-		return Result{}, startRefusal(existing)
+		return nil, startRefusal(existing)
 	}
 
 	var (
@@ -54,33 +52,29 @@ func Start(
 		originalDigest, err = manifestDigest(doc)
 		return err
 	}); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
-	mods, err := selectCandidates(ctx, lookup, workDir, original)
+	mods, err := selectCandidates(workDir, original)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if len(mods) == 0 {
-		return Result{
-			Complete:     true,
-			NoCandidates: true,
-		}, nil
+		return NoCandidates{}, nil
 	}
 
-	session := &state{
-		Phase:    PhaseActive,
-		Mods:     mods,
-		Original: original,
-		Right:    len(mods) - 1,
-		Pending:  &pendingTransition{Step: StepStart},
+	session := &Active{
+		Common: Common{
+			Mods:     mods,
+			Original: original,
+			Pending:  &PendingStart{},
+		},
+		Right: len(mods) - 1,
 	}
 	var (
-		enabled          int
-		disabled         int
-		matched          int
-		targetDigest     string
-		targetResolution string
+		enabled  int
+		disabled int
+		target   Target
 	)
 	if err := withWorkspace(ctx, workDir, logger, func() error {
 		current, err := document.ManifestFile(workDir).Read()
@@ -96,13 +90,12 @@ func Start(
 				"manifest changed during package selection; retry `lucy bisect start`",
 			)
 		}
-		mid := (session.Left + session.Right) / 2
-		enabled, disabled, matched, targetDigest, targetResolution, err = toggleRange(current, session.Mods, mid)
+		var matched int
+		enabled, disabled, matched, target.Digest, target.Resolution, err = toggleRange(current, session.Mods, session.midpoint())
 		if err != nil {
 			return err
 		}
-		session.Pending.Digest = targetDigest
-		session.Pending.Resolution = targetResolution
+		session.Pending.setTarget(target)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -119,26 +112,21 @@ func Start(
 		}
 		return nil
 	}); err != nil {
-		return result, err
+		return nil, err
 	}
 
-	output, err := commitTransition(
+	return commitTransition(
 		ctx,
 		ops,
 		workDir,
 		logger,
 		session,
-		*session.Pending,
-		targetDigest,
-		targetResolution,
+		session.Pending,
+		target,
 		enabled,
 		disabled,
 		0,
 	)
-	if err != nil {
-		return result, err
-	}
-	return output, nil
 }
 
 // Good advances past the midpoint because the tested requirement works.
@@ -147,37 +135,47 @@ func Good(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-) (result Result, resultErr error) {
+) (result Outcome, resultErr error) {
 	lock, err := lockSession(ctx, workDir, requireSession)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	session, err := loadSession(workDir)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	if session.Pending != nil {
-		if session.Pending.Step != StepGood {
-			return Result{}, interruptedError(session.Pending)
+	if pending := sessionCommon(session).Pending; pending != nil {
+		if _, retry := pending.(*PendingGood); !retry {
+			return nil, interruptedError(pending)
 		}
 		return completeTransition(ctx, ops, workDir, logger, session)
 	}
-	if err := terminalError(session); err != nil {
-		return Result{}, err
-	}
 
-	mid := (session.Left + session.Right) / 2
-	session.Left = mid + 1
-	session.Pending = &pendingTransition{Step: StepGood}
-	if session.Left > session.Right {
-		session.Phase = PhaseExhausted
+	active, err := activeSession(session)
+	if err != nil {
+		return nil, err
 	}
-	return completeTransition(ctx, ops, workDir, logger, session)
+	active.Left = active.midpoint() + 1
+	active.Pending = &PendingGood{}
+	if active.Left > active.Right {
+		return completeTransition(
+			ctx,
+			ops,
+			workDir,
+			logger,
+			&Exhausted{
+				Common: active.Common,
+				Left:   active.Left,
+				Right:  active.Right,
+			},
+		)
+	}
+	return completeTransition(ctx, ops, workDir, logger, active)
 }
 
 // Bad moves the range end onto the midpoint because the tested requirement
@@ -187,68 +185,67 @@ func Bad(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-) (result Result, resultErr error) {
+) (result Outcome, resultErr error) {
 	lock, err := lockSession(ctx, workDir, requireSession)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	session, err := loadSession(workDir)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	if session.Pending != nil {
-		if session.Pending.Step != StepBad {
-			return Result{}, interruptedError(session.Pending)
+	if pending := sessionCommon(session).Pending; pending != nil {
+		if _, retry := pending.(*PendingBad); !retry {
+			return nil, interruptedError(pending)
 		}
 		return completeTransition(ctx, ops, workDir, logger, session)
 	}
-	if err := terminalError(session); err != nil {
-		return Result{}, err
-	}
 
-	mid := (session.Left + session.Right) / 2
-	session.Right = mid
-	session.Pending = &pendingTransition{Step: StepBad}
-	if session.Left == session.Right {
-		session.Phase = PhaseFound
+	active, err := activeSession(session)
+	if err != nil {
+		return nil, err
 	}
-	return completeTransition(ctx, ops, workDir, logger, session)
+	active.Right = active.midpoint()
+	active.Pending = &PendingBad{}
+	if active.Left == active.Right {
+		return completeTransition(
+			ctx,
+			ops,
+			workDir,
+			logger,
+			&Found{
+				Common: active.Common,
+				Left:   active.Left,
+				Right:  active.Right,
+				Mod:    active.Mods[active.Right],
+			},
+		)
+	}
+	return completeTransition(ctx, ops, workDir, logger, active)
 }
 
 // Status reads the session without changing it. A pending transition is
-// reported as the step that must be rerun.
-func Status(ctx context.Context, workDir string) (result Result, resultErr error) {
+// reported by the session it belongs to.
+func Status(ctx context.Context, workDir string) (result Outcome, resultErr error) {
 	lock, err := lockSession(ctx, workDir, requireSession)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	session, err := loadSession(workDir)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-
-	result = Result{
-		Phase:    session.Phase,
-		Complete: session.Phase != PhaseActive,
-		State:    currentView(session),
-	}
-	if session.Phase == PhaseFound {
-		result.Found = &session.Mods[session.Left]
-	}
-	if session.Pending != nil {
-		result.Pending = session.Pending.Step
-	}
-	return result, nil
+	return StatusResult{Session: session}, nil
 }
 
 // Reset restores the captured manifest, syncs the installation, and removes
@@ -259,57 +256,72 @@ func Reset(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-) (result Result, resultErr error) {
+) (result Outcome, resultErr error) {
 	lock, err := lockSession(ctx, workDir, requireSession)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	session, err := loadSession(workDir)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	// Reset supersedes any pending transition: restoring the captured
 	// manifest and syncing it is the final state, whatever the interrupted
 	// leaf had intended. The session file is kept until this succeeds, so a
 	// failed restore remains retryable.
-	_, targetResolution, err := writeOriginal(
-		ctx,
-		workDir,
-		logger,
-		session,
-		StepReset,
-	)
+	common := sessionCommon(session)
+	if _, reset := common.Pending.(*PendingReset); !reset {
+		superseded := &PendingReset{}
+		if common.Pending != nil {
+			superseded.Target = common.Pending.target()
+		}
+		common.Pending = superseded
+	}
+	target, err := writeOriginal(ctx, workDir, logger, session)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	syncResult, err := ops.Sync(
 		ctx,
 		workDir,
-		install.Options{ExpectedManifest: targetResolution},
+		install.Converge{
+			Basis: install.Basis{ExpectedManifest: target.Resolution},
+		},
 	)
 	if err != nil {
-		return Result{}, fmt.Errorf("sync installation: %w", err)
+		return nil, fmt.Errorf("sync installation: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if err := deleteState(workDir); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
-	return Result{
-		Complete: true,
-		Restored: countRequirements(session.Original),
+	return ResetResult{
+		Restored: countRequirements(common.Original),
 		Warnings: syncWarnings(syncResult),
 	}, nil
+}
+
+// activeSession returns the mutable active session, or explains why the
+// session cannot take another verdict.
+func activeSession(session Session) (*Active, error) {
+	if active, ok := session.(*Active); ok {
+		return active, nil
+	}
+	if err := terminalError(session); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("bisect session is not active")
 }
 
 // syncWarnings collects the facts one sync produced so a bisect result can
@@ -327,8 +339,8 @@ func syncWarnings(result *install.Result) []string {
 		)
 	}
 	for _, warning := range result.Warnings {
-		if warning != nil {
-			warnings = append(warnings, warning.Error())
+		if warning != "" {
+			warnings = append(warnings, warning)
 		}
 	}
 	return warnings
@@ -348,22 +360,6 @@ func countRequirements(doc *document.Manifest) int {
 	return total
 }
 
-func currentView(session *state) *View {
-	view := &View{
-		Total: len(session.Mods),
-		Left:  session.Left,
-		Right: session.Right,
-	}
-	if session.Phase != PhaseActive {
-		return view
-	}
-	view.Remaining = session.Right - session.Left + 1
-	mid := (session.Left + session.Right) / 2
-	view.Midpoint = mid
-	view.Candidate = &session.Mods[mid]
-	return view
-}
-
 // completeTransition writes the manifest target recorded by a pending
 // transition, syncs the installation, and only then clears the pending record.
 // The record is durable before the first manifest write, so a failure at any
@@ -373,34 +369,31 @@ func completeTransition(
 	ops *operation.Service,
 	workDir string,
 	logger *log.Logger,
-	session *state,
-) (Result, error) {
+	session Session,
+) (Outcome, error) {
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	pending := session.Pending
+	pending := sessionCommon(session).Pending
 	if pending == nil {
-		return Result{}, fmt.Errorf("invalid bisect state: no pending transition")
+		return nil, fmt.Errorf("invalid bisect state: no pending transition")
 	}
 	var (
-		targetDigest     string
-		targetResolution string
-		enabled          int
-		disabled         int
-		restored         int
-		err              error
+		enabled  int
+		disabled int
+		restored int
+		target   Target
+		err      error
 	)
-	switch session.Phase {
-	case PhaseActive:
-		enabled, disabled, targetDigest, targetResolution, err = prepareRange(ctx, workDir, logger, session)
-	case PhaseFound, PhaseExhausted:
-		targetDigest, targetResolution, err = writeOriginal(ctx, workDir, logger, session, pending.Step)
-		restored = countRequirements(session.Original)
-	default:
-		return Result{}, fmt.Errorf("invalid bisect state: unknown phase %q", session.Phase)
+	switch session := session.(type) {
+	case *Active:
+		enabled, disabled, target, err = prepareRange(ctx, workDir, logger, session)
+	case *Found, *Exhausted:
+		target, err = writeOriginal(ctx, workDir, logger, session)
+		restored = countRequirements(sessionCommon(session).Original)
 	}
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	return commitTransition(
 		ctx,
@@ -408,9 +401,8 @@ func completeTransition(
 		workDir,
 		logger,
 		session,
-		*pending,
-		targetDigest,
-		targetResolution,
+		pending,
+		target,
 		enabled,
 		disabled,
 		restored,
@@ -425,14 +417,13 @@ func commitTransition(
 	ops *operation.Service,
 	workDir string,
 	logger *log.Logger,
-	session *state,
-	pending pendingTransition,
-	targetDigest string,
-	targetResolution string,
+	session Session,
+	pending Pending,
+	target Target,
 	enabled, disabled, restored int,
-) (Result, error) {
+) (Outcome, error) {
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	// Sync even when the manifest already shows the target: the manifest
 	// states what should be installed, not what is installed. ExpectedManifest
@@ -441,16 +432,18 @@ func commitTransition(
 	syncResult, err := ops.Sync(
 		ctx,
 		workDir,
-		install.Options{ExpectedManifest: targetResolution},
+		install.Converge{
+			Basis: install.Basis{ExpectedManifest: target.Resolution},
+		},
 	)
 	if err != nil {
-		return Result{}, fmt.Errorf("sync installation: %w", err)
+		return nil, fmt.Errorf("sync installation: %w", err)
 	}
 	// The resolution fingerprint intentionally ignores name metadata, so sync
 	// can succeed after a concurrent rename. Validate the full digest before
 	// clearing pending; otherwise the session would record a stale Applied
 	// digest and reject every later command.
-	applied := targetDigest
+	applied := target.Digest
 	err = withWorkspace(ctx, workDir, logger, func() error {
 		current, err := document.ManifestFile(workDir).Read()
 		if err != nil {
@@ -460,12 +453,12 @@ func commitTransition(
 		if err != nil {
 			return err
 		}
-		if currentDigest != targetDigest {
+		if currentDigest != target.Digest {
 			currentResolution, err := manifestResolutionFingerprint(current)
 			if err != nil {
 				return err
 			}
-			if currentResolution != targetResolution {
+			if currentResolution != target.Resolution {
 				return errManifestChangedDuringSync
 			}
 			// Only fields resolution ignores changed, currently the server
@@ -477,40 +470,46 @@ func commitTransition(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		session.Pending = nil
-		session.Applied = applied
+		common := sessionCommon(session)
+		common.Pending = nil
+		common.Applied = applied
 		return writeState(workDir, session)
 	})
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	output := Result{
-		Phase:    session.Phase,
-		Complete: session.Phase != PhaseActive,
-		State:    currentView(session),
-		Enabled:  enabled,
-		Disabled: disabled,
-		Restored: restored,
-		Warnings: syncWarnings(syncResult),
-		Marked:   markedMod(session, pending.Step),
+	warnings := syncWarnings(syncResult)
+	switch session := session.(type) {
+	case *Active:
+		return TransitionResult{
+			Session:  session,
+			Marked:   markedMod(session, pending),
+			Enabled:  enabled,
+			Disabled: disabled,
+			Warnings: warnings,
+		}, nil
+	case *Found, *Exhausted:
+		return ResolvedResult{
+			Session:  session,
+			Restored: restored,
+			Warnings: warnings,
+		}, nil
 	}
-	if session.Phase == PhaseFound {
-		output.Found = &session.Mods[session.Left]
-	}
-	return output, nil
+	return nil, fmt.Errorf("invalid bisect state: unknown session")
 }
 
-// markedMod reports the requirement a completed step marked.
-func markedMod(session *state, step Step) *Mod {
-	switch step {
-	case StepGood:
-		if session.Left > 0 && session.Left <= len(session.Mods) {
-			return &session.Mods[session.Left-1]
+// markedMod reports the requirement a completed good or bad step marked.
+func markedMod(active *Active, pending Pending) *Mod {
+	switch pending.(type) {
+	case *PendingGood:
+		if active.Left > 0 && active.Left <= len(active.Mods) {
+			return &active.Mods[active.Left-1]
 		}
-	case StepBad:
-		if session.Right >= 0 && session.Right < len(session.Mods) {
-			return &session.Mods[session.Right]
+	case *PendingBad:
+		if active.Right >= 0 && active.Right < len(active.Mods) {
+			return &active.Mods[active.Right]
 		}
+	case *PendingStart, *PendingReset:
 	}
 	return nil
 }
@@ -518,61 +517,66 @@ func markedMod(session *state, step Step) *Mod {
 // interruptedError refuses a different leaf while a transition is pending.
 // The target range already contains the recorded verdict, so letting another
 // verdict advance it again would corrupt the search.
-func interruptedError(pending *pendingTransition) error {
-	if pending.Step == StepReset {
+func interruptedError(pending Pending) error {
+	command := pending.Command()
+	if command == "reset" {
 		return fmt.Errorf(
 			"bisect reset was interrupted; rerun `lucy bisect reset` to complete it",
 		)
 	}
 	return fmt.Errorf(
 		"bisect %s was interrupted; rerun `lucy bisect %s` to complete it or `lucy bisect reset` to abandon the session",
-		pending.Step,
-		pending.Step,
+		command,
+		command,
 	)
 }
 
 // terminalError refuses a new verdict after a session reached its terminal
-// phase. Only reset may end the session, so the recorded verdict cannot
+// variant. Only reset may end the session, so the recorded verdict cannot
 // silently change.
-func terminalError(session *state) error {
-	switch session.Phase {
-	case PhaseFound:
+func terminalError(session Session) error {
+	switch session := session.(type) {
+	case *Found:
 		return fmt.Errorf(
 			"bisect session already found %s; run `lucy bisect reset` before another verdict",
-			session.Mods[session.Left].Label(),
+			session.Mod.Label(),
 		)
-	case PhaseExhausted:
+	case *Exhausted:
 		return fmt.Errorf("bisect session already finished with no bad package; run `lucy bisect reset` before another verdict")
-	default:
+	case *Active:
 		return nil
 	}
+	return nil
 }
 
 // startRefusal explains why start cannot replace an existing session. The
 // captured manifest lives only in the session file, so replacing that file
 // would make the original unrecoverable.
-func startRefusal(session *state) error {
-	if session.Pending != nil {
-		if session.Pending.Step == StepReset {
+func startRefusal(session Session) error {
+	common := sessionCommon(session)
+	if common.Pending != nil {
+		if _, reset := common.Pending.(*PendingReset); reset {
 			return fmt.Errorf(
 				"bisect reset was interrupted; rerun `lucy bisect reset` before starting another session",
 			)
 		}
+		command := common.Pending.Command()
 		return fmt.Errorf(
 			"bisect session is interrupted during %s; run `lucy bisect %s` to complete it or `lucy bisect reset` to abandon the session",
-			session.Pending.Step,
-			session.Pending.Step,
+			command,
+			command,
 		)
 	}
-	switch session.Phase {
-	case PhaseFound:
+	switch session := session.(type) {
+	case *Found:
 		return fmt.Errorf(
 			"bisect session already found %s; run `lucy bisect reset` before starting another session",
-			session.Mods[session.Left].Label(),
+			session.Mod.Label(),
 		)
-	case PhaseExhausted:
+	case *Exhausted:
 		return fmt.Errorf("bisect session already finished with no bad package; run `lucy bisect reset` before starting another session")
-	default:
+	case *Active:
 		return fmt.Errorf("bisect session already active; run `lucy bisect reset` before starting another session")
 	}
+	return fmt.Errorf("bisect session already active; run `lucy bisect reset` before starting another session")
 }

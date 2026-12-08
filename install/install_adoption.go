@@ -9,11 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/internal/workspacewrite"
-	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/receipt"
 	"github.com/mclucy/lucy/workspace/discovery"
 )
@@ -37,41 +35,15 @@ type AdoptedRuntimeFile struct {
 	ExpectedMode   uint32
 }
 
-// AdoptOptions controls explicit initialization adoption.
-type AdoptOptions struct {
-	Manifest     *document.Manifest
-	Lock         *document.Lock
-	RuntimeFiles []AdoptedRuntimeFile
-	// Image is the runtime image of Lock from Service.RuntimeImage. A nil
-	// image limits runtime ownership to the files the lock pins by digest.
-	Image    []bootstrap.Output
-	Packages []AdoptedPackage
-	Logger   *log.Logger
-	// PublishLock publishes the resolved lock with the adoption. Callers that
-	// reused an existing lock byte-for-byte leave it false.
-	PublishLock bool
-	// ManifestSnapshot encodes a fresh manifest. ManifestMerge merges into the
-	// bytes already on disk; nil replaces them, matching the configured
-	// document's canonical encoder.
-	ManifestSnapshot func() ([]byte, error)
-	ManifestMerge    func([]byte) ([]byte, error)
-	// Preconditions pins the document bytes the operation observed right after
-	// recovery. Publication fails instead of overwriting a document that
-	// changed while the operation resolved. The zero value captures the state
-	// at adoption start.
-	Preconditions WorkspaceDocuments
-}
-
-// AdoptExistingWorkspace claims runtime files that match the image, or files
-// pinned by the lock if the image is unavailable. It also claims identified
-// packages. It publishes the documents and receipt in one transaction and
-// leaves the runtime files unchanged. The warnings name claims that the next
-// install must still complete.
+// AdoptExistingWorkspace claims the runtime files and packages an existing
+// workspace already holds. It publishes the documents and receipt in one
+// transaction and leaves the runtime files unchanged. The warnings name claims
+// that the next install must still complete.
 //
 // The receipt gets a bootstrap fingerprint only when all managed image
 // entries are claimed with the image's permissions and all seeds are present.
 // A previously accepted receipt baseline cannot change during adoption.
-func AdoptExistingWorkspace(root string, opts AdoptOptions) (warnings []error, resultErr error) {
+func adoptExistingWorkspace(root string, opts Adopt) (warnings []error, resultErr error) {
 	if opts.Lock == nil {
 		return nil, errors.New("cannot adopt workspace without lock")
 	}
@@ -117,13 +89,28 @@ func AdoptExistingWorkspace(root string, opts AdoptOptions) (warnings []error, r
 	}
 
 	publishReceipt := adoptionReceiptChanged(current, next)
-	return ledger.warnings, publishAdoption(root, opts, next, publishReceipt, ledger.images, ledger.seedPaths, memo)
+	return ledger.warnings, publishAdoption(
+		root,
+		opts,
+		next,
+		publishReceipt,
+		ledger.expected(),
+		ledger.seedPaths,
+		memo,
+	)
+}
+
+// claimedEntry is one owned path adoption carries: the receipt entry and the
+// image the path held when adoption observed it. A nil image records a path
+// that was already missing but whose ownership stays for later repair.
+type claimedEntry struct {
+	entry receipt.Entry
+	image *workspacewrite.InstallImage
 }
 
 // adoptionLedger preserves accepted baselines and accumulates new claims.
 type adoptionLedger struct {
-	entries              map[string]receipt.Entry
-	images               map[string]*workspacewrite.InstallImage
+	entries              map[string]claimedEntry
 	bootstrapFingerprint string
 	// seedPaths names the seed files the fingerprint requires to exist.
 	seedPaths []string
@@ -133,8 +120,7 @@ type adoptionLedger struct {
 
 func newAdoptionLedger(memo *fileidentity.Memo) *adoptionLedger {
 	return &adoptionLedger{
-		entries: make(map[string]receipt.Entry),
-		images:  make(map[string]*workspacewrite.InstallImage),
+		entries: make(map[string]claimedEntry),
 		memo:    memo,
 	}
 }
@@ -182,8 +168,7 @@ func loadAdoptionReceipt(
 		if err != nil {
 			return nil, nil, err
 		}
-		ledger.images[cleanPath] = image
-		ledger.entries[cleanPath] = entry
+		ledger.entries[cleanPath] = claimedEntry{entry: entry, image: image}
 	}
 	return current, ledger, nil
 }
@@ -202,23 +187,35 @@ func (l *adoptionLedger) claim(
 	}
 
 	if prior, exists := l.entries[path]; exists {
-		if prior.Origin != origin {
+		if prior.entry.Origin != origin {
 			return fmt.Errorf(
 				"path %s has conflicting ownership: %v vs %v",
-				path, prior.Origin, origin,
+				path, prior.entry.Origin, origin,
 			)
 		}
 		return nil
 	}
 
-	l.entries[path] = receipt.Entry{
-		Path:   path,
-		SHA256: observed.SHA256,
-		Mode:   observed.Mode,
-		Origin: origin,
+	l.entries[path] = claimedEntry{
+		entry: receipt.Entry{
+			Path:   path,
+			SHA256: observed.SHA256,
+			Mode:   observed.Mode,
+			Origin: origin,
+		},
+		image: observed,
 	}
-	l.images[path] = observed
 	return nil
+}
+
+// expected names the image every claimed path must still hold at the commit
+// point. A nil image records a path that was already absent.
+func (l *adoptionLedger) expected() map[string]*workspacewrite.InstallImage {
+	images := make(map[string]*workspacewrite.InstallImage, len(l.entries))
+	for path, claimed := range l.entries {
+		images[path] = claimed.image
+	}
+	return images
 }
 
 // build finalizes the receipt: package fingerprint, sorted entries, alias
@@ -251,7 +248,7 @@ func (l *adoptionLedger) build(root string, lock *document.Lock) (receipt.Receip
 	next.PackageFingerprint = packageFingerprint
 	next.Entries = make([]receipt.Entry, 0, len(names))
 	for _, name := range names {
-		next.Entries = append(next.Entries, l.entries[name])
+		next.Entries = append(next.Entries, l.entries[name].entry)
 	}
 	if err := next.Validate(); err != nil {
 		return receipt.Receipt{}, fmt.Errorf("validate adopted receipt: %w", err)

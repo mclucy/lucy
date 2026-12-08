@@ -144,10 +144,10 @@ func initializeWorkspace(
 	if output.JSON() {
 		return initJSON.Write(output.Output, &initResult{
 			Result: &install.Result{
-				Schema: install.ResultSchema,
-				Kind:   "install",
-				Mode:   install.ModeResolve,
+				Schema:  install.ResultSchema,
+				Outcome: install.Adopted{},
 				Server: install.ServerChange{
+					Change:    install.Unchanged{},
 					Product:   result.Lock.Server.Product,
 					Minecraft: result.Lock.Server.Minecraft,
 					Version:   result.Lock.Server.CoreVersion,
@@ -157,7 +157,7 @@ func initializeWorkspace(
 				TotalPackages:     len(result.Lock.Packages),
 				PublishedManifest: true,
 				PublishedLock:     result.PublishedLock,
-				WarningMessages:   output.Warnings(),
+				Warnings:          output.Warnings(),
 			},
 			PublishedConfig: result.PublishedConfig,
 		})

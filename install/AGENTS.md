@@ -4,7 +4,7 @@ Convergence engine for workspace runtime files, documents, and receipts.
 
 ## Responsibilities & Boundaries
 
-- Executes convergence (`Resolve`, `PlanFromResolution`, `Sync`, `ApplyPlan`): resolves or replays locks, stages runtime trees, and atomically commits changes.
+- Executes convergence through one entry, `Sync(root, mode)`: `Resolve` produces a lock, `Converge` resolves or replays and commits, `Preview` reports a decision without writing, `Apply` commits a previewed decision, and `Adopt` claims an existing workspace. It stages runtime trees and atomically commits changes.
 - Staging vs workspace ownership: materializes locked server inputs and enabled packages into a private staging directory. Staged files never become owned workspace state until committed.
 - Runtime ownership: the files a bootstrap method produces (server jars, libraries, versions, cache, launchers, run scripts) are owned as the runtime image of the lock's recipe. `--overwrite` governs package destinations only.
 - Manifest, lock, and receipt semantics: manifest (`lucy.yaml`) defines intent, lock (`lucy-lock.yaml`) pins exact resolutions, and receipt (`.lucy/install.yaml`) records committed outputs, baseline hashes, modes, and origins (`bootstrap`, `package`, or `mcdr`). Receipt validity separates `receipt.BootstrapFingerprint` (runtime currentness: installation key of the snapshot recipe plus server directory, owned runtime digests, and recorded seed presence) from `receipt.PackageFingerprint` (packages and MCDR wrapper). A recorded seed path must be a present regular file; its content stays user-owned. Java requirements, tracked files, and manifest fingerprints do not invalidate it.

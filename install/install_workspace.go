@@ -21,76 +21,38 @@ import (
 	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/javaruntime"
-	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 )
 
-type (
-	Options struct {
-		Locked          bool
-		Offline         bool
-		Strictness      resolve.Strictness
-		Overwrite       bool
-		PublishManifest bool
-		WithOptional    bool
-		// ExpectedManifest pins the manifest fingerprint the caller selected
-		// packages from. Preflight checks it after replaying interrupted
-		// journals, so a concurrent or recovered edit fails instead of being
-		// overwritten.
-		ExpectedManifest string
-		// ExpectedLock pins the lock fingerprint the caller planned from.
-		// Preflight checks it against the recovered lock for the same reason.
-		ExpectedLock string
-		// RefreshBootstrap skips the bootstrap snapshot cache, so the next
-		// install executes the method and publishes a fresh snapshot.
-		RefreshBootstrap bool
-		// ForceResolve resolves even when the manifest fingerprint matches the
-		// lock.
-		ForceResolve bool
-		// RequirementChange records that the caller edited declared package
-		// requirements, so a lock whose fingerprint no longer matches is
-		// expected rather than stale.
-		RequirementChange bool
-		// declaredOnly records the manifest's packages without adding their
-		// catalogue dependencies. Adoption sets it because the workspace
-		// already holds a working set that resolution must not extend.
-		declaredOnly bool
-		// Adopted lists releases the workspace already holds. Resolution
-		// selects them for their reference without a catalogue query, so a
-		// locally valid artifact stays managed when upstream offers no release
-		// for the target server.
-		Adopted []AdoptedRelease
-		// LocalRuntime lists the regular files of a selected observed runtime
-		// with the digest and mode initialization recorded. Resolution may
-		// reuse them only when the requested artifact's trusted digest proves
-		// they are the same bytes. It never substitutes a file by name or role.
-		LocalRuntime []AdoptedRuntimeFile
-		publishLock  bool
-		// SkipRegistration leaves the workspace unregistered. Staging callers
-		// set it because a staged tree is not yet a server; they register the
-		// workspace once its documents exist.
-		SkipRegistration bool
-		// Trace receives operation facts for the command layer to present.
-		Trace *Trace
-		// ProvisionJava runs before staging when the selected runtime misses
-		// the requirement. It returns the installed home when ordinary
-		// discovery cannot find it; selection then verifies the runtime again.
-		ProvisionJava func(ctx context.Context, requirement javaruntime.Requirement, check javaruntime.Check) (string, error)
-		// Materialize, when non-nil, supplies artifact bytes for this
-		// operation instead of the configured cache and network. The returned
-		// path must exist; installation recomputes its digests and verifies
-		// them against the artifact's expected hashes before use. Injected
-		// bytes stay outside the operation's FetchSummary, which describes
-		// transfers the configured cache performed.
-		Materialize artifact.Materializer
-	}
-)
+// commitPlan carries the state one commit reconciles: the resolved lock, the
+// documents the caller observed, and the switches that decide how the stage
+// reaches the workspace.
+type commitPlan struct {
+	manifest         *document.Manifest
+	resolved         *document.Lock
+	documents        WorkspaceDocuments
+	store            *downloadStore
+	acquisition      Acquisition
+	overwrite        bool
+	publishManifest  bool
+	publishLock      bool
+	refreshBootstrap bool
+	locking          Locking
+	provisionJava    func(context.Context, javaruntime.Requirement, javaruntime.Check) (string, error)
+}
 
-func (s *Service) syncInstall(ctx context.Context, root string, d *document.Manifest, old *document.Lock, opts Options, result *Result) (diagnostics []filetrack.Diagnostic, resultErr error) {
+func (p commitPlan) trace() *Trace { return p.acquisition.Trace }
+
+func (s *Service) syncInstall(
+	ctx context.Context,
+	root string,
+	m Converge,
+	result *Result,
+) (diagnostics []filetrack.Diagnostic, resultErr error) {
 	// Report before recovery, resolution, or replay so a failure or
 	// cancellation still carries the workload this operation started from.
-	opts.Trace.reportPackageCount(old)
+	m.Trace.reportPackageCount(m.Previous)
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -109,11 +71,19 @@ func (s *Service) syncInstall(ctx context.Context, root string, d *document.Mani
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
-	baseManifest, baseLock, documents, err := preflightLocked(root, d, old, opts, s.logger)
+	baseManifest, baseLock, documents, err := preflightLocked(
+		root,
+		m.Manifest,
+		m.Previous,
+		m.PublishManifest,
+		m.ExpectedManifest,
+		m.ExpectedLock,
+		s.logger,
+	)
 	if err != nil {
 		return nil, err
 	}
-	if !opts.SkipRegistration {
+	if m.Registration == RegisterWorkspace {
 		if err := s.registerServer(root, result); err != nil {
 			return nil, err
 		}
@@ -121,15 +91,28 @@ func (s *Service) syncInstall(ctx context.Context, root string, d *document.Mani
 	// Resolution and staging must start from the recovered documents. A
 	// publishing caller still supplies the manifest it intends to write.
 	manifest := baseManifest
-	if opts.PublishManifest {
-		manifest = d
+	if m.PublishManifest {
+		manifest = m.Manifest
 	}
-	store := s.newDownloadStore(opts, result)
-	resolved, err := s.resolveLock(ctx, root, manifest, baseLock, &opts, store, result)
+	store := s.newDownloadStore(m.Acquisition, root, m.LocalRuntime, result)
+	resolved, publishLock, err := s.resolveLock(ctx, root, manifest, baseLock, m, store, result)
 	if err != nil {
 		return nil, err
 	}
-	return s.stageInstall(ctx, root, manifest, resolved, documents, store, opts, result)
+	plan := commitPlan{
+		manifest:         manifest,
+		resolved:         resolved,
+		documents:        documents,
+		store:            store,
+		acquisition:      m.Acquisition,
+		overwrite:        m.Overwrite,
+		publishManifest:  m.PublishManifest || m.Dependencies == OptionalDependencies,
+		publishLock:      publishLock,
+		refreshBootstrap: m.RefreshBootstrap,
+		locking:          m.Locking,
+		provisionJava:    m.ProvisionJava,
+	}
+	return s.stageInstall(ctx, root, plan, result)
 }
 
 // stageInstall materializes a resolved lock in the server directory and commits
@@ -138,17 +121,25 @@ func (s *Service) syncInstall(ctx context.Context, root string, d *document.Mani
 func (s *Service) stageInstall(
 	ctx context.Context,
 	root string,
-	d *document.Manifest,
-	resolved *document.Lock,
-	documents WorkspaceDocuments,
-	store *downloadStore,
-	opts Options,
+	plan commitPlan,
 	result *Result,
 ) ([]filetrack.Diagnostic, error) {
+	resolved := plan.resolved
+	// A replay commits the lock it resolved, but staging may enrich that lock
+	// with digests. Capture its identity so the result reports the bytes the
+	// commit actually wrote.
+	lockBefore := ""
+	if !plan.publishManifest && !plan.publishLock {
+		fingerprint, err := resolved.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		lockBefore = fingerprint
+	}
 	if err := filetrack.ValidateOwnership(root, resolved.Files, resolved); err != nil {
 		return nil, err
 	}
-	check, err := s.selectJava(ctx, root, resolved, opts)
+	check, err := s.selectJava(ctx, root, resolved, plan.provisionJava)
 	if err != nil {
 		return nil, err
 	}
@@ -158,51 +149,54 @@ func (s *Service) stageInstall(
 	if err != nil {
 		return nil, err
 	}
-	if err := checkMCDR(ctx, root, resolved, s.python, store.trace.processOutput()); err != nil {
+	if err := checkMCDR(ctx, root, resolved, s.python, plan.store.trace.processOutput()); err != nil {
 		return nil, err
 	}
 	// A refresh request executes the bootstrap method again to publish a
 	// fresh snapshot.
-	if opts.RefreshBootstrap {
+	if plan.refreshBootstrap {
 		bootstrapOK, current = false, false
 	}
-	metadataOnly := opts.PublishManifest || opts.publishLock
+	metadataOnly := plan.publishManifest || plan.publishLock
 	if current && mcdrWrapperCurrent(root, resolved) {
 		s.logger.Info(
 			"installation already current",
 			"root", root,
 			"packages", len(resolved.Packages),
 		)
-		if err := validateUnmanagedArtifacts(ctx, root, resolved, opts.Overwrite, s.logger); err != nil {
+		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
 		}
 		if metadataOnly {
 			var manifest *document.Manifest
-			if opts.PublishManifest {
-				manifest = d
+			if plan.publishManifest {
+				manifest = plan.manifest
 			}
 			// A current installation still publishes its documents through
 			// the installation journal, so a concurrent edit is detected and
 			// a partial manifest/lock publication rolls back.
-			if _, err := applyCommit(
-				root, "", manifest, resolved, opts.PublishManifest,
-				nil, nil, nil, nil, false, installCommitMetadataOnly, documents,
-				memo, s.logger,
-			); err != nil {
+			if _, err := applyCommit(commitInput{
+				root:            root,
+				manifest:        manifest,
+				lock:            resolved,
+				publishManifest: plan.publishManifest,
+				mode:            commitMetadata,
+				documents:       plan.documents,
+			}, memo, s.logger); err != nil {
 				return nil, err
 			}
-			result.PublishedManifest = opts.PublishManifest
+			result.PublishedManifest = plan.publishManifest
 			result.PublishedLock = true
-			return s.provisionCommitted(ctx, root, resolved, opts)
+			return s.provisionCommitted(ctx, root, resolved, plan)
 		}
-		return s.tracker.Provision(ctx, root, resolved.Files, opts.Offline)
+		return s.tracker.Provision(ctx, root, resolved.Files, plan.acquisition.Offline)
 	}
 	if current {
 		s.logger.Debug(
 			"reconciling MCDR wrapper through the installation transaction",
 			"root", root,
 		)
-		if err := validateUnmanagedArtifacts(ctx, root, resolved, opts.Overwrite, s.logger); err != nil {
+		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
 		}
 		stage, err := os.MkdirTemp(filepath.Join(root, ".lucy"), "stage-*")
@@ -214,25 +208,31 @@ func (s *Service) stageInstall(
 			return nil, err
 		}
 		var manifest *document.Manifest
-		if opts.PublishManifest {
-			manifest = d
+		if plan.publishManifest {
+			manifest = plan.manifest
 		}
 		mcdrOutputs := mcdrWrapperOutputs(resolved)
-		counts, err := applyCommit(
-			root, stage, manifest, resolved, opts.PublishManifest, nil, nil,
-			mcdrOutputs, mcdrOutputs, false, installCommitOverlay, documents,
-			memo, s.logger,
-		)
+		counts, err := applyCommit(commitInput{
+			root:            root,
+			stage:           stage,
+			manifest:        manifest,
+			lock:            resolved,
+			publishManifest: plan.publishManifest,
+			mcdrOutputs:     mcdrOutputs,
+			stagedOutputs:   mcdrOutputs,
+			mode:            commitOverlay,
+			documents:       plan.documents,
+		}, memo, s.logger)
 		if err != nil {
 			return nil, err
 		}
 		result.Files = counts
-		result.PublishedManifest = opts.PublishManifest
-		result.PublishedLock = opts.publishLock || opts.PublishManifest
-		return s.provisionCommitted(ctx, root, resolved, opts)
+		result.PublishedManifest = plan.publishManifest
+		result.PublishedLock = plan.publishLock || plan.publishManifest
+		return s.provisionCommitted(ctx, root, resolved, plan)
 	}
 	s.logger.Debug("staging installation", "root", root, "reason", "installation missing or stale")
-	opts.Trace.phaseStarted("install")
+	plan.trace().phaseStarted("install")
 	start := time.Now()
 	installed := false
 	defer func() {
@@ -241,7 +241,7 @@ func (s *Service) stageInstall(
 		}
 		elapsed := time.Since(start)
 		result.addPhase("install", elapsed)
-		opts.Trace.phaseDone(PhaseInfo{
+		plan.trace().phaseDone(PhaseInfo{
 			Name:    "install",
 			Elapsed: elapsed,
 			Count:   result.Files.Created + result.Files.Replaced,
@@ -259,9 +259,7 @@ func (s *Service) stageInstall(
 		// of the stage. StagedImage walks the server tree and accepts only the
 		// method's declared outputs, so packages and wrapper files staged
 		// alongside it would be rejected as undeclared runtime content.
-		bootstrapOutputs, err = s.stageServerTree(
-			ctx, stage, resolved, check.Executable(), store, opts,
-		)
+		bootstrapOutputs, err = s.stageServerTree(ctx, stage, resolved, check.Executable(), plan)
 		if err != nil {
 			return nil, err
 		}
@@ -289,7 +287,7 @@ func (s *Service) stageInstall(
 		stagedOutputs[path] = output
 	}
 	overwritePaths, stagedPackageHashes, err := s.stagePackages(
-		ctx, root, stage, resolved, store, stagedOutputs, opts,
+		ctx, root, stage, resolved, plan.store, stagedOutputs, plan.overwrite,
 	)
 	if err != nil {
 		return nil, err
@@ -299,22 +297,38 @@ func (s *Service) stageInstall(
 			return nil, err
 		}
 	}
-	if err := validateUnmanagedArtifacts(ctx, root, resolved, opts.Overwrite, s.logger); err != nil {
+	if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 		return nil, err
 	}
-	counts, err := applyCommit(
-		root, stage, d, resolved, opts.PublishManifest,
-		overwritePaths, stagedPackageHashes, stagedOutputs, mcdrOutputs,
-		stagedBootstrap, installCommitReconcile, documents, memo, s.logger,
-	)
+	counts, err := applyCommit(commitInput{
+		root:                root,
+		stage:               stage,
+		manifest:            plan.manifest,
+		lock:                resolved,
+		publishManifest:     plan.publishManifest,
+		overwritePaths:      overwritePaths,
+		stagedPackageHashes: stagedPackageHashes,
+		stagedOutputs:       stagedOutputs,
+		mcdrOutputs:         mcdrOutputs,
+		stagedBootstrap:     stagedBootstrap,
+		mode:                commitReconcile,
+		documents:           plan.documents,
+	}, memo, s.logger)
 	if err != nil {
 		return nil, err
 	}
 	result.Files = counts
-	result.PublishedManifest = opts.PublishManifest
-	result.PublishedLock = opts.publishLock || opts.PublishManifest
+	result.PublishedManifest = plan.publishManifest
+	result.PublishedLock = plan.publishLock || plan.publishManifest
+	if lockBefore != "" {
+		fingerprint, err := resolved.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		result.PublishedLock = fingerprint != lockBefore
+	}
 	installed = true
-	return s.provisionCommitted(ctx, root, resolved, opts)
+	return s.provisionCommitted(ctx, root, resolved, plan)
 }
 
 // stageServerTree materializes the locked core and inputs, then runs the
@@ -328,10 +342,10 @@ func (s *Service) stageServerTree(
 	stage string,
 	resolved *document.Lock,
 	java string,
-	store *downloadStore,
-	opts Options,
+	plan commitPlan,
 ) (map[string]bootstrap.Output, error) {
-	if opts.Locked {
+	store := plan.store
+	if plan.locking == LockedRefused {
 		if err := requirePinnedArtifact(resolved.Server.Artifact.Hashes, resolved.Server.Artifact.Filename); err != nil {
 			return nil, err
 		}
@@ -368,10 +382,10 @@ func (s *Service) stageServerTree(
 			}
 			snapStore = opened
 		}
-		if opts.RefreshBootstrap {
+		if plan.refreshBootstrap {
 			return nil, false, nil
 		}
-		return s.restoreServerSnapshot(ctx, snapStore, key, stage, resolved.Server, opts.Trace)
+		return s.restoreServerSnapshot(ctx, snapStore, key, stage, resolved.Server, plan.trace())
 	}
 	if pinnedKey {
 		outputs, restored, err := lookup()
@@ -427,8 +441,8 @@ func (s *Service) stageServerTree(
 		inputs,
 		s.link,
 		java,
-		opts.Trace.processOutput(),
-		opts.Trace.bootstrapProgress(),
+		plan.trace().processOutput(),
+		plan.trace().bootstrapProgress(),
 	); err != nil {
 		return nil, err
 	}
@@ -613,11 +627,11 @@ func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	launcher := filepath.ToSlash(filepath.Join(directory, "run-mcdr.sh"))
 	return map[string]bootstrap.Output{
 		config: {
-			ServerPath: strings.TrimPrefix(config, directory+"/"),
+			ServerPath: "config.yml",
 			Zone:       bootstrap.ZoneSeed,
 		},
 		launcher: {
-			ServerPath: strings.TrimPrefix(launcher, directory+"/"),
+			ServerPath: "run-mcdr.sh",
 			Zone:       bootstrap.ZoneManaged,
 		},
 	}
@@ -798,8 +812,8 @@ func rejectSharedDestinations(
 
 // provisionCommitted provisions tracked files after the lock is published. A
 // failure here leaves the committed installation in place, so it is marked.
-func (s *Service) provisionCommitted(ctx context.Context, root string, resolved *document.Lock, opts Options) ([]filetrack.Diagnostic, error) {
-	diagnostics, err := s.tracker.Provision(ctx, root, resolved.Files, opts.Offline)
+func (s *Service) provisionCommitted(ctx context.Context, root string, resolved *document.Lock, plan commitPlan) ([]filetrack.Diagnostic, error) {
+	diagnostics, err := s.tracker.Provision(ctx, root, resolved.Files, plan.acquisition.Offline)
 	if err != nil {
 		err = &CommittedError{Err: err}
 	}

@@ -6,6 +6,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
 
@@ -62,19 +63,22 @@ func actionRemove(
 	ecosystemArg, _ := cmd.Flags().GetString(FlagEcosystem)
 	ecosystem := catalog.Ecosystem(ecosystemArg)
 
-	opts := install.Options{
-		Locked:          locked,
-		Offline:         offline,
-		WithOptional:    false,
-		PublishManifest: false,
+	mode := install.Converge{
+		Basis: install.Basis{
+			Acquisition: install.Acquisition{Offline: offline},
+			Strictness:  resolve.StrictnessStrict,
+		},
+	}
+	if locked {
+		mode.Locking = install.LockedRefused
 	}
 
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
-	opts.Trace = output.Trace()
+	mode.Acquisition.Trace = output.Trace()
 	ctx, stop := CommandContext(cmd)
 	defer stop()
-	result, err := deps.Operations.Remove(ctx, inv.Directory, args, ecosystem, opts)
+	result, err := deps.Operations.Remove(ctx, inv.Directory, args, ecosystem, mode)
 	if err != nil {
 		return output.Failure(err)
 	}

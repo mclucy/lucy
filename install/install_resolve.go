@@ -23,14 +23,16 @@ func (s *Service) resolveInstall(
 	d *document.Manifest,
 	old *document.Lock,
 	fingerprint string,
-	opts *Options,
+	basis Basis,
+	dependencies resolve.DependencyMode,
+	adopted []AdoptedRelease,
 	store *downloadStore,
 	result *Result,
 ) (*document.Lock, error) {
 	if d == nil {
 		return nil, fmt.Errorf("manifest required to resolve a lock")
 	}
-	if opts.Offline {
+	if basis.Offline {
 		return nil, fmt.Errorf("offline resolution requires a current lock; metadata selection is unavailable")
 	}
 	s.logger.Info(
@@ -47,12 +49,11 @@ func (s *Service) resolveInstall(
 		Repository:     d.Server.Core.Repository,
 		FilePattern:    d.Server.Core.FilePattern,
 	}
-	localRuntime := newLocalRuntimeSource(root, opts.LocalRuntime)
-	acquire := localRuntime.acquire(store.materialize)
+	acquire := store.materialize
 	var core upstream.ServerProductResolution
 	canReuse := false
 	if old != nil {
-		reusable, err := s.coreReusable(ctx, d, old, opts.Offline)
+		reusable, err := s.coreReusable(ctx, d, old, basis.Offline)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +77,7 @@ func (s *Service) resolveInstall(
 			JavaAdvisory:   old.Server.Java.Advisory,
 		}
 	} else {
-		opts.Trace.phaseStarted("server")
+		basis.Trace.phaseStarted("server")
 		start := time.Now()
 		var err error
 		core, err = s.source.ResolveServerProduct(ctx, coreReq, acquire)
@@ -85,7 +86,7 @@ func (s *Service) resolveInstall(
 		}
 		elapsed := time.Since(start)
 		result.addPhase("server", elapsed)
-		opts.Trace.phaseDone(PhaseInfo{
+		basis.Trace.phaseDone(PhaseInfo{
 			Name:      "server",
 			Elapsed:   elapsed,
 			Product:   core.Product,
@@ -115,7 +116,7 @@ func (s *Service) resolveInstall(
 		if old != nil && old.MCDR != nil && isFloating(request) {
 			request = old.MCDR.Version
 		}
-		resolvedVersion, err := s.resolveMCDRVersion(ctx, request, old, opts.Offline)
+		resolvedVersion, err := s.resolveMCDRVersion(ctx, request, old, basis.Offline)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +126,7 @@ func (s *Service) resolveInstall(
 		}
 		mcdrVersion = string(resolvedVersion)
 	}
-	opts.Trace.phaseStarted("packages")
+	basis.Trace.phaseStarted("packages")
 	start := time.Now()
 	coreModules, moduleErr := routing.CoreModules(
 		ctx,
@@ -144,7 +145,7 @@ func (s *Service) resolveInstall(
 	// download. A reused core keeps every pin the old lock recorded and gains
 	// the SHA-256 the import proved, so an offline replay can address the
 	// store object.
-	proven, _, err := localRuntime.importServer(ctx, resolved.Server)
+	proven, _, err := store.importServer(ctx, resolved.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -152,9 +153,9 @@ func (s *Service) resolveInstall(
 	var previousPackages []document.Package
 	if old != nil {
 		previousPackages = old.Packages
-		if len(opts.Adopted) > 0 {
+		if len(adopted) > 0 {
 			previousPackages = slices.DeleteFunc(slices.Clone(previousPackages), func(pkg document.Package) bool {
-				return supersededByAdoption(pkg, opts.Adopted)
+				return supersededByAdoption(pkg, adopted)
 			})
 		}
 	}
@@ -164,16 +165,9 @@ func (s *Service) resolveInstall(
 		old.Server.Product == resolved.Server.Product &&
 		old.Server.CoreVersion == resolved.Server.CoreVersion {
 		pinPolicy = resolve.PinPreserve
-		if !opts.ForceResolve && len(opts.Adopted) == 0 && !opts.WithOptional {
+		if len(adopted) == 0 && dependencies != resolve.DependenciesOptional {
 			pinPolicy = resolve.PinPrefer
 		}
-	}
-	dependencies := resolve.DependenciesRequired
-	switch {
-	case opts.declaredOnly:
-		dependencies = resolve.DependenciesDeclaredOnly
-	case opts.WithOptional:
-		dependencies = resolve.DependenciesOptional
 	}
 	packageRequest := resolve.PackagesRequest{
 		Context:   ctx,
@@ -188,10 +182,10 @@ func (s *Service) resolveInstall(
 			CoreModules: resolved.Server.Artifact.Modules,
 		},
 		Materialize:  store.materialize,
-		Strictness:   opts.Strictness,
+		Strictness:   basis.Strictness,
 		Dependencies: dependencies,
 		Logger:       s.logger,
-		Trace:        opts.Trace.resolveTrace(),
+		Trace:        basis.Trace.resolveTrace(),
 	}
 	if old != nil {
 		packageRequest.PreviousTarget = resolve.Target{
@@ -200,14 +194,14 @@ func (s *Service) resolveInstall(
 			CoreVersion: old.Server.CoreVersion,
 		}
 	}
-	if len(opts.Adopted) > 0 {
-		cache, err := prepareAdoptedArtifacts(ctx, root, opts.Adopted, packageRequest.Target)
+	if len(adopted) > 0 {
+		cache, err := prepareAdoptedArtifacts(ctx, root, adopted, packageRequest.Target)
 		if err != nil {
 			return nil, err
 		}
 		packageRequest.Cache = cache
 	}
-	if s.source != nil || len(opts.Adopted) > 0 {
+	if s.source != nil || len(adopted) > 0 {
 		packageRequest.Candidates = func(
 			ctx context.Context,
 			registry catalog.Provider,
@@ -215,7 +209,7 @@ func (s *Service) resolveInstall(
 			ecosystem catalog.Ecosystem,
 		) ([]upstream.Candidate, error) {
 			candidate, ok := adoptedCandidate(
-				opts.Adopted,
+				adopted,
 				registry,
 				project,
 				ecosystem,
@@ -235,15 +229,15 @@ func (s *Service) resolveInstall(
 	}
 	elapsed := time.Since(start)
 	result.addPhase("packages", elapsed)
-	opts.Trace.phaseDone(PhaseInfo{
+	basis.Trace.phaseDone(PhaseInfo{
 		Name:    "packages",
 		Elapsed: elapsed,
 		Count:   len(packages),
 		Total:   countDeclared(d),
 	})
-	result.Warnings = append(result.Warnings, moduleWarnings...)
+	result.Warnings = append(result.Warnings, warningStrings(moduleWarnings)...)
 	resolved.Packages = packages
-	if opts.WithOptional {
+	if dependencies == resolve.DependenciesOptional {
 		for _, p := range packages {
 			for _, request := range p.Requirements() {
 				if p.Environment == server.EnvironmentMCDR {
@@ -260,7 +254,6 @@ func (s *Service) resolveInstall(
 		if err != nil {
 			return nil, err
 		}
-		opts.PublishManifest = true
 	}
 	return resolved, nil
 }

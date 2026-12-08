@@ -85,8 +85,8 @@ func NewBisectCommand(
 
 type bisectOutput struct {
 	Message  string       `json:"message"`
-	Phase    bisect.Phase `json:"phase,omitempty"`
-	Pending  bisect.Step  `json:"pending,omitempty"`
+	Phase    string       `json:"phase,omitempty"`
+	Pending  string       `json:"pending,omitempty"`
 	Complete bool         `json:"complete"`
 	Found    *bisect.Mod  `json:"found,omitempty"`
 	State    *bisect.View `json:"state,omitempty"`
@@ -96,18 +96,64 @@ type bisectOutput struct {
 	Warnings []string     `json:"warnings,omitempty"`
 }
 
-func bisectOutputFrom(result bisect.Result) bisectOutput {
-	return bisectOutput{
-		Phase:    result.Phase,
-		Pending:  result.Pending,
-		Complete: result.Complete,
-		Found:    result.Found,
-		State:    result.State,
-		Enabled:  result.Enabled,
-		Disabled: result.Disabled,
-		Restored: result.Restored,
-		Warnings: result.Warnings,
+func bisectOutputFrom(outcome bisect.Outcome) bisectOutput {
+	output := bisectOutput{}
+	switch outcome := outcome.(type) {
+	case bisect.StatusResult:
+		applyBisectSession(&output, outcome.Session)
+	case bisect.TransitionResult:
+		applyBisectSession(&output, outcome.Session)
+		output.Enabled = outcome.Enabled
+		output.Disabled = outcome.Disabled
+		output.Warnings = outcome.Warnings
+	case bisect.ResolvedResult:
+		applyBisectSession(&output, outcome.Session)
+		output.Restored = outcome.Restored
+		output.Warnings = outcome.Warnings
+	case bisect.ResetResult:
+		output.Complete = true
+		output.Restored = outcome.Restored
+		output.Warnings = outcome.Warnings
+	case bisect.NoCandidates:
+		output.Complete = true
 	}
+	return output
+}
+
+func applyBisectSession(output *bisectOutput, session bisect.Session) {
+	if session == nil {
+		return
+	}
+	view := session.View()
+	output.State = &view
+	output.Pending = sessionPending(session)
+	switch session := session.(type) {
+	case *bisect.Active:
+		output.Phase = "active"
+	case *bisect.Found:
+		output.Phase = "found"
+		output.Complete = true
+		output.Found = &session.Mod
+	case *bisect.Exhausted:
+		output.Phase = "exhausted"
+		output.Complete = true
+	}
+}
+
+func sessionPending(session bisect.Session) string {
+	var pending bisect.Pending
+	switch session := session.(type) {
+	case *bisect.Active:
+		pending = session.Pending
+	case *bisect.Found:
+		pending = session.Pending
+	case *bisect.Exhausted:
+		pending = session.Pending
+	}
+	if pending == nil {
+		return ""
+	}
+	return pending.Command()
 }
 
 func outputBisect(
@@ -137,13 +183,15 @@ func formatBisectOutput(output bisectOutput) string {
 	builder.WriteString(output.Message)
 	builder.WriteByte('\n')
 	if output.State != nil {
-		builder.WriteString(
-			fmt.Sprintf(
-				"Range: [%d, %d]\n",
-				output.State.Left,
-				output.State.Right,
-			),
-		)
+		if output.Phase == "active" {
+			builder.WriteString(
+				fmt.Sprintf(
+					"Range: [%d, %d]\n",
+					output.State.Left,
+					output.State.Right,
+				),
+			)
+		}
 		builder.WriteString(
 			fmt.Sprintf(
 				"Remaining: %d of %d\n",
@@ -176,7 +224,7 @@ func formatBisectOutput(output bisectOutput) string {
 			),
 		)
 	}
-	if output.Pending == bisect.StepReset {
+	if output.Pending == "reset" {
 		builder.WriteString("Pending: rerun `lucy bisect reset` to complete the interrupted reset.\n")
 	} else if output.Pending != "" {
 		builder.WriteString(
@@ -192,45 +240,24 @@ func formatBisectOutput(output bisectOutput) string {
 	return strings.TrimRight(builder.String(), "\n")
 }
 
-// bisectTransitionMessage names the outcome of the transition a leaf
-// completed.
-func bisectTransitionMessage(step bisect.Step, result bisect.Result) string {
-	switch step {
-	case bisect.StepStart:
-		return "session started"
-	case bisect.StepGood:
-		if result.Phase == bisect.PhaseExhausted {
-			return "all remaining packages are good; no bad package found"
-		}
-		if result.Marked != nil {
-			return fmt.Sprintf("marked %s good", result.Marked.Label())
-		}
-	case bisect.StepBad:
-		if result.Phase == bisect.PhaseFound {
-			return "found bad package"
-		}
-		if result.Marked != nil {
-			return fmt.Sprintf("marked %s bad", result.Marked.Label())
-		}
-	case bisect.StepReset:
-		return "session reset"
-	}
-	return "unknown transition"
-}
-
 // bisectStatusMessage names the observed session state.
-func bisectStatusMessage(result bisect.Result) string {
-	if result.Pending != "" {
-		return fmt.Sprintf("session interrupted during %s", result.Pending)
-	}
-	switch result.Phase {
-	case bisect.PhaseFound:
-		return "session complete: bad package identified"
-	case bisect.PhaseExhausted:
-		return "session complete: no bad package found"
-	default:
+func bisectStatusMessage(outcome bisect.Outcome) string {
+	status, ok := outcome.(bisect.StatusResult)
+	if !ok {
 		return "session active"
 	}
+	if pending := sessionPending(status.Session); pending != "" {
+		return fmt.Sprintf("session interrupted during %s", pending)
+	}
+	switch status.Session.(type) {
+	case *bisect.Active:
+		return "session active"
+	case *bisect.Found:
+		return "session complete: bad package identified"
+	case *bisect.Exhausted:
+		return "session complete: no bad package found"
+	}
+	return "session active"
 }
 
 func actionBisectStart(
@@ -242,30 +269,21 @@ func actionBisectStart(
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 
-	result, err := bisect.Start(
+	outcome, err := bisect.Start(
 		ctx,
 		inv.Directory,
 		inv.Logger,
 		deps.Operations,
-		deps.Router.ResolveArtifactsByHash,
 	)
 	if err != nil {
 		return err
 	}
-	if result.NoCandidates {
-		return outputBisect(
-			cmd,
-			inv,
-			bisectOutput{
-				Message:  "no enabled package requirements found in this manifest",
-				Complete: true,
-				Warnings: result.Warnings,
-			},
-		)
+	output := bisectOutputFrom(outcome)
+	if _, none := outcome.(bisect.NoCandidates); none {
+		output.Message = "no enabled package requirements found in this manifest"
+	} else {
+		output.Message = "session started"
 	}
-	result.Warnings = append(result.Warnings, result.Warnings...)
-	output := bisectOutputFrom(result)
-	output.Message = bisectTransitionMessage(bisect.StepStart, result)
 	return outputBisect(cmd, inv, output)
 }
 
@@ -278,7 +296,7 @@ func actionBisectGood(
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 
-	result, err := bisect.Good(
+	outcome, err := bisect.Good(
 		ctx,
 		inv.Directory,
 		inv.Logger,
@@ -287,8 +305,8 @@ func actionBisectGood(
 	if err != nil {
 		return err
 	}
-	output := bisectOutputFrom(result)
-	output.Message = bisectTransitionMessage(bisect.StepGood, result)
+	output := bisectOutputFrom(outcome)
+	output.Message = bisectVerdictMessage(outcome, "good")
 	return outputBisect(cmd, inv, output)
 }
 
@@ -301,7 +319,7 @@ func actionBisectBad(
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 
-	result, err := bisect.Bad(
+	outcome, err := bisect.Bad(
 		ctx,
 		inv.Directory,
 		inv.Logger,
@@ -310,9 +328,29 @@ func actionBisectBad(
 	if err != nil {
 		return err
 	}
-	output := bisectOutputFrom(result)
-	output.Message = bisectTransitionMessage(bisect.StepBad, result)
+	output := bisectOutputFrom(outcome)
+	output.Message = bisectVerdictMessage(outcome, "bad")
 	return outputBisect(cmd, inv, output)
+}
+
+// bisectVerdictMessage names the outcome of the verdict a leaf completed.
+func bisectVerdictMessage(outcome bisect.Outcome, verdict string) string {
+	switch outcome := outcome.(type) {
+	case bisect.TransitionResult:
+		if outcome.Marked != nil {
+			return fmt.Sprintf("marked %s %s", outcome.Marked.Label(), verdict)
+		}
+	case bisect.ResolvedResult:
+		switch outcome.Session.(type) {
+		case *bisect.Active:
+		case *bisect.Found:
+			return "found bad package"
+		case *bisect.Exhausted:
+			return "all remaining packages are good; no bad package found"
+		}
+	case bisect.StatusResult, bisect.ResetResult, bisect.NoCandidates:
+	}
+	return "unknown transition"
 }
 
 func actionBisectStatus(
@@ -324,12 +362,12 @@ func actionBisectStatus(
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 
-	result, err := bisect.Status(ctx, inv.Directory)
+	outcome, err := bisect.Status(ctx, inv.Directory)
 	if err != nil {
 		return err
 	}
-	output := bisectOutputFrom(result)
-	output.Message = bisectStatusMessage(result)
+	output := bisectOutputFrom(outcome)
+	output.Message = bisectStatusMessage(outcome)
 	return outputBisect(cmd, inv, output)
 }
 
@@ -342,7 +380,7 @@ func actionBisectReset(
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 
-	result, err := bisect.Reset(
+	outcome, err := bisect.Reset(
 		ctx,
 		inv.Directory,
 		inv.Logger,
@@ -351,7 +389,7 @@ func actionBisectReset(
 	if err != nil {
 		return err
 	}
-	output := bisectOutputFrom(result)
+	output := bisectOutputFrom(outcome)
 	output.Message = "session reset"
 	return outputBisect(cmd, inv, output)
 }

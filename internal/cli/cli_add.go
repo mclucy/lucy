@@ -126,16 +126,31 @@ func actionAdd(
 
 	ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 
-	opts := install.Options{
-		Locked:          locked,
-		Offline:         offline,
-		WithOptional:    withOptional,
-		PublishManifest: false,
+	if locked && withOptional {
+		return fmt.Errorf(
+			"--%s cannot be combined with --%s",
+			flagLockedName,
+			flagWithOptionalName,
+		)
+	}
+
+	mode := install.Converge{
+		Basis: install.Basis{
+			Acquisition: install.Acquisition{Offline: offline},
+			Strictness:  resolve.StrictnessStrict,
+		},
+		Dependencies: install.RequiredDependencies,
+	}
+	switch {
+	case locked:
+		mode.Locking = install.LockedRefused
+	case withOptional:
+		mode.Dependencies = install.OptionalDependencies
 	}
 
 	output := newInstallOutput(cmd, inv)
 	defer output.Close()
-	opts.Trace = output.Trace()
+	mode.Acquisition.Trace = output.Trace()
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 	var (
@@ -144,7 +159,7 @@ func actionAdd(
 	)
 	if downgrade {
 		if force {
-			opts.Strictness = resolve.StrictnessAcceptPackageConflicts
+			mode.Strictness = resolve.StrictnessAcceptPackageConflicts
 		}
 		result, err = deps.Operations.Downgrade(
 			ctx,
@@ -153,7 +168,7 @@ func actionAdd(
 			catalog.Ecosystem(ecosystem),
 			operation.DowngradeOptions{
 				Steps:   steps,
-				Install: opts,
+				Install: mode,
 			},
 		)
 	} else {
@@ -162,7 +177,7 @@ func actionAdd(
 			inv.Directory,
 			args,
 			catalog.Ecosystem(ecosystem),
-			opts,
+			mode,
 		)
 	}
 	if err != nil {

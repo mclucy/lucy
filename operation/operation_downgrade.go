@@ -27,7 +27,7 @@ type DowngradeOptions struct {
 	Steps int
 	// Install carries the shared installation options. Locked and Offline are
 	// rejected because a downgrade must resolve candidate history.
-	Install install.Options
+	Install install.Converge
 }
 
 // Downgrade moves each requested direct root to an older published version,
@@ -51,7 +51,7 @@ func (s *Service) Downgrade(
 	if len(args) == 0 {
 		return nil, fmt.Errorf("downgrade requires at least one direct package")
 	}
-	if opts.Install.Locked {
+	if opts.Install.Locking == install.LockedRefused {
 		return nil, fmt.Errorf("downgrade cannot run with --locked; it must resolve an older version")
 	}
 	if opts.Install.Offline {
@@ -117,7 +117,7 @@ func (s *Service) Downgrade(
 	if err != nil {
 		return nil, err
 	}
-	materialize, fetch := s.install.Materializer(opts.Install)
+	materialize, fetch := s.install.Materializer(opts.Install.Acquisition)
 	// The lock's core modules describe the frozen runtime. A lock that
 	// predates recording them needs the artifact, and failing to read it
 	// would make the resolution answer a different runtime.
@@ -153,9 +153,13 @@ func (s *Service) Downgrade(
 		return nil, err
 	}
 	lockTarget := upgradeTarget(old, coreModules)
-	dependencies := resolve.DependenciesRequired
-	if opts.Install.WithOptional {
-		dependencies = resolve.DependenciesOptional
+	dependencies := opts.Install.Dependencies.ResolveMode()
+	if dependencies == resolve.DependenciesDeclaredOnly {
+		dependencies = resolve.DependenciesRequired
+	}
+	var trace resolve.Trace
+	if opts.Install.Acquisition.Trace != nil {
+		trace = opts.Install.Acquisition.Trace.Resolve
 	}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
 		Context:        ctx,
@@ -169,7 +173,7 @@ func (s *Service) Downgrade(
 		Dependencies:   dependencies,
 		Cache:          resolve.NewAnalysisCache(),
 		Logger:         s.logger,
-		Trace:          upgradeResolveTrace(opts.Install.Trace),
+		Trace:          trace,
 	})
 	if err != nil {
 		return nil, err
@@ -177,7 +181,7 @@ func (s *Service) Downgrade(
 	if err := verifyDowngradeSelection(packages, targets); err != nil {
 		return nil, err
 	}
-	if opts.Install.WithOptional {
+	if opts.Install.Dependencies == install.OptionalDependencies {
 		if err := recordResolvedRequirements(nextManifest, packages); err != nil {
 			return nil, err
 		}
@@ -202,34 +206,32 @@ func (s *Service) Downgrade(
 		return nil, err
 	}
 	publishManifest := true
-	plan, err := install.PlanFromResolution(
-		baseDocuments,
-		nextManifest,
-		old,
-		resolved,
-		publishManifest,
-	)
+	preview := install.Preview{
+		Base:            baseDocuments,
+		Manifest:        nextManifest,
+		Previous:        old,
+		Resolved:        resolved,
+		PublishManifest: publishManifest,
+		PublishLock:     true,
+	}
+	result, err = s.install.Sync(ctx, root, preview)
 	if err != nil {
 		return nil, err
 	}
-	plan.Result.Kind = install.ResultKind
-	plan.Result.Reason = "package downgrade"
-	plan.Result.ManifestChanges = manifestChanges
-	plan.Result.Warnings = warnings
-	plan.Result.Fetch = *fetch
-	// ApplyPlan takes the writer lock itself and rechecks the fingerprints
-	// this plan recorded, so the planning lock must be released first.
+	result.Outcome = install.Resolved{Reason: "package downgrade"}
+	result.ManifestChanges = manifestChanges
+	result.Warnings = warningStrings(warnings)
+	result.Fetch = *fetch
+	preview.Facts = result
+	// The commit takes the writer lock itself and rechecks the fingerprints
+	// this decision recorded, so the planning lock must be released first.
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	applyOpts := opts.Install
-	applyOpts.Locked = false
-	applyOpts.Offline = false
-	applyOpts.Overwrite = false
-	applyOpts.ForceResolve = false
-	applyOpts.RequirementChange = false
-	applyOpts.PublishManifest = publishManifest
-	return s.install.ApplyPlan(ctx, root, plan, applyOpts)
+	return s.install.Sync(ctx, root, install.Apply{
+		Preview:     preview,
+		Acquisition: opts.Install.Acquisition,
+	})
 }
 
 // recordResolvedRequirements adds optional dependencies without replacing

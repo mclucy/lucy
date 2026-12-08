@@ -291,16 +291,16 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 	network := cache.New(cache.DefaultRoot(), cache.DefaultCacheConfig(), r.httpClient, r.invocation.Logger)
 	router := routing.New(network, r.invocation.Logger, key)
 	files := filetrack.NewService(r.httpClient, r.invocation.Logger)
-	installer := install.NewService(
-		router,
-		network,
-		files,
-		install.NewPythonHost(),
-		registry,
-		r.invocation.Logger,
-		proxy,
-		link,
-	)
+	installer := install.NewService(install.Dependencies{
+		Source:      router,
+		Network:     network,
+		Tracker:     files,
+		Python:      install.NewPythonHost(),
+		Registry:    registry,
+		Logger:      r.invocation.Logger,
+		GitHubProxy: proxy,
+		Link:        link,
+	})
 	r.dependencies.Network = network
 	r.dependencies.Router = router
 	r.dependencies.Files = files

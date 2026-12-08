@@ -214,9 +214,9 @@ func lockReferences(entries []serverregistry.Entry) (map[cas.Digest]struct{}, ma
 	referenced := make(map[cas.Digest]struct{})
 	snapshotKeys := make(map[cas.Digest]struct{})
 	for _, entry := range entries {
-		journal := filepath.Join(entry.Path, workspacewrite.InstallJournalName)
+		journal := filepath.Join(entry.Path, workspacewrite.JournalName)
 		if _, err := os.Lstat(journal); err == nil {
-			return nil, nil, fmt.Errorf("registered server %s has an interrupted installation; run `lucy install` in that workspace before collecting", displayEntry(entry))
+			return nil, nil, fmt.Errorf("registered server %s has an interrupted installation; finish it with `lucy install`, or with the build that wrote an earlier journal, before collecting", displayEntry(entry))
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("inspect installation journal for registered server %s: %w", displayEntry(entry), err)
 		}

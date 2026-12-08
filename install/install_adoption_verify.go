@@ -1,13 +1,12 @@
 package install
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fileidentity"
@@ -129,7 +128,7 @@ func adoptionReceiptChanged(previous *receipt.Receipt, next receipt.Receipt) boo
 func packageSetObserved(
 	root string,
 	lock *document.Lock,
-	entries map[string]receipt.Entry,
+	entries map[string]claimedEntry,
 	memo *fileidentity.Memo,
 ) bool {
 	if len(lock.Packages) == 0 && lock.MCDR != nil {
@@ -146,8 +145,8 @@ func packageSetObserved(
 			return false
 		}
 		cleanDest := cleanWorkspacePath(dest)
-		entry, ok := entries[cleanDest]
-		origin, isPackage := entry.Origin.(receipt.Package)
+		observed, ok := entries[cleanDest]
+		origin, isPackage := observed.entry.Origin.(receipt.Package)
 		if !ok || !isPackage {
 			return false
 		}
@@ -164,8 +163,8 @@ func packageSetObserved(
 		}
 		claimed[cleanDest] = struct{}{}
 	}
-	for path, entry := range entries {
-		switch entry.Origin.(type) {
+	for path, owned := range entries {
+		switch owned.entry.Origin.(type) {
 		case receipt.Bootstrap:
 		case receipt.Package:
 			if _, ok := claimed[path]; !ok {
@@ -196,72 +195,48 @@ func verifyAdoptedOutputs(
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	results := make([]error, len(paths))
-	workers := min(len(paths), installFileWorkers)
-	var next atomic.Int64
-	var group sync.WaitGroup
-	for range workers {
-		group.Go(func() {
-			for {
-				index := int(next.Add(1)) - 1
-				if index >= len(paths) {
-					return
-				}
-				path := paths[index]
-				want := expected[path]
-				if err := workspacewrite.SafePath(root, path); err != nil {
-					results[index] = err
-					return
-				}
-				current, err := workspacewrite.ObserveInstallImageCached(files, path, memo)
-				if err != nil {
-					results[index] = fmt.Errorf(
-						"inspect adopted output %s before publication: %w",
-						path,
-						err,
-					)
-					return
-				}
-				switch {
-				case want == nil:
-					if current != nil {
-						results[index] = fmt.Errorf(
-							"adopted output %s appeared before publication",
-							path,
-						)
-						return
-					}
-				case current == nil:
-					results[index] = fmt.Errorf(
-						"adopted output %s disappeared before publication",
-						path,
-					)
-					return
-				case workspacewrite.InstallImagesEqual(current, want):
-					continue
-				case !strings.EqualFold(current.SHA256, want.SHA256):
-					results[index] = fmt.Errorf(
-						"adopted output %s changed before publication",
-						path,
-					)
-					return
-				default:
-					results[index] = fmt.Errorf(
-						"adopted output %s changed mode before publication",
-						path,
-					)
-					return
-				}
-			}
-		})
-	}
-	group.Wait()
-	for _, err := range results {
-		if err != nil {
-			return err
+	_, err := runPool(context.Background(), len(paths), installFileWorkers, func(index int) (bool, error) {
+		path := paths[index]
+		want := expected[path]
+		if err := workspacewrite.SafePath(root, path); err != nil {
+			return false, err
 		}
-	}
-	return nil
+		current, err := workspacewrite.ObserveInstallImageCached(files, path, memo)
+		if err != nil {
+			return false, fmt.Errorf(
+				"inspect adopted output %s before publication: %w",
+				path,
+				err,
+			)
+		}
+		switch {
+		case want == nil:
+			if current != nil {
+				return false, fmt.Errorf(
+					"adopted output %s appeared before publication",
+					path,
+				)
+			}
+		case current == nil:
+			return false, fmt.Errorf(
+				"adopted output %s disappeared before publication",
+				path,
+			)
+		case workspacewrite.InstallImagesEqual(current, want):
+		case !strings.EqualFold(current.SHA256, want.SHA256):
+			return false, fmt.Errorf(
+				"adopted output %s changed before publication",
+				path,
+			)
+		default:
+			return false, fmt.Errorf(
+				"adopted output %s changed mode before publication",
+				path,
+			)
+		}
+		return false, nil
+	})
+	return err
 }
 
 // verifyAdoptedSeeds rechecks that every seed the bootstrap fingerprint

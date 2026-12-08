@@ -18,27 +18,29 @@ import (
 func adoptRuntime(
 	files *os.Root,
 	root string,
-	opts AdoptOptions,
+	opts Adopt,
 	tracked map[string]bool,
 	ledger *adoptionLedger,
 ) error {
 	if opts.Lock.Server.Bootstrap == "" && opts.Lock.Server.Product == "" {
 		return nil
 	}
-	baselines := runtimeBaselines(root, opts.RuntimeFiles)
-	if opts.Image == nil {
+	baselines := runtimeBaselines(root, opts.runtimeFiles())
+	if opts.image() == nil {
 		return adoptPinnedRuntime(files, root, opts, tracked, baselines, ledger)
 	}
 
 	server := opts.Lock.Server
-	entries := make([]bootstrap.Output, 0, len(opts.Image))
+	image := opts.image()
+	entries := make([]bootstrap.Output, 0, len(image))
 	var skipped int
-	for _, out := range opts.Image {
+	for _, out := range image {
 		if out.Zone == bootstrap.ZoneBootstrapOnly {
 			continue
 		}
 		rel := out.WorkspacePath(server.Directory)
-		if out.Zone == bootstrap.ZoneManaged && runtimePathReserved(root, rel, tracked) {
+		if out.Zone == bootstrap.ZoneManaged &&
+			runtimePathReserved(root, rel, tracked) {
 			skipped++
 			continue
 		}
@@ -126,7 +128,7 @@ func adoptRuntime(
 		return err
 	}
 	ledger.bootstrapFingerprint = fingerprint
-	ledger.seedPaths = observedSeedPaths(root, opts.Lock.Server, opts.Image, tracked)
+	ledger.seedPaths = observedSeedPaths(root, server, image, tracked)
 	return nil
 }
 
@@ -158,7 +160,7 @@ func runtimeBaselineMatches(
 func adoptPinnedRuntime(
 	files *os.Root,
 	root string,
-	opts AdoptOptions,
+	opts Adopt,
 	tracked map[string]bool,
 	baselines map[string]AdoptedRuntimeFile,
 	ledger *adoptionLedger,

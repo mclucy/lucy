@@ -1,27 +1,19 @@
 package bisect
 
 import (
-	"context"
 	"errors"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/workspace/identify"
 )
 
 // selectCandidates returns the manifest requirements a session may toggle,
 // ordered so a package always follows the packages it depends on. doc is the
 // recovered snapshot the session records as its original; dependency loading
 // may take long enough that start must revalidate the file before publishing.
-func selectCandidates(
-	ctx context.Context,
-	lookup identify.HashLookup,
-	workDir string,
-	doc *document.Manifest,
-) ([]Mod, error) {
-	_, _ = ctx, lookup
+func selectCandidates(workDir string, doc *document.Manifest) ([]Mod, error) {
 	lock, err := depgraph.LoadLock(workDir)
 	if err != nil {
 		return nil, err

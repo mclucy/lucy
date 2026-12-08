@@ -187,7 +187,12 @@ func testInitializedLockReplaysOffline(t *testing.T, reuseLock bool) {
 	}
 	tracker := filetrack.NewService(&http.Client{}, nil)
 	registry := operationTestRegistry(t)
-	installer := install.NewService(source, nil, tracker, nil, registry, nil, "", linkmode.Clone)
+	installer := install.NewService(install.Dependencies{
+		Source:   source,
+		Tracker:  tracker,
+		Registry: registry,
+		Link:     linkmode.Clone,
+	})
 	service := NewService(installer, source, registry, nil)
 
 	sourceRoot := t.TempDir()
@@ -263,13 +268,20 @@ func testInitializedLockReplaysOffline(t *testing.T, reuseLock bool) {
 	destination := t.TempDir()
 	operationTestWrite(t, destination, document.ManifestFilename, manifestBytes, 0o644)
 	operationTestWrite(t, destination, document.LockFilename, lockBytes, 0o644)
-	options := install.Options{Locked: true, Offline: true}
-	result, err := installer.Sync(t.Context(), destination, manifest, lock, options)
+	options := install.Converge{
+		Basis: install.Basis{
+			Manifest:    manifest,
+			Previous:    lock,
+			Acquisition: install.Acquisition{Offline: true},
+		},
+		Locking: install.LockedRefused,
+	}
+	result, err := installer.Sync(t.Context(), destination, options)
 	if err != nil {
 		t.Fatalf("install initialized lock: %v", err)
 	}
-	if result.Mode != install.ModeReplay {
-		t.Fatalf("install mode = %q, want %q", result.Mode, install.ModeReplay)
+	if _, replayed := result.Outcome.(install.Replayed); !replayed {
+		t.Fatalf("install outcome = %T, want %T", result.Outcome, install.Replayed{})
 	}
 	if !bytes.Equal(operationTestRead(t, destination, document.ManifestFilename), manifestBytes) {
 		t.Fatal("install rewrote the manifest that init generated")

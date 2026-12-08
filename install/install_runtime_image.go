@@ -55,7 +55,7 @@ func (s *Service) RuntimeImage(
 	ctx context.Context,
 	root string,
 	locked *document.Lock,
-	opts Options,
+	acquisition Acquisition,
 ) (image []bootstrap.Output, resultErr error) {
 	if locked == nil {
 		return nil, errors.New("cannot build a runtime image without a lock")
@@ -73,8 +73,7 @@ func (s *Service) RuntimeImage(
 		return image, nil
 	}
 
-	opts.ProvisionJava = nil
-	check, err := s.selectJava(ctx, root, locked, opts)
+	check, err := s.selectJava(ctx, root, locked, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -106,12 +105,18 @@ func (s *Service) RuntimeImage(
 		offline:   true,
 		storeOnly: true,
 		logger:    s.logger,
-		injected:  opts.Materialize,
+		injected:  acquisition.Materialize,
 	}
 	// Staging attaches the verified digests without rewriting the caller's lock.
 	resolved := *locked
 	resolved.Server.Inputs = slices.Clone(locked.Server.Inputs)
-	outputs, err := s.stageServerTree(ctx, stage, &resolved, java, store, opts)
+	plan := commitPlan{
+		resolved:    &resolved,
+		store:       store,
+		acquisition: acquisition,
+		locking:     ResolveAllowed,
+	}
+	outputs, err := s.stageServerTree(ctx, stage, &resolved, java, plan)
 	if errors.Is(err, errOfflineArtifactUnavailable) || errors.Is(err, bootstrap.ErrNoJava) {
 		return nil, fmt.Errorf("stage locked runtime: %w: %w", ErrRuntimeImageUnavailable, err)
 	}

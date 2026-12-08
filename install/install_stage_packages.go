@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mclucy/lucy/bootstrap"
@@ -16,7 +15,14 @@ const installFileWorkers = 4
 
 // stagePackages validates ownership and destinations before acquiring or
 // copying independent package artifacts.
-func (s *Service) stagePackages(ctx context.Context, root, stage string, resolved *document.Lock, store *downloadStore, stagedOutputs map[string]bootstrap.Output, opts Options) (map[string]bool, map[string]string, error) {
+func (s *Service) stagePackages(
+	ctx context.Context,
+	root, stage string,
+	resolved *document.Lock,
+	store *downloadStore,
+	stagedOutputs map[string]bootstrap.Output,
+	overwrite bool,
+) (map[string]bool, map[string]string, error) {
 	if err := rejectSharedDestinations(root, resolved, stagedOutputs); err != nil {
 		return nil, nil, err
 	}
@@ -35,7 +41,7 @@ func (s *Service) stagePackages(ctx context.Context, root, stage string, resolve
 		if err != nil {
 			return nil, nil, err
 		}
-		if opts.Overwrite {
+		if overwrite {
 			overwritePaths[filepath.ToSlash(destination)] = true
 		}
 		jobs = append(jobs, job{pkg: p, destination: destination})
@@ -45,7 +51,7 @@ func (s *Service) stagePackages(ctx context.Context, root, stage string, resolve
 	}
 	const phase = "package staging"
 	started := time.Now()
-	opts.Trace.phaseStarted(phase)
+	store.trace.phaseStarted(phase)
 	completed := 0
 	hashes := make([]string, len(jobs))
 	err := runStagingJobs(ctx, len(jobs), store.injected != nil, func(i int) error {
@@ -61,14 +67,14 @@ func (s *Service) stagePackages(ctx context.Context, root, stage string, resolve
 		}
 		store.progressMu.Lock()
 		completed++
-		opts.Trace.ReportPhaseProgress(phase, completed, len(jobs))
+		store.trace.ReportPhaseProgress(phase, completed, len(jobs))
 		store.progressMu.Unlock()
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	opts.Trace.phaseDone(PhaseInfo{Name: phase, Elapsed: time.Since(started), Count: len(jobs), Total: len(jobs)})
+	store.trace.phaseDone(PhaseInfo{Name: phase, Elapsed: time.Since(started), Count: len(jobs), Total: len(jobs)})
 	s.logger.Debug("packages staged", "active", len(jobs), "recorded", len(resolved.Packages))
 	stagedHashes := make(map[string]string, len(jobs))
 	for i, j := range jobs {
@@ -81,51 +87,17 @@ func (s *Service) stagePackages(ctx context.Context, root, stage string, resolve
 	return overwritePaths, stagedHashes, nil
 }
 
-// runStagingJobs runs each job with at most installFileWorkers in flight, or
-// one at a time for an injected source. A job starts as soon as a worker frees
-// up, so one slow transfer does not hold up the jobs behind it. The first
-// failure in input order is returned and no further job starts after it.
+// runStagingJobs runs each job on a bounded pool, or one at a time for an
+// injected source. A job starts as soon as a worker frees up, so one slow
+// transfer does not hold up the jobs behind it. The first failure in input
+// order is returned and no further job starts after it.
 func runStagingJobs(ctx context.Context, count int, serial bool, run func(int) error) error {
-	if count == 0 {
-		return ctx.Err()
-	}
-	workers := min(installFileWorkers, count)
+	workers := installFileWorkers
 	if serial {
 		workers = 1
 	}
-	var (
-		mu     sync.Mutex
-		next   int
-		failed bool
-		errs   = make([]error, count)
-		group  sync.WaitGroup
-	)
-	worker := func() {
-		for {
-			mu.Lock()
-			if failed || next >= count {
-				mu.Unlock()
-				return
-			}
-			index := next
-			next++
-			mu.Unlock()
-			if err := run(index); err != nil {
-				mu.Lock()
-				errs[index], failed = err, true
-				mu.Unlock()
-				return
-			}
-		}
-	}
-	for range workers {
-		group.Go(worker)
-	}
-	group.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return ctx.Err()
+	_, err := runPool(ctx, count, workers, func(index int) (bool, error) {
+		return false, run(index)
+	})
+	return err
 }

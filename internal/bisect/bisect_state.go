@@ -26,34 +26,16 @@ const (
 	lockFilename  = "bisect.lock"
 )
 
-// pendingTransition is the durable intent of a transition whose manifest
-// write and installation sync have not both completed. The target phase and
-// range live on state; this record names the command to rerun and the manifest
-// digest the transition intended to publish. The midpoint it marked follows
-// from the target range: good advanced Left past it, bad moved Right onto it.
-type pendingTransition struct {
-	Step       Step   `json:"step"`
-	Digest     string `json:"digest,omitempty"`
-	Resolution string `json:"resolution,omitempty"`
-}
-
-// state is the persisted session. Original is the manifest as it stood before
-// the first toggle and is retained until reset has restored and synced it, so
-// an interrupted session never loses the manifest it must return to.
-type state struct {
-	Phase    Phase              `json:"phase"`
-	Mods     []Mod              `json:"mods"`
-	Original *document.Manifest `json:"original"`
-	Left     int                `json:"left"`
-	Right    int                `json:"right"`
-
-	// Applied is the digest of the manifest the last successful transition
-	// left in the workspace. Verdicts and reset refuse to overwrite a
-	// manifest that no longer matches it, the pending target, or the
-	// original.
-	Applied string             `json:"applied,omitempty"`
-	Pending *pendingTransition `json:"pending,omitempty"`
-}
+var (
+	sessionMarshalers = json.WithMarshalers(json.JoinMarshalers(
+		sessionVariants.Marshalers(),
+		pendingVariants.Marshalers(),
+	))
+	sessionUnmarshalers = json.WithUnmarshalers(json.JoinUnmarshalers(
+		sessionVariants.Unmarshalers(),
+		pendingVariants.Unmarshalers(),
+	))
+)
 
 func stateFilePath(workDir string) string {
 	return filepath.Join(workDir, stateFilename)
@@ -168,7 +150,7 @@ func lockSession(
 // readState returns the session, or nil when this workspace has none. A
 // corrupt state is an error rather than an empty session: replacing it would
 // lose the manifest that reset must restore.
-func readState(workDir string) (*state, error) {
+func readState(workDir string) (Session, error) {
 	data, err := os.ReadFile(stateFilePath(workDir))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -176,29 +158,27 @@ func readState(workDir string) (*state, error) {
 		}
 		return nil, fmt.Errorf("failed to read bisect state: %w", err)
 	}
-	var session state
-	if err := json.Unmarshal(data, &session); err != nil {
-		return nil, fmt.Errorf(
-			"failed to parse bisect state: %w; the captured original, if present, remains in %s; extract its original value to restore lucy.yaml manually, then delete %s",
-			err,
-			stateFilename,
-			stateFilename,
-		)
+	var session Session
+	if err := json.Unmarshal(data, &session, sessionUnmarshalers); err != nil {
+		return nil, stateRecoveryError("failed to parse bisect state: %w", err)
 	}
-	if err := validateState(&session); err != nil {
-		return nil, fmt.Errorf(
-			"%w; the captured original, if present, remains in %s; extract its original value to restore lucy.yaml manually, then delete %s",
-			err,
-			stateFilename,
-			stateFilename,
-		)
+	if err := validateSession(session); err != nil {
+		return nil, stateRecoveryError("%w", err)
 	}
-	return &session, nil
+	return session, nil
+}
+
+// stateRecoveryError names the captured manifest as the manual recovery source.
+func stateRecoveryError(format string, args ...any) error {
+	return fmt.Errorf(
+		format+"; the captured original, if present, remains in %s; extract its original value to restore lucy.yaml manually, then delete %s",
+		append(args, stateFilename, stateFilename)...,
+	)
 }
 
 // loadSession reads the session and reports an actionable error when the
 // workspace has none.
-func loadSession(workDir string) (*state, error) {
+func loadSession(workDir string) (Session, error) {
 	session, err := readState(workDir)
 	if err != nil {
 		return nil, err
@@ -209,16 +189,21 @@ func loadSession(workDir string) (*state, error) {
 	return session, nil
 }
 
-func stateBytes(session *state) ([]byte, error) {
-	data, err := json.Marshal(session, jsontext.Multiline(true), jsontext.WithIndent("  "))
+func stateBytes(session Session) ([]byte, error) {
+	data, err := json.Marshal(
+		&session,
+		jsontext.Multiline(true),
+		jsontext.WithIndent("  "),
+		sessionMarshalers,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize bisect state: %w", err)
 	}
 	return data, nil
 }
 
-func writeState(workDir string, session *state) error {
-	if err := validateState(session); err != nil {
+func writeState(workDir string, session Session) error {
+	if err := validateSession(session); err != nil {
 		return err
 	}
 	data, err := stateBytes(session)
@@ -233,8 +218,8 @@ func writeState(workDir string, session *state) error {
 
 // createState publishes the first state of a session without replacing one
 // that another process may have created since the caller checked.
-func createState(workDir string, session *state) (resultErr error) {
-	if err := validateState(session); err != nil {
+func createState(workDir string, session Session) (resultErr error) {
+	if err := validateSession(session); err != nil {
 		return err
 	}
 	data, err := stateBytes(session)
@@ -264,93 +249,88 @@ func deleteState(workDir string) error {
 	return nil
 }
 
-func validateState(session *state) error {
+func validateSession(session Session) error {
 	if session == nil {
 		return fmt.Errorf("invalid bisect state: empty state")
 	}
-	if len(session.Mods) == 0 {
+	common := sessionCommon(session)
+	if len(common.Mods) == 0 {
 		return fmt.Errorf("invalid bisect state: no packages")
 	}
-	if session.Original == nil {
+	if common.Original == nil {
 		return fmt.Errorf("invalid bisect state: no captured manifest")
 	}
-	if session.Pending == nil ||
-		(session.Pending.Step != StepStart &&
-			session.Pending.Step != StepReset) {
-		if session.Applied == "" {
-			return fmt.Errorf("invalid bisect state: no committed manifest digest")
-		}
-	} else if session.Pending.Step == StepStart && session.Applied != "" {
-		return fmt.Errorf("invalid bisect state: interrupted start already has a committed manifest digest")
+	if err := validatePending(session, common); err != nil {
+		return err
 	}
-	switch session.Phase {
-	case PhaseActive:
-		if session.Left < 0 || session.Right >= len(session.Mods) || session.Left > session.Right {
+	switch session := session.(type) {
+	case *Active:
+		if session.Left < 0 || session.Right >= len(common.Mods) ||
+			session.Left > session.Right {
 			return fmt.Errorf(
 				"invalid bisect state: active range [%d, %d] outside %d packages",
 				session.Left,
 				session.Right,
-				len(session.Mods),
+				len(common.Mods),
 			)
 		}
-	case PhaseFound:
-		if session.Left != session.Right ||
-			session.Left < 0 ||
-			session.Left >= len(session.Mods) {
-			return fmt.Errorf(
-				"invalid bisect state: found range [%d, %d] is not one package",
-				session.Left,
-				session.Right,
-			)
+	case *Found:
+		if index := modIndex(common.Mods, session.Mod); index < 0 {
+			return fmt.Errorf("invalid bisect state: found requirement is not a candidate")
 		}
-	case PhaseExhausted:
-		if session.Right < 0 ||
-			session.Right >= len(session.Mods) ||
-			session.Left != session.Right+1 {
-			return fmt.Errorf(
-				"invalid bisect state: exhausted range [%d, %d] is inconsistent",
-				session.Left,
-				session.Right,
-			)
-		}
-	default:
-		return fmt.Errorf("invalid bisect state: unknown phase %q", session.Phase)
-	}
-	return validatePending(session)
-}
-
-func validatePending(session *state) error {
-	pending := session.Pending
-	if pending == nil {
-		return nil
-	}
-	if pending.Digest == "" || pending.Resolution == "" {
-		return fmt.Errorf("invalid bisect state: pending transition records no manifest digest and resolution fingerprint")
-	}
-	switch pending.Step {
-	case StepStart:
-		if session.Phase != PhaseActive ||
-			session.Left != 0 ||
-			session.Right != len(session.Mods)-1 {
-			return fmt.Errorf("invalid bisect state: interrupted start does not own the full range")
-		}
-	case StepGood:
-		if session.Left <= 0 ||
-			(session.Phase != PhaseActive && session.Phase != PhaseExhausted) {
-			return fmt.Errorf("invalid bisect state: interrupted good does not match its range or phase")
-		}
-	case StepBad:
-		if session.Right < 0 ||
-			(session.Phase != PhaseActive && session.Phase != PhaseFound) {
-			return fmt.Errorf("invalid bisect state: interrupted bad does not match its range or phase")
-		}
-	case StepReset:
-		// Reset can follow any phase; the pending digest names the manifest
-		// the failed reset left in place.
-	default:
-		return fmt.Errorf("invalid bisect state: unknown pending step %q", pending.Step)
+	case *Exhausted:
 	}
 	return nil
+}
+
+func validatePending(session Session, common *Common) error {
+	pending := common.Pending
+	if pending == nil {
+		if common.Applied == "" {
+			return fmt.Errorf("invalid bisect state: no committed manifest digest")
+		}
+		return nil
+	}
+	mods := len(common.Mods)
+	switch pending.(type) {
+	case *PendingStart:
+		if common.Applied != "" {
+			return fmt.Errorf("invalid bisect state: interrupted start already has a committed manifest digest")
+		}
+		active, ok := session.(*Active)
+		if !ok || active.Left != 0 || active.Right != mods-1 {
+			return fmt.Errorf("invalid bisect state: interrupted start does not own the full range")
+		}
+	case *PendingGood:
+		if common.Applied == "" {
+			return fmt.Errorf("invalid bisect state: no committed manifest digest")
+		}
+		if _, found := session.(*Found); found {
+			return fmt.Errorf("invalid bisect state: interrupted good does not match its phase")
+		}
+	case *PendingBad:
+		if common.Applied == "" {
+			return fmt.Errorf("invalid bisect state: no committed manifest digest")
+		}
+		if _, exhausted := session.(*Exhausted); exhausted {
+			return fmt.Errorf("invalid bisect state: interrupted bad does not match its phase")
+		}
+	case *PendingReset:
+	}
+	target := pending.target()
+	if target.Digest == "" || target.Resolution == "" {
+		return fmt.Errorf("invalid bisect state: pending transition records no manifest digest and resolution fingerprint")
+	}
+	return nil
+}
+
+func modIndex(mods []Mod, mod Mod) int {
+	for index, candidate := range mods {
+		if candidate == mod {
+			return index
+		}
+	}
+	return -1
 }
 
 // errManifestChanged refuses to proceed when the manifest no longer matches
@@ -439,42 +419,40 @@ const (
 // published. Without a pending transition, a changed manifest is foreign even
 // when only its name differs; that edit happened after a committed step and
 // reset must not discard it silently.
-func classifyManifest(
-	session *state,
-	doc *document.Manifest,
-) (manifestRelation, error) {
+func classifyManifest(session Session, doc *document.Manifest) (manifestRelation, error) {
+	common := sessionCommon(session)
 	digest, err := manifestDigest(doc)
 	if err != nil {
 		return manifestForeign, err
 	}
-	if digest == session.Applied {
+	if digest == common.Applied {
 		return manifestOwned, nil
 	}
-	if session.Pending != nil && digest == session.Pending.Digest {
+	if common.Pending != nil && digest == common.Pending.target().Digest {
 		return manifestOwned, nil
 	}
-	original, err := manifestDigest(session.Original)
+	original, err := manifestDigest(common.Original)
 	if err != nil {
 		return manifestForeign, err
 	}
 	if digest == original {
 		return manifestOwned, nil
 	}
-	if session.Pending == nil || session.Pending.Resolution == "" {
+	if common.Pending == nil || common.Pending.target().Resolution == "" {
 		return manifestForeign, nil
 	}
 	resolution, err := manifestResolutionFingerprint(doc)
 	if err != nil {
 		return manifestForeign, err
 	}
-	if resolution == session.Pending.Resolution {
+	if resolution == common.Pending.target().Resolution {
 		return manifestRenamed, nil
 	}
 	return manifestForeign, nil
 }
 
-func adoptRename(session *state, doc *document.Manifest) {
-	session.Original.Name = doc.Name
+func adoptRename(session Session, doc *document.Manifest) {
+	sessionCommon(session).Original.Name = doc.Name
 }
 
 // toggleRange enables requirements through mid and disables the rest after
@@ -516,56 +494,56 @@ func toggleRange(
 func prepareRangeLocked(
 	ctx context.Context,
 	workDir string,
-	session *state,
-) (enabled, disabled int, digest, resolution string, err error) {
+	session *Active,
+) (enabled, disabled int, target Target, err error) {
 	if err := ctx.Err(); err != nil {
-		return 0, 0, "", "", err
+		return 0, 0, Target{}, err
 	}
-	if session.Pending == nil {
-		return 0, 0, "", "", fmt.Errorf("invalid bisect state: no pending transition")
+	pending := session.Pending
+	if pending == nil {
+		return 0, 0, Target{}, fmt.Errorf("invalid bisect state: no pending transition")
 	}
 	doc, err := document.ManifestFile(workDir).Read()
 	if err != nil {
-		return 0, 0, "", "", fmt.Errorf("read manifest: %w", err)
+		return 0, 0, Target{}, fmt.Errorf("read manifest: %w", err)
 	}
 	relation, err := classifyManifest(session, doc)
 	if err != nil {
-		return 0, 0, "", "", err
+		return 0, 0, Target{}, err
 	}
 	switch relation {
 	case manifestForeign:
-		return 0, 0, "", "", errManifestChanged
+		return 0, 0, Target{}, errManifestChanged
 	case manifestOwned:
 		// An owned manifest already matches a state this session published,
 		// so toggling continues without adopting anything.
 	case manifestRenamed:
 		adoptRename(session, doc)
 	default:
-		return 0, 0, "", "", fmt.Errorf("unknown manifest relation %d", relation)
+		return 0, 0, Target{}, fmt.Errorf("unknown manifest relation %d", relation)
 	}
-	mid := (session.Left + session.Right) / 2
+	mid := session.midpoint()
 	var matched int
-	enabled, disabled, matched, digest, resolution, err = toggleRange(doc, session.Mods, mid)
+	enabled, disabled, matched, target.Digest, target.Resolution, err = toggleRange(doc, session.Mods, mid)
 	if err != nil {
-		return 0, 0, "", "", err
+		return 0, 0, Target{}, err
 	}
-	session.Pending.Digest = digest
-	session.Pending.Resolution = resolution
+	pending.setTarget(target)
 	if err := ctx.Err(); err != nil {
-		return 0, 0, "", "", err
+		return 0, 0, Target{}, err
 	}
 	if err := writeState(workDir, session); err != nil {
-		return 0, 0, "", "", err
+		return 0, 0, Target{}, err
 	}
 	if matched > 0 {
 		if err := ctx.Err(); err != nil {
-			return 0, 0, "", "", err
+			return 0, 0, Target{}, err
 		}
 		if err := document.ManifestFile(workDir).Write(doc); err != nil {
-			return 0, 0, "", "", fmt.Errorf("write manifest: %w", err)
+			return 0, 0, Target{}, fmt.Errorf("write manifest: %w", err)
 		}
 	}
-	return enabled, disabled, digest, resolution, nil
+	return enabled, disabled, target, nil
 }
 
 // prepareRange stages the pending range. The caller syncs afterwards, once
@@ -575,14 +553,14 @@ func prepareRange(
 	ctx context.Context,
 	workDir string,
 	logger *log.Logger,
-	session *state,
-) (enabled, disabled int, digest, resolution string, err error) {
+	session *Active,
+) (enabled, disabled int, target Target, err error) {
 	err = withWorkspace(ctx, workDir, logger, func() error {
 		var actionErr error
-		enabled, disabled, digest, resolution, actionErr = prepareRangeLocked(ctx, workDir, session)
+		enabled, disabled, target, actionErr = prepareRangeLocked(ctx, workDir, session)
 		return actionErr
 	})
-	return enabled, disabled, digest, resolution, err
+	return enabled, disabled, target, err
 }
 
 // setRequirementEnabled flips one manifest requirement and reports whether
@@ -616,19 +594,22 @@ func setRequirementEnabled(doc *document.Manifest, mod Mod, enabled bool) bool {
 }
 
 // writeOriginal restores the manifest captured before the first toggle. It
-// records step and the target digest on the pending transition before
-// writing, then writes the original. The caller syncs afterwards; a retry
-// after a failed sync must run that sync even when the manifest already
-// matches.
+// records the target digest on the pending transition before writing, then
+// writes the original. The caller syncs afterwards; a retry after a failed
+// sync must run that sync even when the manifest already matches.
 func writeOriginal(
 	ctx context.Context,
 	workDir string,
 	logger *log.Logger,
-	session *state,
-	step Step,
-) (digest, resolution string, err error) {
+	session Session,
+) (target Target, err error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return Target{}, err
+	}
+	common := sessionCommon(session)
+	pending := common.Pending
+	if pending == nil {
+		return Target{}, fmt.Errorf("invalid bisect state: no pending transition")
 	}
 	err = withWorkspace(ctx, workDir, logger, func() error {
 		current, err := document.ManifestFile(workDir).Read()
@@ -650,38 +631,31 @@ func writeOriginal(
 		default:
 			return fmt.Errorf("unknown manifest relation %d", relation)
 		}
-		originalDigest, err := manifestDigest(session.Original)
+		originalDigest, err := manifestDigest(common.Original)
 		if err != nil {
 			return err
 		}
-		originalResolution, err := manifestResolutionFingerprint(session.Original)
+		originalResolution, err := manifestResolutionFingerprint(common.Original)
 		if err != nil {
 			return err
 		}
-		digest = originalDigest
-		resolution = originalResolution
-		switch {
-		case session.Pending == nil:
-			session.Pending = &pendingTransition{
-				Step:       step,
-				Digest:     originalDigest,
-				Resolution: originalResolution,
-			}
-		case step == StepReset:
+		target = Target{Digest: originalDigest, Resolution: originalResolution}
+		switch pending.(type) {
+		case *PendingReset:
 			// Reset supersedes an interrupted leaf. Keep that leaf's target
 			// digest until the original is written, so a retry can still
 			// recognize the manifest the failed reset left in place.
-			session.Pending.Step = StepReset
-			if session.Pending.Digest == "" {
-				session.Pending.Digest = originalDigest
+			if current := pending.target(); current.Digest == "" || current.Resolution == "" {
+				if current.Digest == "" {
+					current.Digest = target.Digest
+				}
+				if current.Resolution == "" {
+					current.Resolution = target.Resolution
+				}
+				pending.setTarget(current)
 			}
-			if session.Pending.Resolution == "" {
-				session.Pending.Resolution = originalResolution
-			}
-		default:
-			session.Pending.Step = step
-			session.Pending.Digest = originalDigest
-			session.Pending.Resolution = originalResolution
+		case *PendingStart, *PendingGood, *PendingBad:
+			pending.setTarget(target)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -692,10 +666,10 @@ func writeOriginal(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := document.ManifestFile(workDir).Write(session.Original); err != nil {
+		if err := document.ManifestFile(workDir).Write(common.Original); err != nil {
 			return fmt.Errorf("restore manifest: %w", err)
 		}
 		return nil
 	})
-	return digest, resolution, err
+	return target, err
 }

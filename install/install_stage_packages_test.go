@@ -40,7 +40,7 @@ func TestStagePackagesReportsProgressDuringConcurrentFetches(t *testing.T) {
 	}
 	store := &downloadStore{network: acquireTestCache(t), trace: trace}
 	service := &Service{}
-	if _, _, err := service.stagePackages(t.Context(), t.TempDir(), t.TempDir(), locked, store, nil, Options{Trace: trace}); err != nil {
+	if _, _, err := service.stagePackages(t.Context(), t.TempDir(), t.TempDir(), locked, store, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(counts, []int{1, 2, 3, 4}) || len(active) != 0 {

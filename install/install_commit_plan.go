@@ -125,10 +125,10 @@ func (d WorkspaceDocuments) documentWrite(
 	defaultMode os.FileMode,
 	snapshot func() ([]byte, error),
 	merge func([]byte) ([]byte, error),
-) (commitWrite, error) {
+) (fileWrite, error) {
 	captured, ok := d.documents[name]
 	if !ok {
-		return commitWrite{}, fmt.Errorf(
+		return fileWrite{}, fmt.Errorf(
 			"workspace document %s was not captured",
 			name,
 		)
@@ -141,7 +141,7 @@ func (d WorkspaceDocuments) documentWrite(
 		data, err = merge(captured.raw)
 	} else {
 		if snapshot == nil {
-			return commitWrite{}, fmt.Errorf(
+			return fileWrite{}, fmt.Errorf(
 				"workspace document %s has no snapshot",
 				name,
 			)
@@ -149,7 +149,7 @@ func (d WorkspaceDocuments) documentWrite(
 		data, err = snapshot()
 	}
 	if err != nil {
-		return commitWrite{}, err
+		return fileWrite{}, err
 	}
 	mode := defaultMode
 	if captured.image != nil {
@@ -158,7 +158,7 @@ func (d WorkspaceDocuments) documentWrite(
 		mode = os.FileMode(captured.image.Mode)
 	}
 	after := workspacewrite.InstallBytesImage(data, mode)
-	return commitWrite{
+	return fileWrite{
 		path:  name,
 		data:  data,
 		base:  captured.image,
@@ -181,8 +181,8 @@ type documentCandidate struct {
 // order, so adoption and installation share one publication convention.
 func (d WorkspaceDocuments) documentWrites(
 	candidates ...documentCandidate,
-) ([]commitWrite, error) {
-	writes := make([]commitWrite, 0, len(candidates))
+) ([]fileAction, error) {
+	writes := make([]fileAction, 0, len(candidates))
 	for _, candidate := range candidates {
 		if !candidate.publish {
 			continue
@@ -208,7 +208,7 @@ func (d WorkspaceDocuments) documentWrites(
 // appearance/disappearance fails closed so publication never overwrites it.
 func (d WorkspaceDocuments) verify(
 	files *os.Root,
-	writes []commitWrite,
+	actions []fileAction,
 	memo *fileidentity.Memo,
 ) error {
 	if d.documents == nil {
@@ -220,8 +220,9 @@ func (d WorkspaceDocuments) verify(
 			return fmt.Errorf("workspace documents do not pin %s", name)
 		}
 		expected := captured.image
-		for _, write := range writes {
-			if write.path == name {
+		for _, action := range actions {
+			write, ok := action.(fileWrite)
+			if ok && write.path == name {
 				expected = write.after
 				break
 			}
@@ -269,7 +270,7 @@ func rejectCommitPathAliases(root, label string, names []string) error {
 
 func installPathReserved(root, name string) bool {
 	for _, reserved := range []string{
-		workspacewrite.InstallJournalName,
+		workspacewrite.JournalName,
 		document.LockFilename,
 		document.ManifestFilename,
 	} {

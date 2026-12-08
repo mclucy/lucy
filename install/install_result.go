@@ -1,6 +1,7 @@
 package install
 
 import (
+	"encoding/json/jsontext"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/union"
 	"github.com/mclucy/lucy/javaruntime"
 	"github.com/mclucy/lucy/server"
 
@@ -19,47 +21,156 @@ import (
 // ResultSchema versions the machine-readable result.
 const ResultSchema = 1
 
-// ResultKind identifies the machine-readable install result document.
-const ResultKind = "install"
-
-// ResultKindUpgrade identifies a result produced by the upgrade command.
-const ResultKindUpgrade = "upgrade"
-
-// Mode records how the operation produced its lock.
-type Mode string
-
-const (
-	ModeReplay  Mode = "replay"
-	ModeResolve Mode = "resolve"
-	ModeLocked  Mode = "locked"
-)
-
 // Change names what happened to one package or to the server record.
-type Change string
+//
+//sumtype:decl
+type Change interface{ isChange() }
 
-const (
-	ChangeAdded      Change = "added"
-	ChangeRemoved    Change = "removed"
-	ChangeUpgraded   Change = "upgraded"
-	ChangeDowngraded Change = "downgraded"
-	ChangeRebuilt    Change = "rebuilt"
-	ChangeChanged    Change = "changed"
+type (
+	// Added records a package or server the previous lock did not hold.
+	Added struct{}
+	// Removed records a package the new lock no longer selects.
+	Removed struct{}
+	// Upgraded records a newer compatible version.
+	Upgraded struct {
+		Previous versionpkg.Version `json:"previous,omitempty"`
+	}
+	// Downgraded records an older version.
+	Downgraded struct {
+		Previous versionpkg.Version `json:"previous,omitempty"`
+	}
+	// Rebuilt records the same version selecting another build.
+	Rebuilt struct {
+		Previous          versionpkg.Version `json:"previous,omitempty"`
+		PreviousReleaseID string             `json:"previous_release_id,omitempty"`
+	}
+	// Changed records another build whose versions do not compare.
+	Changed struct {
+		Previous versionpkg.Version `json:"previous,omitempty"`
+	}
+	// Unchanged records a server core the operation left alone.
+	Unchanged struct{}
 )
+
+func (Added) isChange()      {}
+func (Removed) isChange()    {}
+func (Upgraded) isChange()   {}
+func (Downgraded) isChange() {}
+func (Rebuilt) isChange()    {}
+func (Changed) isChange()    {}
+func (Unchanged) isChange()  {}
+
+var changeVariants = union.New([]union.Variant[Change]{
+	{Kind: "added", Zero: Added{}},
+	{Kind: "removed", Zero: Removed{}},
+	{Kind: "upgraded", Zero: Upgraded{}},
+	{Kind: "downgraded", Zero: Downgraded{}},
+	{Kind: "rebuilt", Zero: Rebuilt{}},
+	{Kind: "changed", Zero: Changed{}},
+	{Kind: "unchanged", Zero: Unchanged{}},
+}...)
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Added) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Removed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Upgraded) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Downgraded) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Rebuilt) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Changed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// MarshalJSONTo writes a change as a discriminated object.
+func (c Unchanged) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return changeVariants.Marshal(enc, c)
+}
+
+// Outcome records how the operation produced its lock.
+//
+//sumtype:decl
+type Outcome interface{ isOutcome() }
+
+type (
+	// Replayed reused a lock that already answered the manifest.
+	Replayed struct {
+		Reason string `json:"reason,omitempty"`
+	}
+	// Resolved produced a new lock.
+	Resolved struct {
+		Reason string `json:"reason,omitempty"`
+	}
+	// Rebound rewrote declared requirements in an otherwise current lock.
+	Rebound struct {
+		Reason string `json:"reason,omitempty"`
+	}
+	// Adopted claimed ownership of files the workspace already held.
+	Adopted struct{}
+)
+
+func (Replayed) isOutcome() {}
+func (Resolved) isOutcome() {}
+func (Rebound) isOutcome()  {}
+func (Adopted) isOutcome()  {}
+
+var outcomeVariants = union.New([]union.Variant[Outcome]{
+	{Kind: "replayed", Zero: Replayed{}},
+	{Kind: "resolved", Zero: Resolved{}},
+	{Kind: "rebound", Zero: Rebound{}},
+	{Kind: "adopted", Zero: Adopted{}},
+}...)
+
+// MarshalJSONTo writes an outcome as a discriminated object.
+func (o Replayed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return outcomeVariants.Marshal(enc, o)
+}
+
+// MarshalJSONTo writes an outcome as a discriminated object.
+func (o Resolved) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return outcomeVariants.Marshal(enc, o)
+}
+
+// MarshalJSONTo writes an outcome as a discriminated object.
+func (o Rebound) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return outcomeVariants.Marshal(enc, o)
+}
+
+// MarshalJSONTo writes an outcome as a discriminated object.
+func (o Adopted) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return outcomeVariants.Marshal(enc, o)
+}
 
 // PackageChange is one difference between the previous lock and the committed
 // one, or between no lock and the first one.
 type PackageChange struct {
-	Reference         string             `json:"reference,omitempty"`
-	Name              string             `json:"name"`
-	Provider          catalog.Provider   `json:"provider"`
-	ProjectID         string             `json:"project_id,omitempty"`
-	Version           versionpkg.Version `json:"version,omitempty"`
-	Previous          versionpkg.Version `json:"previous,omitempty"`
-	ReleaseID         string             `json:"release_id,omitempty"`
-	PreviousReleaseID string             `json:"previous_release_id,omitempty"`
-	Change            Change             `json:"change"`
-	Direct            bool               `json:"direct"`
-	RequiredBy        []string           `json:"required_by,omitempty"`
+	Reference  string             `json:"reference,omitempty"`
+	Name       string             `json:"name"`
+	Provider   catalog.Provider   `json:"provider"`
+	ProjectID  string             `json:"project_id,omitempty"`
+	Version    versionpkg.Version `json:"version,omitempty"`
+	ReleaseID  string             `json:"release_id,omitempty"`
+	Change     Change             `json:"change"`
+	Direct     bool               `json:"direct"`
+	RequiredBy []string           `json:"required_by,omitempty"`
 }
 
 // ManifestChange records a declared selector that the operation rewrites.
@@ -71,11 +182,10 @@ type ManifestChange struct {
 
 // ServerChange reports a new or changed server core.
 type ServerChange struct {
-	Change    Change             `json:"change,omitempty"`
+	Change    Change             `json:"change"`
 	Product   server.Product     `json:"product,omitempty"`
 	Minecraft versionpkg.Version `json:"minecraft,omitempty"`
 	Version   versionpkg.Version `json:"version,omitempty"`
-	Previous  versionpkg.Version `json:"previous,omitempty"`
 }
 
 // FileChanges counts the managed runtime outputs the commit touched.
@@ -106,12 +216,8 @@ type Phase struct {
 // only; the command layer renders them.
 type Result struct {
 	Schema int `json:"schema"`
-	// Kind names the machine-readable document. Results created by this
-	// package default it to ResultKind; projections from other operations
-	// set it explicitly.
-	Kind            string                 `json:"kind"`
-	Mode            Mode                   `json:"mode"`
-	Reason          string                 `json:"reason,omitempty"`
+	// Outcome names how the operation produced its lock.
+	Outcome         Outcome                `json:"outcome"`
 	Server          ServerChange           `json:"server"`
 	Packages        []PackageChange        `json:"packages"`
 	ManifestChanges []ManifestChange       `json:"manifest_changes,omitempty"`
@@ -122,22 +228,35 @@ type Result struct {
 	// Java reports the Java runtime that the server runs on. It is nil when
 	// the operation stopped before it selected one.
 	Java     javaruntime.Check `json:"java,omitempty"`
-	Warnings []error           `json:"-"`
-	// WarningMessages carries Warnings into machine-readable output.
-	WarningMessages []string `json:"warnings,omitempty"`
+	Warnings []string          `json:"warnings,omitempty"`
 	// TotalPackages counts every package the committed lock records.
 	TotalPackages int `json:"total_packages"`
 	// PublishedManifest and PublishedLock report which documents changed.
 	PublishedManifest bool `json:"published_manifest"`
 	PublishedLock     bool `json:"published_lock"`
+	// Resolved is the lock the operation produced. It is nil when the
+	// operation replayed or committed an existing lock.
+	Resolved *document.Lock `json:"-"`
 }
 
 func newResult() *Result {
 	return &Result{
-		Schema: ResultSchema,
-		Kind:   ResultKind,
-		Files:  FileChanges{Displaced: []string{}},
+		Schema:  ResultSchema,
+		Outcome: Resolved{},
+		Server:  ServerChange{Change: Unchanged{}},
+		Files:   FileChanges{Displaced: []string{}},
 	}
+}
+
+// warningStrings renders warnings for machine-readable output.
+func warningStrings(warnings []error) []string {
+	messages := make([]string, 0, len(warnings))
+	for _, warning := range warnings {
+		if warning != nil {
+			messages = append(messages, warning.Error())
+		}
+	}
+	return messages
 }
 
 // CommittedError marks a failure after the installation was committed. The
@@ -164,8 +283,12 @@ func (r *Result) Changed() bool {
 	if r == nil {
 		return false
 	}
-	return r.Server.Change != "" ||
-		len(r.Packages) > 0 ||
+	switch r.Server.Change.(type) {
+	case nil, Unchanged:
+	case Added, Removed, Upgraded, Downgraded, Rebuilt, Changed:
+		return true
+	}
+	return len(r.Packages) > 0 ||
 		len(r.ManifestChanges) > 0 ||
 		r.PublishedManifest ||
 		r.PublishedLock ||
@@ -188,17 +311,17 @@ func (r *Result) applyChanges(
 
 func serverChange(before, after *document.Lock) ServerChange {
 	current := ServerChange{
+		Change:    Unchanged{},
 		Product:   after.Server.Product,
 		Minecraft: after.Server.Minecraft,
 		Version:   after.Server.CoreVersion,
 	}
 	switch {
 	case before == nil:
-		current.Change = ChangeAdded
+		current.Change = Added{}
 	case before.Server.Product != after.Server.Product ||
 		before.Server.CoreVersion != after.Server.CoreVersion:
-		current.Change = ChangeUpgraded
-		current.Previous = before.Server.CoreVersion
+		current.Change = Upgraded{Previous: before.Server.CoreVersion}
 	}
 	return current
 }
@@ -228,7 +351,7 @@ func packageChanges(
 		previous, existed := oldPackages[id]
 		change := PackageChange{
 			Name:       current.name,
-			Change:     ChangeAdded,
+			Change:     Added{},
 			Direct:     current.direct,
 			RequiredBy: dependents[id],
 			Version:    current.version,
@@ -245,22 +368,21 @@ func packageChanges(
 				if previous.releaseID == current.releaseID && previous.fileID == current.fileID {
 					continue
 				}
-				change.Change = ChangeRebuilt
-				change.Previous = previous.version
-				change.PreviousReleaseID = previous.releaseID
+				change.Change = Rebuilt{
+					Previous:          previous.version,
+					PreviousReleaseID: previous.releaseID,
+				}
 			default:
-				change.Previous = previous.version
-				change.PreviousReleaseID = previous.releaseID
 				comparison, canCompare := comparePackageVersions(previous, current)
 				switch {
 				case !canCompare:
-					change.Change = ChangeChanged
+					change.Change = Changed{Previous: previous.version}
 				case comparison < 0:
-					change.Change = ChangeUpgraded
+					change.Change = Upgraded{Previous: previous.version}
 				case comparison > 0:
-					change.Change = ChangeDowngraded
+					change.Change = Downgraded{Previous: previous.version}
 				default:
-					change.Change = ChangeChanged
+					change.Change = Changed{Previous: previous.version}
 				}
 			}
 		}
@@ -271,12 +393,10 @@ func packageChanges(
 			continue
 		}
 		change := PackageChange{
-			Name:              previous.name,
-			Change:            ChangeRemoved,
-			Direct:            previous.direct,
-			Version:           previous.version,
-			Previous:          previous.version,
-			PreviousReleaseID: previous.releaseID,
+			Name:    previous.name,
+			Change:  Removed{},
+			Direct:  previous.direct,
+			Version: previous.version,
 		}
 		if pkg := findPackage(before, id); pkg != nil {
 			change.Provider = pkg.Provider

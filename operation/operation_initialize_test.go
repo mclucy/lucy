@@ -152,16 +152,12 @@ func newInitializeTestServiceWithSource(t *testing.T, source Source) *Service {
 			t.Errorf("close logger: %v", err)
 		}
 	})
-	installer := install.NewService(
-		initializeInstallSource{},
-		nil,
-		nil,
-		nil,
-		registry,
-		logger,
-		"",
-		linkmode.Clone,
-	)
+	installer := install.NewService(install.Dependencies{
+		Source:   initializeInstallSource{},
+		Registry: registry,
+		Logger:   logger,
+		Link:     linkmode.Clone,
+	})
 	return NewService(
 		installer,
 		source,

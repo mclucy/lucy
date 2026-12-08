@@ -77,22 +77,22 @@ func commandDocuments(root string, logger *log.Logger) (document *documentpkg.Ma
 // pinWorkspaceDocuments fills the state an operation selected from when the
 // caller did not already pin it. The installation re-locks the workspace, so a
 // recovery or concurrent edit in between fails instead of being overwritten.
-func pinWorkspaceDocuments(opts *install.Options, d *documentpkg.Manifest, old *documentpkg.Lock) error {
-	if d != nil && opts.ExpectedManifest == "" {
+func pinWorkspaceDocuments(basis *install.Basis, d *documentpkg.Manifest, old *documentpkg.Lock) error {
+	if d != nil && basis.ExpectedManifest == "" {
 		fingerprint, err := d.Fingerprint()
 		if err != nil {
 			return err
 		}
-		opts.ExpectedManifest = fingerprint
+		basis.ExpectedManifest = fingerprint
 	}
-	if old == nil || opts.ExpectedLock != "" {
+	if old == nil || basis.ExpectedLock != "" {
 		return nil
 	}
 	fingerprint, err := old.Fingerprint()
 	if err != nil {
 		return err
 	}
-	opts.ExpectedLock = fingerprint
+	basis.ExpectedLock = fingerprint
 	return nil
 }
 
@@ -192,15 +192,17 @@ func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosy
 	return ref, request.Version, nil
 }
 
-func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, opts install.Options) (*install.Result, error) {
+func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
 	d, old, err := commandDocuments(root, s.logger)
 	if err != nil {
 		return nil, err
 	}
-	if err := pinWorkspaceDocuments(&opts, d, old); err != nil {
+	mode.Basis.Manifest = d
+	mode.Basis.Previous = old
+	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
 		return nil, err
 	}
-	opts.RequirementChange = true
+	mode.RequirementChange = true
 	ecosystem = selectedEcosystem(d, ecosystem)
 	if ecosystem == catalog.EcosystemUnspecified {
 		return nil, fmt.Errorf("specify a package ecosystem supported by the declared server")
@@ -254,20 +256,22 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 			}
 			packages[ref] = documentpkg.Requirement{Selector: selector}
 		}
-		opts.PublishManifest = true
+		mode.PublishManifest = true
 	}
-	return s.install.Sync(ctx, root, d, old, opts)
+	return s.install.Sync(ctx, root, mode)
 }
 
-func (s *Service) Remove(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, opts install.Options) (*install.Result, error) {
+func (s *Service) Remove(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
 	d, old, err := commandDocuments(root, s.logger)
 	if err != nil {
 		return nil, err
 	}
-	if err := pinWorkspaceDocuments(&opts, d, old); err != nil {
+	mode.Basis.Manifest = d
+	mode.Basis.Previous = old
+	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
 		return nil, err
 	}
-	opts.RequirementChange = true
+	mode.RequirementChange = true
 	ecosystem = selectedEcosystem(d, ecosystem)
 	for _, raw := range args {
 		ref, _, err := commandReference(old, raw, ecosystem)
@@ -286,6 +290,6 @@ func (s *Service) Remove(ctx context.Context, root string, args []string, ecosys
 		}
 		delete(packages, ref)
 	}
-	opts.PublishManifest = true
-	return s.install.Sync(ctx, root, d, old, opts)
+	mode.PublishManifest = true
+	return s.install.Sync(ctx, root, mode)
 }

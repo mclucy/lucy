@@ -15,7 +15,7 @@ import (
 // baseline.
 func publishAdoption(
 	root string,
-	opts AdoptOptions,
+	opts Adopt,
 	next receipt.Receipt,
 	publishReceipt bool,
 	expected map[string]*workspacewrite.InstallImage,
@@ -53,19 +53,14 @@ func publishAdoption(
 	if err != nil {
 		return err
 	}
-	_, err = executeCommit(root, commitRequest{
-		label:     "adoption",
-		writes:    writes,
-		documents: opts.Preconditions,
-		verify: func(
-			files *os.Root,
-			_ []workspacewrite.InstallJournalEntry,
-		) error {
-			if err := verifyAdoptedOutputs(files, root, expected, memo); err != nil {
-				return err
-			}
-			return verifyAdoptedSeeds(files, seeds)
-		},
+	_, err = executeCommit(root, "adoption", writes, opts.Preconditions, func(
+		files *os.Root,
+		_ []workspacewrite.JournalEntry,
+	) error {
+		if err := verifyAdoptedOutputs(files, root, expected, memo); err != nil {
+			return err
+		}
+		return verifyAdoptedSeeds(files, seeds)
 	}, memo, opts.Logger)
 	return err
 }
