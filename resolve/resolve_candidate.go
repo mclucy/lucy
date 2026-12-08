@@ -263,8 +263,8 @@ func provenanceWarnings(
 func conflictDependencies(candidate upstream.Candidate) []upstream.ProjectDependency {
 	var out []upstream.ProjectDependency
 	for _, dep := range candidate.Dependencies {
-		switch dep.Kind {
-		case catalog.DependencyKindIncompatible, catalog.DependencyKindConflict:
+		switch dep.Role {
+		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			out = append(out, dep)
 		}
 	}

@@ -372,7 +372,7 @@ func servesTarget(
 	}
 	for di := range m.Dependencies {
 		dep := &m.Dependencies[di]
-		if dep.Kind != catalog.DependencyKindRequired || dep.ID == "java" {
+		if dep.Role != catalog.DependencyRequired || dep.ID == "java" {
 			continue
 		}
 		outcome, err := scope.evaluate(dep, false)

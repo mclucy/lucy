@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/input"
 )
 
 // resolveResourceByProjectName resolves a resource for identity lookups such as
@@ -62,7 +63,7 @@ func (p *Provider) resolveCatalogueResource(
 		return nil, err
 	}
 
-	wanted := normalizedProjectName(name.String())
+	wanted := input.UnicodeSlug(name.String())
 	matches := make([]resourceResponse, 0, 1)
 	seen := make(map[int64]struct{}, len(results))
 	for _, candidate := range results {
@@ -72,7 +73,7 @@ func (p *Provider) resolveCatalogueResource(
 		if _, duplicate := seen[candidate.ID]; duplicate {
 			continue
 		}
-		if normalizedProjectName(candidate.Name) != wanted &&
+		if input.UnicodeSlug(candidate.Name) != wanted &&
 			!strings.EqualFold(candidate.Name, name.String()) {
 			continue
 		}

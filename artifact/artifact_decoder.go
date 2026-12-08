@@ -1,6 +1,9 @@
 package artifact
 
 import (
+	"cmp"
+	"strings"
+
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/version"
@@ -20,9 +23,9 @@ type decodedModule struct {
 	PackageVersion version.Version
 	// PackageDependencies replaces the dependencies ReadInfo derives from
 	// Module. A non-nil empty slice means the descriptor declares none.
-	PackageDependencies []Dependency
-	// Origins maps a module dependency ID to its reader origin.
-	Origins map[string]catalog.DependencyOrigin
+	PackageDependencies []catalog.Dependency
+	// PackageRoles maps dependencies satisfied by the server or artifact.
+	PackageRoles map[string]catalog.DependencyRole
 	// PackageNames maps a module dependency ID to the identity ReadInfo
 	// reports.
 	PackageNames map[string]string
@@ -89,14 +92,14 @@ func packageInfoFromDecoded(
 func packageDependenciesFromModule(
 	decoded decodedModule,
 	ecosystem catalog.Ecosystem,
-) ([]Dependency, error) {
+) ([]catalog.Dependency, error) {
 	dependencies := make(
-		[]Dependency,
+		[]catalog.Dependency,
 		0,
 		len(decoded.Module.Dependencies),
 	)
 	for _, dependency := range decoded.Module.Dependencies {
-		if dependency.Kind == catalog.DependencyKindPython {
+		if dependency.Role == catalog.DependencyPython {
 			continue
 		}
 		constraint, err := dependencyExpr(
@@ -106,21 +109,21 @@ func packageDependenciesFromModule(
 		if err != nil {
 			return nil, err
 		}
-		switch dependency.Kind {
-		case catalog.DependencyKindIncompatible,
-			catalog.DependencyKindConflict:
+		role := dependency.Role
+		mandatory := role == catalog.DependencyRequired
+		delivery := decoded.PackageRoles[dependency.ID]
+		switch role {
+		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			constraint = constraint.Negate()
+		default:
+			role = cmp.Or(delivery, role)
 		}
 
 		name := dependency.ID
 		if mapped, ok := decoded.PackageNames[dependency.ID]; ok {
 			name = mapped
 		}
-		origin := catalog.DependencyRegular
-		if mapped, ok := decoded.Origins[dependency.ID]; ok {
-			origin = mapped
-		}
-		dependencies = append(dependencies, Dependency{
+		dependencies = append(dependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
 					Name:     input.ToProjectName(name),
@@ -129,12 +132,16 @@ func packageDependenciesFromModule(
 				Ecosystem: ecosystem,
 			},
 			Constraint: constraint,
-			Mandatory:  dependency.Kind == catalog.DependencyKindRequired,
-			Kind:       dependency.Kind,
-			Origin:     origin,
+			Role:       role,
+			Delivery:   delivery,
+			Mandatory:  mandatory,
 		})
 	}
 	return dependencies, nil
+}
+
+func clientSideOnly(side string) bool {
+	return strings.EqualFold(strings.TrimSpace(side), "client")
 }
 
 // dependencyExpr flattens a descriptor dependency node into the expression the

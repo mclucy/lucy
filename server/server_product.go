@@ -47,15 +47,12 @@ func (p Product) String() string {
 // Ecosystem returns the package ecosystem p natively serves, or
 // catalog.EcosystemUnspecified when p serves none on its own.
 func (p Product) Ecosystem() catalog.Ecosystem {
-	if definition, ok := productDefinitionOf(p); ok {
-		return definition.Ecosystem
-	}
-	return catalog.EcosystemUnspecified
+	return productDefinitions[p].Ecosystem
 }
 
 // Title returns the presentation name of p.
 func (p Product) Title() string {
-	if definition, ok := productDefinitionOf(p); ok {
+	if definition, ok := productDefinitions[p]; ok {
 		return definition.Title
 	}
 	return "Unknown"
@@ -64,10 +61,29 @@ func (p Product) Title() string {
 // LoaderComponent returns the runtime component name p reports as a mod
 // loader, or an empty name when p is not a mod loader.
 func (p Product) LoaderComponent() catalog.Name {
-	if definition, ok := productDefinitionOf(p); ok {
-		return definition.Loader.Component
-	}
-	return ""
+	return productDefinitions[p].Loader.Component
+}
+
+func (p Product) SupportsCreate() bool {
+	return productDefinitions[p].SupportsCreate
+}
+
+// TracksMinecraftChannels reports whether p supports new releases and snapshots as they ship.
+func (p Product) TracksMinecraftChannels() bool {
+	return productDefinitions[p].TracksMinecraftChannels
+}
+
+func (p Product) CoreVersionExample() string {
+	return productDefinitions[p].CoreVersionExample
+}
+
+func (p Product) SupportsStableCoreVersion() bool {
+	return productDefinitions[p].SupportsStableCoreVersion
+}
+
+// InstallerVersionArgument is empty for products without a profiled installer.
+func (p Product) InstallerVersionArgument() string {
+	return productDefinitions[p].InstallerVersionArgument
 }
 
 // LoaderEcosystem returns the ecosystem of the mod loader that spelling
@@ -100,22 +116,8 @@ func LoaderComponentName(
 	return "", false
 }
 
-func productDefinitionOf(p Product) (productDefinition, bool) {
-	for _, definition := range productDefinitions {
-		if definition.Product == p {
-			return definition, true
-		}
-	}
-	return productDefinition{}, false
-}
-
 type Match struct {
 	Product   Product
-	Ecosystem catalog.Ecosystem
-}
-
-type productAlias struct {
-	Name      catalog.Name
 	Ecosystem catalog.Ecosystem
 }
 
@@ -136,265 +138,156 @@ func (l loaderDefinition) recognizes(name catalog.Name) bool {
 }
 
 type productDefinition struct {
-	Product Product
-	Title   string
-	// Ecosystem is the package ecosystem the product serves on its own.
-	Ecosystem catalog.Ecosystem
-	// Loader is set only on mod loader products.
-	Loader  loaderDefinition
-	Aliases []productAlias
+	Title                     string
+	Ecosystem                 catalog.Ecosystem
+	Loader                    loaderDefinition
+	Aliases                   []catalog.Name
+	QualifiedAliases          []catalog.Name
+	SupportsCreate            bool
+	TracksMinecraftChannels   bool
+	CoreVersionExample        string
+	SupportsStableCoreVersion bool
+	InstallerVersionArgument  string
 }
 
-// productDefinitions maps accepted product spellings to canonical
-// server products. Ecosystem disambiguates aliases such as Sponge's Forge
-// variant. The table is also the single source of product titles and loader
-// component names.
-var productDefinitions = []productDefinition{
-	{
-		Product:   ProductMinecraft,
-		Title:     "Minecraft",
-		Ecosystem: catalog.EcosystemMinecraft,
-		Aliases: []productAlias{
-			{"minecraft", catalog.EcosystemUnspecified},
-			{"mc", catalog.EcosystemUnspecified},
-			{"vanilla", catalog.EcosystemUnspecified},
-			{"minecraft", catalog.EcosystemMinecraft},
-			{"mc", catalog.EcosystemMinecraft},
-			{"vanilla", catalog.EcosystemMinecraft},
-		},
+// Canonical names and aliases match with or without the native ecosystem.
+// QualifiedAliases require it, so "forge" can identify SpongeForge only in Sponge.
+var productDefinitions = map[Product]productDefinition{
+	ProductMinecraft: {
+		Title:                   "Minecraft",
+		Ecosystem:               catalog.EcosystemMinecraft,
+		Aliases:                 []catalog.Name{"mc", "vanilla"},
+		SupportsCreate:          true,
+		TracksMinecraftChannels: true,
 	},
-	{
-		Product:   ProductFabric,
+	ProductFabric: {
 		Title:     "Fabric",
 		Ecosystem: catalog.EcosystemFabric,
 		Loader: loaderDefinition{
 			Component: "fabric-loader",
 			Spellings: []catalog.Name{"fabric", "fabricloader"},
 		},
-		Aliases: []productAlias{
-			{"fabric", catalog.EcosystemUnspecified},
-			{"fabric-loader", catalog.EcosystemUnspecified},
-			{"fabric", catalog.EcosystemFabric},
-			{"fabric-loader", catalog.EcosystemFabric},
-		},
+		Aliases:                 []catalog.Name{"fabric-loader"},
+		SupportsCreate:          true,
+		TracksMinecraftChannels: true,
+		CoreVersionExample:      "0.16.9",
 	},
-	{
-		Product:   ProductQuilt,
+	ProductQuilt: {
 		Title:     "Quilt",
 		Ecosystem: catalog.EcosystemQuilt,
 		Loader: loaderDefinition{
 			Component: "quilt-loader",
 			Spellings: []catalog.Name{"quilt", "quiltloader"},
 		},
-		Aliases: []productAlias{
-			{"quilt", catalog.EcosystemUnspecified},
-			{"quilt-loader", catalog.EcosystemUnspecified},
-			{"quilt", catalog.EcosystemQuilt},
-			{"quilt-loader", catalog.EcosystemQuilt},
-		},
+		Aliases:                 []catalog.Name{"quilt-loader"},
+		SupportsCreate:          true,
+		TracksMinecraftChannels: true,
+		CoreVersionExample:      "0.27.1",
 	},
-	{
-		Product:   ProductForge,
-		Title:     "Forge",
-		Ecosystem: catalog.EcosystemForge,
-		Loader: loaderDefinition{
-			Component: "forge",
-		},
-		Aliases: []productAlias{
-			{"forge", catalog.EcosystemUnspecified},
-			{"forge", catalog.EcosystemForge},
-		},
+	ProductForge: {
+		Title:                    "Forge",
+		Ecosystem:                catalog.EcosystemForge,
+		Loader:                   loaderDefinition{Component: "forge"},
+		SupportsCreate:           true,
+		CoreVersionExample:       "47.3.0",
+		InstallerVersionArgument: "--fml.forgeVersion",
 	},
-	{
-		Product:   ProductNeoForge,
-		Title:     "NeoForge",
-		Ecosystem: catalog.EcosystemNeoForge,
-		Loader: loaderDefinition{
-			Component: "neoforge",
-		},
-		Aliases: []productAlias{
-			{"neoforge", catalog.EcosystemUnspecified},
-			{"neoforge", catalog.EcosystemNeoForge},
-		},
+	ProductNeoForge: {
+		Title:                    "NeoForge",
+		Ecosystem:                catalog.EcosystemNeoForge,
+		Loader:                   loaderDefinition{Component: "neoforge"},
+		SupportsCreate:           true,
+		CoreVersionExample:       "21.1.233",
+		InstallerVersionArgument: "--fml.neoForgeVersion",
 	},
-	{
-		Product:   ProductMCDReforged,
+	ProductMCDReforged: {
 		Title:     "MCDReforged",
 		Ecosystem: catalog.EcosystemMCDR,
-		Aliases: []productAlias{
-			{"mcdreforged", catalog.EcosystemUnspecified},
-			{"mcdr", catalog.EcosystemUnspecified},
-			{"mcdreforged", catalog.EcosystemMCDR},
-			{"mcdr", catalog.EcosystemMCDR},
-		},
+		Aliases:   []catalog.Name{"mcdr"},
 	},
-	{
-		Product:   ProductCraftBukkit,
+	ProductCraftBukkit: {
 		Title:     "CraftBukkit",
 		Ecosystem: catalog.EcosystemBukkit,
-		Aliases: []productAlias{
-			{"bukkit", catalog.EcosystemUnspecified},
-			{"craftbukkit", catalog.EcosystemUnspecified},
-			{"bukkit", catalog.EcosystemBukkit},
-			{"craftbukkit", catalog.EcosystemBukkit},
-		},
+		Aliases:   []catalog.Name{"bukkit"},
 	},
-	{
-		Product:   ProductSpigot,
+	ProductSpigot: {
 		Title:     "Spigot",
 		Ecosystem: catalog.EcosystemBukkit,
-		Aliases: []productAlias{
-			{"spigot", catalog.EcosystemUnspecified},
-			{"spigot", catalog.EcosystemBukkit},
-		},
 	},
-	{
-		Product:   ProductPaper,
-		Title:     "Paper",
-		Ecosystem: catalog.EcosystemPaper,
-		Aliases: []productAlias{
-			{"paper", catalog.EcosystemUnspecified},
-			{"paper", catalog.EcosystemPaper},
-		},
+	ProductPaper: {
+		Title:                     "Paper",
+		Ecosystem:                 catalog.EcosystemPaper,
+		SupportsCreate:            true,
+		CoreVersionExample:        "232",
+		SupportsStableCoreVersion: true,
 	},
-	{
-		Product:   ProductPurpur,
-		Title:     "Purpur",
-		Ecosystem: catalog.EcosystemPaper,
-		Aliases: []productAlias{
-			{"purpur", catalog.EcosystemUnspecified},
-			{"purpur", catalog.EcosystemPaper},
-		},
+	ProductPurpur: {
+		Title:              "Purpur",
+		Ecosystem:          catalog.EcosystemPaper,
+		SupportsCreate:     true,
+		CoreVersionExample: "latest",
 	},
-	{
-		Product:   ProductFolia,
+	ProductFolia: {
 		Title:     "Folia",
 		Ecosystem: catalog.EcosystemPaper,
-		Aliases: []productAlias{
-			{"folia", catalog.EcosystemUnspecified},
-			{"folia", catalog.EcosystemPaper},
-		},
 	},
-	{
-		Product:   ProductLeaves,
+	ProductLeaves: {
 		Title:     "Leaves",
 		Ecosystem: catalog.EcosystemPaper,
-		Aliases: []productAlias{
-			{"leaves", catalog.EcosystemUnspecified},
-			{"leaves", catalog.EcosystemPaper},
-		},
 	},
-	{
-		Product: ProductArclight,
-		Title:   "Arclight",
-		Aliases: []productAlias{{"arclight", catalog.EcosystemUnspecified}},
+	ProductArclight:         {Title: "Arclight"},
+	ProductArclightForge:    {Title: "Arclight Forge"},
+	ProductArclightNeoForge: {Title: "Arclight NeoForge"},
+	ProductArclightFabric:   {Title: "Arclight Fabric"},
+	ProductCatServer:        {Title: "CatServer"},
+	ProductYouer:            {Title: "Youer"},
+	ProductSpongeVanilla: {
+		Title:            "SpongeVanilla",
+		Ecosystem:        catalog.EcosystemSponge,
+		Aliases:          []catalog.Name{"sponge"},
+		QualifiedAliases: []catalog.Name{"vanilla", "minecraft", "mc"},
 	},
-	{
-		Product: ProductArclightForge,
-		Title:   "Arclight Forge",
-		Aliases: []productAlias{{"arclight-forge", catalog.EcosystemUnspecified}},
+	ProductSpongeForge: {
+		Title:            "SpongeForge",
+		Ecosystem:        catalog.EcosystemSponge,
+		QualifiedAliases: []catalog.Name{"forge"},
 	},
-	{
-		Product: ProductArclightNeoForge,
-		Title:   "Arclight NeoForge",
-		Aliases: []productAlias{
-			{
-				"arclight-neoforge",
-				catalog.EcosystemUnspecified,
-			},
-		},
+	ProductSpongeNeo: {
+		Title:            "SpongeNeo",
+		Ecosystem:        catalog.EcosystemSponge,
+		QualifiedAliases: []catalog.Name{"neo", "neoforge"},
 	},
-	{
-		Product: ProductArclightFabric,
-		Title:   "Arclight Fabric",
-		Aliases: []productAlias{{"arclight-fabric", catalog.EcosystemUnspecified}},
-	},
-	{
-		Product: ProductCatServer,
-		Title:   "CatServer",
-		Aliases: []productAlias{{"catserver", catalog.EcosystemUnspecified}},
-	},
-	{
-		Product: ProductYouer,
-		Title:   "Youer",
-		Aliases: []productAlias{{"youer", catalog.EcosystemUnspecified}},
-	},
-	{
-		Product:   ProductSpongeVanilla,
-		Title:     "SpongeVanilla",
-		Ecosystem: catalog.EcosystemSponge,
-		Aliases: []productAlias{
-			{"sponge", catalog.EcosystemUnspecified},
-			{"spongevanilla", catalog.EcosystemUnspecified},
-			{"sponge", catalog.EcosystemSponge},
-			{"spongevanilla", catalog.EcosystemSponge},
-			{"vanilla", catalog.EcosystemSponge},
-			{"minecraft", catalog.EcosystemSponge},
-			{"mc", catalog.EcosystemSponge},
-		},
-	},
-	{
-		Product:   ProductSpongeForge,
-		Title:     "SpongeForge",
-		Ecosystem: catalog.EcosystemSponge,
-		Aliases: []productAlias{
-			{"spongeforge", catalog.EcosystemUnspecified},
-			{"spongeforge", catalog.EcosystemSponge},
-			{"forge", catalog.EcosystemSponge},
-		},
-	},
-	{
-		Product:   ProductSpongeNeo,
-		Title:     "SpongeNeo",
-		Ecosystem: catalog.EcosystemSponge,
-		Aliases: []productAlias{
-			{"spongeneo", catalog.EcosystemUnspecified},
-			{"spongeneo", catalog.EcosystemSponge},
-			{"neo", catalog.EcosystemSponge},
-			{"neoforge", catalog.EcosystemSponge},
-		},
-	},
-	{
-		Product:   ProductBungeeCord,
+	ProductBungeeCord: {
 		Title:     "BungeeCord",
 		Ecosystem: catalog.EcosystemBungeeCord,
-		Aliases: []productAlias{
-			{"bungeecord", catalog.EcosystemUnspecified},
-			{"bungeecord", catalog.EcosystemBungeeCord},
-		},
 	},
-	{
-		Product:   ProductVelocity,
+	ProductVelocity: {
 		Title:     "Velocity",
 		Ecosystem: catalog.EcosystemVelocity,
-		Aliases: []productAlias{
-			{"velocity", catalog.EcosystemUnspecified},
-			{"velocity", catalog.EcosystemVelocity},
-		},
 	},
-	{
-		Product:   ProductWaterfall,
+	ProductWaterfall: {
 		Title:     "Waterfall",
 		Ecosystem: catalog.EcosystemBungeeCord,
-		Aliases: []productAlias{
-			{"waterfall", catalog.EcosystemUnspecified},
-			{"waterfall", catalog.EcosystemBungeeCord},
-		},
 	},
 }
 
 // NormalizeProduct resolves a request against the server product
 // catalog. Provider is intentionally not considered.
 func NormalizeProduct(request catalog.VersionedRef) (Match, bool) {
-	name := catalog.Name(strings.ToLower(request.Name.String()))
-	for _, definition := range productDefinitions {
-		for _, alias := range definition.Aliases {
-			if alias.Name == name && alias.Ecosystem == request.Ecosystem {
-				return Match{
-					Product:   definition.Product,
-					Ecosystem: definition.Ecosystem,
-				}, true
-			}
+	name := strings.ToLower(request.Name.String())
+	ecosystem := request.Ecosystem
+	product := Product(name)
+	if definition, ok := productDefinitions[product]; ok &&
+		(ecosystem.IsUnspecified() || ecosystem == definition.Ecosystem) {
+		return Match{Product: product, Ecosystem: definition.Ecosystem}, true
+	}
+	for product, definition := range productDefinitions {
+		if !ecosystem.IsUnspecified() && ecosystem != definition.Ecosystem {
+			continue
+		}
+		if slices.Contains(definition.Aliases, catalog.Name(name)) ||
+			(!ecosystem.IsUnspecified() && slices.Contains(definition.QualifiedAliases, catalog.Name(name))) {
+			return Match{Product: product, Ecosystem: definition.Ecosystem}, true
 		}
 	}
 	return Match{}, false
@@ -404,7 +297,7 @@ func NormalizeProduct(request catalog.VersionedRef) (Match, bool) {
 // qualifier. It is used for persisted server declarations.
 func ParseProduct(name string) (Product, bool) {
 	match, ok := NormalizeProduct(catalog.VersionedRef{
-		Name: catalog.Name(strings.ToLower(strings.TrimSpace(name))),
+		Name: catalog.Name(strings.TrimSpace(name)),
 	})
 	return match.Product, ok
 }

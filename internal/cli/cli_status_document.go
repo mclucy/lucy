@@ -420,8 +420,7 @@ func statusLockPackageDirectories(
 		result = append(result, relative)
 	}
 	ecosystem := statusLockProductEcosystem(lock)
-	switch ecosystem.Family() {
-	case catalog.FamilyMod, catalog.FamilyPlugin:
+	if ecosystem.PackageDirectory() != "" {
 		directory, err := lock.PackageDirectory(&documentpkg.Package{
 			Environment: serverpkg.EnvironmentServer,
 			Ecosystem:   ecosystem,

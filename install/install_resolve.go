@@ -199,7 +199,7 @@ func (s *Service) resolveInstall(
 	if s.source != nil || len(opts.Adopted) > 0 {
 		packageRequest.Candidates = func(
 			ctx context.Context,
-			registry catalog.Registry,
+			registry catalog.Provider,
 			project, minecraft string,
 			ecosystem catalog.Ecosystem,
 		) ([]upstream.Candidate, error) {

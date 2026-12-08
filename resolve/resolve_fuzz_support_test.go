@@ -210,11 +210,11 @@ func (f *catalogueFixture) materialize(
 // from the fixture, mirroring the Modrinth fields resolution consumes.
 func (f *catalogueFixture) candidates(
 	_ context.Context,
-	registry catalog.Registry,
+	registry catalog.Provider,
 	project, minecraft string,
 	ecosystem catalog.Ecosystem,
 ) ([]upstream.Candidate, error) {
-	if registry != catalog.RegistryModrinth {
+	if registry != catalog.ProviderModrinth {
 		return nil, fmt.Errorf("fixture has no %s catalogue", registry)
 	}
 	var out []upstream.Candidate
@@ -260,7 +260,7 @@ func (f *catalogueFixture) candidates(
 				candidate.Dependencies = append(candidate.Dependencies, upstream.ProjectDependency{
 					Provider:  catalog.ProviderModrinth,
 					ProjectID: dependency.ProjectID,
-					Kind:      catalog.ParseDependencyKind(dependency.DependencyType),
+					Role:      catalog.ParseDependencyRole(dependency.DependencyType),
 				})
 			}
 			out = append(out, candidate)

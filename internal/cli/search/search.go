@@ -155,7 +155,7 @@ func actionSearch(
 	)
 	if err != nil {
 		errArg := query.FilterEcosystem.String()
-		if specifiedRegistry != catalog.RegistryUnspecified {
+		if specifiedRegistry != catalog.ProviderUnspecified {
 			errArg = specifiedRegistry.String()
 		}
 		return fmt.Errorf("%w: %s", err, errArg)
@@ -234,16 +234,13 @@ func searchEcosystem(value string) (catalog.Ecosystem, error) {
 	return ecosystem, nil
 }
 
-func searchRegistry(value string) (catalog.Registry, error) {
-	if value == "" {
-		return catalog.RegistryUnspecified, nil
+func searchRegistry(value string) (catalog.Provider, error) {
+	provider, ok := catalog.ParseProvider(value)
+	isExplicitSource := provider != catalog.ProviderUnspecified && provider != catalog.ProviderUnknown
+	if !ok || (isExplicitSource && !provider.IsPackageRegistry()) {
+		return catalog.ProviderUnknown, fmt.Errorf("invalid --registry %q", value)
 	}
-
-	registry, ok := catalog.ParseRegistry(value)
-	if !ok {
-		return catalog.RegistryUnknown, fmt.Errorf("invalid --registry %q", value)
-	}
-	return registry, nil
+	return provider, nil
 }
 
 func searchResultError(

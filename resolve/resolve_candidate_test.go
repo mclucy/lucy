@@ -318,7 +318,7 @@ func TestMetadataConflict(t *testing.T) {
 		Provider:  catalog.ProviderModrinth,
 		ProjectID: "target",
 		ReleaseID: "r1",
-		Kind:      catalog.DependencyKindIncompatible,
+		Role:      catalog.DependencyIncompatible,
 	}}
 	selected := document.Package{
 		Environment: serverpkg.EnvironmentServer,
@@ -362,7 +362,7 @@ func TestMetadataConflict(t *testing.T) {
 		Provider:  catalog.ProviderModrinth,
 		ProjectID: "demo",
 		ReleaseID: "r2",
-		Kind:      catalog.DependencyKindConflict,
+		Role:      catalog.DependencyConflict,
 	}}}
 	if detail, conflicting := metadataConflict(candidate, request, chosen, conflicts); !conflicting || detail != "modrinth:demo@r2" {
 		t.Fatalf("metadataConflict() reverse = %q, %v, want the selected package conflict", detail, conflicting)

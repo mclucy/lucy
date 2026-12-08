@@ -2,13 +2,13 @@ package artifact
 
 import (
 	"archive/zip"
+	"cmp"
 	"errors"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
-	"github.com/mclucy/lucy/internal/fn"
 	"github.com/mclucy/lucy/version"
 )
 
@@ -105,7 +105,7 @@ func translateSpongePlugin(
 		Ref:      catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(plugin.ID), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemSponge, Version: version.Version(v)},
 		FilePath: localPath,
 		Metadata: catalog.Metadata{
-			Title:       fn.Ternary(plugin.Name != "", plugin.Name, plugin.ID),
+			Title:       cmp.Or(plugin.Name, plugin.ID),
 			Description: plugin.Description,
 			License:     strings.Join(metadata.License, ", "),
 			Authors: translateSpongeContributors(
@@ -296,8 +296,8 @@ func translateSpongeDependencies(
 		LoadOrder string
 		Optional  bool
 	},
-) ([]Dependency, error) {
-	translated := make([]Dependency, 0, len(deps))
+) ([]catalog.Dependency, error) {
+	translated := make([]catalog.Dependency, 0, len(deps))
 	for _, dep := range deps {
 		id := strings.TrimSpace(dep.ID)
 		v := strings.TrimSpace(dep.Version)
@@ -308,11 +308,15 @@ func translateSpongeDependencies(
 		if err != nil {
 			return nil, err
 		}
+		role := catalog.DependencyRequired
+		if dep.Optional {
+			role = catalog.DependencyOptional
+		}
 		translated = append(
-			translated, Dependency{
+			translated, catalog.Dependency{
 				Ref:        catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(id), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemSponge},
 				Constraint: constraint,
-				Mandatory:  !dep.Optional,
+				Role:       role,
 			},
 		)
 	}

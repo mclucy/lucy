@@ -32,7 +32,7 @@ func quiltClientOnlyPackages(
 			quiltTestDependency(
 				"shared_id",
 				"",
-				catalog.DependencyKindRequired,
+				catalog.DependencyRequired,
 			),
 		),
 	)

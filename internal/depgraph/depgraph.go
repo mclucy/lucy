@@ -256,9 +256,9 @@ func BuildFromObservation(info *workspace.Workspace) (*Graph, error) {
 		}
 
 		for _, dep := range p.Dependencies {
-			depID := dep.ID.StringBase()
+			depID := dep.Ref.StringBase()
 
-			depEcosystem := dep.ID.Ecosystem
+			depEcosystem := dep.Ref.Ecosystem
 			if depEcosystem == catalog.EcosystemUnspecified {
 				depEcosystem = p.ID.Ecosystem
 			}

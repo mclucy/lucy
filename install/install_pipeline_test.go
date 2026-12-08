@@ -163,7 +163,7 @@ type pipelineSource struct {
 
 func (s *pipelineSource) Candidates(
 	context.Context,
-	catalog.Registry,
+	catalog.Provider,
 	string,
 	string,
 	catalog.Ecosystem,

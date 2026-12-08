@@ -172,7 +172,7 @@ func FuzzReadInfoFabric(f *testing.F) {
 			t.Context(), path, catalog.EcosystemFabric,
 		)
 
-		if catalog.ParseSide(side) == catalog.SideClient {
+		if strings.EqualFold(strings.TrimSpace(side), "client") {
 			// ReadModules excludes client-only descriptors from the deployable
 			// inventory. ReadInfo is metadata-only, so its result is not
 			// asserted here.
@@ -228,31 +228,31 @@ func FuzzReadInfoFabric(f *testing.F) {
 			}
 			expectedDependencies := map[string]expectedArtifactDependency{
 				dependencyID: {
-					kind: catalog.DependencyKindRequired, mandatory: true,
+					role: catalog.DependencyRequired,
 				},
 				"minecraft": {
-					kind: catalog.DependencyKindRequired, mandatory: true, wildcard: true,
+					role: catalog.DependencyServerProvided, wildcard: true,
 				},
 				"java": {
-					kind: catalog.DependencyKindRequired, mandatory: true, wildcard: true,
+					role: catalog.DependencyServerProvided, wildcard: true,
 				},
 				"fabricloader": {
-					kind: catalog.DependencyKindRequired, mandatory: true, wildcard: true,
+					role: catalog.DependencyServerProvided, wildcard: true,
 				},
 				"embedded-mod": {
-					kind: catalog.DependencyKindRequired, mandatory: true, wildcard: true,
+					role: catalog.DependencyRequired, wildcard: true,
 				},
 				"recommended-" + dependencyID: {
-					kind: catalog.DependencyKindRecommended,
+					role: catalog.DependencyRecommended,
 				},
 				"suggested-" + dependencyID: {
-					kind: catalog.DependencyKindSuggested,
+					role: catalog.DependencySuggested,
 				},
 				"breaks-" + dependencyID: {
-					kind: catalog.DependencyKindIncompatible, negated: true,
+					role: catalog.DependencyIncompatible, negated: true,
 				},
 				"conflicts-" + dependencyID: {
-					kind: catalog.DependencyKindConflict, negated: true,
+					role: catalog.DependencyConflict, negated: true,
 				},
 			}
 			embeddedDependencies := make(map[string]struct{}, 2)
@@ -263,18 +263,14 @@ func FuzzReadInfoFabric(f *testing.F) {
 				embeddedDependencies["embedded-mod"] = struct{}{}
 				embeddedDependencies[modID] = struct{}{}
 			}
-			for id, want := range expectedDependencies {
-				switch {
-				case id == "minecraft" || id == "java" || id == "fabricloader":
-					want.origin = catalog.DependencyServerProvided
-				default:
-					if _, embedded := embeddedDependencies[id]; embedded {
-						want.origin = catalog.DependencyEmbedded
-					} else {
-						want.origin = catalog.DependencyRegular
-					}
+			for id := range embeddedDependencies {
+				if want, ok := expectedDependencies[id]; ok &&
+					(want.role == catalog.DependencyRequired ||
+						want.role == catalog.DependencyRecommended ||
+						want.role == catalog.DependencySuggested) {
+					want.role = catalog.DependencyEmbedded
+					expectedDependencies[id] = want
 				}
-				expectedDependencies[id] = want
 			}
 			checkFabricPackageDependencies(t, engine, baseConstraint, info.Dependencies, expectedDependencies)
 		}
@@ -296,22 +292,22 @@ func FuzzReadInfoFabric(f *testing.F) {
 			provides: []string{"provided-alpha", "provided-zeta"},
 			path:     "",
 			dependencies: map[string]expectedModuleDependency{
-				dependencyID:   {kind: catalog.DependencyKindRequired, constraint: constraint},
-				"minecraft":    {kind: catalog.DependencyKindRequired, constraint: "*"},
-				"java":         {kind: catalog.DependencyKindRequired, constraint: "*"},
-				"fabricloader": {kind: catalog.DependencyKindRequired, constraint: "*"},
-				"embedded-mod": {kind: catalog.DependencyKindRequired, constraint: "*"},
+				dependencyID:   {kind: catalog.DependencyRequired, constraint: constraint},
+				"minecraft":    {kind: catalog.DependencyRequired, constraint: "*"},
+				"java":         {kind: catalog.DependencyRequired, constraint: "*"},
+				"fabricloader": {kind: catalog.DependencyRequired, constraint: "*"},
+				"embedded-mod": {kind: catalog.DependencyRequired, constraint: "*"},
 				"recommended-" + dependencyID: {
-					kind: catalog.DependencyKindRecommended, constraint: constraint,
+					kind: catalog.DependencyRecommended, constraint: constraint,
 				},
 				"suggested-" + dependencyID: {
-					kind: catalog.DependencyKindSuggested, constraint: constraint,
+					kind: catalog.DependencySuggested, constraint: constraint,
 				},
 				"breaks-" + dependencyID: {
-					kind: catalog.DependencyKindIncompatible, constraint: constraint,
+					kind: catalog.DependencyIncompatible, constraint: constraint,
 				},
 				"conflicts-" + dependencyID: {
-					kind: catalog.DependencyKindConflict, constraint: constraint,
+					kind: catalog.DependencyConflict, constraint: constraint,
 				},
 			},
 		})
@@ -333,10 +329,10 @@ func FuzzReadInfoFabric(f *testing.F) {
 			path:     jarPath,
 			dependencies: map[string]expectedModuleDependency{
 				"inner-required": {
-					kind: catalog.DependencyKindRequired, constraint: constraint,
+					kind: catalog.DependencyRequired, constraint: constraint,
 				},
 				"inner-suggested": {
-					kind: catalog.DependencyKindSuggested, constraint: constraint,
+					kind: catalog.DependencySuggested, constraint: constraint,
 				},
 			},
 		})
@@ -344,18 +340,16 @@ func FuzzReadInfoFabric(f *testing.F) {
 }
 
 type expectedArtifactDependency struct {
-	kind      catalog.DependencyKind
-	mandatory bool
-	origin    catalog.DependencyOrigin
-	negated   bool
-	wildcard  bool
+	role     catalog.DependencyRole
+	negated  bool
+	wildcard bool
 }
 
 func checkFabricPackageDependencies(
 	t *testing.T,
 	engine version.Engine,
 	base version.Expr,
-	dependencies []artifact.Dependency,
+	dependencies []catalog.Dependency,
 	expected map[string]expectedArtifactDependency,
 ) {
 	t.Helper()
@@ -374,14 +368,8 @@ func checkFabricPackageDependencies(
 			t.Fatalf("duplicate dependency %q", id)
 		}
 		seen[id] = struct{}{}
-		if dependency.Kind != want.kind {
-			t.Fatalf("dependency %q kind = %q, want %q", id, dependency.Kind, want.kind)
-		}
-		if dependency.Mandatory != want.mandatory {
-			t.Fatalf("dependency %q mandatory = %v, want %v", id, dependency.Mandatory, want.mandatory)
-		}
-		if dependency.Origin != want.origin {
-			t.Fatalf("dependency %q origin = %q, want %q", id, dependency.Origin, want.origin)
+		if dependency.Role != want.role {
+			t.Fatalf("dependency %q role = %q, want %q", id, dependency.Role, want.role)
 		}
 		if dependency.Ref.Ecosystem != catalog.EcosystemFabric {
 			t.Fatalf("dependency %q ecosystem = %q, want fabric", id, dependency.Ref.Ecosystem)
@@ -410,7 +398,7 @@ func checkFabricPackageDependencies(
 }
 
 type expectedModuleDependency struct {
-	kind       catalog.DependencyKind
+	kind       catalog.DependencyRole
 	constraint string
 }
 
@@ -470,10 +458,10 @@ func checkFabricModule(
 			t.Fatalf("module %q duplicate dependency %q", module.ID, dependency.ID)
 		}
 		seen[dependency.ID] = struct{}{}
-		if dependency.Kind != want.kind {
+		if dependency.Role != want.kind {
 			t.Fatalf(
 				"module %q dependency %q kind = %q, want %q",
-				module.ID, dependency.ID, dependency.Kind, want.kind,
+				module.ID, dependency.ID, dependency.Role, want.kind,
 			)
 		}
 		if dependency.Constraint != want.constraint {

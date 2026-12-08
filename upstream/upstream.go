@@ -1,8 +1,7 @@
 // Package upstream defines the core upstream abstraction layer.
 //
-// catalog.Provider identifies the execution layer that fetches metadata or
-// artifacts; catalog.Registry identifies a fully functional package repository
-// and is executed by exactly one provider. Provider capabilities implement the
+// catalog.Provider identifies the source for metadata or artifacts. A provider
+// may also serve a package registry. Provider capabilities implement the
 // small interfaces in this package; server-product operations consumed by
 // routing remain concrete loader methods. Provider selection,
 // unspecified-provider policy, and multi-provider execution strategies live

@@ -73,9 +73,9 @@ func quiltPackage(t *testing.T, path string) artifact.PackageInfo {
 
 func quiltDependency(
 	t *testing.T,
-	dependencies []artifact.Dependency,
+	dependencies []catalog.Dependency,
 	name string,
-) artifact.Dependency {
+) catalog.Dependency {
 	t.Helper()
 	for _, dependency := range dependencies {
 		if string(dependency.Ref.Name) == name {
@@ -83,7 +83,7 @@ func quiltDependency(
 		}
 	}
 	t.Fatalf("dependency %q not found in %+v", name, dependencies)
-	return artifact.Dependency{}
+	return catalog.Dependency{}
 }
 
 // quiltConstraintEngine binds the matcher to the grammar the reader actually
@@ -251,14 +251,8 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 	}
 
 	required := quiltDependency(t, info.Dependencies, "quilt-networking-api")
-	if required.Kind != catalog.DependencyKindRequired {
-		t.Fatalf("dependency kind = %q, want required", required.Kind)
-	}
-	if !required.Mandatory {
-		t.Fatalf("bare-string dependency is not mandatory")
-	}
-	if required.Origin != catalog.DependencyRegular {
-		t.Fatalf("dependency origin = %q, want regular", required.Origin)
+	if required.Role != catalog.DependencyRequired {
+		t.Fatalf("dependency kind = %q, want required", required.Role)
 	}
 	if required.Ref.Ecosystem != catalog.EcosystemQuilt {
 		t.Fatalf("dependency ecosystem = %q, want quilt", required.Ref.Ecosystem)
@@ -273,11 +267,8 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 	})
 
 	rendering := quiltDependency(t, info.Dependencies, "quilt-rendering-api")
-	if rendering.Kind != catalog.DependencyKindRequired {
-		t.Fatalf("dependency kind = %q, want required", rendering.Kind)
-	}
-	if !rendering.Mandatory {
-		t.Fatalf("object dependency is not mandatory")
+	if rendering.Role != catalog.DependencyRequired {
+		t.Fatalf("dependency kind = %q, want required", rendering.Role)
 	}
 	assertQuiltConstraint(t, rendering.Constraint, map[string]bool{
 		"0.5.0": false,
@@ -287,11 +278,8 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 	})
 
 	optional := quiltDependency(t, info.Dependencies, "sodium")
-	if optional.Kind != catalog.DependencyKindOptional {
-		t.Fatalf("optional dependency kind = %q, want optional", optional.Kind)
-	}
-	if optional.Mandatory {
-		t.Fatalf("optional dependency is mandatory")
+	if optional.Role != catalog.DependencyOptional {
+		t.Fatalf("optional dependency kind = %q, want optional", optional.Role)
 	}
 	assertQuiltConstraint(t, optional.Constraint, map[string]bool{
 		"0.5.2": true,
@@ -300,11 +288,8 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 	})
 
 	incompatible := quiltDependency(t, info.Dependencies, "old-lib")
-	if incompatible.Kind != catalog.DependencyKindIncompatible {
-		t.Fatalf("break kind = %q, want incompatible", incompatible.Kind)
-	}
-	if incompatible.Mandatory {
-		t.Fatalf("break is mandatory")
+	if incompatible.Role != catalog.DependencyIncompatible {
+		t.Fatalf("break kind = %q, want incompatible", incompatible.Role)
 	}
 	assertQuiltConstraint(t, incompatible.Constraint, map[string]bool{
 		"0.5.2": false,
@@ -313,8 +298,8 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 	})
 
 	wildcardBreak := quiltDependency(t, info.Dependencies, "conflicting-mod")
-	if wildcardBreak.Kind != catalog.DependencyKindIncompatible {
-		t.Fatalf("break kind = %q, want incompatible", wildcardBreak.Kind)
+	if wildcardBreak.Role != catalog.DependencyIncompatible {
+		t.Fatalf("break kind = %q, want incompatible", wildcardBreak.Role)
 	}
 	assertQuiltConstraint(t, wildcardBreak.Constraint, map[string]bool{
 		"0.0.0": false,

@@ -138,7 +138,7 @@ func (t Target) DescriptorLoader(ecosystem catalog.Ecosystem) catalog.Ecosystem 
 // never selects a provider on its own.
 type CandidateSource func(
 	ctx context.Context,
-	registry catalog.Registry,
+	registry catalog.Provider,
 	project, minecraft string,
 	ecosystem catalog.Ecosystem,
 ) ([]upstream.Candidate, error)

@@ -33,24 +33,19 @@ const (
 	EcosystemMCDR       Ecosystem = "mcdr"
 )
 
-// Family groups ecosystems whose packages deploy to the same kind of runtime.
-// One deployable artifact never spans two families.
-type Family uint8
+type ecosystemFamily uint8
 
 const (
-	FamilyNone Family = iota
-	// FamilyMod is a mod loader that runs inside the game server.
-	FamilyMod
-	// FamilyPlugin is a plugin API that a game server implements.
-	FamilyPlugin
-	// FamilyProxy is a plugin API that a network proxy implements.
-	FamilyProxy
+	familyNone ecosystemFamily = iota
+	familyMod
+	familyPlugin
+	familyProxy
 )
 
 type ecosystemDefinition struct {
 	title      string
 	searchable bool
-	family     Family
+	family     ecosystemFamily
 	// dialect is the version grammar of the ecosystem's descriptors.
 	dialect version.Dialect
 	// alsoLoads lists the other ecosystems whose packages a runtime of this
@@ -67,43 +62,43 @@ var ecosystemDefinitions = map[Ecosystem]ecosystemDefinition{
 	EcosystemFabric: {
 		title:      "Fabric",
 		searchable: true,
-		family:     FamilyMod,
+		family:     familyMod,
 		dialect:    version.DialectFabric,
 	},
 	EcosystemQuilt: {
 		title:      "Quilt",
 		searchable: true,
-		family:     FamilyMod,
+		family:     familyMod,
 		dialect:    version.DialectQuilt,
 		alsoLoads:  []Ecosystem{EcosystemFabric},
 	},
 	EcosystemForge: {
 		title:      "Forge",
 		searchable: true,
-		family:     FamilyMod,
+		family:     familyMod,
 		dialect:    version.DialectMaven,
 	},
 	EcosystemNeoForge: {
 		title:      "NeoForge",
 		searchable: true,
-		family:     FamilyMod,
+		family:     familyMod,
 		dialect:    version.DialectMaven,
 	},
 	EcosystemBukkit: {
 		title:      "Bukkit",
 		searchable: true,
-		family:     FamilyPlugin,
+		family:     familyPlugin,
 		dialect:    version.DialectOpaque,
 	},
 	EcosystemPaper: {
 		title:      "Paper",
 		searchable: true,
-		family:     FamilyPlugin,
+		family:     familyPlugin,
 		dialect:    version.DialectOpaque,
 		alsoLoads:  []Ecosystem{EcosystemBukkit},
 	},
-	EcosystemBungeeCord: {title: "BungeeCord", family: FamilyProxy},
-	EcosystemVelocity:   {title: "Velocity", family: FamilyProxy},
+	EcosystemBungeeCord: {title: "BungeeCord", family: familyProxy},
+	EcosystemVelocity:   {title: "Velocity", family: familyProxy},
 	EcosystemSponge:     {title: "Sponge"},
 	EcosystemMCDR:       {title: "MCDR", dialect: version.DialectMCDR},
 }
@@ -132,12 +127,30 @@ func (e Ecosystem) IsSearchable() bool {
 	return ecosystemDefinitions[e].searchable
 }
 
-func (e Ecosystem) Family() Family {
-	return ecosystemDefinitions[e].family
+func (e Ecosystem) ServesPackages() bool {
+	return ecosystemDefinitions[e].family != familyNone
+}
+
+// PackageDirectory gives the conventional content directory for game-server packages.
+func (e Ecosystem) PackageDirectory() string {
+	switch ecosystemDefinitions[e].family {
+	case familyMod:
+		return "mods"
+	case familyPlugin:
+		return "plugins"
+	case familyNone, familyProxy:
+		return ""
+	}
+	return ""
+}
+
+func (e Ecosystem) ConflictsInJAR(other Ecosystem) bool {
+	a, b := ecosystemDefinitions[e].family, ecosystemDefinitions[other].family
+	return a != familyNone && b != familyNone && a != b
 }
 
 func (e Ecosystem) IsModding() bool {
-	return e.Family() == FamilyMod
+	return ecosystemDefinitions[e].family == familyMod
 }
 
 // VersionDialect returns the version grammar of e's descriptors, or

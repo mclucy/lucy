@@ -164,8 +164,8 @@ func readInstallerProfile(
 	if !declaration.legacy && profile.Spec != 0 && profile.Spec != 1 {
 		return Installer{}, false, nil
 	}
-	product, ok := installerProduct(declaration.Product)
-	if !ok {
+	product := server.Product(strings.ToLower(declaration.Product))
+	if product.InstallerVersionArgument() == "" {
 		return Installer{}, false, nil
 	}
 
@@ -188,40 +188,13 @@ func readInstallerProfile(
 		product,
 	)
 
-	kind := installerKind(product)
 	return Installer{
-		Kind:          kind,
+		Kind:          InstallerKind(product.String() + "-installer"),
 		Product:       product,
 		LoaderVersion: loaderVersion,
 		Minecraft:     version.Version(minecraft),
 		FilePath:      filePath,
 	}, true, nil
-}
-
-func installerProduct(name string) (server.Product, bool) {
-	switch {
-	case strings.EqualFold(name, "neoforge"):
-		return server.ProductNeoForge, true
-	case strings.EqualFold(name, "forge"):
-		return server.ProductForge, true
-	default:
-		return server.ProductUnknown, false
-	}
-}
-
-func installerKind(product server.Product) InstallerKind {
-	switch product {
-	case server.ProductForge:
-		return InstallerForge
-	case server.ProductNeoForge:
-		return InstallerNeoForge
-	case server.ProductFabric:
-		return InstallerFabric
-	case server.ProductQuilt:
-		return InstallerQuilt
-	default:
-		return ""
-	}
 }
 
 // readInstallerVersionProfile reads the launcher profile that the install
@@ -259,7 +232,7 @@ func installerLoaderVersion(
 	product server.Product,
 ) version.Version {
 	candidates := []string{
-		installerArgumentValue(versionProfile, installerLoaderArgument(product)),
+		installerArgumentValue(versionProfile, product.InstallerVersionArgument()),
 		installerVersionFromDeclaration(declaration.Version, product),
 		installerVersionFromCoordinates(declaration.Path, minecraft, product),
 	}
@@ -269,17 +242,6 @@ func installerLoaderVersion(
 		}
 	}
 	return ""
-}
-
-func installerLoaderArgument(product server.Product) string {
-	switch product {
-	case server.ProductNeoForge:
-		return "--fml.neoForgeVersion"
-	case server.ProductForge:
-		return "--fml.forgeVersion"
-	default:
-		return ""
-	}
 }
 
 // installerArgumentValue returns the token after name. The launcher stores

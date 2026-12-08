@@ -37,7 +37,7 @@ type DescriptorModule struct {
 	// candidate is excluded from the dedicated server, so the resolver ignores
 	// such a requirement instead of reporting it missing.
 	ClientOnly     []string               `yaml:"client_only,omitempty" json:"client_only,omitempty"`
-	Side           Side                   `yaml:"side,omitempty" json:"side,omitempty"`
+	ClientSideOnly bool                   `yaml:"client_side_only,omitempty" json:"client_side_only,omitzero"`
 	FoliaSupported bool                   `yaml:"folia_supported,omitempty" json:"folia_supported,omitzero"`
 	APIVersion     string                 `yaml:"api_version,omitempty" json:"api_version,omitempty"`
 	Dependencies   []DescriptorDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
@@ -56,7 +56,7 @@ func (m DescriptorModule) ProvidedVersion(id string) version.Version {
 type DescriptorDependency struct {
 	ID            string         `yaml:"id" json:"id"`
 	Constraint    string         `yaml:"constraint,omitempty" json:"constraint,omitempty"`
-	Kind          DependencyKind `yaml:"kind" json:"kind"`
+	Role          DependencyRole `yaml:"role" json:"role"`
 	Ordering      string         `yaml:"ordering,omitempty" json:"ordering,omitempty"`
 	Phase         string         `yaml:"phase,omitempty" json:"phase,omitempty"`
 	Load          string         `yaml:"load,omitempty" json:"load,omitempty"`

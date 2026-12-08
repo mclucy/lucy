@@ -107,8 +107,8 @@ func TestPinnedVersionLookupRetriesFailedBatch(t *testing.T) {
 		if dependency.ReleaseID != "pinned-version" {
 			t.Errorf("dependency release = %q, want pinned-version", dependency.ReleaseID)
 		}
-		if dependency.Kind != catalog.DependencyKindRequired {
-			t.Errorf("dependency kind = %q, want required", dependency.Kind)
+		if dependency.Role != catalog.DependencyRequired {
+			t.Errorf("dependency kind = %q, want required", dependency.Role)
 		}
 	}
 	if fallbackRequests != 1 {

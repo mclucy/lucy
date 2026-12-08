@@ -23,16 +23,6 @@ import (
 // merges unbounded.
 const backtrackLimit = 10000
 
-// catalogueRegistry names the registry that serves a package provider. Only a
-// provider backing a registry can answer catalogue queries.
-func catalogueRegistry(provider catalog.Provider) catalog.Registry {
-	registry, ok := provider.Registry()
-	if !ok {
-		return catalog.RegistryUnspecified
-	}
-	return registry
-}
-
 // selectionState owns the branch-local graph of the package search: the
 // chosen packages, the incompatibilities their metadata declares, and the
 // packages an exact release demand pins. An artifact and its declarations
@@ -223,7 +213,7 @@ func releaseDependencies(
 			Provider:  dep.Provider,
 			ProjectID: dep.ProjectID,
 			ReleaseID: dep.ReleaseID,
-			Kind:      dep.Kind,
+			Role:      dep.Role,
 		}
 	}
 	return out
@@ -242,7 +232,7 @@ func candidateDependencies(
 			Provider:  dep.Provider,
 			ProjectID: dep.ProjectID,
 			ReleaseID: dep.ReleaseID,
-			Kind:      dep.Kind,
+			Role:      dep.Role,
 		}
 	}
 	return out
@@ -870,7 +860,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				learned = pinnedEdges[r.key]
 			} else if expandDependencies {
 				for _, dep := range candidate.Dependencies {
-					if dep.Kind == catalog.DependencyKindRequired || (withOptional && dep.Kind == catalog.DependencyKindOptional) {
+					if dep.Role == catalog.DependencyRequired || (withOptional && dep.Role == catalog.DependencyOptional) {
 						var hints []releaseHint
 						if dep.ReleaseID != "" {
 							hints = append(hints, releaseHint{releaseID: dep.ReleaseID})
@@ -885,13 +875,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 							origin:       originDependency,
 							releaseHints: hints,
 						}
-						if dep.Kind == catalog.DependencyKindRequired {
+						if dep.Role == catalog.DependencyRequired {
 							dependency.dependencyOf = catalog.Ref{
 								Provider: r.key.provider,
 								Name:     catalog.Name(r.key.project),
 							}
 						}
-						if dep.Kind == catalog.DependencyKindOptional {
+						if dep.Role == catalog.DependencyOptional {
 							dependency.requirements = []document.RequirementBinding{
 								{
 									Reference: dep.Provider.String() + ":" + dep.ProjectID,

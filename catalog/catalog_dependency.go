@@ -1,42 +1,63 @@
 package catalog
 
-import "github.com/mclucy/lucy/version"
+import (
+	"strings"
 
-// DependencyOrigin identifies how a dependency is satisfied.
-type DependencyOrigin string
-
-const (
-	DependencyRegular        DependencyOrigin = "regular"
-	DependencyServerProvided DependencyOrigin = "server-provided"
-	DependencyEmbedded       DependencyOrigin = "embedded"
+	"github.com/mclucy/lucy/version"
 )
 
-func NormalizeDependencyOrigin(origin DependencyOrigin) DependencyOrigin {
-	if origin == "" {
-		return DependencyRegular
+type DependencyRole string
+
+const (
+	DependencyUnknown        DependencyRole = ""
+	DependencyRequired       DependencyRole = "required"
+	DependencyOptional       DependencyRole = "optional"
+	DependencyRecommended    DependencyRole = "recommended"
+	DependencySuggested      DependencyRole = "suggested"
+	DependencyConflict       DependencyRole = "conflict"
+	DependencyIncompatible   DependencyRole = "incompatible"
+	DependencyEmbedded       DependencyRole = "embedded"
+	DependencyServerProvided DependencyRole = "server-provided"
+	DependencyPython         DependencyRole = "python"
+)
+
+func ParseDependencyRole(s string) DependencyRole {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "required", "mandatory":
+		return DependencyRequired
+	case "optional":
+		return DependencyOptional
+	case "recommended", "recommends":
+		return DependencyRecommended
+	case "suggested", "suggests":
+		return DependencySuggested
+	case "conflict", "conflicts", "discouraged":
+		return DependencyConflict
+	case "incompatible", "breaks":
+		return DependencyIncompatible
+	case "embedded":
+		return DependencyEmbedded
+	case "server-provided":
+		return DependencyServerProvided
+	case "python":
+		return DependencyPython
+	default:
+		return DependencyUnknown
 	}
-	return origin
 }
 
-func (d Dependency) IsServerProvided() bool {
-	return NormalizeDependencyOrigin(d.Origin) == DependencyServerProvided
-}
-
-func (d Dependency) IsEmbedded() bool {
-	return NormalizeDependencyOrigin(d.Origin) == DependencyEmbedded
-}
-
-// Dependency is a package dependency request. Constraint is a 2D array whose
-// outer array is OR and inner array is AND; nil or empty means no constraint.
-// ID.Version is always empty because Constraint carries the version selector.
+// Constraint carries the selector, so Ref.Version is empty.
 //
-// DependencyOrigin records how the dependency is satisfied. Regular
-// dependencies resolve through upstream providers, server-provided
-// dependencies come from the server environment, and embedded dependencies
-// are physically bundled inside the parent artifact.
+// Role records the relation a descriptor declares and may also record where a
+// dependency is satisfied. Delivery records where a dependency is satisfied
+// when the role only names the relation, such as an incompatible dependency
+// the server provides, so neither fact replaces the other. Mandatory keeps the
+// requirement strength the descriptor declared, so a recommended dependency
+// that the server provides stays optional.
 type Dependency struct {
-	ID         VersionedRef
-	Constraint version.Expr
-	Mandatory  bool
-	Origin     DependencyOrigin
+	Ref        VersionedRef   `json:"ref" yaml:"ref"`
+	Constraint version.Expr   `json:"constraint,omitempty" yaml:"constraint,omitempty"`
+	Role       DependencyRole `json:"role" yaml:"role"`
+	Delivery   DependencyRole `json:"delivery,omitempty" yaml:"delivery,omitempty"`
+	Mandatory  bool           `json:"mandatory,omitempty" yaml:"mandatory,omitempty"`
 }

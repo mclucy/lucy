@@ -1,6 +1,7 @@
 package info
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -292,7 +293,7 @@ func infoLinkLabel(kind string) string {
 }
 
 func infoArtifactDependencies(
-	dependencies []artifact.Dependency,
+	dependencies []catalog.Dependency,
 ) ([]infoDependency, []infoDependency, []infoDependency) {
 	all := make([]infoDependency, 0, len(dependencies))
 	needs := make([]infoDependency, 0, len(dependencies))
@@ -304,24 +305,29 @@ func infoArtifactDependencies(
 		}
 		constraint := dependency.Constraint
 		relationship := ""
-		switch dependency.Kind {
-		case catalog.DependencyKindIncompatible, catalog.DependencyKindConflict:
-			relationship = string(dependency.Kind)
+		distribution := infoDistributionSeparate
+		required := dependency.Mandatory ||
+			dependency.Role == catalog.DependencyRequired
+		switch cmp.Or(dependency.Delivery, dependency.Role) {
+		case catalog.DependencyEmbedded:
+			distribution = infoDistributionBundled
+		case catalog.DependencyServerProvided:
+			distribution = infoDistributionServer
+		}
+		switch dependency.Role {
+		case catalog.DependencyIncompatible, catalog.DependencyConflict:
+			relationship = string(dependency.Role)
 			constraint = constraint.Negate()
 		}
 		projected := infoDependency{
 			Ref:          ref,
 			Constraint:   infoConstraintText(constraint),
-			Distribution: infoDependencyDistribution(dependency.Origin),
-			Required:     dependency.Mandatory,
+			Distribution: distribution,
+			Required:     required,
 			Relationship: relationship,
 		}
 		all = append(all, projected)
-		if relationship != "" {
-			continue
-		}
-		switch projected.Distribution {
-		case infoDistributionBundled, infoDistributionServer:
+		if relationship != "" || distribution != infoDistributionSeparate {
 			continue
 		}
 		if projected.Required {
@@ -331,19 +337,6 @@ func infoArtifactDependencies(
 		}
 	}
 	return needs, optional, all
-}
-
-func infoDependencyDistribution(
-	origin catalog.DependencyOrigin,
-) string {
-	switch catalog.NormalizeDependencyOrigin(origin) {
-	case catalog.DependencyEmbedded:
-		return infoDistributionBundled
-	case catalog.DependencyServerProvided:
-		return infoDistributionServer
-	default:
-		return infoDistributionSeparate
-	}
 }
 
 // infoConstraintText renders a descriptor constraint as an actionable string.

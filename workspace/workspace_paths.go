@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/workspace/discovery"
 	"unknwon.dev/ini/v2"
@@ -36,15 +35,11 @@ func packageSearchPaths(
 			continue
 		}
 
-		var path string
-		switch offer.Ecosystem.Family() {
-		case catalog.FamilyMod:
-			path = filepath.Join(root, "mods")
-		case catalog.FamilyPlugin:
-			path = filepath.Join(root, "plugins")
-		default:
+		folder := offer.Ecosystem.PackageDirectory()
+		if folder == "" {
 			continue
 		}
+		path := filepath.Join(root, folder)
 
 		duplicate := slices.Contains(paths, path)
 		if !duplicate {

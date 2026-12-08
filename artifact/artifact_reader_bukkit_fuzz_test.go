@@ -160,8 +160,12 @@ func FuzzReadInfoBukkit(f *testing.F) {
 				t.Fatalf("duplicate dependency %q", id)
 			}
 			seen[id] = struct{}{}
-			if dependency.Mandatory != mandatory {
-				t.Fatalf("dependency %q mandatory = %v, want %v", id, dependency.Mandatory, mandatory)
+			wantRole := catalog.DependencyOptional
+			if mandatory {
+				wantRole = catalog.DependencyRequired
+			}
+			if dependency.Role != wantRole {
+				t.Fatalf("dependency %q role = %q, want %q", id, dependency.Role, wantRole)
 			}
 			if dependency.Ref.Ecosystem != expectedPlatform {
 				t.Fatalf(

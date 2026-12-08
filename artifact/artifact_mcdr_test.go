@@ -52,7 +52,7 @@ func TestReadModulesMCDRReadsRequirementsFile(t *testing.T) {
 	}
 	var python []string
 	for _, dependency := range modules[0].Dependencies {
-		if dependency.Kind == catalog.DependencyKindPython {
+		if dependency.Role == catalog.DependencyPython {
 			python = append(python, dependency.ID)
 		}
 	}
@@ -99,7 +99,7 @@ func TestReadModulesMCDRDefaultsRequirementsFile(t *testing.T) {
 	}
 	var python []string
 	for _, dependency := range modules[0].Dependencies {
-		if dependency.Kind == catalog.DependencyKindPython {
+		if dependency.Role == catalog.DependencyPython {
 			python = append(python, dependency.ID)
 		}
 	}

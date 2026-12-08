@@ -83,14 +83,14 @@ func BenchmarkPackageSearch(b *testing.B) {
 						c.Dependencies = []upstream.ProjectDependency{{
 							Provider:  catalog.ProviderModrinth,
 							ProjectID: fmt.Sprintf("pkg%04d", i+1),
-							Kind:      catalog.DependencyKindRequired,
+							Role:      catalog.DependencyRequired,
 						}}
 					}
 					if shape == "locked-add" && i == 463 {
 						c.Dependencies = []upstream.ProjectDependency{{
 							Provider:  catalog.ProviderModrinth,
 							ProjectID: "pkg0462",
-							Kind:      catalog.DependencyKindRequired,
+							Role:      catalog.DependencyRequired,
 						}}
 					}
 				}
@@ -128,7 +128,7 @@ func BenchmarkPackageSearch(b *testing.B) {
 				}},
 				Target:             fuzzTarget,
 				ExpandDependencies: true,
-				Candidates: func(_ context.Context, _ catalog.Registry, name, _ string, _ catalog.Ecosystem) ([]upstream.Candidate, error) {
+				Candidates: func(_ context.Context, _ catalog.Provider, name, _ string, _ catalog.Ecosystem) ([]upstream.Candidate, error) {
 					lookups.Add(1)
 					return builds[name], nil
 				},

@@ -480,7 +480,7 @@ func (a *packageAdopter) probeMCDR(
 	}
 	candidates, err := a.service.source.Candidates(
 		ctx,
-		catalog.RegistryMCDR,
+		catalog.ProviderMCDR,
 		moduleID,
 		string(a.manifest.Server.Minecraft),
 		catalog.EcosystemMCDR,
@@ -1057,7 +1057,7 @@ func (a *packageAdopter) reportMissingModules(
 		path := a.displayPath(proposal.pkg.Path)
 		for _, module := range proposal.modules {
 			for _, dependency := range module.Dependencies {
-				if dependency.Kind != catalog.DependencyKindRequired {
+				if dependency.Role != catalog.DependencyRequired {
 					continue
 				}
 				id := dependency.ID

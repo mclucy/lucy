@@ -79,20 +79,16 @@ func decodeNeoForgeDescriptor(
 		return &decodedDescriptor{Nested: nested}, nil
 	}
 
-	var origins map[string]catalog.DependencyOrigin
-	var embeddedDependencies []Dependency
+	var embeddedModIDs map[string]bool
+	var embeddedDependencies []catalog.Dependency
 	if packageView {
-		embeddedModIDs := jarjarEmbeddedModIDs(
+		embeddedModIDs = jarjarEmbeddedModIDs(
 			zipRdr,
 			jarjarMeta,
 			func(nested *zip.Reader) (*decodedModsToml, error) {
 				return readNeoforgeDescriptor(nested, minecraft, nil)
 			},
 		)
-		origins = make(map[string]catalog.DependencyOrigin, len(embeddedModIDs))
-		for id := range embeddedModIDs {
-			origins[id] = catalog.DependencyEmbedded
-		}
 		embeddedDependencies, err = jarjarEmbeddedDependencies(jarjarMeta)
 		if err != nil {
 			return nil, err
@@ -105,7 +101,7 @@ func decodeNeoForgeDescriptor(
 		member,
 		catalog.EcosystemNeoForge,
 		packageView,
-		origins,
+		embeddedModIDs,
 		embeddedDependencies,
 	)
 	if err != nil {

@@ -58,7 +58,7 @@ func ProjectNameCandidates(s string) []catalog.Name {
 		return []catalog.Name{written}
 	}
 	candidates := []catalog.Name{written}
-	slug := ToProjectName(s)
+	slug := ToProjectName(written.String())
 	for _, candidate := range []catalog.Name{
 		slug,
 		catalog.Name(strings.ReplaceAll(slug.String(), "-", "_")),
@@ -79,9 +79,7 @@ func isProjectID(name string) bool {
 		return false
 	}
 	for _, r := range name {
-		letter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
-		digit := r >= '0' && r <= '9'
-		if !letter && !digit {
+		if !asciiAlphanumeric(r) {
 			return false
 		}
 	}
@@ -93,39 +91,53 @@ func isProjectID(name string) bool {
 // punctuation is preserved: names may also be Maven coordinates or provider
 // paths such as "owner/name".
 func ToProjectName(s string) catalog.Name {
-	var name strings.Builder
-	separator := false
-	for _, r := range strings.TrimSpace(s) {
-		if r == '_' || unicode.IsSpace(r) {
-			separator = name.Len() > 0
-			continue
-		}
-		if separator {
-			name.WriteByte('-')
-			separator = false
-		}
-		name.WriteRune(unicode.ToLower(r))
-	}
-	return catalog.Name(name.String())
+	return catalog.Name(normalizeName(s, '-', func(r rune) bool {
+		return r == '_' || unicode.IsSpace(r)
+	}))
 }
 
 // Slug joins the ASCII letter and digit runs of s with hyphens, producing one
 // lowercase path segment.
 func Slug(s string) string {
-	var slug strings.Builder
-	separator := false
-	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			if separator && slug.Len() > 0 {
-				slug.WriteByte('-')
-			}
-			slug.WriteRune(r)
-			separator = false
+	return normalizeName(s, '-', func(r rune) bool {
+		return !asciiAlphanumeric(r)
+	})
+}
+
+// UnicodeSlug preserves non-ASCII letters and digits in a project slug.
+func UnicodeSlug(s string) string {
+	return normalizeName(s, '-', func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+// PythonName gives the lookup alias for a Python package. Try its literal ID first.
+func PythonName(s string) string {
+	return normalizeName(s, '_', func(r rune) bool {
+		return r == '-' || r == '_' || r == '.' || unicode.IsSpace(r)
+	})
+}
+
+func normalizeName(s string, separator byte, separates func(rune) bool) string {
+	var name strings.Builder
+	var pending bool
+	for _, r := range s {
+		r = unicode.ToLower(r)
+		if separates(r) {
+			pending = name.Len() != 0
 			continue
 		}
-		separator = true
+		if pending {
+			name.WriteByte(separator)
+			pending = false
+		}
+		name.WriteRune(r)
 	}
-	return slug.String()
+	return name.String()
+}
+
+func asciiAlphanumeric(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 }
 
 func parseProvider(s string) (catalog.Provider, string, error) {
@@ -134,7 +146,7 @@ func parseProvider(s string) (catalog.Provider, string, error) {
 		return catalog.ProviderUnspecified, s, nil
 	}
 	key := strings.TrimSpace(s[:colon])
-	provider, ok := catalog.ParseProvider(strings.ToLower(key))
+	provider, ok := catalog.ParseProvider(key)
 	if !ok || provider == catalog.ProviderUnspecified {
 		return catalog.ProviderUnknown, "", fmt.Errorf("%w: unknown provider %q", ESyntax, key)
 	}

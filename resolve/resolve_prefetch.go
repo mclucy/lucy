@@ -19,7 +19,7 @@ const prefetchLimit = 8
 // listingKey identifies one candidate listing. A listing answers the same
 // builds whatever selectors a search applies, so it does not name them.
 type listingKey struct {
-	registry  catalog.Registry
+	provider  catalog.Provider
 	project   string
 	minecraft string
 	ecosystem catalog.Ecosystem
@@ -27,7 +27,7 @@ type listingKey struct {
 
 func listingKeyFor(key projectKey, minecraft string) listingKey {
 	return listingKey{
-		catalogueRegistry(key.provider),
+		key.provider,
 		key.project,
 		minecraft,
 		key.ecosystem,
@@ -206,7 +206,7 @@ func (p *prefetcher) startListing(key listingKey) {
 		defer p.release()
 		list, err := p.source(
 			p.ctx,
-			key.registry,
+			key.provider,
 			key.project,
 			key.minecraft,
 			key.ecosystem,
@@ -243,7 +243,7 @@ func (p *prefetcher) list(
 		}
 		return p.source(
 			ctx,
-			listing.registry,
+			listing.provider,
 			listing.project,
 			listing.minecraft,
 			listing.ecosystem,

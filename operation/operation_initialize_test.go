@@ -32,7 +32,7 @@ type initializeTestSource struct{}
 
 func (initializeTestSource) Candidates(
 	context.Context,
-	catalog.Registry,
+	catalog.Provider,
 	string,
 	string,
 	catalog.Ecosystem,
@@ -77,7 +77,7 @@ type initializeInstallSource struct{}
 
 func (initializeInstallSource) Candidates(
 	context.Context,
-	catalog.Registry,
+	catalog.Provider,
 	string,
 	string,
 	catalog.Ecosystem,
