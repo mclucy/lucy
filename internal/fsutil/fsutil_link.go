@@ -29,7 +29,11 @@ func Materialize(src, dst string, perm os.FileMode, mode linkmode.Mode) error {
 	defer dir.Close()
 	temporary := "." + filepath.Base(dst) + "." + rand.Text()
 	if !placeFileAt(dir, temporary, src, perm, mode) {
-		return copyFile(src, dst, perm)
+		in, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		return errors.Join(atomicCopy(in, dst, perm), in.Close())
 	}
 	if err := os.Rename(filepath.Join(parent, temporary), dst); err != nil {
 		return errors.Join(err, os.Remove(filepath.Join(parent, temporary)))
@@ -37,11 +41,9 @@ func Materialize(src, dst string, perm os.FileMode, mode linkmode.Mode) error {
 	return nil
 }
 
-// placeFileAt creates name in dir with the content of src through a hardlink
-// or a clone and reports whether one succeeded. name must be absent, and a
-// failed attempt leaves it absent, so the caller copies the bytes instead.
-// Each operation resolves name relative to dir, so a path change above dir
-// cannot redirect the write.
+// placeFileAt creates name in dir through a hardlink or a clone and reports
+// whether one succeeded. A failed attempt leaves name absent, so the caller
+// copies the bytes instead.
 func placeFileAt(dir *os.File, name, src string, perm os.FileMode, mode linkmode.Mode) bool {
 	if mode == linkmode.Hardlink && linkSourceHasPerm(src, perm) && linkAt(src, dir, name) == nil {
 		return true
@@ -49,9 +51,8 @@ func placeFileAt(dir *os.File, name, src string, perm os.FileMode, mode linkmode
 	return cloneAt(src, dir, name, perm) == nil
 }
 
-// linkSourceHasPerm reports whether src is a regular file that already
-// carries perm. A hardlink applies only then, because the destination shares
-// the source inode and its mode.
+// linkSourceHasPerm reports whether src already carries perm; a hardlink
+// shares the source inode, so chmod would change the source.
 func linkSourceHasPerm(src string, perm os.FileMode) bool {
 	info, err := os.Lstat(src)
 	return err == nil && info.Mode().IsRegular() && info.Mode().Perm() == perm

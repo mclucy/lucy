@@ -34,33 +34,6 @@ func New(config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpClient := config.HTTPClient
-	ownsHTTP := false
-	if httpClient == nil {
-		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
-			httpClient = &http.Client{
-				Transport:     transport.Clone(),
-				Timeout:       requestTimeout,
-				CheckRedirect: safeRedirect,
-			}
-		} else {
-			httpClient = &http.Client{Timeout: requestTimeout, CheckRedirect: safeRedirect}
-		}
-		ownsHTTP = true
-	} else {
-		cloned := *httpClient
-		previous := cloned.CheckRedirect
-		cloned.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-			if err := safeRedirect(request, via); err != nil {
-				return err
-			}
-			if previous != nil {
-				return previous(request, via)
-			}
-			return nil
-		}
-		httpClient = &cloned
-	}
 	return &Client{
 		disabled:  config.Disabled,
 		directory: config.Directory,
@@ -69,16 +42,40 @@ func New(config Config) (*Client, error) {
 		version:   config.LucyVersion,
 		commit:    config.LucyCommit,
 		logger:    config.Logger,
-		http:      httpClient,
-		ownsHTTP:  ownsHTTP,
+		http:      telemetryHTTPClient(config.HTTPClient),
+		ownsHTTP:  config.HTTPClient == nil,
 		now:       config.Now,
 		sem:       make(chan struct{}, 1),
 		uploadSem: make(chan struct{}, 1),
 	}, nil
 }
 
+// telemetryHTTPClient bounds every request and restricts redirects. A caller's
+// client is copied, so the caller keeps its own policy.
+func telemetryHTTPClient(supplied *http.Client) *http.Client {
+	if supplied == nil {
+		client := &http.Client{Timeout: requestTimeout, CheckRedirect: safeRedirect}
+		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+			client.Transport = transport.Clone()
+		}
+		return client
+	}
+	cloned := *supplied
+	previous := cloned.CheckRedirect
+	cloned.CheckRedirect = func(request *http.Request, via []*http.Request) error {
+		if err := safeRedirect(request, via); err != nil {
+			return err
+		}
+		if previous != nil {
+			return previous(request, via)
+		}
+		return nil
+	}
+	return &cloned
+}
+
 func (c *Client) Close() error {
-	if c.ownsHTTP && c.http != nil {
+	if c.ownsHTTP {
 		c.http.CloseIdleConnections()
 	}
 	return nil
@@ -106,11 +103,7 @@ func (c *Client) Enabled(ctx context.Context) (bool, error) {
 // RecordEvent records one invocation observation. Callers own InvocationID.
 func (c *Client) RecordEvent(ctx context.Context, event Event) (Submission, error) {
 	return c.enqueue(ctx, recordTypeEvent, func(state *persistedState, _ string, now time.Time) (payloadResult, error) {
-		prepared, err := c.prepareEvent(event, now)
-		if err != nil {
-			return payloadResult{}, err
-		}
-		return payloadResult{Payload: c.buildEventPayload(prepared, state)}, nil
+		return buildEventPayload(c, event, state, now)
 	})
 }
 
@@ -119,26 +112,7 @@ func (c *Client) RecordEvent(ctx context.Context, event Event) (Submission, erro
 // Reason explains the refusal.
 func (c *Client) SubmitReport(ctx context.Context, report Report) (Submission, error) {
 	return c.enqueue(ctx, recordTypeReport, func(state *persistedState, id string, now time.Time) (payloadResult, error) {
-		prepared, truncated, err := c.prepareReport(report, now)
-		if err != nil {
-			return payloadResult{}, err
-		}
-		return payloadResult{
-			Payload: reportPayload{
-				ReportID:       id,
-				InstallationID: state.InstallationID,
-				InvocationID:   prepared.invocationID,
-				Kind:           string(prepared.kind),
-				Agent:          prepared.agent,
-				Model:          prepared.model,
-				Stack:          prepared.stack,
-				CreatedAt:      prepared.createdAt.Format(time.RFC3339),
-				SchemaVersion:  SchemaVersion,
-				Body:           prepared.body,
-			},
-			BodyBytes: int64(len(prepared.body)),
-			Truncated: truncated,
-		}, nil
+		return buildReportPayload(report, state, id, now)
 	})
 }
 
@@ -253,13 +227,10 @@ func (c *Client) effective(state *persistedState) (bool, CollectionPolicy, SkipR
 	if environmentDisabled() {
 		return false, policy, SkipEnvironment
 	}
-	if policy == CollectionOptOut {
+	switch {
+	case policy == CollectionOptOut:
 		return false, policy, SkipDisabled
-	}
-	if policy == CollectionOptIn {
-		return true, policy, SkipNone
-	}
-	if channelCollectsByDefault(c.channel) {
+	case policy == CollectionOptIn, c.channel == "alpha", c.channel == "beta":
 		return true, policy, SkipNone
 	}
 	return false, policy, SkipDisabled
@@ -269,10 +240,6 @@ func (c *Client) debug(message string, fields ...any) {
 	if c.logger != nil {
 		c.logger.Debug(message, fields...)
 	}
-}
-
-func ignoreLockBusy(err error) bool {
-	return errors.Is(err, errLockBusy)
 }
 
 // safeRedirect keeps telemetry on the configured origin.

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/cache"
@@ -31,13 +31,11 @@ type ServerTree struct{}
 func (Mrpack) isSource()     {}
 func (ServerTree) isSource() {}
 
-// Plan describes a source before or after materialization.
-//
-// ServerFiles counts the files written to the destination, Overrides counts
-// those taken from override folders, and Bytes sums their sizes. Tree sources
-// leave Minecraft, Product, and CoreVersion empty; discovery determines them
-// after materialization.
-type Plan struct {
+// Result reports what Materialize wrote and what it intentionally skipped.
+// ServerFiles counts the files written, Overrides those taken from override
+// folders, and Bytes their total size. Skipped lists the source paths of
+// client-only entries that were not written.
+type Result struct {
 	Source        Source
 	Name          string
 	VersionID     string
@@ -48,12 +46,6 @@ type Plan struct {
 	SkippedClient int
 	Overrides     int
 	Bytes         int64
-}
-
-// Result reports what Materialize wrote and what it intentionally skipped.
-// Skipped lists the source paths of client-only entries that were not written.
-type Result struct {
-	Plan
 	Skipped       []string
 	overridePaths map[string]struct{}
 }
@@ -102,9 +94,7 @@ func (FileProgress) isEvent() {}
 func (FileDone) isEvent()     {}
 
 // Progress receives download events; nil reports nothing. Materialize may
-// transfer independent files at once. It sends events one at a time, and the
-// events of one file keep their order, but events of different files
-// interleave.
+// transfer independent files at once, so events of different files interleave.
 type Progress func(Event)
 
 // Report sends event when a callback is set.
@@ -128,16 +118,9 @@ func (e *FormatError) Error() string {
 	return e.Reason
 }
 
-// Inspect detects the source format and reads declarative metadata without
-// writing or downloading anything.
-func Inspect(ctx context.Context, path string) (*Plan, error) {
-	return inspect(ctx, path)
-}
-
 // Materialize writes the server-side contents of path into dest. Unix file
 // modes are sanitized; symlinks, devices, and paths escaping dest are
 // rejected. network may be nil only when the source needs no downloads.
-// progress may be nil; it reports nothing.
 func Materialize(
 	ctx context.Context,
 	path, dest string,
@@ -159,23 +142,21 @@ const (
 	RejectionInvalidModpack
 )
 
+var rejectionLabels = [...]string{
+	"unsupported archive",
+	"client pack",
+	"launcher instance",
+	"world-only archive",
+	"unrecognized source",
+	"invalid modpack",
+}
+
 // String returns the user-facing name of the rejection.
 func (r Rejection) String() string {
-	switch r {
-	case RejectionUnsupportedArchive:
-		return "unsupported archive"
-	case RejectionClientPack:
-		return "client pack"
-	case RejectionLauncherInstance:
-		return "launcher instance"
-	case RejectionWorldOnly:
-		return "world-only archive"
-	case RejectionUnrecognizedSource:
-		return "unrecognized source"
-	case RejectionInvalidModpack:
-		return "invalid modpack"
+	if r == 0 || int(r) > len(rejectionLabels) {
+		return ""
 	}
-	return ""
+	return rejectionLabels[r-1]
 }
 
 // Fixed import limits. A source beyond one of them is rejected before any
@@ -221,14 +202,14 @@ type item struct {
 
 // layout is a validated, ordered plan ready for materialization.
 type layout struct {
-	plan      Plan
+	result    Result
 	items     []*item
-	skipped   []string
 	downloads int
 }
 
 func newLayout(items []*item, skipped []string) (*layout, error) {
-	lay := &layout{items: items, skipped: skipped}
+	lay := &layout{items: items}
+	lay.result.Skipped = skipped
 	for _, it := range items {
 		if it.dir {
 			continue
@@ -236,33 +217,30 @@ func newLayout(items []*item, skipped []string) (*layout, error) {
 		if it.size > maxFileBytes {
 			return nil, limitError(
 				"%s is %d bytes, above the %d byte file limit",
-				it.rel,
-				it.size,
-				maxFileBytes,
+				it.rel, it.size, maxFileBytes,
 			)
 		}
-		lay.plan.ServerFiles++
-		lay.plan.Bytes += it.size
+		lay.result.ServerFiles++
+		lay.result.Bytes += it.size
 		if it.layer != layerBase {
-			lay.plan.Overrides++
+			lay.result.Overrides++
 		}
 		if it.download != nil {
 			lay.downloads++
 		}
 	}
-	if lay.plan.Bytes > maxExtractedBytes {
+	if lay.result.Bytes > maxExtractedBytes {
 		return nil, limitError(
 			"server files total %d bytes, above the %d byte limit",
-			lay.plan.Bytes,
-			maxExtractedBytes,
+			lay.result.Bytes, maxExtractedBytes,
 		)
 	}
-	lay.plan.SkippedClient = len(skipped)
+	lay.result.SkippedClient = len(skipped)
 	return lay, nil
 }
 
 // pathTable holds every planned destination path, keyed by its case-folded
-// form, so that case-only collisions and file/directory conflicts are caught.
+// form, so case-only collisions and file/directory conflicts are caught.
 type pathTable struct {
 	byKey map[string]*item
 }
@@ -271,8 +249,8 @@ func newPathTable() *pathTable {
 	return &pathTable{byKey: map[string]*item{}}
 }
 
-// add places it in the table. It reports superseded when a higher layer
-// already holds a file at the same path, in which case nothing is recorded.
+// add places it in the table, reporting superseded when a higher layer already
+// holds a file at the same path.
 func (t *pathTable) add(it *item) (bool, error) {
 	if err := checkDestPath(it.rel); err != nil {
 		return false, err
@@ -283,7 +261,7 @@ func (t *pathTable) add(it *item) (bool, error) {
 			return false, err
 		}
 	}
-	key := foldKey(it.rel)
+	key := strings.ToLower(it.rel)
 	existing, ok := t.byKey[key]
 	if !ok {
 		t.byKey[key] = it
@@ -307,16 +285,12 @@ func (t *pathTable) add(it *item) (bool, error) {
 }
 
 func (t *pathTable) addAncestor(rel string, layer int) error {
-	key := foldKey(rel)
+	key := strings.ToLower(rel)
 	existing, ok := t.byKey[key]
 	if !ok {
 		t.byKey[key] = &item{
-			rel:      rel,
-			dir:      true,
-			implicit: true,
-			mode:     dirMode,
-			layer:    layer,
-			ordinal:  -1,
+			rel: rel, dir: true, implicit: true,
+			mode: dirMode, layer: layer, ordinal: -1,
 		}
 		return nil
 	}
@@ -332,32 +306,23 @@ func (t *pathTable) addAncestor(rel string, layer int) error {
 // items returns the explicit directories and files in path order. Parent
 // directories that no entry names explicitly are created on demand.
 func (t *pathTable) items() []*item {
-	var out []*item
+	out := make([]*item, 0, len(t.byKey))
 	for _, it := range t.byKey {
 		if !it.implicit {
 			out = append(out, it)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].rel < out[j].rel })
+	slices.SortFunc(out, func(a, b *item) int { return strings.Compare(a.rel, b.rel) })
 	return out
-}
-
-func foldKey(rel string) string {
-	return strings.ToLower(rel)
 }
 
 func collision(rel, other string) error {
 	return fmt.Errorf("%w: %q collides with %q", ErrUnsafeEntry, rel, other)
 }
 
-// checkDestPath validates a normalized, slash-separated destination path.
+// checkDestPath validates the reserved and confined form of a normalized,
+// slash-separated destination path.
 func checkDestPath(rel string) error {
-	if len(rel) > maxPathBytes {
-		return limitError("path is longer than %d bytes: %q", maxPathBytes, rel)
-	}
-	if depth := strings.Count(rel, "/") + 1; depth > maxPathDepth {
-		return limitError("path %q is %d levels deep, above the %d level limit", rel, depth, maxPathDepth)
-	}
 	first, _, _ := strings.Cut(rel, "/")
 	if strings.EqualFold(first, fsutil.WorkspaceMarker) {
 		return fmt.Errorf("%w: %q targets reserved workspace metadata", ErrUnsafeEntry, rel)

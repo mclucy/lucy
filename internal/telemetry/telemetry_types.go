@@ -44,7 +44,6 @@ const (
 	SkipCooldown    SkipReason = "cooldown"
 	SkipBusy        SkipReason = "busy"
 	SkipEmpty       SkipReason = "empty"
-	SkipQueueFull   SkipReason = "queue_full"
 )
 
 // Outcome is the result of one Lucy invocation.
@@ -193,16 +192,10 @@ type DroppedStats struct {
 	Bytes   int64 `json:"bytes"`
 }
 
-// TransportStats counts locally persisted upload attempts. Requests, outcome
-// counts, and RequestBodyBytes cover every HTTP attempt, including retries.
-// RequestBodyBytes is the exact serialized JSON body handed to the HTTP
-// transport; it excludes HTTP headers, framing, TLS, and other wire overhead.
-// Uncertain counts attempts whose acceptance is unknown (transport error,
-// timeout, or an unparseable success response).
-// Throttles counts attempts a retryable response identified as intake-limited
-// (HTTP 429, or a rejection reason of intake_limited) and counts denied
-// delivery attempts by attempt. An attempt interrupted by process termination
-// may be missing from these counters.
+// TransportStats counts locally persisted upload attempts. RequestBodyBytes is
+// the exact serialized JSON body handed to the transport; Uncertain counts
+// attempts whose acceptance is unknown; Throttles counts intake-limited
+// attempts by attempt.
 type TransportStats struct {
 	Requests             int64 `json:"requests"`
 	Succeeded            int64 `json:"succeeded"`
@@ -226,9 +219,7 @@ type QueueStats struct {
 
 // Stats is a transparent snapshot of telemetry state. Enabled reports whether
 // collection is allowed; EndpointConfigured separately reports whether uploads
-// can run. PeriodStart begins at identity creation or the last ResetIdentity;
-// pending records from before a reset are accepted later and count in the new
-// window.
+// can run.
 type Stats struct {
 	Enabled            bool             `json:"enabled"`
 	Reason             SkipReason       `json:"reason,omitempty"`

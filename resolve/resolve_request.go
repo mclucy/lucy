@@ -16,10 +16,8 @@ import (
 
 type (
 	requestOrigin uint8
-	releaseHint   struct {
-		releaseID string
-	}
-	projectKey struct {
+	releaseHint   struct{ releaseID string }
+	projectKey    struct {
 		environment serverpkg.Environment
 		ecosystem   catalog.Ecosystem
 		provider    catalog.Provider
@@ -31,13 +29,10 @@ type (
 		origin       requestOrigin
 		requirements []document.RequirementBinding
 		dependencyOf catalog.Ref
-		// previousFileID is the file the lock selected for this project. A
-		// release may publish several files of one version, and only the
-		// primary one answers an unconstrained requirement, so the locked
-		// variant stays eligible.
+		// previousFileID keeps the locked file variant eligible, because only
+		// the primary file of a release answers an unconstrained requirement.
 		previousFileID string
-		// releaseHints come from remote dependency metadata. They order
-		// candidates but do not by themselves reject another build.
+		// releaseHints order candidates but do not reject another build.
 		releaseHints []releaseHint
 	}
 )
@@ -82,9 +77,8 @@ type ModuleIdentity struct {
 
 // PackageRuntime returns the ecosystem whose loader loads server packages on
 // target. Lucy resolves every Paper-family, Bukkit-family, or unlisted product
-// as a Paperclip server, from a release API or a GitHub repository, so each of
-// them runs Paper. The second result is false for a target that loads no
-// server packages through Lucy.
+// as a Paperclip server, so each of them runs Paper. The second result is false
+// for a target that loads no server packages through Lucy.
 func (t Target) PackageRuntime() (catalog.Ecosystem, bool) {
 	if t.Product == serverpkg.ProductUnknown {
 		return catalog.EcosystemUnspecified, false

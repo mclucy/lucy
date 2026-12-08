@@ -272,10 +272,6 @@ func workspacePathSafe(root, rel string) bool {
 		workspacewrite.SafePath(root, rel) == nil
 }
 
-func isManagedRuntimeOutput(out bootstrap.Output) bool {
-	return out.Zone == bootstrap.ZoneManaged
-}
-
 // observedSeedPaths lists the seed outputs a verified bootstrap produced.
 // Tracked files stay user-owned and unrecorded.
 func observedSeedPaths(

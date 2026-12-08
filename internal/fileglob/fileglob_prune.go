@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 )
 
@@ -41,12 +42,9 @@ type prunedDirectory struct {
 func (d *prunedDirectory) ReadDir(n int) ([]fs.DirEntry, error) {
 	for {
 		entries, err := d.ReadDirFile.ReadDir(n)
-		kept := make([]fs.DirEntry, 0, len(entries))
-		for _, entry := range entries {
-			if d.retain(entry) {
-				kept = append(kept, entry)
-			}
-		}
+		kept := slices.DeleteFunc(entries, func(entry fs.DirEntry) bool {
+			return !d.retain(entry)
+		})
 		if n <= 0 || len(kept) > 0 || err != nil {
 			if errors.Is(err, io.EOF) && len(kept) > 0 {
 				err = nil

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mclucy/lucy/internal/shell"
 )
@@ -21,76 +22,56 @@ var errChildUnconfirmed = errors.New("process exited from an unexpected signal; 
 
 // Execute runs plan, using input for interactive steps and out for output. It
 // returns the installed Java home for a managed download.
-func (h *Host) Execute(
-	ctx context.Context,
-	plan Plan,
-	input io.Reader,
-	out io.Writer,
-) (string, error) {
-	switch p := plan.(type) {
-	case Managed:
-		return h.executeManaged(ctx, p, out)
-	case System:
-		h.logInstall(p.Summary())
-		err := h.executeSteps(ctx, p.Steps, p.KeepDefault, input, out)
-		h.logInstalled(p.Summary(), err)
-		return "", err
-	case VendorRepo:
-		h.logInstall(p.Summary())
-		if err := addRepository(ctx, &p.Repository, h, input, out); err != nil {
-			return "", fmt.Errorf("add %s: %w", p.Repository.Name, err)
+func (h *Host) Execute(ctx context.Context, plan Plan, input io.Reader, out io.Writer) (string, error) {
+	if plan.download == nil && len(plan.steps) == 0 {
+		return "", errors.New("unsupported java install plan: no steps or managed download")
+	}
+	h.logInstall(plan.summary)
+	if plan.download != nil {
+		return h.executeManaged(ctx, plan, out)
+	}
+	if plan.repository != nil {
+		if err := addRepository(ctx, plan.repository, h, input, out); err != nil {
+			return "", fmt.Errorf("add %s: %w", plan.repository.Name, err)
 		}
 		h.logger.Info(
 			"java repository added",
-			"repository", p.Repository.Name,
-			"url", p.Repository.URL,
+			"repository", plan.repository.Name,
+			"url", plan.repository.URL,
 		)
-		err := h.executeSteps(ctx, p.Steps, p.KeepDefault, input, out)
-		h.logInstalled(p.Summary(), err)
-		return "", err
 	}
-	return "", fmt.Errorf("unsupported install plan %T", plan)
+	err := h.executeSteps(ctx, plan.steps, plan.keepDefault, input, out)
+	h.logInstalled(plan.summary, err)
+	return "", err
 }
 
-func (h *Host) executeManaged(
-	ctx context.Context,
-	plan Managed,
-	out io.Writer,
-) (string, error) {
-	h.logInstall(plan.Summary())
-	if err := runDownload(ctx, h, plan.download, plan.root, out); err != nil {
+func (h *Host) executeManaged(ctx context.Context, plan Plan, out io.Writer) (string, error) {
+	if err := runDownload(ctx, h, plan.download, plan.downloadRoot, out); err != nil {
 		return "", err
 	}
-	h.logInstalled(plan.Summary(), nil)
-	home := filepath.Join(plan.root, plan.download.destination)
+	h.logInstalled(plan.summary, nil)
+	home := filepath.Join(plan.downloadRoot, plan.download.destination)
 	if info, err := os.Stat(filepath.Join(home, "Contents", "Home")); err == nil && info.IsDir() {
 		home = filepath.Join(home, "Contents", "Home")
 	}
 	return home, nil
 }
 
-// execute runs the steps of a package-manager plan.
-func (h *Host) executeSteps(
-	ctx context.Context,
-	steps []Step,
-	keepDefault bool,
-	input io.Reader,
-	out io.Writer,
-) error {
+// executeSteps runs the steps of a plan. A canceled step waits for its child
+// only when a restore gates on it, so the restore cannot race an elevated
+// child.
+func (h *Host) executeSteps(ctx context.Context, steps []Step, keepDefault bool, input io.Reader, out io.Writer) error {
 	previous := ""
 	if keepDefault {
 		previous = systemDefaultJava(h)
 	}
+	interrupt := keepDefault && previous != ""
 	var installErr error
 	// A step that ended from an unexpected signal may still have a child
 	// running; do not restore over it.
 	restoreSafe := true
-	run := runStep
-	if keepDefault && previous != "" {
-		run = runStepWaitingForStop
-	}
 	for _, step := range steps {
-		if err := run(ctx, step, h, input, out); err != nil {
+		if err := runStep(ctx, step, h, input, out, interrupt); err != nil {
 			installErr = err
 			restoreSafe = !errors.Is(err, errChildUnconfirmed)
 			break
@@ -98,30 +79,22 @@ func (h *Host) executeSteps(
 	}
 	if keepDefault && previous != "" && len(steps) > 0 {
 		if !restoreSafe {
-			installErr = errors.Join(installErr, fmt.Errorf(
+			return errors.Join(installErr, fmt.Errorf(
 				"system default Java %s was not restored because an install process exited from an unexpected signal and its child could not be confirmed stopped",
 				previous,
 			))
-		} else if err := restoreSystemDefault(ctx, previous, h, input, out); err != nil {
+		}
+		if err := restoreSystemDefault(ctx, previous, h, input, out); err != nil {
 			restoreErr := fmt.Errorf("restore the system default Java %s: %w", previous, err)
-			if installErr == nil {
-				installErr = restoreErr
-			} else {
-				installErr = errors.Join(installErr, restoreErr)
-			}
+			return errors.Join(installErr, restoreErr)
 		}
 	}
 	return installErr
 }
 
 func (h *Host) logInstall(summary PlanSummary) {
-	h.logger.Info(
-		"installing java",
-		"method", summary.Method,
-		"package", summary.Package,
-		"major", summary.Major,
-		"distribution", summary.Distribution.String(),
-	)
+	h.logger.Info("installing java", "method", summary.Method, "package", summary.Package,
+		"major", summary.Major, "distribution", summary.Distribution.String())
 }
 
 func (h *Host) logInstalled(summary PlanSummary, err error) {
@@ -129,47 +102,6 @@ func (h *Host) logInstalled(summary PlanSummary, err error) {
 		return
 	}
 	h.logger.Info("java installed", "method", summary.Method, "package", summary.Package)
-}
-
-// Commands describes what Execute runs, one shell-like line per action, in
-// the order Execute runs them.
-func (p System) Commands() []string {
-	return stepCommands(p.Steps, p.root)
-}
-
-// Commands describes what Execute runs, one shell-like line per action, in
-// the order Execute runs them.
-func (p VendorRepo) Commands() []string {
-	var lines []string
-	r := &p.Repository
-	if r.Key != nil {
-		lines = append(
-			lines,
-			fmt.Sprintf("download %s and verify fingerprint %s", r.Key.URL, r.Key.Fingerprint),
-			rootPrefix(p.root)+"write "+r.Key.Path,
-		)
-	}
-	for _, file := range r.Files {
-		lines = append(lines, rootPrefix(p.root)+"write "+file.Path)
-	}
-	for _, step := range r.Steps {
-		lines = append(lines, step.command(p.root))
-	}
-	return append(lines, stepCommands(p.Steps, p.root)...)
-}
-
-// Commands describes what Execute runs, one shell-like line per action, in
-// the order Execute runs them.
-func (p Managed) Commands() []string {
-	return p.download.describe(p.root)
-}
-
-func stepCommands(steps []Step, root bool) []string {
-	lines := make([]string, 0, len(steps))
-	for _, step := range steps {
-		lines = append(lines, step.command(root))
-	}
-	return lines
 }
 
 // command renders the step as a command line a user can run. root reports
@@ -193,32 +125,9 @@ func rootPrefix(root bool) string {
 	return "sudo "
 }
 
-// runStep runs one step with the ordinary cancellation behavior: a canceled
-// context kills the process.
+// runStep runs one step. A step whose completion gates a restore interrupts
+// its process on cancellation and waits for it to exit.
 func runStep(
-	ctx context.Context,
-	step Step,
-	host *Host,
-	input io.Reader,
-	out io.Writer,
-) error {
-	return runStepWithCancel(ctx, step, host, input, out, false)
-}
-
-// runStepWaitingForStop runs a step whose completion gates a restore. A
-// canceled context interrupts the process and waits for it to exit, so the
-// restore cannot race an elevated child.
-func runStepWaitingForStop(
-	ctx context.Context,
-	step Step,
-	host *Host,
-	input io.Reader,
-	out io.Writer,
-) error {
-	return runStepWithCancel(ctx, step, host, input, out, true)
-}
-
-func runStepWithCancel(
 	ctx context.Context,
 	step Step,
 	host *Host,
@@ -248,13 +157,12 @@ func runStepWithCancel(
 	if step.Input != "" {
 		stdin = strings.NewReader(step.Input)
 	}
-	if err := runCommand(ctx, Command{
-		Args:              args,
-		Env:               os.Environ(),
-		Stdin:             stdin,
-		Stdout:            out,
-		Stderr:            out,
-		InterruptOnCancel: interruptOnCancel,
+	if err := runCommand(ctx, command{
+		args:              args,
+		stdin:             stdin,
+		stdout:            out,
+		stderr:            out,
+		interruptOnCancel: interruptOnCancel,
 	}); err != nil {
 		return fmt.Errorf("%s: %w", step.command(root), err)
 	}
@@ -291,5 +199,45 @@ func writeRootFile(
 	return runStep(ctx, Step{
 		Args:      []string{"install", "-D", "-m", "0644", staged.Name(), path},
 		Elevation: ElevationRoot,
-	}, host, input, out)
+	}, host, input, out, false)
+}
+
+// restoreTimeout bounds a best-effort restore. Package execution may have ended
+// in failure or cancellation, so restoration detaches from that cancellation;
+// the bound keeps a stuck credential prompt from blocking exit.
+const restoreTimeout = 30 * time.Second
+
+// systemDefaultJava returns the resolved target of /usr/bin/java, or an empty
+// string when the host has no default Java.
+func systemDefaultJava(host *Host) string {
+	if host.goos != "linux" {
+		return ""
+	}
+	target, err := filepath.EvalSymlinks("/usr/bin/java")
+	if err != nil {
+		return ""
+	}
+	return target
+}
+
+// restoreSystemDefault points the java alternative back at previous when a
+// package moved it. It does nothing when the default did not change.
+func restoreSystemDefault(ctx context.Context, previous string, host *Host, input io.Reader, out io.Writer) error {
+	if host.goos != "linux" || previous == "" {
+		return nil
+	}
+	if filepath.Clean(systemDefaultJava(host)) == filepath.Clean(previous) {
+		return nil
+	}
+	host.logger.Info("restoring system default java", "path", previous)
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+	defer cancel()
+	return runStep(
+		restoreCtx,
+		Step{
+			Args:      []string{"update-alternatives", "--set", "java", previous},
+			Elevation: ElevationRoot,
+		},
+		host, input, out, false,
+	)
 }

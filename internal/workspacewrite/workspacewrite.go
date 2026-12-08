@@ -23,19 +23,15 @@ const (
 	// JournalName names the transaction journal that install and file tracking
 	// share.
 	JournalName = ".lucy/commit.yaml"
-
 	// LockFileName names the writer lock inside the workspace state directory.
 	LockFileName = "writer.lock"
-
 	// DisplacedRoot holds one directory per committed installation that
 	// replaced files it did not own or that were edited after it owned them.
 	// Lucy never deletes this content; the user does.
 	DisplacedRoot = ".lucy/displaced"
-
 	// DisplacedIndexName names the index inside each installation directory
 	// under DisplacedRoot.
 	DisplacedIndexName = "index.yaml"
-
 	// DisplacedFilesName names the directory that holds the displaced files
 	// inside each installation directory. It keeps payload paths apart from
 	// DisplacedIndexName.
@@ -206,30 +202,20 @@ func ImageOf(image *InstallImage) (Image, error) {
 // InstallImageOf converts a journal image into the install planning form. It
 // returns nil for an absent path.
 func InstallImageOf(image Image) *InstallImage {
-	switch value := image.(type) {
-	case Absent:
-		return nil
-	case Present:
-		return &InstallImage{SHA256: value.Digest.Hex(), Mode: value.Mode}
+	if present, ok := image.(Present); ok {
+		return &InstallImage{SHA256: present.Digest.Hex(), Mode: present.Mode}
 	}
 	return nil
 }
 
 // ImageDigest reports the content digest of a present image.
 func ImageDigest(image Image) (cas.Digest, bool) {
-	switch value := image.(type) {
-	case Absent:
-		return cas.Digest{}, false
-	case Present:
-		return value.Digest, true
-	}
-	return cas.Digest{}, false
+	present, ok := image.(Present)
+	return present.Digest, ok
 }
 
 // ImagesEqual reports whether two journal images match exactly.
-func ImagesEqual(left, right Image) bool {
-	return ImagesMatch(left, right, true)
-}
+func ImagesEqual(left, right Image) bool { return ImagesMatch(left, right, true) }
 
 // ImagesMatch reports whether current matches expected. When compareMode is
 // false only content is compared; recovery uses that because some filesystems
@@ -238,13 +224,14 @@ func ImagesEqual(left, right Image) bool {
 func ImagesMatch(current, expected Image, compareMode bool) bool {
 	currentPresent, currentOK := current.(Present)
 	expectedPresent, expectedOK := expected.(Present)
-	if !currentOK || !expectedOK {
-		return currentOK == expectedOK
-	}
-	if currentPresent.Digest != expectedPresent.Digest {
+	if currentOK != expectedOK {
 		return false
 	}
-	return !compareMode || currentPresent.Mode == expectedPresent.Mode
+	if !currentOK {
+		return true
+	}
+	return currentPresent.Digest == expectedPresent.Digest &&
+		(!compareMode || currentPresent.Mode == expectedPresent.Mode)
 }
 
 // InstallImagesEqual reports whether two recorded states match exactly,
@@ -257,29 +244,19 @@ func InstallImagesEqual(left, right *InstallImage) bool {
 // InstallImagesMatch reports whether current matches expected. When
 // compareMode is false only content is compared; recovery uses that because
 // some filesystems cannot represent the requested mode, so their own committed
-// bytes must not be classified as an external edit. Planning that requires an
-// exact answer uses InstallImagesEqual.
-func InstallImagesMatch(
-	current, expected *InstallImage,
-	compareMode bool,
-) bool {
+// bytes must not be classified as an external edit.
+func InstallImagesMatch(current, expected *InstallImage, compareMode bool) bool {
 	if current == nil || expected == nil {
 		return current == nil && expected == nil
 	}
-	if current.SHA256 != expected.SHA256 {
-		return false
-	}
-	return !compareMode || current.Mode == expected.Mode
+	return current.SHA256 == expected.SHA256 &&
+		(!compareMode || current.Mode == expected.Mode)
 }
 
 // ObserveImage observes the content digest and effective permission mode of
 // relative beneath files. An Absent image means the path is missing. A present
 // non-regular path is an error because workspace images describe files.
-func ObserveImage(
-	files *os.Root,
-	relative string,
-	memo *fileidentity.Memo,
-) (Image, error) {
+func ObserveImage(files *os.Root, relative string, memo *fileidentity.Memo) (Image, error) {
 	observation, err := memo.ObserveRoot(files, relative, nil)
 	if err != nil {
 		return nil, err
@@ -294,10 +271,7 @@ func ObserveImage(
 	if err != nil {
 		return nil, err
 	}
-	return Present{
-		Digest: digest,
-		Mode:   EffectiveInstallMode(observation.Mode.Perm()),
-	}, nil
+	return Present{Digest: digest, Mode: EffectiveInstallMode(observation.Mode.Perm())}, nil
 }
 
 // ObserveInstallImage observes the content hash and effective permission mode
@@ -310,11 +284,7 @@ func ObserveInstallImage(files *os.Root, relative string) (*InstallImage, error)
 
 // ObserveInstallImageCached observes relative through memo, so a file whose
 // stat identity the memo already proved is not read again.
-func ObserveInstallImageCached(
-	files *os.Root,
-	relative string,
-	memo *fileidentity.Memo,
-) (*InstallImage, error) {
+func ObserveInstallImageCached(files *os.Root, relative string, memo *fileidentity.Memo) (*InstallImage, error) {
 	image, err := ObserveImage(files, relative, memo)
 	if err != nil {
 		return nil, err
@@ -348,10 +318,7 @@ func EffectiveInstallMode(mode os.FileMode) uint32 {
 func digestFromHex(text string) (cas.Digest, error) {
 	var digest cas.Digest
 	if len(text) != hex.EncodedLen(len(digest)) {
-		return digest, fmt.Errorf(
-			"sha256 must be %d hex characters",
-			hex.EncodedLen(len(digest)),
-		)
+		return digest, fmt.Errorf("sha256 must be %d hex characters", hex.EncodedLen(len(digest)))
 	}
 	if _, err := hex.Decode(digest[:], []byte(text)); err != nil {
 		return digest, fmt.Errorf("sha256 is not hex: %w", err)
@@ -366,6 +333,9 @@ func digestFromHex(text string) (cas.Digest, error) {
 // root's. An unprovable parent is treated as aliasing so callers refuse rather
 // than risk data loss.
 func InstallPathsAlias(root, left, right string) bool {
+	if left == right {
+		return true
+	}
 	leftInfo, leftErr := os.Lstat(filepath.Join(root, filepath.FromSlash(left)))
 	rightInfo, rightErr := os.Lstat(filepath.Join(root, filepath.FromSlash(right)))
 	if leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo) {
@@ -378,64 +348,51 @@ func InstallPathsAlias(root, left, right string) bool {
 	}
 	prefix := ""
 	for i := range leftParts {
-		leftPart, rightPart := leftParts[i], rightParts[i]
-		if leftPart == rightPart {
-			prefix = nextInstallPrefix(prefix, leftPart)
-			continue
-		}
-		if !strings.EqualFold(leftPart, rightPart) {
+		switch {
+		case leftParts[i] == rightParts[i]:
+		case strings.EqualFold(leftParts[i], rightParts[i]):
+			folded, known := foldsCase(root, prefix)
+			if !known {
+				return true
+			}
+			if !folded {
+				return false
+			}
+		default:
 			return false
 		}
-		folded, known := installPrefixFoldsCase(root, prefix)
-		if !known {
-			return true
-		}
-		if !folded {
-			return false
-		}
-		prefix = nextInstallPrefix(prefix, leftPart)
+		prefix = joinPath(prefix, leftParts[i])
 	}
 	return true
 }
 
-func nextInstallPrefix(prefix, component string) string {
+func joinPath(prefix, name string) string {
 	if prefix == "" {
-		return component
+		return name
 	}
-	return prefix + "/" + component
+	return prefix + "/" + name
 }
 
-func installPrefixFoldsCase(root, prefix string) (folded, known bool) {
-	if prefix == "" {
-		return installRootFoldsCase(root)
-	}
-	return installPathFoldsCase(
-		root,
-		filepath.Join(filepath.FromSlash(prefix), "case-probe"),
-	)
-}
-
-// installPathFoldsCase reports whether the nearest existing parent directory
-// of relative treats case variants as the same name. known is false when the
-// directory has no usable entry to prove either behavior.
-func installPathFoldsCase(root, relative string) (folded, known bool) {
-	dir := filepath.Dir(filepath.FromSlash(relative))
-	for {
-		if dir == "." || dir == string(filepath.Separator) {
-			return installRootFoldsCase(root)
+// foldsCase reports whether the nearest existing directory of prefix treats
+// case variants as the same name. known is false when no entry proves either
+// behavior.
+func foldsCase(root, prefix string) (folded, known bool) {
+	for dir := prefix; ; {
+		if dir == "" {
+			return rootFoldsCase(root)
 		}
-		absolute := filepath.Join(root, dir)
+		absolute := filepath.Join(root, filepath.FromSlash(dir))
 		info, err := os.Lstat(absolute)
 		switch {
 		case err == nil:
 			if !info.IsDir() {
 				return true, false
 			}
-			return installDirectoryFoldsCase(absolute)
+			return directoryFoldsCase(absolute)
 		case errors.Is(err, os.ErrNotExist):
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				return installRootFoldsCase(root)
+			parent := filepath.ToSlash(filepath.Dir(filepath.FromSlash(dir)))
+			if parent == "." || parent == dir {
+				return rootFoldsCase(root)
 			}
 			dir = parent
 		default:
@@ -444,10 +401,10 @@ func installPathFoldsCase(root, relative string) (folded, known bool) {
 	}
 }
 
-// installRootFoldsCase probes the workspace state directory, which the writer
-// lock guarantees exists. A case variant of .lucy resolving to the same
-// directory proves a case-insensitive root filesystem.
-func installRootFoldsCase(root string) (folded, known bool) {
+// rootFoldsCase probes the workspace state directory, which the writer lock
+// guarantees exists. A case variant of .lucy resolving to the same directory
+// proves a case-insensitive root filesystem.
+func rootFoldsCase(root string) (folded, known bool) {
 	lower, err := os.Lstat(filepath.Join(root, ".lucy"))
 	if err != nil {
 		return true, false
@@ -463,11 +420,8 @@ func installRootFoldsCase(root string) (folded, known bool) {
 	}
 }
 
-// installDirectoryFoldsCase probes one existing directory with one of its own
-// entries. An entry whose case variant resolves to the same file proves a
-// case-insensitive directory filesystem; a missing or distinct variant proves
-// a case-sensitive one.
-func installDirectoryFoldsCase(directory string) (folded, known bool) {
+// directoryFoldsCase probes one existing directory with one of its own entries.
+func directoryFoldsCase(directory string) (folded, known bool) {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return true, false

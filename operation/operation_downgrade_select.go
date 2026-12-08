@@ -74,8 +74,7 @@ func (s *Service) selectDowngradeTargets(
 		if !declared {
 			return nil, fmt.Errorf(
 				"package %s is not a direct requirement of ecosystem %s; only direct manifest packages can be downgraded",
-				ref,
-				ecosystem,
+				ref, ecosystem,
 			)
 		}
 		if requirement.State == document.RequirementDisabled {
@@ -94,10 +93,7 @@ func (s *Service) selectDowngradeTargets(
 		if prior, exists := seenPrevious[identity]; exists {
 			return nil, fmt.Errorf(
 				"packages %s and %s are the same locked upstream package %s:%s; downgrade it once",
-				prior,
-				ref,
-				previous.Provider,
-				previous.ProjectID,
+				prior, ref, previous.Provider, previous.ProjectID,
 			)
 		}
 		seenPrevious[identity] = ref
@@ -105,14 +101,8 @@ func (s *Service) selectDowngradeTargets(
 		if err != nil {
 			return nil, err
 		}
-		version, candidate, err := s.selectDowngradeVersion(
-			ctx,
-			old,
-			ref,
-			ecosystem,
-			requirement,
-			previous,
-			steps,
+		name, candidate, err := s.selectDowngradeVersion(
+			ctx, old, ref, ecosystem, requirement, previous, steps,
 		)
 		if err != nil {
 			return nil, err
@@ -127,7 +117,7 @@ func (s *Service) selectDowngradeTargets(
 				Project:     project,
 				Previous:    previous,
 			},
-			Version:   version,
+			Version:   name,
 			Candidate: candidate,
 		})
 	}
@@ -150,6 +140,11 @@ func manifestRootRequirement(
 	return serverpkg.EnvironmentServer, requirement, ok
 }
 
+type downgradeVersionRecord struct {
+	parsed versionpkg.ResolvableVersion
+	best   upstream.Candidate
+}
+
 // selectDowngradeVersion picks the older version label at the requested step
 // and one deterministic build inside that label. The locked version is the
 // baseline; upstream ordering only decides which older labels exist.
@@ -166,18 +161,14 @@ func (s *Service) selectDowngradeVersion(
 	if !dialect.Valid() || dialect == versionpkg.DialectOpaque {
 		return "", upstream.Candidate{}, fmt.Errorf(
 			"%s package versions have no ordering; cannot downgrade %s",
-			ecosystem,
-			ref,
+			ecosystem, ref,
 		)
 	}
 	locked, err := versionpkg.ParseVersion(previous.Version, dialect)
 	if err != nil {
 		return "", upstream.Candidate{}, fmt.Errorf(
 			"locked version %s of %s is not a comparable %s version: %w",
-			previous.Version,
-			ref,
-			dialect,
-			err,
+			previous.Version, ref, dialect, err,
 		)
 	}
 	provider, project, err := document.ParseReference(ref)
@@ -188,11 +179,7 @@ func (s *Service) selectDowngradeVersion(
 		return "", upstream.Candidate{}, fmt.Errorf("provider %s has no package catalogue", provider)
 	}
 	list, err := s.source.Candidates(
-		ctx,
-		provider,
-		project,
-		string(old.Server.Minecraft),
-		ecosystem,
+		ctx, provider, project, string(old.Server.Minecraft), ecosystem,
 	)
 	if err != nil {
 		return "", upstream.Candidate{}, fmt.Errorf("list %s builds: %w", ref, err)
@@ -204,9 +191,7 @@ func (s *Service) selectDowngradeVersion(
 			if err != nil {
 				return "", upstream.Candidate{}, fmt.Errorf(
 					"invalid file pattern %q for %s: %w",
-					requirement.FilePattern,
-					ref,
-					err,
+					requirement.FilePattern, ref, err,
 				)
 			}
 			if !match {
@@ -215,7 +200,8 @@ func (s *Service) selectDowngradeVersion(
 		} else if candidate.FileRole != upstream.FilePrimary {
 			continue
 		}
-		if record, seen := records[candidate.Version]; seen {
+		record, seen := records[candidate.Version]
+		if seen {
 			if betterDowngradeCandidate(candidate, record.best) {
 				record.best = candidate
 				records[candidate.Version] = record
@@ -246,10 +232,7 @@ func (s *Service) selectDowngradeVersion(
 		labels = append(labels, label)
 	}
 	slices.SortFunc(labels, func(a, b versionpkg.Version) int {
-		comparison, canCompare := versionpkg.Compare(
-			records[a].parsed,
-			records[b].parsed,
-		)
+		comparison, canCompare := versionpkg.Compare(records[a].parsed, records[b].parsed)
 		if canCompare && comparison != 0 {
 			return -comparison
 		}
@@ -258,20 +241,11 @@ func (s *Service) selectDowngradeVersion(
 	if steps > len(labels) {
 		return "", upstream.Candidate{}, fmt.Errorf(
 			"cannot downgrade %s from %s by %d step(s): only %d older version(s) available for Minecraft %s",
-			ref,
-			previous.Version,
-			steps,
-			len(labels),
-			old.Server.Minecraft,
+			ref, previous.Version, steps, len(labels), old.Server.Minecraft,
 		)
 	}
 	selected := labels[steps-1]
 	return selected, records[selected].best, nil
-}
-
-type downgradeVersionRecord struct {
-	parsed versionpkg.ResolvableVersion
-	best   upstream.Candidate
 }
 
 // betterDowngradeCandidate reports whether a wins over b for the same version
@@ -312,37 +286,24 @@ func downgradeCandidateSource(
 		if !target.Provider.IsPackageRegistry() {
 			return nil, fmt.Errorf("provider %s has no package catalogue", target.Provider)
 		}
-		var keys []downgradeCandidateKey
-		if target.Candidate.ProjectID != "" {
-			keys = append(keys, downgradeCandidateKey{
+		for _, project := range []string{
+			target.Candidate.ProjectID,
+			target.Project,
+			target.Previous.ProjectID,
+		} {
+			if project == "" {
+				continue
+			}
+			key := downgradeCandidateKey{
 				Provider:  target.Provider,
 				Ecosystem: target.Ecosystem,
-				Project:   target.Candidate.ProjectID,
-			})
-		}
-		if target.Project != "" && target.Project != target.Candidate.ProjectID {
-			keys = append(keys, downgradeCandidateKey{
-				Provider:  target.Provider,
-				Ecosystem: target.Ecosystem,
-				Project:   target.Project,
-			})
-		}
-		if target.Previous != nil &&
-			target.Previous.ProjectID != "" &&
-			target.Previous.ProjectID != target.Candidate.ProjectID &&
-			target.Previous.ProjectID != target.Project {
-			keys = append(keys, downgradeCandidateKey{
-				Provider:  target.Provider,
-				Ecosystem: target.Ecosystem,
-				Project:   target.Previous.ProjectID,
-			})
-		}
-		for _, key := range keys {
-			if prior, exists := chosen[key]; exists && !sameDowngradeCandidate(prior.Candidate, target.Candidate) {
+				Project:   project,
+			}
+			if prior, exists := chosen[key]; exists &&
+				!sameDowngradeCandidate(prior.Candidate, target.Candidate) {
 				return nil, fmt.Errorf(
 					"packages %s and %s resolve to the same upstream project with different builds",
-					prior.Reference,
-					target.Reference,
+					prior.Reference, target.Reference,
 				)
 			}
 			chosen[key] = downgradeCandidateChoice{

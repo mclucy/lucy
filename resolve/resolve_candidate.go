@@ -71,7 +71,8 @@ func decideCandidate(
 			if !match {
 				reject(RejectedFilePattern{Pattern: requirement.FilePattern})
 			}
-		} else if candidate.FileRole != upstream.FilePrimary && !keepsLockedFile(request, candidate) {
+		} else if candidate.FileRole != upstream.FilePrimary &&
+			(request.previousFileID == "" || candidate.FileID != request.previousFileID) {
 			// Only the primary file answers an unconstrained requirement. The
 			// lock records the file an earlier resolution or adoption chose,
 			// and that variant must stay eligible so a later resolution does
@@ -87,16 +88,6 @@ func decideCandidate(
 		reject(RejectedPrimaryFile{})
 	}
 	return decision, nil
-}
-
-// keepsLockedFile reports whether the candidate is the file the lock selected
-// for the request's project. Providers without file identities answer false.
-func keepsLockedFile(
-	request projectRequest,
-	candidate upstream.Candidate,
-) bool {
-	return request.previousFileID != "" &&
-		candidate.FileID == request.previousFileID
 }
 
 // orderCandidates applies the cache order: newest publication first, then the
@@ -122,51 +113,39 @@ func orderCandidates(
 	return ordered
 }
 
-// preferReleaseBuilds applies the default selector's preference: `any` takes
-// the newest build but prefers a release over a prerelease when both exist.
-// `beta` keeps publication order because it accepts prereleases outright, and
-// `stable` rejects prereleases in the candidate loop.
-func preferReleaseBuilds(
+// preferCandidates applies the per-request ordering on top of the cache
+// order. The default `any` selector takes a release over a prerelease when both
+// exist; `beta` keeps publication order, and `stable` rejects prereleases in
+// the candidate loop. Remote release hints then move the builds a dependent
+// named to the front; the hints are advisory and another build can still
+// satisfy the dependency.
+func preferCandidates(
 	list []upstream.Candidate,
 	requirements []document.RequirementBinding,
+	hints []releaseHint,
 ) []upstream.Candidate {
-	if len(list) < 2 {
-		return list
-	}
 	prefer := false
 	for _, requirement := range requirements {
-		if requirement.State == document.RequirementDisabled {
-			continue
-		}
-		if requirement.Selector == versionpkg.Any || requirement.Selector == "" {
+		if requirement.State != document.RequirementDisabled &&
+			(requirement.Selector == versionpkg.Any || requirement.Selector == "") {
 			prefer = true
 		}
 	}
-	if !prefer {
-		return list
-	}
-	ordered := make([]upstream.Candidate, 0, len(list))
-	for _, candidate := range list {
-		if candidate.Channel == upstream.ReleaseChannelRelease {
-			ordered = append(ordered, candidate)
+	if prefer {
+		ordered := make([]upstream.Candidate, 0, len(list))
+		for _, candidate := range list {
+			if candidate.Channel == upstream.ReleaseChannelRelease {
+				ordered = append(ordered, candidate)
+			}
 		}
-	}
-	for _, candidate := range list {
-		if candidate.Channel != upstream.ReleaseChannelRelease {
-			ordered = append(ordered, candidate)
+		for _, candidate := range list {
+			if candidate.Channel != upstream.ReleaseChannelRelease {
+				ordered = append(ordered, candidate)
+			}
 		}
+		list = ordered
 	}
-	return ordered
-}
-
-// preferReleaseHints moves candidates named by remote dependency metadata to
-// the front of the candidate list. The hints are advisory: a different build
-// can still satisfy the dependency.
-func preferReleaseHints(
-	list []upstream.Candidate,
-	hints []releaseHint,
-) []upstream.Candidate {
-	hinted := map[string]bool{}
+	hinted := make(map[string]bool, len(hints))
 	for _, hint := range hints {
 		if hint.releaseID != "" {
 			hinted[hint.releaseID] = true

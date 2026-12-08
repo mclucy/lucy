@@ -53,11 +53,10 @@ func (s *Service) syncInstall(
 	// Report before recovery, resolution, or replay so a failure or
 	// cancellation still carries the workload this operation started from.
 	m.Trace.reportPackageCount(m.Previous)
-	absolute, err := filepath.Abs(root)
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	root = absolute
 	lease, err := s.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
@@ -72,13 +71,7 @@ func (s *Service) syncInstall(
 	}
 	defer func() { resultErr = errors.Join(resultErr, writer.Close()) }()
 	baseManifest, baseLock, documents, err := preflightLocked(
-		root,
-		m.Manifest,
-		m.Previous,
-		m.PublishManifest,
-		m.ExpectedManifest,
-		m.ExpectedLock,
-		s.logger,
+		root, m.Manifest, m.Previous, m.PublishManifest, m.ExpectedManifest, m.ExpectedLock, s.logger,
 	)
 	if err != nil {
 		return nil, err
@@ -99,7 +92,7 @@ func (s *Service) syncInstall(
 	if err != nil {
 		return nil, err
 	}
-	plan := commitPlan{
+	return s.stageInstall(ctx, root, commitPlan{
 		manifest:         manifest,
 		resolved:         resolved,
 		documents:        documents,
@@ -111,8 +104,7 @@ func (s *Service) syncInstall(
 		refreshBootstrap: m.RefreshBootstrap,
 		locking:          m.Locking,
 		provisionJava:    m.ProvisionJava,
-	}
-	return s.stageInstall(ctx, root, plan, result)
+	}, result)
 }
 
 // stageInstall materializes a resolved lock in the server directory and commits
@@ -157,31 +149,28 @@ func (s *Service) stageInstall(
 	if plan.refreshBootstrap {
 		bootstrapOK, current = false, false
 	}
-	metadataOnly := plan.publishManifest || plan.publishLock
+	published := func(files FileChanges) {
+		result.Files = files
+		result.PublishedManifest = plan.publishManifest
+		result.PublishedLock = plan.publishLock || plan.publishManifest
+	}
+	var manifest *document.Manifest
+	if plan.publishManifest {
+		manifest = plan.manifest
+	}
 	if current && mcdrWrapperCurrent(root, resolved) {
-		s.logger.Info(
-			"installation already current",
-			"root", root,
-			"packages", len(resolved.Packages),
-		)
+		s.logger.Info("installation already current", "root", root, "packages", len(resolved.Packages))
 		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
 		}
-		if metadataOnly {
-			var manifest *document.Manifest
-			if plan.publishManifest {
-				manifest = plan.manifest
-			}
+		if plan.publishManifest || plan.publishLock {
 			// A current installation still publishes its documents through
 			// the installation journal, so a concurrent edit is detected and
 			// a partial manifest/lock publication rolls back.
 			if _, err := applyCommit(commitInput{
-				root:            root,
-				manifest:        manifest,
-				lock:            resolved,
-				publishManifest: plan.publishManifest,
-				mode:            commitMetadata,
-				documents:       plan.documents,
+				root: root, manifest: manifest, lock: resolved,
+				publishManifest: plan.publishManifest, mode: commitMetadata,
+				documents: plan.documents,
 			}, memo, s.logger); err != nil {
 				return nil, err
 			}
@@ -192,10 +181,7 @@ func (s *Service) stageInstall(
 		return s.tracker.Provision(ctx, root, resolved.Files, plan.acquisition.Offline)
 	}
 	if current {
-		s.logger.Debug(
-			"reconciling MCDR wrapper through the installation transaction",
-			"root", root,
-		)
+		s.logger.Debug("reconciling MCDR wrapper through the installation transaction", "root", root)
 		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
 		}
@@ -207,28 +193,16 @@ func (s *Service) stageInstall(
 		if err := writeMCDRWrapper(stage, resolved); err != nil {
 			return nil, err
 		}
-		var manifest *document.Manifest
-		if plan.publishManifest {
-			manifest = plan.manifest
-		}
 		mcdrOutputs := mcdrWrapperOutputs(resolved)
 		counts, err := applyCommit(commitInput{
-			root:            root,
-			stage:           stage,
-			manifest:        manifest,
-			lock:            resolved,
-			publishManifest: plan.publishManifest,
-			mcdrOutputs:     mcdrOutputs,
-			stagedOutputs:   mcdrOutputs,
-			mode:            commitOverlay,
-			documents:       plan.documents,
+			root: root, stage: stage, manifest: manifest, lock: resolved,
+			publishManifest: plan.publishManifest, mcdrOutputs: mcdrOutputs,
+			stagedOutputs: mcdrOutputs, mode: commitOverlay, documents: plan.documents,
 		}, memo, s.logger)
 		if err != nil {
 			return nil, err
 		}
-		result.Files = counts
-		result.PublishedManifest = plan.publishManifest
-		result.PublishedLock = plan.publishLock || plan.publishManifest
+		published(counts)
 		return s.provisionCommitted(ctx, root, resolved, plan)
 	}
 	s.logger.Debug("staging installation", "root", root, "reason", "installation missing or stale")
@@ -242,9 +216,8 @@ func (s *Service) stageInstall(
 		elapsed := time.Since(start)
 		result.addPhase(PhaseInstall, elapsed)
 		plan.trace().phaseDone(PhaseInfo{
-			Name:    PhaseInstall,
-			Elapsed: elapsed,
-			Count:   result.Files.Created + result.Files.Replaced,
+			Name: PhaseInstall, Elapsed: elapsed,
+			Count: result.Files.Created + result.Files.Replaced,
 		})
 	}()
 	stage, err := os.MkdirTemp(filepath.Join(root, ".lucy"), "stage-*")
@@ -259,8 +232,7 @@ func (s *Service) stageInstall(
 		// of the stage. StagedImage walks the server tree and accepts only the
 		// method's declared outputs, so packages and wrapper files staged
 		// alongside it would be rejected as undeclared runtime content.
-		bootstrapOutputs, err = s.stageServerTree(ctx, stage, resolved, check.Executable(), plan)
-		if err != nil {
+		if bootstrapOutputs, err = s.stageServerTree(ctx, stage, resolved, check.Executable(), plan); err != nil {
 			return nil, err
 		}
 	} else {
@@ -276,8 +248,7 @@ func (s *Service) stageInstall(
 			if !strings.EqualFold(existing, path) {
 				continue
 			}
-			if existing == path ||
-				workspacewrite.InstallPathsAlias(root, existing, path) {
+			if existing == path || workspacewrite.InstallPathsAlias(root, existing, path) {
 				return nil, fmt.Errorf(
 					"bootstrap output %s and MCDR wrapper output %s claim the same path",
 					existing, path,
@@ -301,25 +272,16 @@ func (s *Service) stageInstall(
 		return nil, err
 	}
 	counts, err := applyCommit(commitInput{
-		root:                root,
-		stage:               stage,
-		manifest:            plan.manifest,
-		lock:                resolved,
-		publishManifest:     plan.publishManifest,
-		overwritePaths:      overwritePaths,
-		stagedPackageHashes: stagedPackageHashes,
-		stagedOutputs:       stagedOutputs,
-		mcdrOutputs:         mcdrOutputs,
-		stagedBootstrap:     stagedBootstrap,
-		mode:                commitReconcile,
-		documents:           plan.documents,
+		root: root, stage: stage, manifest: plan.manifest, lock: resolved,
+		publishManifest: plan.publishManifest, overwritePaths: overwritePaths,
+		stagedPackageHashes: stagedPackageHashes, stagedOutputs: stagedOutputs,
+		mcdrOutputs: mcdrOutputs, stagedBootstrap: stagedBootstrap,
+		mode: commitReconcile, documents: plan.documents,
 	}, memo, s.logger)
 	if err != nil {
 		return nil, err
 	}
-	result.Files = counts
-	result.PublishedManifest = plan.publishManifest
-	result.PublishedLock = plan.publishLock || plan.publishManifest
+	published(counts)
 	if lockBefore != "" {
 		fingerprint, err := resolved.Fingerprint()
 		if err != nil {
@@ -350,11 +312,10 @@ func (s *Service) stageServerTree(
 			return nil, err
 		}
 		for _, input := range resolved.Server.Inputs {
-			if input.Embedded != "" {
-				continue
-			}
-			if err := requirePinnedArtifact(input.Hashes, input.ProjectID); err != nil {
-				return nil, err
+			if input.Embedded == "" {
+				if err := requirePinnedArtifact(input.Hashes, input.ProjectID); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -362,7 +323,6 @@ func (s *Service) stageServerTree(
 	// stored snapshot restores without the build inputs. Otherwise the key
 	// exists once acquisition attaches every store digest.
 	key, keyErr := snapshot.Key(resolved.Server)
-	pinnedKey := keyErr == nil
 	var snapStore *artifactstore.Store
 	lookup := func() (map[string]bootstrap.Output, bool, error) {
 		if keyErr != nil {
@@ -382,13 +342,11 @@ func (s *Service) stageServerTree(
 		}
 		return s.restoreServerSnapshot(ctx, snapStore, key, stage, resolved.Server, plan.trace())
 	}
-	if pinnedKey {
-		outputs, restored, err := lookup()
-		if err != nil || restored {
+	if keyErr == nil {
+		if outputs, restored, err := lookup(); err != nil || restored {
 			return outputs, err
 		}
 	}
-
 	materialized := make([]artifact.MaterializedFile, 1+len(resolved.Server.Inputs))
 	err := runStagingJobs(ctx, len(materialized), store.injected != nil, func(i int) error {
 		a := &resolved.Server.Artifact
@@ -411,8 +369,7 @@ func (s *Service) stageServerTree(
 	resolved.Server.Artifact.Hashes = core.Hashes
 	inputs := make([]string, len(resolved.Server.Inputs))
 	for i := range resolved.Server.Inputs {
-		file := materialized[i+1]
-		if file.Path != "" {
+		if file := materialized[i+1]; file.Path != "" {
 			resolved.Server.Inputs[i].Hashes = file.Hashes
 			inputs[i] = file.Path
 		}
@@ -420,24 +377,16 @@ func (s *Service) stageServerTree(
 	// Acquisition can add a stronger digest than the lock pinned, and the key
 	// names the strongest one. Publication and a second lookup use the key
 	// that later runs with the enriched lock compute.
-	if enriched, enrichedErr := snapshot.Key(resolved.Server); !pinnedKey ||
+	if enriched, enrichedErr := snapshot.Key(resolved.Server); keyErr != nil ||
 		(enrichedErr == nil && enriched != key) {
 		key, keyErr = enriched, enrichedErr
-		outputs, restored, err := lookup()
-		if err != nil || restored {
+		if outputs, restored, err := lookup(); err != nil || restored {
 			return outputs, err
 		}
 	}
 	if err := bootstrap.PrepareLocked(
-		ctx,
-		stage,
-		resolved.Server,
-		core.Path,
-		inputs,
-		s.link,
-		java,
-		plan.trace().processOutput(),
-		plan.trace().bootstrapProgress(),
+		ctx, stage, resolved.Server, core.Path, inputs, s.link, java,
+		plan.trace().processOutput(), plan.trace().bootstrapProgress(),
 	); err != nil {
 		return nil, err
 	}
@@ -445,17 +394,15 @@ func (s *Service) stageServerTree(
 	// content in stage. This emits the output policy and role the commit
 	// uses, including discard and seed policy, without re-walking the tree
 	// after packages and wrapper files join it.
-	outputs, err := stagedServerOutputs(stage, resolved.Server)
+	staged, err := bootstrap.StagedImage(stage, resolved.Server)
 	if err != nil {
 		return nil, err
 	}
+	outputs := indexServerOutputs(staged, resolved.Server.Directory)
 	// Only the checked output of an executed recipe enters the snapshot store.
 	if snapStore != nil {
 		if err := publishBootstrapSnapshot(ctx, snapStore, key, stage, resolved.Server, outputs); err != nil {
-			s.logger.Warn(fmt.Errorf(
-				"cannot publish bootstrap snapshot %s: %w",
-				key.Hex(), err,
-			))
+			s.logger.Warn(fmt.Errorf("cannot publish bootstrap snapshot %s: %w", key.Hex(), err))
 		}
 	}
 	s.logger.Debug(
@@ -486,8 +433,7 @@ func (s *Service) restoreServerSnapshot(
 	if err != nil {
 		s.logger.Info(
 			"could not restore the bootstrap snapshot; building the runtime again",
-			"key", key.Hex(),
-			"error", err,
+			"key", key.Hex(), "error", err,
 		)
 		return nil, false, clearServerRoot(stage, server)
 	}
@@ -497,17 +443,12 @@ func (s *Service) restoreServerSnapshot(
 	outputs, err := restoredServerOutputs(stage, server, snap)
 	if err == nil {
 		s.logger.Info("bootstrap snapshot restored", "key", key.Hex(), "files", len(outputs))
-		trace.phaseDone(PhaseInfo{
-			Name:    PhaseRestoreBootstrap,
-			Count:   len(outputs),
-			Elapsed: time.Since(started),
-		})
+		trace.phaseDone(PhaseInfo{Name: PhaseRestoreBootstrap, Count: len(outputs), Elapsed: time.Since(started)})
 		return outputs, true, nil
 	}
 	s.logger.Info(
 		"the restored bootstrap snapshot failed verification; building the runtime again",
-		"key", key.Hex(),
-		"error", err,
+		"key", key.Hex(), "error", err,
 	)
 	if err := clearServerRoot(stage, server); err != nil {
 		return nil, false, err
@@ -521,9 +462,7 @@ func (s *Service) restoreServerSnapshot(
 // restoredServerOutputs verifies a tree a snapshot restore materialized and
 // indexes its entries by workspace path. The restore hashed every stored
 // object before placing it, so this walk checks presence and mode instead of
-// reading the same bytes again. A snapshot holds only the runtime zone and
-// the seed zone, so the comparison proves those files rather than re-running
-// the staging contract.
+// reading the same bytes again.
 func restoredServerOutputs(
 	stage string,
 	server document.LockedServer,
@@ -548,16 +487,6 @@ func restoredServerOutputs(
 		outputs[entry.WorkspacePath(server.Directory)] = entry
 	}
 	return outputs, nil
-}
-
-// stagedServerOutputs classifies the current staging tree against the locked
-// bootstrap contract and indexes the outputs by workspace path.
-func stagedServerOutputs(stage string, server document.LockedServer) (map[string]bootstrap.Output, error) {
-	stagedOutputs, err := bootstrap.StagedImage(stage, server)
-	if err != nil {
-		return nil, err
-	}
-	return indexServerOutputs(stagedOutputs, server.Directory), nil
 }
 
 func indexServerOutputs(stagedOutputs []bootstrap.Output, directory string) map[string]bootstrap.Output {
@@ -611,21 +540,18 @@ func requirePinnedArtifact(hashes map[string]string, name string) error {
 // installation with an MCDReforged wrapper. They are not part of the server
 // bootstrap method's contract, so they are classified here by exact path: the
 // generated config is seeded only when the workspace has none, and the
-// launcher script is managed. Filename heuristics cannot express that
-// distinction once bootstrap and wrapper outputs share a stage.
+// launcher script is managed.
 func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	if resolved == nil || resolved.MCDR == nil {
 		return nil
 	}
 	directory := resolved.MCDR.Directory
-	config := filepath.ToSlash(filepath.Join(directory, "config.yml"))
-	launcher := filepath.ToSlash(filepath.Join(directory, "run-mcdr.sh"))
 	return map[string]bootstrap.Output{
-		config: {
+		filepath.ToSlash(filepath.Join(directory, "config.yml")): {
 			ServerPath: "config.yml",
 			Zone:       bootstrap.ZoneSeed,
 		},
-		launcher: {
+		filepath.ToSlash(filepath.Join(directory, "run-mcdr.sh")): {
 			ServerPath: "run-mcdr.sh",
 			Zone:       bootstrap.ZoneManaged,
 		},
@@ -652,53 +578,37 @@ func (s *Service) coreReusable(ctx context.Context, d *document.Manifest, old *d
 		Repository:     d.Server.Core.Repository,
 		FilePattern:    d.Server.Core.FilePattern,
 	}
-	if old.Server.Directory != d.Server.Directory {
-		s.logger.Debug(
-			"core pin not reusable",
-			"reason", "server directory changed",
-			"locked", old.Server.Directory,
-			"requested", d.Server.Directory,
-		)
+	reject := func(reason string, args ...any) (bool, error) {
+		s.logger.Debug("core pin not reusable", append([]any{"reason", reason}, args...)...)
 		return false, nil
 	}
+	if old.Server.Directory != d.Server.Directory {
+		return reject("server directory changed", "locked", old.Server.Directory, "requested", d.Server.Directory)
+	}
 	if old.Server.Minecraft != request.Minecraft || old.Server.Product != request.Product {
-		s.logger.Debug(
-			"core pin not reusable",
-			"reason", "pinned minecraft or product changed",
+		return reject(
+			"pinned minecraft or product changed",
 			"minecraft", old.Server.Minecraft,
 			"requested-minecraft", request.Minecraft,
 			"product", old.Server.Product,
 			"requested-product", request.Product,
 		)
-		return false, nil
 	}
 	if !isFloating(request.ProductVersion) && old.Server.CoreVersion != request.ProductVersion {
-		s.logger.Debug(
-			"core pin not reusable",
-			"reason", "core version changed",
-			"locked", old.Server.CoreVersion,
-			"requested", request.ProductVersion,
-		)
-		return false, nil
+		return reject("core version changed", "locked", old.Server.CoreVersion, "requested", request.ProductVersion)
 	}
 	// Dropping the repository override retargets the server at its official
 	// distribution, so a locked GitHub artifact no longer satisfies the request
 	// even though every pinned field still matches.
 	if request.Repository == "" && old.Server.Provider == catalog.ProviderGitHub {
-		s.logger.Debug(
-			"core pin not reusable",
-			"reason", "repository override dropped while pin came from a GitHub fork",
-		)
-		return false, nil
+		return reject("repository override dropped while pin came from a GitHub fork")
 	}
 	if request.Repository != "" {
 		if offline {
-			s.logger.Debug(
-				"core pin not reusable",
-				"reason", "repository override needs upstream confirmation while offline",
+			return reject(
+				"repository override needs upstream confirmation while offline",
 				"repository", request.Repository,
 			)
-			return false, nil
 		}
 		var repository struct {
 			ID int64 `json:"id"`
@@ -707,14 +617,12 @@ func (s *Service) coreReusable(ctx context.Context, d *document.Manifest, old *d
 			return false, err
 		}
 		if old.Server.Provider != catalog.ProviderGitHub || old.Server.ProjectID != strconv.FormatInt(repository.ID, 10) {
-			s.logger.Debug(
-				"core pin not reusable",
-				"reason", "repository identity changed",
+			return reject(
+				"repository identity changed",
 				"requested-repository", request.Repository,
 				"resolved-id", repository.ID,
 				"locked-project", old.Server.ProjectID,
 			)
-			return false, nil
 		}
 	}
 	if request.FilePattern != "" {
@@ -723,13 +631,10 @@ func (s *Service) coreReusable(ctx context.Context, d *document.Manifest, old *d
 			return false, err
 		}
 		if !matched {
-			s.logger.Debug(
-				"core pin not reusable",
-				"reason", "artifact filename no longer matches pattern",
-				"locked", old.Server.Filename,
-				"pattern", request.FilePattern,
+			return reject(
+				"artifact filename no longer matches pattern",
+				"locked", old.Server.Filename, "pattern", request.FilePattern,
 			)
-			return false, nil
 		}
 	}
 	return true, nil
@@ -752,10 +657,7 @@ func rejectSharedDestinations(
 		key := strings.ToLower(path)
 		outputs[key] = append(outputs[key], path)
 	}
-	type claim struct {
-		path     string
-		identity string
-	}
+	type claim struct{ path, identity string }
 	claimed := make(map[string][]claim)
 	for i := range resolved.Packages {
 		p := &resolved.Packages[i]
@@ -771,24 +673,15 @@ func rejectSharedDestinations(
 		key := strings.ToLower(destination)
 		for _, output := range outputs[key] {
 			if output == destination {
-				return fmt.Errorf(
-					"package %s installs to %s, which bootstrap already produces",
-					identity, destination,
-				)
+				return fmt.Errorf("package %s installs to %s, which bootstrap already produces", identity, destination)
 			}
 			if workspacewrite.InstallPathsAlias(root, output, destination) {
-				return fmt.Errorf(
-					"package %s installs to %s, which aliases bootstrap output %s",
-					identity, destination, output,
-				)
+				return fmt.Errorf("package %s installs to %s, which aliases bootstrap output %s", identity, destination, output)
 			}
 		}
 		for _, prior := range claimed[key] {
 			if prior.path == destination {
-				return fmt.Errorf(
-					"packages %s and %s both install to %s",
-					prior.identity, identity, destination,
-				)
+				return fmt.Errorf("packages %s and %s both install to %s", prior.identity, identity, destination)
 			}
 			if workspacewrite.InstallPathsAlias(root, prior.path, destination) {
 				return fmt.Errorf(
@@ -797,10 +690,7 @@ func rejectSharedDestinations(
 				)
 			}
 		}
-		claimed[key] = append(claimed[key], claim{
-			path:     destination,
-			identity: identity,
-		})
+		claimed[key] = append(claimed[key], claim{path: destination, identity: identity})
 	}
 	return nil
 }

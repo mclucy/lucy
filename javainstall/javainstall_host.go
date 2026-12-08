@@ -24,39 +24,26 @@ import (
 // it counts as a missing package.
 const probeTimeout = 30 * time.Second
 
-// Command is one process invocation for the host. Args[0] names the
-// executable.
-type Command struct {
-	Args   []string
-	Env    []string
-	Dir    string
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
-	// InterruptOnCancel asks Run to stop the process gracefully on
-	// cancellation and wait for it to exit. On Unix it sends an interrupt;
-	// a wrapper such as sudo relays the interrupt to the command it runs
-	// and waits for it, so Run returns only after that child has stopped.
-	// Platforms without process interrupts kill the direct process and
-	// still wait for it.
-	InterruptOnCancel bool
+// command is one process invocation. args[0] names the executable.
+type command struct {
+	args              []string
+	env               []string
+	stdin             io.Reader
+	stdout            io.Writer
+	stderr            io.Writer
+	interruptOnCancel bool
 }
 
-func runCommand(ctx context.Context, command Command) error {
-	if len(command.Args) == 0 {
+func runCommand(ctx context.Context, invoked command) error {
+	if len(invoked.args) == 0 {
 		return errors.New("empty command")
 	}
-	process := exec.CommandContext(
-		ctx,
-		command.Args[0],
-		command.Args[1:]...,
-	)
-	process.Env = command.Env
-	process.Dir = command.Dir
-	process.Stdin = command.Stdin
-	process.Stdout = command.Stdout
-	process.Stderr = command.Stderr
-	if command.InterruptOnCancel {
+	process := exec.CommandContext(ctx, invoked.args[0], invoked.args[1:]...)
+	process.Env = invoked.env
+	process.Stdin = invoked.stdin
+	process.Stdout = invoked.stdout
+	process.Stderr = invoked.stderr
+	if invoked.interruptOnCancel {
 		process.Cancel = func() error {
 			if process.Process == nil {
 				return os.ErrProcessDone
@@ -74,7 +61,7 @@ func runCommand(ctx context.Context, command Command) error {
 	if ctxErr != nil && !errors.Is(err, ctxErr) {
 		err = fmt.Errorf("%w: %w", err, ctxErr)
 	}
-	if command.InterruptOnCancel && commandExitUnconfirmed(process.ProcessState, ctxErr != nil) {
+	if invoked.interruptOnCancel && commandExitUnconfirmed(process.ProcessState, ctxErr != nil) {
 		return fmt.Errorf("%w: %w", errChildUnconfirmed, err)
 	}
 	return err
@@ -104,13 +91,8 @@ func detectMusl() bool {
 	if _, err := os.Stat("/etc/alpine-release"); err == nil {
 		return true
 	}
-	for _, pattern := range []string{
-		"/lib/ld-musl-*.so.1",
-		"/usr/lib/ld-musl-*.so.1",
-		"/lib64/ld-musl-*.so.1",
-	} {
-		matches, err := filepath.Glob(pattern)
-		if err == nil && len(matches) > 0 {
+	for _, pattern := range []string{"/lib/ld-musl-*.so.1", "/usr/lib/ld-musl-*.so.1", "/lib64/ld-musl-*.so.1"} {
+		if matches, _ := filepath.Glob(pattern); len(matches) > 0 {
 			return true
 		}
 	}
@@ -120,36 +102,27 @@ func detectMusl() bool {
 // Host is the boundary for Java provisioning. It finds executables, runs
 // read-only probes, names the managed runtime directory, reads system release
 // and elevation facts, and reaches the network through the supplied cache
-// client. Planning and execution share one Host, and every fact is probed only
-// when a plan needs it. A Host must not be copied after first use.
+// client. A Host must not be copied after use.
 type Host struct {
 	network *cache.Client
 	logger  *log.Logger
 	goos    string
 	goarch  string
-
 	managed string
 
 	releaseOnce sync.Once
 	release     map[string]string
-
-	muslOnce sync.Once
-	musl     bool
-
-	rootOnce sync.Once
-	root     bool
+	muslOnce    sync.Once
+	musl        bool
+	rootOnce    sync.Once
+	root        bool
 }
 
-// NewHost returns the host boundary for one invocation. It probes nothing
-// until planning or execution needs a fact. network carries the invocation's
-// HTTP transport and cache, and logger records planning decisions; a nil
-// logger records nothing. managedRoot is the directory that holds downloaded
-// Java runtimes; it must be supplied by the caller that owns the machine root.
-func NewHost(
-	network *cache.Client,
-	logger *log.Logger,
-	managedRoot string,
-) *Host {
+// NewHost returns the host boundary for one invocation. network carries the
+// invocation's HTTP transport and cache, logger records planning decisions,
+// and managedRoot is the directory that holds downloaded Java runtimes; the
+// caller that owns the machine root supplies it.
+func NewHost(network *cache.Client, logger *log.Logger, managedRoot string) *Host {
 	return &Host{
 		network: network,
 		logger:  logger,
@@ -159,7 +132,6 @@ func NewHost(
 	}
 }
 
-// managedRoot returns the directory that holds downloaded Java runtimes.
 func (h *Host) managedRoot() (string, error) {
 	if h.managed == "" {
 		return "", errors.New("managed Java root is unavailable")
@@ -174,7 +146,6 @@ func (h *Host) systemRelease() map[string]string {
 		release, err := readSystemRelease()
 		if err != nil {
 			h.logger.Debug("read os-release failed", "reason", err)
-			release = nil
 		}
 		if release == nil {
 			release = map[string]string{}
@@ -184,29 +155,21 @@ func (h *Host) systemRelease() map[string]string {
 	return h.release
 }
 
-// usesMusl reports whether the host runs musl instead of glibc.
 func (h *Host) usesMusl() bool {
-	h.muslOnce.Do(func() {
-		h.musl = detectMusl()
-	})
+	h.muslOnce.Do(func() { h.musl = detectMusl() })
 	return h.musl
 }
 
 func (h *Host) isRoot() bool {
-	h.rootOnce.Do(func() {
-		h.root = os.Geteuid() == 0
-	})
+	h.rootOnce.Do(func() { h.root = os.Geteuid() == 0 })
 	return h.root
 }
 
 // rootAvailable reports whether a step that needs root can run. A
 // non-interactive invocation never elevates.
 func (h *Host) rootAvailable(interactive bool) bool {
-	if h.isRoot() {
-		return true
-	}
-	if !interactive {
-		return false
+	if root := h.isRoot(); root || !interactive {
+		return root
 	}
 	_, err := exec.LookPath("sudo")
 	return err == nil
@@ -225,8 +188,7 @@ func (h *Host) rowAvailable(row methodRow) bool {
 	return true
 }
 
-// systemProbe runs a read-only query with a bounded wait. The error carries
-// stderr so the caller can report why the query failed.
+// systemProbe runs a read-only package manager query with a bounded wait.
 func (h *Host) systemProbe(ctx context.Context, args ...string) ([]byte, error) {
 	if len(args) == 0 {
 		return nil, errors.New("empty system probe")
@@ -253,11 +215,11 @@ func (h *Host) probe(
 		environment = os.Environ()
 	}
 	var stdout, stderr bytes.Buffer
-	err = runCommand(probeCtx, Command{
-		Args:   append([]string{path}, args...),
-		Env:    environment,
-		Stdout: &stdout,
-		Stderr: &stderr,
+	err = runCommand(probeCtx, command{
+		args:   append([]string{path}, args...),
+		env:    environment,
+		stdout: &stdout,
+		stderr: &stderr,
 	})
 	if err != nil {
 		detail := strings.TrimSpace(stderr.String())
@@ -270,21 +232,14 @@ func (h *Host) probe(
 	return stdout.Bytes(), nil
 }
 
-func (h *Host) fetchMetadata(
-	ctx context.Context,
-	address string,
-	ttl time.Duration,
-) ([]byte, error) {
+func (h *Host) fetchMetadata(ctx context.Context, address string, ttl time.Duration) ([]byte, error) {
 	return h.network.CachedGetBytes(ctx, address, cache.BytesRequestOptions{
 		Kind: cache.KindMetadata,
 		TTL:  ttl,
 	})
 }
 
-func (h *Host) request(
-	ctx context.Context,
-	address string,
-) (*http.Response, error) {
+func (h *Host) request(ctx context.Context, address string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err

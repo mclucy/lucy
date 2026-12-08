@@ -300,7 +300,7 @@ func TestQuiltImageDetectsChangedFiles(t *testing.T) {
 			image := outputs
 			tc.mutate(t, tree)
 
-			comparison, err := snapshot.Compare(tree.root, image)
+			comparison, err := snapshot.CompareCached(tree.root, image, nil)
 			if err != nil {
 				t.Fatalf("compare modified Quilt tree: %v", err)
 			}

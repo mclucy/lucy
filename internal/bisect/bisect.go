@@ -12,8 +12,7 @@ import (
 )
 
 // Mod is one manifest requirement the session toggles. Reference is the
-// manifest's own "provider:project" key and Ecosystem is the ecosystem it is
-// declared under; together they identify the entry unambiguously.
+// manifest's own "provider:project" key; Ecosystem scopes it.
 type Mod struct {
 	Environment server.Environment `json:"environment"`
 	Ecosystem   catalog.Ecosystem  `json:"ecosystem"`
@@ -92,10 +91,8 @@ var pendingVariants = union.New(
 )
 
 // Common is the persisted data every session variant shares. Original is the
-// manifest as it stood before the first toggle and is retained until reset has
-// restored and synced it, so an interrupted session never loses the manifest it
-// must return to. Applied is the digest of the manifest the last successful
-// transition left in the workspace.
+// manifest before the first toggle, retained until reset restores and syncs it.
+// Applied is the digest the last successful transition left in the workspace.
 type Common struct {
 	Mods     []Mod              `json:"mods"`
 	Original *document.Manifest `json:"original"`

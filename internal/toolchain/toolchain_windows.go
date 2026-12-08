@@ -31,8 +31,7 @@ func systemJavaRoots() []string {
 	return roots
 }
 
-// scoopRoots returns the per-user and global Scoop roots. Each installed app
-// exposes its Java home as <apps>/<app>/current.
+// scoopRoots returns the per-user and global Scoop roots.
 func scoopRoots() []string {
 	roots := make([]string, 0, 2)
 	scoop := os.Getenv("SCOOP")

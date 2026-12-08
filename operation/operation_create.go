@@ -190,12 +190,6 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 	if err != nil {
 		return nil, err
 	}
-	if target.ManifestExists && !opts.Force {
-		return nil, fmt.Errorf(
-			"lucy.yaml exists in %s; pass --force to replace declared intent",
-			target.Path,
-		)
-	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}

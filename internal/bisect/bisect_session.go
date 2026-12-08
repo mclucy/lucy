@@ -11,15 +11,16 @@ import (
 	"github.com/mclucy/lucy/operation"
 )
 
-// Start begins a session, or completes an interrupted start. It captures the
-// manifest, selects the requirements to search, and syncs the first range.
-func Start(
+// withSession holds the bisect session lock for one command. start selects the
+// workspace prerequisite: a start also accepts a directory that has a manifest
+// but no session yet.
+func withSession(
 	ctx context.Context,
 	workDir string,
-	logger *log.Logger,
-	ops *operation.Service,
+	start bool,
+	action func() (Outcome, error),
 ) (result Outcome, resultErr error) {
-	lock, err := lockSession(ctx, workDir, requireStartWorkspace)
+	lock, err := lockSession(ctx, workDir, start)
 	if err != nil {
 		return nil, err
 	}
@@ -27,106 +28,121 @@ func Start(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return action()
+}
 
-	existing, err := readState(workDir)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		if _, interrupted := sessionCommon(existing).Pending.(*PendingStart); interrupted {
-			return completeTransition(ctx, ops, workDir, logger, existing)
-		}
-		return nil, startRefusal(existing)
-	}
-
-	var (
-		original       *document.Manifest
-		originalDigest string
-	)
-	if err := withWorkspace(ctx, workDir, logger, func() error {
-		doc, err := document.ManifestFile(workDir).Read()
+// Start begins a session, or completes an interrupted start. It captures the
+// manifest, selects the requirements to search, and syncs the first range.
+func Start(
+	ctx context.Context,
+	workDir string,
+	logger *log.Logger,
+	ops *operation.Service,
+) (Outcome, error) {
+	return withSession(ctx, workDir, true, func() (Outcome, error) {
+		existing, err := readState(workDir)
 		if err != nil {
-			return fmt.Errorf("read manifest: %w", err)
+			return nil, err
 		}
-		original = doc
-		originalDigest, err = manifestDigest(doc)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-
-	mods, err := selectCandidates(workDir, original)
-	if err != nil {
-		return nil, err
-	}
-	if len(mods) == 0 {
-		return NoCandidates{}, nil
-	}
-
-	session := &Active{
-		Common: Common{
-			Mods:     mods,
-			Original: original,
-			Pending:  &PendingStart{},
-		},
-		Right: len(mods) - 1,
-	}
-	var (
-		enabled  int
-		disabled int
-		target   Target
-	)
-	if err := withWorkspace(ctx, workDir, logger, func() error {
-		current, err := document.ManifestFile(workDir).Read()
-		if err != nil {
-			return fmt.Errorf("read manifest: %w", err)
+		if existing != nil {
+			if _, interrupted := sessionCommon(existing).Pending.(*PendingStart); interrupted {
+				return completeTransition(ctx, ops, workDir, logger, existing)
+			}
+			return nil, startRefusal(existing)
 		}
-		currentDigest, err := manifestDigest(current)
-		if err != nil {
+
+		var (
+			original       *document.Manifest
+			originalDigest string
+		)
+		if err := withWorkspace(ctx, workDir, logger, func() error {
+			doc, err := document.ManifestFile(workDir).Read()
+			if err != nil {
+				return fmt.Errorf("read manifest: %w", err)
+			}
+			original = doc
+			originalDigest, err = manifestDigest(doc)
 			return err
+		}); err != nil {
+			return nil, err
 		}
-		if currentDigest != originalDigest {
-			return fmt.Errorf(
-				"manifest changed during package selection; retry `lucy bisect start`",
+
+		mods, err := selectCandidates(workDir, original)
+		if err != nil {
+			return nil, err
+		}
+		if len(mods) == 0 {
+			return NoCandidates{}, nil
+		}
+
+		session := &Active{
+			Common: Common{
+				Mods:     mods,
+				Original: original,
+				Pending:  &PendingStart{},
+			},
+			Right: len(mods) - 1,
+		}
+		var (
+			enabled  int
+			disabled int
+			target   Target
+		)
+		if err := withWorkspace(ctx, workDir, logger, func() error {
+			current, err := document.ManifestFile(workDir).Read()
+			if err != nil {
+				return fmt.Errorf("read manifest: %w", err)
+			}
+			currentDigest, err := manifestDigest(current)
+			if err != nil {
+				return err
+			}
+			if currentDigest != originalDigest {
+				return fmt.Errorf(
+					"manifest changed during package selection; retry `lucy bisect start`",
+				)
+			}
+			enabled, disabled, target, err = toggleRange(
+				current,
+				session.Mods,
+				session.midpoint(),
 			)
-		}
-		var matched int
-		enabled, disabled, matched, target.Digest, target.Resolution, err = toggleRange(current, session.Mods, session.midpoint())
-		if err != nil {
-			return err
-		}
-		session.Pending.setTarget(target)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := createState(workDir, session); err != nil {
-			return err
-		}
-		if matched > 0 {
+			if err != nil {
+				return err
+			}
+			session.Pending.setTarget(target)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := createState(workDir, session); err != nil {
+				return err
+			}
+			if enabled+disabled == 0 {
+				return nil
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if err := document.ManifestFile(workDir).Write(current); err != nil {
 				return fmt.Errorf("write manifest: %w", err)
 			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	return commitTransition(
-		ctx,
-		ops,
-		workDir,
-		logger,
-		session,
-		session.Pending,
-		target,
-		enabled,
-		disabled,
-		0,
-	)
+		return commitTransition(
+			ctx,
+			ops,
+			workDir,
+			logger,
+			session,
+			session.Pending,
+			target,
+			enabled,
+			disabled,
+			0,
+		)
+	})
 }
 
 // Good advances past the midpoint because the tested requirement works.
@@ -135,47 +151,8 @@ func Good(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-) (result Outcome, resultErr error) {
-	lock, err := lockSession(ctx, workDir, requireSession)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	session, err := loadSession(workDir)
-	if err != nil {
-		return nil, err
-	}
-	if pending := sessionCommon(session).Pending; pending != nil {
-		if _, retry := pending.(*PendingGood); !retry {
-			return nil, interruptedError(pending)
-		}
-		return completeTransition(ctx, ops, workDir, logger, session)
-	}
-
-	active, err := activeSession(session)
-	if err != nil {
-		return nil, err
-	}
-	active.Left = active.midpoint() + 1
-	active.Pending = &PendingGood{}
-	if active.Left > active.Right {
-		return completeTransition(
-			ctx,
-			ops,
-			workDir,
-			logger,
-			&Exhausted{
-				Common: active.Common,
-				Left:   active.Left,
-				Right:  active.Right,
-			},
-		)
-	}
-	return completeTransition(ctx, ops, workDir, logger, active)
+) (Outcome, error) {
+	return advance(ctx, workDir, logger, ops, true)
 }
 
 // Bad moves the range end onto the midpoint because the tested requirement
@@ -185,67 +162,88 @@ func Bad(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-) (result Outcome, resultErr error) {
-	lock, err := lockSession(ctx, workDir, requireSession)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+) (Outcome, error) {
+	return advance(ctx, workDir, logger, ops, false)
+}
 
-	session, err := loadSession(workDir)
-	if err != nil {
-		return nil, err
-	}
-	if pending := sessionCommon(session).Pending; pending != nil {
-		if _, retry := pending.(*PendingBad); !retry {
-			return nil, interruptedError(pending)
+// advance applies one verdict to the active session. A matching interrupted
+// transition is completed first; a different leaf must not advance the search.
+func advance(
+	ctx context.Context,
+	workDir string,
+	logger *log.Logger,
+	ops *operation.Service,
+	good bool,
+) (Outcome, error) {
+	return withSession(ctx, workDir, false, func() (Outcome, error) {
+		session, err := loadSession(workDir)
+		if err != nil {
+			return nil, err
 		}
-		return completeTransition(ctx, ops, workDir, logger, session)
-	}
+		pending := sessionCommon(session).Pending
+		if pending != nil {
+			_, retry := pending.(*PendingGood)
+			if !good {
+				_, retry = pending.(*PendingBad)
+			}
+			if !retry {
+				return nil, interruptedError(pending)
+			}
+			return completeTransition(ctx, ops, workDir, logger, session)
+		}
 
-	active, err := activeSession(session)
-	if err != nil {
-		return nil, err
-	}
-	active.Right = active.midpoint()
-	active.Pending = &PendingBad{}
-	if active.Left == active.Right {
-		return completeTransition(
-			ctx,
-			ops,
-			workDir,
-			logger,
-			&Found{
-				Common: active.Common,
-				Left:   active.Left,
-				Right:  active.Right,
-				Mod:    active.Mods[active.Right],
-			},
-		)
-	}
-	return completeTransition(ctx, ops, workDir, logger, active)
+		active, err := activeSession(session)
+		if err != nil {
+			return nil, err
+		}
+		if good {
+			active.Left = active.midpoint() + 1
+			active.Pending = &PendingGood{}
+			if active.Left > active.Right {
+				return completeTransition(
+					ctx,
+					ops,
+					workDir,
+					logger,
+					&Exhausted{
+						Common: active.Common,
+						Left:   active.Left,
+						Right:  active.Right,
+					},
+				)
+			}
+			return completeTransition(ctx, ops, workDir, logger, active)
+		}
+		active.Right = active.midpoint()
+		active.Pending = &PendingBad{}
+		if active.Left == active.Right {
+			return completeTransition(
+				ctx,
+				ops,
+				workDir,
+				logger,
+				&Found{
+					Common: active.Common,
+					Left:   active.Left,
+					Right:  active.Right,
+					Mod:    active.Mods[active.Right],
+				},
+			)
+		}
+		return completeTransition(ctx, ops, workDir, logger, active)
+	})
 }
 
 // Status reads the session without changing it. A pending transition is
 // reported by the session it belongs to.
-func Status(ctx context.Context, workDir string) (result Outcome, resultErr error) {
-	lock, err := lockSession(ctx, workDir, requireSession)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	session, err := loadSession(workDir)
-	if err != nil {
-		return nil, err
-	}
-	return StatusResult{Session: session}, nil
+func Status(ctx context.Context, workDir string) (Outcome, error) {
+	return withSession(ctx, workDir, false, func() (Outcome, error) {
+		session, err := loadSession(workDir)
+		if err != nil {
+			return nil, err
+		}
+		return StatusResult{Session: session}, nil
+	})
 }
 
 // Reset restores the captured manifest, syncs the installation, and removes
@@ -256,60 +254,52 @@ func Reset(
 	workDir string,
 	logger *log.Logger,
 	ops *operation.Service,
-) (result Outcome, resultErr error) {
-	lock, err := lockSession(ctx, workDir, requireSession)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	session, err := loadSession(workDir)
-	if err != nil {
-		return nil, err
-	}
-	// Reset supersedes any pending transition: restoring the captured
-	// manifest and syncing it is the final state, whatever the interrupted
-	// leaf had intended. The session file is kept until this succeeds, so a
-	// failed restore remains retryable.
-	common := sessionCommon(session)
-	if _, reset := common.Pending.(*PendingReset); !reset {
-		superseded := &PendingReset{}
-		if common.Pending != nil {
-			superseded.Target = common.Pending.target()
+) (Outcome, error) {
+	return withSession(ctx, workDir, false, func() (Outcome, error) {
+		session, err := loadSession(workDir)
+		if err != nil {
+			return nil, err
 		}
-		common.Pending = superseded
-	}
-	target, err := writeOriginal(ctx, workDir, logger, session)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	syncResult, err := ops.Sync(
-		ctx,
-		workDir,
-		install.Converge{
-			Basis: install.Basis{ExpectedManifest: target.Resolution},
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("sync installation: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := deleteState(workDir); err != nil {
-		return nil, err
-	}
-
-	return ResetResult{
-		Restored: countRequirements(common.Original),
-		Warnings: syncWarnings(syncResult),
-	}, nil
+		// Reset supersedes any pending transition: restoring the captured
+		// manifest and syncing it is the final state, whatever the interrupted
+		// leaf had intended. The session file stays until this succeeds so a
+		// failed restore remains retryable.
+		common := sessionCommon(session)
+		if _, reset := common.Pending.(*PendingReset); !reset {
+			superseded := &PendingReset{}
+			if common.Pending != nil {
+				superseded.Target = common.Pending.target()
+			}
+			common.Pending = superseded
+		}
+		target, err := writeOriginal(ctx, workDir, logger, session)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		syncResult, err := ops.Sync(
+			ctx,
+			workDir,
+			install.Converge{
+				Basis: install.Basis{ExpectedManifest: target.Resolution},
+			},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("sync installation: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := deleteState(workDir); err != nil {
+			return nil, err
+		}
+		return ResetResult{
+			Restored: countRequirements(common.Original),
+			Warnings: syncWarnings(syncResult),
+		}, nil
+	})
 }
 
 // activeSession returns the mutable active session, or explains why the
@@ -420,7 +410,9 @@ func commitTransition(
 	session Session,
 	pending Pending,
 	target Target,
-	enabled, disabled, restored int,
+	enabled int,
+	disabled int,
+	restored int,
 ) (Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -462,8 +454,7 @@ func commitTransition(
 				return errManifestChangedDuringSync
 			}
 			// Only fields resolution ignores changed, currently the server
-			// name. Adopt the rename into the original so reset preserves it
-			// instead of reverting a change the session already observed.
+			// name. Adopt the rename into the original so reset preserves it.
 			adoptRename(session, current)
 			applied = currentDigest
 		}
@@ -544,7 +535,6 @@ func terminalError(session Session) error {
 	case *Exhausted:
 		return fmt.Errorf("bisect session already finished with no bad package; run `lucy bisect reset` before another verdict")
 	case *Active:
-		return nil
 	}
 	return nil
 }
@@ -576,7 +566,6 @@ func startRefusal(session Session) error {
 	case *Exhausted:
 		return fmt.Errorf("bisect session already finished with no bad package; run `lucy bisect reset` before starting another session")
 	case *Active:
-		return fmt.Errorf("bisect session already active; run `lucy bisect reset` before starting another session")
 	}
 	return fmt.Errorf("bisect session already active; run `lucy bisect reset` before starting another session")
 }

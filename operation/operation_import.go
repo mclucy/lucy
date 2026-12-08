@@ -1,8 +1,6 @@
 package operation
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -44,22 +42,31 @@ const (
 	importLoaderPhase          = install.PhasePrepareLoader
 )
 
-// importWarningCause groups file warnings that share one cause so the import
-// report can summarize repeats. The per-file warning stays a distinct error
-// until ImportResult finalizes its messages.
-type importWarningCause uint8
+// importWarningKind groups file warnings that share one cause so the import
+// report can summarize repeats. The zero kind is never summarized.
+type importWarningKind uint8
 
 const (
-	importWarningLoaderMismatch importWarningCause = iota + 1
+	importWarningNone importWarningKind = iota
+	importWarningLoaderMismatch
 	importWarningRemoteSide
 	importWarningNoProvider
 	importWarningNoServerModule
 )
 
+// importWarningSubjects names the repeated condition each summarized kind
+// reports.
+var importWarningSubjects = map[importWarningKind]string{
+	importWarningLoaderMismatch: "matched releases that target another loader",
+	importWarningRemoteSide:     "matched releases that exclude a dedicated server",
+	importWarningNoProvider:     "have no configured provider identity",
+	importWarningNoServerModule: "have descriptors that declare no server-side module",
+}
+
 // importWarning is one file-level import warning with the cause that lets the
 // report summarize several files into one line.
 type importWarning struct {
-	cause   importWarningCause
+	kind    importWarningKind
 	path    string
 	message string
 }
@@ -70,46 +77,36 @@ func (w *importWarning) Error() string {
 
 // newImportWarning records a warning whose path is already relative to the
 // workspace.
-func newImportWarning(
-	cause importWarningCause,
-	path, message string,
-) *importWarning {
-	return &importWarning{cause: cause, path: path, message: message}
+func newImportWarning(kind importWarningKind, path, message string) *importWarning {
+	return &importWarning{kind: kind, path: path, message: message}
 }
 
 // groupImportWarnings replaces repeated per-file warnings with one line per
 // cause. A single warning keeps its exact message so its file-specific detail
 // stays visible.
 func groupImportWarnings(warnings []error) []error {
-	groups := map[importWarningCause][]*importWarning{}
+	groups := map[importWarningKind][]*importWarning{}
 	for _, warning := range warnings {
-		var grouped *importWarning
-		if errors.As(warning, &grouped) {
-			groups[grouped.cause] = append(groups[grouped.cause], grouped)
+		if grouped, ok := errors.AsType[*importWarning](warning); ok {
+			groups[grouped.kind] = append(groups[grouped.kind], grouped)
 		}
-	}
-	if len(groups) == 0 {
-		return warnings
 	}
 	grouped := make([]error, 0, len(warnings))
-	emitted := map[importWarningCause]bool{}
+	emitted := map[importWarningKind]bool{}
 	for _, warning := range warnings {
-		var fileWarning *importWarning
-		if !errors.As(warning, &fileWarning) {
+		fileWarning, ok := errors.AsType[*importWarning](warning)
+		if !ok || fileWarning.kind == importWarningNone ||
+			len(groups[fileWarning.kind]) <= 1 {
 			grouped = append(grouped, warning)
 			continue
 		}
-		if len(groups[fileWarning.cause]) <= 1 {
-			grouped = append(grouped, warning)
+		if emitted[fileWarning.kind] {
 			continue
 		}
-		if emitted[fileWarning.cause] {
-			continue
-		}
-		emitted[fileWarning.cause] = true
+		emitted[fileWarning.kind] = true
 		grouped = append(grouped, errors.New(summarizeImportWarnings(
-			fileWarning.cause,
-			groups[fileWarning.cause],
+			fileWarning.kind,
+			groups[fileWarning.kind],
 		)))
 	}
 	return grouped
@@ -117,37 +114,23 @@ func groupImportWarnings(warnings []error) []error {
 
 // summarizeImportWarnings names one repeated cause, its count, and up to three
 // example paths.
-func summarizeImportWarnings(
-	cause importWarningCause,
-	warnings []*importWarning,
-) string {
+func summarizeImportWarnings(kind importWarningKind, warnings []*importWarning) string {
 	paths := make([]string, 0, len(warnings))
 	for _, warning := range warnings {
-		if warning.path == "" || slices.Contains(paths, warning.path) {
-			continue
+		if warning.path != "" && !slices.Contains(paths, warning.path) {
+			paths = append(paths, warning.path)
 		}
-		paths = append(paths, warning.path)
 	}
 	count := len(paths)
 	if count == 0 {
 		count = len(warnings)
 	}
-	examples := firstExamples(paths, 3)
-	var subject string
-	switch cause {
-	case importWarningLoaderMismatch:
-		subject = "matched releases that target another loader"
-	case importWarningRemoteSide:
-		subject = "matched releases that exclude a dedicated server"
-	case importWarningNoProvider:
-		subject = "have no configured provider identity"
-	case importWarningNoServerModule:
-		subject = "have descriptors that declare no server-side module"
-	default:
+	subject := importWarningSubjects[kind]
+	if subject == "" {
 		subject = "were reported"
 	}
 	message := fmt.Sprintf("%s %s", packageCountLabel(count), subject)
-	if len(examples) > 0 {
+	if examples := firstExamples(paths, 3); len(examples) > 0 {
 		message += " (examples: " + strings.Join(examples, ", ") + ")"
 	}
 	return message
@@ -155,26 +138,17 @@ func summarizeImportWarnings(
 
 // addImportWarning appends one message to a finished import result.
 func addImportWarning(result ImportResult, message string) {
-	switch result := result.(type) {
-	case *Extracted:
-		result.Warnings = append(result.Warnings, message)
-	case *Imported:
-		result.Warnings = append(result.Warnings, message)
+	if result != nil {
+		list := result.warningsList()
+		*list = append(*list, message)
 	}
 }
 
 // finalizeImportResult groups repeated warning causes and records their
 // messages on result.
 func finalizeImportResult(result ImportResult, warnings []error) {
-	if result == nil {
-		return
-	}
-	messages := warningStrings(groupImportWarnings(warnings))
-	switch result := result.(type) {
-	case *Extracted:
-		result.Warnings = messages
-	case *Imported:
-		result.Warnings = messages
+	if result != nil {
+		*result.warningsList() = warningStrings(groupImportWarnings(warnings))
 	}
 }
 
@@ -192,8 +166,7 @@ func importDownloadPhase(source ImportSource) install.PhaseKind {
 	return install.PhaseNone
 }
 
-// importProgress adapts the operation trace to importpack's download events. A
-// nil trace reports nothing.
+// importProgress adapts the operation trace to importpack's download events.
 func importProgress(trace *install.Trace) importpack.Progress {
 	if trace == nil {
 		return nil
@@ -273,18 +246,13 @@ func (s *Service) importSource(
 	}
 	progress := importProgress(opts.Trace)
 	sourcePath, releaseSource, err := s.resolveImportSource(
-		ctx,
-		opts.Source,
-		opts.SHA256,
-		network,
-		progress,
+		ctx, opts.Source, opts.SHA256, network, progress,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseSource()
 	source := opts.Source.String()
-
 	if downloadPhase != install.PhaseNone {
 		opts.Trace.ReportPhase(install.PhaseInfo{
 			Name:    downloadPhase,
@@ -296,7 +264,6 @@ func (s *Service) importSource(
 	if name == "" {
 		name = filepath.Base(target)
 	}
-
 	parent := filepath.Dir(target)
 	rollbackParents, err := createImportParents(parent)
 	if err != nil {
@@ -328,38 +295,27 @@ func (s *Service) importSource(
 
 	filesStarted := time.Now()
 	opts.Trace.ReportPhaseStarted(importFilesPhase)
-	materialized, err := importpack.Materialize(
-		ctx,
-		sourcePath,
-		stage,
-		network,
-		progress,
-	)
+	materialized, err := importpack.Materialize(ctx, sourcePath, stage, network, progress)
 	if err != nil {
 		return nil, err
 	}
 	filesElapsed := time.Since(filesStarted)
 	analyses := new(artifact.Analyses)
 	var matches map[string]upstream.Lookup
-	var removalWarnings []error
-	switch materialized.Source.(type) {
-	case importpack.Mrpack:
+	var removalWarnings, loaderWarnings []error
+	force := false
+	if _, isPack := materialized.Source.(importpack.Mrpack); isPack {
 		// A client modpack marks its client-only files server-required, so the
 		// env declaration alone cannot exclude them from a server.
 		classificationStarted := time.Now()
 		opts.Trace.ReportPhaseStarted(importClassificationPhase)
-		removed, warnings, classified, releases, err := s.removeClientOnlyMods(
-			ctx,
-			stage,
-			materialized.Product,
-			materialized.Minecraft,
-			analyses,
-			opts.Trace,
+		removed, gathered, classified, releases, err := s.removeClientOnlyMods(
+			ctx, stage, materialized.Product, materialized.Minecraft, analyses, opts.Trace,
 		)
 		if err != nil {
 			return nil, err
 		}
-		removalWarnings = warnings
+		removalWarnings = gathered
 		matches = releases
 		materialized.RecordClientOnlyRemoval(removed)
 		opts.Trace.ReportPhase(install.PhaseInfo{
@@ -368,18 +324,13 @@ func (s *Service) importSource(
 			Count:   classified - len(removed),
 			Total:   classified,
 		})
-	case importpack.ServerTree:
 	}
 	opts.Trace.ReportPhase(install.PhaseInfo{
 		Name:    importFilesPhase,
 		Elapsed: filesElapsed,
 		Count:   materialized.ServerFiles,
 	})
-
-	var loaderWarnings []error
-	force := false
-	switch materialized.Source.(type) {
-	case importpack.Mrpack:
+	if _, isPack := materialized.Source.(importpack.Mrpack); isPack {
 		loaderStarted := time.Now()
 		opts.Trace.ReportPhaseStarted(importLoaderPhase)
 		if err := s.installDeclaredLoader(ctx, stage, name, materialized, opts.Trace); err != nil {
@@ -390,7 +341,7 @@ func (s *Service) importSource(
 			Elapsed: time.Since(loaderStarted),
 		})
 		force = true
-	case importpack.ServerTree:
+	} else {
 		loaderWarnings, err = s.runTreeInstaller(ctx, stage, opts.Trace)
 		if err != nil {
 			return nil, err
@@ -415,15 +366,8 @@ func (s *Service) importSource(
 		// publication, so the stage was never registered.
 		stageRegistered = false
 		result, err = publishUninitializedImport(
-			ctx,
-			stage,
-			target,
-			name,
-			source,
-			materialized,
-			loaderWarnings,
-			initResult,
-			analyses,
+			ctx, stage, target, name, source,
+			materialized, loaderWarnings, initResult, analyses,
 		)
 		if err != nil {
 			return nil, err
@@ -433,13 +377,7 @@ func (s *Service) importSource(
 	}
 	manifest := initResult.Document
 	lock := initResult.Lock
-
-	observed := workspace.Observe(
-		ctx,
-		stage,
-		discovery.InferredRequest{},
-		analyses,
-	)
+	observed := workspace.Observe(ctx, stage, discovery.InferredRequest{}, analyses)
 	unmanaged, err := unmanagedImportFiles(stage, observed)
 	if err != nil {
 		return nil, err
@@ -459,7 +397,6 @@ func (s *Service) importSource(
 			resultErr = errors.Join(resultErr, writer.Close())
 		}
 	}()
-
 	publication, err := publishImportStage(stage, target)
 	if err != nil {
 		return nil, err
@@ -553,13 +490,8 @@ func publishUninitializedImport(
 	initResult *InitResult,
 	analyses *artifact.Analyses,
 ) (*Extracted, error) {
-	observed := workspace.Observe(
-		ctx,
-		stage,
-		discovery.InferredRequest{},
-		analyses,
-	)
-	unmanaged, err := unmanagedImportFilePaths(stage, observed)
+	observed := workspace.Observe(ctx, stage, discovery.InferredRequest{}, analyses)
+	unmanaged, err := importUnmanagedPaths(stage, observed, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -581,7 +513,10 @@ func publishUninitializedImport(
 		Skipped:       materialized.Skipped,
 		Unmanaged:     unmanaged,
 		Review:        review,
-		Warnings:      warningStrings(append(append([]error(nil), loaderWarnings...), errImportNotInitialized)),
+		Warnings: warningStrings(append(
+			append([]error(nil), loaderWarnings...),
+			errImportNotInitialized,
+		)),
 	}}
 	if initResult != nil {
 		result.Discovery = rebaseDiscovery(initResult.Discovery, stage, target)
@@ -629,7 +564,6 @@ func (s *Service) runTreeInstaller(
 			errors.New("multiple loader installers found; none was run"),
 		}, nil
 	}
-
 	installer := installers[0]
 	if !bootstrap.InstallerSupported(installer.Kind) {
 		// An unsupported installer is never executed, so importing it must
@@ -652,7 +586,6 @@ func (s *Service) runTreeInstaller(
 			strings.Join(check.Problems(), "; "),
 		)
 	}
-
 	const phase = install.PhaseRunLoader
 	root := importServerRoot(stage)
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -665,11 +598,7 @@ func (s *Service) runTreeInstaller(
 	started := time.Now()
 	trace.ReportPhaseStarted(phase)
 	err = bootstrap.RunInstaller(
-		ctx,
-		root,
-		installer,
-		check.Executable(),
-		importProcessOutput(trace),
+		ctx, root, installer, check.Executable(), importProcessOutput(trace),
 	)
 	trace.ReportPhase(install.PhaseInfo{
 		Name:    phase,
@@ -709,8 +638,7 @@ func importServerRoot(stage string) string {
 }
 
 // findImportInstallers lists the loader installers a tree ships. A pack may
-// nest an installer under any directory. A non-archive and an archive without
-// installer metadata are not errors, so a failed read is reported at debug
+// nest an installer under any directory. A failed read is reported at debug
 // and does not fail the import.
 func (s *Service) findImportInstallers(
 	ctx context.Context,
@@ -731,11 +659,7 @@ func (s *Service) findImportInstallers(
 			}
 			installer, found, err := artifact.ReadInstaller(path)
 			if err != nil {
-				s.logger.Debug(
-					"read loader installer",
-					"path", path,
-					"error", err,
-				)
+				s.logger.Debug("read loader installer", "path", path, "error", err)
 				return nil
 			}
 			if found {
@@ -759,12 +683,12 @@ func importProcessOutput(trace *install.Trace) io.Writer {
 	return trace.ProcessOutput
 }
 
-// unmanagedImportFilePaths lists every observed package file without asking the
-// committed receipt. A tree that is not initialized has no receipt, so all of
-// its package files are unmanaged.
-func unmanagedImportFilePaths(
+// importUnmanagedPaths lists observed package files that owned (nil for none)
+// does not contain. A readable descriptor alone does not make a file managed.
+func importUnmanagedPaths(
 	root string,
 	observed *workspace.Workspace,
+	owned map[string]struct{},
 ) ([]string, error) {
 	paths := make(
 		[]string,
@@ -781,8 +705,14 @@ func unmanagedImportFilePaths(
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(relative)
-	return slices.Compact(relative), nil
+	unmanaged := relative[:0]
+	for _, file := range relative {
+		if _, ok := owned[file]; !ok {
+			unmanaged = append(unmanaged, file)
+		}
+	}
+	slices.Sort(unmanaged)
+	return slices.Compact(unmanaged), nil
 }
 
 // installDeclaredLoader installs the loader an mrpack declares into the
@@ -873,13 +803,12 @@ func createImportParents(parent string) (func(), error) {
 			return nil, err
 		}
 		missing = append(missing, dir)
-		next := filepath.Dir(dir)
-		if next == dir {
+		if next := filepath.Dir(dir); next == dir {
 			break
 		}
-		dir = next
+		dir = filepath.Dir(dir)
 	}
-	var created []string
+	created := make([]string, 0, len(missing))
 	rollback := func() {
 		for i := len(created) - 1; i >= 0; i-- {
 			_ = os.Remove(created[i])
@@ -998,22 +927,21 @@ func (s *Service) removeClientOnlyMods(
 	}
 	ecosystem := catalog.Ecosystem(product)
 	lookups := s.source.HashLookups()
-
-	var paths []string
+	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() ||
-			!strings.EqualFold(filepath.Ext(entry.Name()), ".jar") {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".jar") {
 			continue
 		}
 		paths = append(paths, filepath.Join(modsDir, entry.Name()))
 	}
-	files := make([]importModFile, len(paths))
 	outcomes := s.importReleaseOutcomes(ctx, paths, lookups, analyses)
+	files := make([]importModFile, len(paths))
 	var progress sync.Mutex
 	completed := 0
 	parallelPackageProbes(ctx, len(paths), func(i int) {
-		modPath := paths[i]
-		files[i] = s.classifyImportMod(ctx, modPath, analyses.File(modPath), ecosystem, minecraft, lookups, outcomes[i])
+		files[i] = s.classifyImportMod(
+			ctx, paths[i], analyses.File(paths[i]), ecosystem, minecraft, lookups, outcomes[i],
+		)
 		progress.Lock()
 		completed++
 		trace.ReportPhaseProgress(importClassificationPhase, completed, len(paths))
@@ -1022,7 +950,6 @@ func (s *Service) removeClientOnlyMods(
 	if err := ctx.Err(); err != nil {
 		return nil, nil, 0, nil, err
 	}
-
 	keepRequiredMods(files)
 
 	var removed []string
@@ -1032,35 +959,25 @@ func (s *Service) removeClientOnlyMods(
 		relative, err := filepath.Rel(stage, file.path)
 		if err != nil {
 			return removed, warnings, len(paths), nil, fmt.Errorf(
-				"relativize imported mod %s: %w",
-				file.path,
-				err,
+				"relativize imported mod %s: %w", file.path, err,
 			)
 		}
 		relative = filepath.ToSlash(relative)
 		if file.remote {
 			message := fmt.Sprintf(
 				"package %s: its %s; keeping the installed file",
-				relative,
-				file.reason,
+				relative, file.reason,
 			)
 			if file.provider != "" {
 				message = fmt.Sprintf(
 					"package %s matched %s but its %s; keeping the installed file",
-					relative,
-					file.provider,
-					file.reason,
+					relative, file.provider, file.reason,
 				)
 			}
-			warnings = append(warnings, newImportWarning(
-				importWarningRemoteSide,
-				relative,
-				message,
-			))
+			warnings = append(warnings, newImportWarning(importWarningRemoteSide, relative, message))
 		}
 		if file.kept {
-			outcome := outcomes[i]
-			switch lookup := outcome.(type) {
+			switch lookup := outcomes[i].(type) {
 			case upstream.Resolved:
 				if lookup.Release.Ref.Name != "" {
 					matches[file.path] = lookup
@@ -1072,16 +989,10 @@ func (s *Service) removeClientOnlyMods(
 		}
 		if err := os.Remove(file.path); err != nil {
 			return removed, warnings, len(paths), nil, fmt.Errorf(
-				"remove client-only mod %s: %w",
-				file.path,
-				err,
+				"remove client-only mod %s: %w", file.path, err,
 			)
 		}
-		s.logger.Debug(
-			"removed client-only mod",
-			"path", relative,
-			"reason", file.reason,
-		)
+		s.logger.Debug("removed client-only mod", "path", relative, "reason", file.reason)
 		removed = append(removed, relative)
 	}
 	return removed, warnings, len(paths), matches, nil
@@ -1101,23 +1012,16 @@ func (s *Service) classifyImportMod(
 ) importModFile {
 	infos, _ := analysis.Info()
 	loaders := descriptorLoaders(infos, ecosystem)
-	modules := importModules(ctx, analysis, loaders, minecraft)
+	modules, clientOnly := importDescriptorFacts(ctx, analysis, loaders, minecraft)
 	if len(modules) == 0 {
 		// A descriptor that is client-only is filtered from the server view,
 		// but its identity still proves a kept file depends on it.
 		modules = importDescriptorIdentities(infos)
 	}
-	file := importModFile{
-		path:    path,
-		modules: modules,
-		kept:    true,
-	}
+	file := importModFile{path: path, modules: modules, kept: true}
 	release, matched := resolvedRelease(outcome)
 	if matched {
-		file.project = projectKey(
-			release.Candidate.Provider,
-			release.Candidate.ProjectID,
-		)
+		file.project = projectKey(release.Candidate.Provider, release.Candidate.ProjectID)
 		file.dependencies = release.Candidate.Dependencies
 		file.provider = release.Candidate.Provider
 		switch {
@@ -1129,24 +1033,14 @@ func (s *Service) classifyImportMod(
 			file.remote = true
 		}
 	}
-	reason, clientOnly := clientOnlyDescriptor(
-		ctx,
-		analysis,
-		loaders,
-		minecraft,
-	)
-	if clientOnly {
+	if clientOnly != "" {
 		// Local descriptor evidence is the only reason a dedicated server may
 		// delete a jar.
-		file.reason = reason
+		file.reason = clientOnly
 		file.remote = false
 		file.kept = false
 	} else if !matched {
-		if project, found := s.catalogProjectSide(
-			ctx,
-			infos,
-			lookups,
-		); found {
+		if project, found := s.catalogProjectSide(ctx, infos, lookups); found {
 			switch {
 			case project.ServerSide == upstream.SideUnsupported:
 				file.reason = "release does not support a dedicated server"
@@ -1162,18 +1056,13 @@ func (s *Service) classifyImportMod(
 
 // resolvedRelease reports the release a lookup outcome identifies, labelled
 // with the provider that answered when the candidate names none.
-func resolvedRelease(
-	outcome upstream.Lookup,
-) (upstream.Release, bool) {
-	switch lookup := outcome.(type) {
-	case upstream.Resolved:
-		release := lookup.Release
+func resolvedRelease(outcome upstream.Lookup) (upstream.Release, bool) {
+	if resolved, ok := outcome.(upstream.Resolved); ok {
+		release := resolved.Release
 		if release.Candidate.Provider == "" {
-			release.Candidate.Provider = lookup.Provider
+			release.Candidate.Provider = resolved.Provider
 		}
 		return release, true
-	case upstream.Miss, upstream.Failed:
-		return upstream.Release{}, false
 	}
 	return upstream.Release{}, false
 }
@@ -1289,10 +1178,7 @@ func addDependencyIDs(ids map[string]bool, dependency catalog.DescriptorDependen
 
 // modulesProvide reports whether any module or provided identity satisfies one
 // of the required IDs.
-func modulesProvide(
-	modules []catalog.DescriptorModule,
-	required map[string]bool,
-) bool {
+func modulesProvide(modules []catalog.DescriptorModule, required map[string]bool) bool {
 	for _, module := range modules {
 		if required[module.ID] {
 			return true
@@ -1316,8 +1202,7 @@ func descriptorLoaders(infos []artifact.PackageInfo, loader catalog.Ecosystem) [
 	loaders := []catalog.Ecosystem{loader}
 	for _, info := range infos {
 		ecosystem := info.Ref.Ecosystem
-		if ecosystem == catalog.EcosystemUnspecified ||
-			slices.Contains(loaders, ecosystem) {
+		if ecosystem == catalog.EcosystemUnspecified || slices.Contains(loaders, ecosystem) {
 			continue
 		}
 		loaders = append(loaders, ecosystem)
@@ -1325,56 +1210,47 @@ func descriptorLoaders(infos []artifact.PackageInfo, loader catalog.Ecosystem) [
 	return loaders
 }
 
-// importModules reads the modules that describe a file. The server loader's
-// descriptor answers first; a file it has no descriptor for (a Fabric jar
-// bridged by Connector) contributes the modules of the descriptor it carries,
-// so the dependencies that keep server-optional libraries stay visible.
-func importModules(
+// importDescriptorFacts reads every loader's view once. The server loader's
+// descriptor answers modules first; a file it has no descriptor for (a Fabric
+// jar bridged by Connector) contributes the descriptor it carries. The first
+// known descriptor decides client-only, and the server loader accepts the file
+// when its own descriptor is not client-only.
+func importDescriptorFacts(
 	ctx context.Context,
 	analysis *artifact.Analysis,
 	loaders []catalog.Ecosystem,
 	minecraft string,
-) []catalog.DescriptorModule {
-	for _, candidate := range loaders {
-		view, err := analysis.Descriptor(ctx, candidate, minecraft)
-		if err == nil && len(view.Modules) > 0 {
-			return view.Modules
-		}
-	}
-	return nil
-}
-
-// clientOnlyDescriptor reports which descriptor makes the file client-only.
-// The server loader is tried first because its view decides whether the file
-// can load at all. A file whose descriptor belongs to another ecosystem (a
-// Fabric jar bridged by Connector) is checked with that descriptor's loader.
-func clientOnlyDescriptor(
-	ctx context.Context,
-	analysis *artifact.Analysis,
-	loaders []catalog.Ecosystem,
-	minecraft string,
-) (string, bool) {
+) (modules []catalog.DescriptorModule, clientOnly string) {
 	for i, candidate := range loaders {
 		view, err := analysis.Descriptor(ctx, candidate, minecraft)
-		if err != nil || !view.Known {
+		if err != nil {
 			continue
 		}
-		if view.ClientOnly {
-			return "client-only " + string(candidate), true
+		if len(modules) == 0 && len(view.Modules) > 0 {
+			modules = view.Modules
 		}
-		if i == 0 {
+		if clientOnly != "" || !view.Known {
+			continue
+		}
+		switch {
+		case view.ClientOnly:
+			clientOnly = "client-only " + string(candidate)
+		case i == 0:
 			// The server loader accepts the file, so another loader's
 			// client-only descriptor cannot remove it.
-			return "", false
+			clientOnly = "-"
 		}
 	}
-	return "", false
+	if clientOnly == "-" {
+		clientOnly = ""
+	}
+	return modules, clientOnly
 }
 
-// catalogProjectSide asks a provider that publishes side labels for the
-// file's project. The descriptor title and project name select the project; a
-// provider title must agree with the descriptor title, so a same-named but
-// different project cannot classify the file.
+// catalogProjectSide asks a provider that publishes side labels for the file's
+// project. The descriptor title and project name select the project; a provider
+// title must agree with the descriptor title, so a same-named but different
+// project cannot classify the file.
 func (s *Service) catalogProjectSide(
 	ctx context.Context,
 	infos []artifact.PackageInfo,
@@ -1387,10 +1263,7 @@ func (s *Service) catalogProjectSide(
 		}
 		for _, lookup := range lookups {
 			for _, candidate := range names {
-				project, found, err := lookup.ServerSideByName(
-					ctx,
-					candidate,
-				)
+				project, found, err := lookup.ServerSideByName(ctx, candidate)
 				if err != nil {
 					s.logger.Debug(
 						"project side lookup failed",
@@ -1419,10 +1292,9 @@ func (s *Service) catalogProjectSide(
 func projectNameCandidates(info artifact.PackageInfo) []string {
 	var candidates []string
 	add := func(name string) {
-		if name == "" || slices.Contains(candidates, name) {
-			return
+		if name != "" && !slices.Contains(candidates, name) {
+			candidates = append(candidates, name)
 		}
-		candidates = append(candidates, name)
 	}
 	add(input.Slug(info.Metadata.Title))
 	add(string(info.Ref.Name))
@@ -1433,16 +1305,12 @@ func projectNameCandidates(info artifact.PackageInfo) []string {
 // title on either side gives the slug lookup the benefit of the doubt.
 func sameProjectTitle(left, right string) bool {
 	a, b := input.Slug(left), input.Slug(right)
-	if a == "" || b == "" {
-		return true
-	}
-	return a == b
+	return a == "" || b == "" || a == b
 }
 
 // importReleaseOutcomes asks the hash lookups once for every imported file.
-// Lookups run in trial order: the first provider that identifies a file
-// supplies its side labels, project identity, and declared dependencies, and a
-// failed lookup leaves the file to the next provider.
+// The first provider that identifies a file supplies its side labels, project
+// identity, and declared dependencies.
 func (s *Service) importReleaseOutcomes(
 	ctx context.Context,
 	paths []string,
@@ -1461,7 +1329,7 @@ func (s *Service) importReleaseOutcomes(
 		fingerprints[i] = analyses.File(filePath)
 	}
 	found := upstream.LookupArtifacts(ctx, fingerprints, lookups, nil)
-	for i := 0; i < len(outcomes) && i < len(found); i++ {
+	for i := range min(len(outcomes), len(found)) {
 		outcomes[i] = found[i]
 		for _, providerErr := range lookupFailures(found[i]) {
 			s.logger.Debug(
@@ -1476,7 +1344,6 @@ func (s *Service) importReleaseOutcomes(
 }
 
 // projectKey identifies one provider project across the files of an import.
-// An empty provider or project has no identity to match.
 func projectKey(provider catalog.Provider, projectID string) string {
 	if provider == "" || projectID == "" {
 		return ""
@@ -1487,7 +1354,7 @@ func projectKey(provider catalog.Provider, projectID string) string {
 // relativeImportPaths reports files relative to root, slash-separated, so no
 // staging path leaks into the result.
 func relativeImportPaths(root string, files []string) ([]string, error) {
-	var relative []string
+	relative := make([]string, 0, len(files))
 	for _, file := range files {
 		rel := file
 		if filepath.IsAbs(file) {
@@ -1503,8 +1370,7 @@ func relativeImportPaths(root string, files []string) ([]string, error) {
 }
 
 // unmanagedImportFiles lists observed package files that the committed receipt
-// does not own. A readable descriptor alone does not make a file managed:
-// adoption leaves packages without a matching release unmanaged.
+// does not own. Adoption leaves packages without a matching release unmanaged.
 func unmanagedImportFiles(
 	root string,
 	observed *workspace.Workspace,
@@ -1517,30 +1383,7 @@ func unmanagedImportFiles(
 	for _, entry := range committed.Entries {
 		owned[entry.Path] = struct{}{}
 	}
-	paths := make(
-		[]string,
-		0,
-		len(observed.Packages)+len(observed.UnidentifiedPackageFiles),
-	)
-	for _, pkg := range observed.Packages {
-		if pkg.Path != "" {
-			paths = append(paths, pkg.Path)
-		}
-	}
-	paths = append(paths, observed.UnidentifiedPackageFiles...)
-	relative, err := relativeImportPaths(root, paths)
-	if err != nil {
-		return nil, err
-	}
-	unmanaged := make([]string, 0, len(relative))
-	for _, file := range relative {
-		if _, ok := owned[file]; ok {
-			continue
-		}
-		unmanaged = append(unmanaged, file)
-	}
-	slices.Sort(unmanaged)
-	return slices.Compact(unmanaged), nil
+	return importUnmanagedPaths(root, observed, owned)
 }
 
 // importReview reports server settings and grants that the operator should
@@ -1583,17 +1426,15 @@ func importReview(serverDir string) []string {
 // importMetadataMaxBytes.
 var errImportMetadataTooLarge = errors.New("import metadata exceeds size limit")
 
-// importPropertyValues returns the last value of each requested key in a
-// key=value file. Keys absent from the file are absent from the result, and a
-// missing file is not an error. The file is streamed line by line through a
-// reader capped at importMetadataMaxBytes, so a larger file fails with
-// errImportMetadataTooLarge without its contents being loaded.
-func importPropertyValues(file string, keys ...string) (map[string]string, error) {
-	values := make(map[string]string, len(keys))
+// importMetadataMaxBytes caps the review metadata Lucy reads from a server
+// directory. Operator lists are small; a larger file is reported as unreadable
+// instead of being loaded.
+const importMetadataMaxBytes = 1 << 20
+
+// readImportMetadata reads file, rejecting one above the cap before loading
+// it, so a sparse over-cap file costs no memory.
+func readImportMetadata(file string) ([]byte, error) {
 	f, err := os.Open(file)
-	if errors.Is(err, os.ErrNotExist) {
-		return values, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1605,32 +1446,42 @@ func importPropertyValues(file string, keys ...string) (map[string]string, error
 	if info.Size() > importMetadataMaxBytes {
 		return nil, importMetadataTooLarge(file)
 	}
-	// One byte past the cap lets a file that grows after Stat be detected
-	// below instead of being read to its end.
-	limited := &io.LimitedReader{R: f, N: importMetadataMaxBytes + 1}
-	scanner := bufio.NewScanner(limited)
-	scanner.Buffer(make([]byte, 0, 4096), importMetadataMaxBytes+1)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 || line[0] == '#' || line[0] == '!' {
+	// One byte past the cap lets a file that grows after Stat be detected.
+	data, err := io.ReadAll(io.LimitReader(f, importMetadataMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > importMetadataMaxBytes {
+		return nil, importMetadataTooLarge(file)
+	}
+	return data, nil
+}
+
+// importPropertyValues returns the last value of each requested key in a
+// key=value file. Keys absent from the file are absent from the result, and a
+// missing file is not an error.
+func importPropertyValues(file string, keys ...string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	data, err := readImportMetadata(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return values, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' || line[0] == '!' {
 			continue
 		}
-		k, v, ok := bytes.Cut(line, []byte("="))
+		name, value, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
 		}
-		name := bytes.TrimSpace(k)
-		for _, key := range keys {
-			if string(name) == key {
-				values[key] = string(bytes.TrimSpace(v))
-			}
+		name = strings.TrimSpace(name)
+		if slices.Contains(keys, name) {
+			values[name] = strings.TrimSpace(value)
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if limited.N <= 0 {
-		return nil, importMetadataTooLarge(file)
 	}
 	return values, nil
 }
@@ -1640,28 +1491,14 @@ func importMetadataTooLarge(file string) error {
 	return fmt.Errorf("%s exceeds %d bytes: %w", file, importMetadataMaxBytes, errImportMetadataTooLarge)
 }
 
-// importMetadataMaxBytes caps the review metadata Lucy reads from a server
-// directory. Operator lists are small; a larger file is reported as unreadable
-// instead of being loaded.
-const importMetadataMaxBytes = 1 << 20
-
-// importOperatorCount counts entries in ops.json. A missing file has none. A
-// file larger than importMetadataMaxBytes is an error.
+// importOperatorCount counts entries in ops.json. A missing file has none.
 func importOperatorCount(file string) (int, error) {
-	f, err := os.Open(file)
+	data, err := readImportMetadata(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, importMetadataMaxBytes+1))
-	if err != nil {
-		return 0, err
-	}
-	if len(data) > importMetadataMaxBytes {
-		return 0, importMetadataTooLarge(file)
 	}
 	var ops []any
 	if err := json.Unmarshal(data, &ops); err != nil {
@@ -1670,13 +1507,9 @@ func importOperatorCount(file string) (int, error) {
 	return len(ops), nil
 }
 
-// rebaseDiscovery repoints every absolute path under from to to. A caller that
-// observes a staged tree and then publishes it at another path reports the
-// published paths instead of the staging paths.
-func rebaseDiscovery(
-	result discovery.Result,
-	from, to string,
-) discovery.Result {
+// rebaseDiscovery repoints every absolute path under from to to, so a staged
+// tree reports the paths it is published at.
+func rebaseDiscovery(result discovery.Result, from, to string) discovery.Result {
 	from, to = filepath.Clean(from), filepath.Clean(to)
 	if from == to || from == "." || !filepath.IsAbs(from) {
 		return result
@@ -1692,101 +1525,74 @@ func rebaseDiscovery(
 		}
 		return filepath.Join(to, relative)
 	}
-	selected := -1
-	if selection, ok := result.Selection.(discovery.Selected); ok &&
-		selection.Installation != nil {
-		for index := range result.Installations {
-			if &result.Installations[index] == selection.Installation {
-				selected = index
-				break
-			}
-		}
+	for i := range result.Installations {
+		rebaseInstallation(&result.Installations[i], rebase)
 	}
-
-	installations := make([]discovery.Installation, len(result.Installations))
-	for index := range result.Installations {
-		installations[index] = rebaseInstallation(
-			result.Installations[index],
-			rebase,
-		)
+	for i, finding := range result.Diagnostics {
+		result.Diagnostics[i] = rebaseFinding(finding, rebase)
 	}
-	result.Installations = installations
-	diagnostics := make([]discovery.Finding, len(result.Diagnostics))
-	for index := range result.Diagnostics {
-		diagnostics[index] = rebaseFinding(result.Diagnostics[index], rebase)
-	}
-	result.Diagnostics = diagnostics
 	switch selection := result.Selection.(type) {
-	case nil, discovery.NoSelection, discovery.UnsupportedSelection:
 	case discovery.Selected:
-		switch {
-		case selected >= 0:
-			selection.Installation = &result.Installations[selected]
-		case selection.Installation != nil:
-			installation := rebaseInstallation(
-				*selection.Installation,
-				rebase,
-			)
+		// A selection into the rebased slice is already correct in place.
+		if selection.Installation != nil &&
+			!installationIn(result.Installations, selection.Installation) {
+			installation := *selection.Installation
+			rebaseInstallation(&installation, rebase)
 			selection.Installation = &installation
+			result.Selection = selection
 		}
-		result.Selection = selection
 	case discovery.AmbiguousSelection:
-		selection.Matches = rebaseInstallations(selection.Matches, rebase)
+		for i := range selection.Matches {
+			rebaseInstallation(&selection.Matches[i], rebase)
+		}
 		result.Selection = selection
 	case discovery.UnmatchedSelection:
-		selection.Observed = rebaseInstallations(selection.Observed, rebase)
+		for i := range selection.Observed {
+			rebaseInstallation(&selection.Observed[i], rebase)
+		}
 		result.Selection = selection
 	case discovery.MissingDeclaredSelection:
-		selection.Installed = rebaseInstallations(selection.Installed, rebase)
+		for i := range selection.Installed {
+			rebaseInstallation(&selection.Installed[i], rebase)
+		}
 		result.Selection = selection
 	case discovery.InvalidSelection:
-		selection.Candidates = rebaseInstallations(
-			selection.Candidates,
-			rebase,
-		)
+		for i := range selection.Candidates {
+			rebaseInstallation(&selection.Candidates[i], rebase)
+		}
 		result.Selection = selection
+	case nil, discovery.NoSelection, discovery.UnsupportedSelection:
 	}
 	return result
 }
 
-func rebaseInstallations(
-	installations []discovery.Installation,
-	rebase func(string) string,
-) []discovery.Installation {
-	out := make([]discovery.Installation, len(installations))
-	for index := range installations {
-		out[index] = rebaseInstallation(installations[index], rebase)
-	}
-	return out
-}
-
-func rebaseInstallation(
-	installation discovery.Installation,
-	rebase func(string) string,
-) discovery.Installation {
-	installation.CorePath = rebase(installation.CorePath)
-	if installation.Files != nil {
-		files := make([]discovery.File, len(installation.Files))
-		for index := range installation.Files {
-			files[index] = installation.Files[index]
-			files[index].Path = rebase(files[index].Path)
+// installationIn reports whether target points into installations.
+func installationIn(installations []discovery.Installation, target *discovery.Installation) bool {
+	for i := range installations {
+		if &installations[i] == target {
+			return true
 		}
-		installation.Files = files
 	}
-	return installation
+	return false
 }
 
-func rebaseFinding(
-	finding discovery.Finding,
-	rebase func(string) string,
-) discovery.Finding {
+func rebaseInstallation(installation *discovery.Installation, rebase func(string) string) {
+	installation.CorePath = rebase(installation.CorePath)
+	for i := range installation.Files {
+		installation.Files[i].Path = rebase(installation.Files[i].Path)
+	}
+}
+
+func rebaseFinding(finding discovery.Finding, rebase func(string) string) discovery.Finding {
 	switch typed := finding.(type) {
 	case discovery.UnreadableFile:
 		typed.Path = rebase(typed.Path)
 		return typed
 	case discovery.ConflictingIdentities:
 		typed.Path = rebase(typed.Path)
-		typed.Paths = rebasePaths(typed.Paths, rebase)
+		for i := range typed.Paths {
+			typed.Paths[i] = rebase(typed.Paths[i])
+		}
 		return typed
 	case discovery.InvalidIdentity:
 		typed.Path = rebase(typed.Path)
@@ -1803,23 +1609,9 @@ func rebaseFinding(
 	case discovery.ModifiedFile:
 		typed.Path = rebase(typed.Path)
 		return typed
-	case discovery.UnmanagedInstallation,
-		discovery.AutomaticSelection,
-		discovery.AmbiguousInstallations,
-		discovery.UnmatchedInstallations,
-		discovery.MissingDeclaredInstallation:
-		return finding
+	case discovery.AmbiguousInstallations, discovery.AutomaticSelection,
+		discovery.MissingDeclaredInstallation, discovery.UnmanagedInstallation,
+		discovery.UnmatchedInstallations:
 	}
 	return finding
-}
-
-func rebasePaths(paths []string, rebase func(string) string) []string {
-	if paths == nil {
-		return nil
-	}
-	out := make([]string, len(paths))
-	for index := range paths {
-		out[index] = rebase(paths[index])
-	}
-	return out
 }

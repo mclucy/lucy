@@ -6,6 +6,9 @@
 package javainstall
 
 import (
+	"fmt"
+	"path/filepath"
+
 	"github.com/mclucy/lucy/java"
 )
 
@@ -49,8 +52,8 @@ const (
 	// ElevationRoot runs the step as root: directly when Lucy already runs as
 	// root, otherwise through sudo.
 	ElevationRoot
-	// ElevationSelf runs the step as the current user. The tool asks for rights
-	// or agreements itself, so the step needs an interactive terminal.
+	// ElevationSelf runs the step as the current user. The tool asks for
+	// rights or agreements itself, so the step needs an interactive terminal.
 	ElevationSelf
 )
 
@@ -58,8 +61,8 @@ const (
 type Step struct {
 	Args      []string
 	Elevation Elevation
-	// Input is fed to the standard input when set. An empty Input connects the
-	// terminal, so the tool can prompt.
+	// Input is fed to the standard input when set. An empty Input connects
+	// the terminal, so the tool can prompt.
 	Input string
 }
 
@@ -71,74 +74,61 @@ type PlanSummary struct {
 	Major        int
 }
 
-// Plan is one way to install the requested Java.
-//
-//sumtype:decl
-type Plan interface {
-	isPlan()
-	Summary() PlanSummary
-	Commands() []string
-}
-
-// installPlan is the payload of a plan that a package manager runs.
-type installPlan struct {
-	Method       Method
-	Package      string
-	Distribution java.Distribution
-	Major        int
-	Steps        []Step
-	// KeepDefault restores the system default Java captured before the steps,
-	// because package execution can move it before a later failure or
-	// cancellation.
-	KeepDefault bool
-	// root is the elevation fact captured while planning, so Commands renders
-	// the same sudo prefixes that execution uses.
+// Plan is one way to install the requested Java: package-manager steps, an
+// optional vendor repository in front of them, or a managed download.
+type Plan struct {
+	summary PlanSummary
+	// steps run after the repository, when the plan has one.
+	steps []Step
+	// keepDefault restores the system default Java captured before the steps,
+	// because package execution can move it before a later failure.
+	keepDefault bool
+	// root records whether planning ran as root, so Commands renders the same
+	// sudo prefixes that execution uses.
 	root bool
+	// repository is added before the steps.
+	repository *Repository
+	// download replaces the steps with a managed download.
+	download     *download
+	downloadRoot string
 }
 
-// System installs the request through a package manager.
-type System struct{ installPlan }
+// Summary describes what the plan installs.
+func (p Plan) Summary() PlanSummary { return p.summary }
 
-// VendorRepo adds a vendor package repository before it runs its steps.
-type VendorRepo struct {
-	installPlan
-	Repository Repository
-}
-
-// Managed downloads the request into the host's managed runtime directory.
-type Managed struct {
-	// Package is the archive filename.
-	Package      string
-	Distribution java.Distribution
-	Major        int
-	// root is the managed runtime directory captured while planning, so
-	// Commands and execution name the same destination.
-	root     string
-	download *download
-}
-
-func (System) isPlan()     {}
-func (VendorRepo) isPlan() {}
-func (Managed) isPlan()    {}
-
-func (p System) Summary() PlanSummary     { return summaryOf(p.installPlan) }
-func (p VendorRepo) Summary() PlanSummary { return summaryOf(p.installPlan) }
-func (p Managed) Summary() PlanSummary {
-	return PlanSummary{
-		Method:       MethodDownload,
-		Package:      p.Package,
-		Distribution: p.Distribution,
-		Major:        p.Major,
+// Commands describes what Execute runs, one shell-like line per action, in
+// the order Execute runs them.
+func (p Plan) Commands() []string {
+	if p.download != nil {
+		directory := p.download.destination
+		if p.downloadRoot != "" {
+			directory = filepath.Join(p.downloadRoot, directory)
+		}
+		return []string{
+			"download " + p.download.url,
+			"verify sha256 " + p.download.checksum,
+			"extract into " + directory,
+		}
 	}
-}
-
-func summaryOf(p installPlan) PlanSummary {
-	return PlanSummary{
-		Method:       p.Method,
-		Package:      p.Package,
-		Distribution: p.Distribution,
-		Major:        p.Major,
+	lines := make([]string, 0, len(p.steps)+4)
+	if r := p.repository; r != nil {
+		if r.Key != nil {
+			lines = append(lines,
+				fmt.Sprintf("download %s and verify fingerprint %s", r.Key.URL, r.Key.Fingerprint),
+				rootPrefix(p.root)+"write "+r.Key.Path,
+			)
+		}
+		for _, file := range r.Files {
+			lines = append(lines, rootPrefix(p.root)+"write "+file.Path)
+		}
+		for _, step := range r.Steps {
+			lines = append(lines, step.command(p.root))
+		}
 	}
+	for _, step := range p.steps {
+		lines = append(lines, step.command(p.root))
+	}
+	return lines
 }
 
 // SkipReason tells why a plan that could install the request is not usable.
@@ -170,38 +160,25 @@ type Skipped struct {
 	Reason     SkipReason
 }
 
-// stepsOf returns the repository steps followed by the install steps.
-func stepsOf(plan Plan) []Step {
-	switch p := plan.(type) {
-	case Managed:
-		return nil
-	case System:
-		return p.Steps
-	case VendorRepo:
-		return append(append([]Step{}, p.Repository.Steps...), p.Steps...)
-	}
-	return nil
-}
-
-// skipReason reports whether plan can run for req on this host.
-func skipReason(plan Plan, req Request, host *Host) (SkipReason, *Repository) {
-	switch p := plan.(type) {
-	case Managed:
+// skipReason reports whether the plan can run for req on this host.
+func (p Plan) skipReason(req Request, host *Host) (SkipReason, *Repository) {
+	if p.download != nil {
 		return SkipNone, nil
-	case System:
-		return stepReason(p.Steps, req, host), nil
-	case VendorRepo:
-		if !req.AllowRepository {
-			return SkipNeedsRepositoryConsent, &p.Repository
-		}
-		if p.Repository.Key != nil || len(p.Repository.Files) > 0 {
-			if !host.rootAvailable(req.Interactive) {
-				return SkipNeedsRoot, &p.Repository
-			}
-		}
-		return stepReason(stepsOf(p), req, host), &p.Repository
 	}
-	return SkipNone, nil
+	if p.repository != nil {
+		if !req.AllowRepository {
+			return SkipNeedsRepositoryConsent, p.repository
+		}
+		if (p.repository.Key != nil || len(p.repository.Files) > 0) &&
+			!host.rootAvailable(req.Interactive) {
+			return SkipNeedsRoot, p.repository
+		}
+	}
+	steps := p.steps
+	if r := p.repository; r != nil {
+		steps = append(append([]Step{}, r.Steps...), p.steps...)
+	}
+	return stepReason(steps, req, host), p.repository
 }
 
 func stepReason(steps []Step, req Request, host *Host) SkipReason {

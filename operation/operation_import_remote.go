@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -103,108 +104,130 @@ func ParseImportSource(source string) (ImportSource, error) {
 	return URL{URL: source}, nil
 }
 
+// remoteIdentifier recognizes one provider prefix and its reference form.
+type remoteIdentifier struct {
+	prefix         string
+	provider       catalog.Provider
+	label          string
+	want           string
+	numericVersion bool
+}
+
+var remoteIdentifiers = []remoteIdentifier{
+	{
+		prefix:   modrinthIdentifierPrefix,
+		provider: catalog.ProviderModrinth,
+		label:    "Modrinth",
+		want:     "modrinth:<slug>[@<version>]",
+	},
+	{
+		prefix:         curseforgeIdentifierPrefix,
+		provider:       catalog.ProviderCurseForge,
+		label:          "CurseForge",
+		want:           "curseforge:<slug-or-id>[@<file-id>] with a numeric file id",
+		numericVersion: true,
+	},
+}
+
 // parseRemotePack recognizes provider identifiers and modpack project pages.
-// ok is false for every other source, which keeps local paths and direct
-// archive URLs on their own path. A recognized but malformed source reports ok
-// with an error, so it fails before any file is touched.
+// ok is false for every other source. A recognized but malformed source
+// reports ok with an error, so it fails before any file is touched.
 func parseRemotePack(source string) (Pack, bool, error) {
-	lower := strings.ToLower(source)
-	switch {
-	case strings.HasPrefix(lower, modrinthIdentifierPrefix):
-		return parseModrinthIdentifier(source[len(modrinthIdentifierPrefix):])
-	case strings.HasPrefix(lower, curseforgeIdentifierPrefix):
-		return parseCurseForgeIdentifier(source[len(curseforgeIdentifierPrefix):])
+	for _, identifier := range remoteIdentifiers {
+		if len(source) < len(identifier.prefix) ||
+			!strings.EqualFold(source[:len(identifier.prefix)], identifier.prefix) {
+			continue
+		}
+		body := source[len(identifier.prefix):]
+		project, version, pinned := strings.Cut(body, "@")
+		if !validRemoteName(project) ||
+			(pinned && !versionPart(version, identifier.numericVersion)) {
+			return Pack{}, true, fmt.Errorf(
+				"invalid %s source %q: want %s",
+				identifier.label, identifier.prefix+body, identifier.want,
+			)
+		}
+		return Pack{
+			Provider: identifier.provider,
+			Project:  project,
+			Version:  version,
+		}, true, nil
 	}
+	return parseRemotePage(source)
+}
+
+// packPage recognizes one provider's modpack project pages on its host.
+type packPage struct {
+	host           string
+	path           []string
+	provider       catalog.Provider
+	versionSegment string
+	numericVersion bool
+	label          string
+	want           string
+}
+
+var packPages = []packPage{
+	{
+		host:           "modrinth.com",
+		path:           []string{"modpack"},
+		provider:       catalog.ProviderModrinth,
+		versionSegment: "version",
+		label:          "Modrinth",
+		want:           "https://modrinth.com/modpack/<slug>[/version/<version>]",
+	},
+	{
+		host:           "curseforge.com",
+		path:           []string{"minecraft", "modpacks"},
+		provider:       catalog.ProviderCurseForge,
+		versionSegment: "files",
+		numericVersion: true,
+		label:          "CurseForge",
+		want:           "https://www.curseforge.com/minecraft/modpacks/<slug>[/files/<file-id>]",
+	},
+}
+
+// parseRemotePage reads a modpack project page. ok is false when the URL is not
+// a provider page, so direct archive URLs stay on their own path.
+func parseRemotePage(source string) (Pack, bool, error) {
 	parsed, err := url.Parse(source)
 	if err != nil || parsed.Scheme != "https" {
 		return Pack{}, false, nil
 	}
 	segments := strings.FieldsFunc(parsed.Path, func(r rune) bool { return r == '/' })
-	switch strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.") {
-	case "modrinth.com":
-		if len(segments) == 0 || segments[0] != "modpack" {
-			return Pack{}, false, nil
+	host := strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
+	for _, page := range packPages {
+		if host != page.host || !slices.Equal(segments[:min(len(segments), len(page.path))], page.path) {
+			continue
 		}
-		ref, err := parseModrinthPage(source, segments[1:])
-		return ref, true, err
-	case "curseforge.com":
-		if len(segments) < 2 || segments[0] != "minecraft" || segments[1] != "modpacks" {
-			return Pack{}, false, nil
-		}
-		ref, err := parseCurseForgePage(source, segments[2:])
-		return ref, true, err
+		return parsePackPage(source, segments[len(page.path):], page)
 	}
 	return Pack{}, false, nil
 }
 
-// parseModrinthIdentifier reads the body of modrinth:<slug>[@<version>].
-func parseModrinthIdentifier(body string) (Pack, bool, error) {
-	project, version, pinned := strings.Cut(body, "@")
-	if !validRemoteName(project) || (pinned && !validRemoteName(version)) {
-		return Pack{}, true, fmt.Errorf(
-			"invalid Modrinth source %q: want modrinth:<slug>[@<version>]",
-			modrinthIdentifierPrefix+body,
-		)
-	}
-	return Pack{
-		Provider: catalog.ProviderModrinth,
-		Project:  project,
-		Version:  version,
-	}, true, nil
-}
-
-// parseCurseForgeIdentifier reads the body of curseforge:<slug-or-id>[@<file-id>].
-func parseCurseForgeIdentifier(body string) (Pack, bool, error) {
-	project, file, pinned := strings.Cut(body, "@")
-	if !validRemoteName(project) || (pinned && !isDecimal(file)) {
-		return Pack{}, true, fmt.Errorf(
-			"invalid CurseForge source %q: want curseforge:<slug-or-id>[@<file-id>] with a numeric file id",
-			curseforgeIdentifierPrefix+body,
-		)
-	}
-	return Pack{
-		Provider: catalog.ProviderCurseForge,
-		Project:  project,
-		Version:  file,
-	}, true, nil
-}
-
-// parseModrinthPage reads the path after /modpack/.
-func parseModrinthPage(source string, rest []string) (Pack, error) {
+// parsePackPage reads the path after the provider's project prefix.
+func parsePackPage(source string, rest []string, page packPage) (Pack, bool, error) {
 	switch {
 	case len(rest) == 1 && validRemoteName(rest[0]):
-		return Pack{Provider: catalog.ProviderModrinth, Project: rest[0]}, nil
-	case len(rest) == 3 && rest[1] == "version" &&
-		validRemoteName(rest[0]) && validRemoteName(rest[2]):
+		return Pack{Provider: page.provider, Project: rest[0]}, true, nil
+	case len(rest) == 3 && rest[1] == page.versionSegment &&
+		validRemoteName(rest[0]) && versionPart(rest[2], page.numericVersion):
 		return Pack{
-			Provider: catalog.ProviderModrinth,
+			Provider: page.provider,
 			Project:  rest[0],
 			Version:  rest[2],
-		}, nil
+		}, true, nil
 	}
-	return Pack{}, fmt.Errorf(
-		"unsupported Modrinth modpack URL %q: want https://modrinth.com/modpack/<slug>[/version/<version>]",
-		source,
+	return Pack{}, true, fmt.Errorf(
+		"unsupported %s modpack URL %q: want %s", page.label, source, page.want,
 	)
 }
 
-// parseCurseForgePage reads the path after /minecraft/modpacks/.
-func parseCurseForgePage(source string, rest []string) (Pack, error) {
-	switch {
-	case len(rest) == 1 && validRemoteName(rest[0]):
-		return Pack{Provider: catalog.ProviderCurseForge, Project: rest[0]}, nil
-	case len(rest) == 3 && rest[1] == "files" &&
-		validRemoteName(rest[0]) && isDecimal(rest[2]):
-		return Pack{
-			Provider: catalog.ProviderCurseForge,
-			Project:  rest[0],
-			Version:  rest[2],
-		}, nil
+func versionPart(value string, numeric bool) bool {
+	if numeric {
+		return isDecimal(value)
 	}
-	return Pack{}, fmt.Errorf(
-		"unsupported CurseForge modpack URL %q: want https://www.curseforge.com/minecraft/modpacks/<slug>[/files/<file-id>]",
-		source,
-	)
+	return validRemoteName(value)
 }
 
 // validRemoteName reports whether name can be a slug, id or version segment
@@ -305,10 +328,20 @@ func localImportArchive(path, sha256 string) (string, func(), error) {
 	if !info.Mode().IsRegular() {
 		return "", nil, fmt.Errorf("import source is not a regular file: %s", path)
 	}
-	if err := verifyImportSHA256(path, sha256); err != nil {
+	if err := verifyImportChecksum(path, cache.HashSHA256, sha256); err != nil {
 		return "", nil, err
 	}
 	return path, func() {}, nil
+}
+
+// importDownload describes one archive download and its expected digests.
+type importDownload struct {
+	Source    string
+	URL       string
+	Filename  string
+	Algorithm cache.HashAlgorithm
+	Digest    string
+	SHA256    string
 }
 
 // archiveDownload describes a direct archive URL download.
@@ -392,16 +425,6 @@ func packDownload(source Pack, pack upstream.ImportPack, sha256 string) (importD
 	}, nil
 }
 
-// importDownload describes one archive download and its expected digests.
-type importDownload struct {
-	Source    string
-	URL       string
-	Filename  string
-	Algorithm cache.HashAlgorithm
-	Digest    string
-	SHA256    string
-}
-
 // fetchImportArchive downloads one archive into a private directory and
 // verifies the provider digest and the operator SHA-256 on the same bytes. The
 // cache serves hits without verifying, so both checks run after the download.
@@ -442,11 +465,11 @@ func fetchImportArchive(
 		release()
 		return "", nil, err
 	}
-	if err := verifyImportDigest(file, request.Algorithm, request.Digest); err != nil {
+	if err := verifyImportChecksum(file, request.Algorithm, request.Digest); err != nil {
 		release()
 		return "", nil, fmt.Errorf("verify import source %q: %w", request.Source, err)
 	}
-	if err := verifyImportSHA256(file, request.SHA256); err != nil {
+	if err := verifyImportChecksum(file, cache.HashSHA256, request.SHA256); err != nil {
 		release()
 		return "", nil, err
 	}
@@ -457,14 +480,13 @@ func fetchImportArchive(
 // importPackDigest selects the strongest digest a pack publishes. An absent
 // digest yields HashNone, which the cache treats as no expectation.
 func importPackDigest(hashes map[string]string) (cache.HashAlgorithm, string) {
-	candidates := []struct {
+	for _, candidate := range []struct {
 		name      string
 		algorithm cache.HashAlgorithm
 	}{
 		{name: "sha512", algorithm: cache.HashSHA512},
 		{name: "sha1", algorithm: cache.HashSHA1},
-	}
-	for _, candidate := range candidates {
+	} {
 		if digest := strings.ToLower(strings.TrimSpace(hashes[candidate.name])); digest != "" {
 			return candidate.algorithm, digest
 		}
@@ -472,22 +494,14 @@ func importPackDigest(hashes map[string]string) (cache.HashAlgorithm, string) {
 	return cache.HashNone, ""
 }
 
-// verifyImportDigest checks one provider-published digest on the materialized
-// file. An empty digest means the provider published none.
-func verifyImportDigest(file string, algorithm cache.HashAlgorithm, digest string) error {
+// verifyImportChecksum checks one expected digest on the materialized file. An
+// empty digest means the source published none.
+func verifyImportChecksum(file string, algorithm cache.HashAlgorithm, digest string) error {
 	if digest == "" {
 		return nil
 	}
-	_, err := install.DigestFile(file, map[string]string{algorithm.String(): digest})
-	return err
-}
-
-func verifyImportSHA256(file, expected string) error {
-	if expected == "" {
-		return nil
-	}
 	_, err := install.DigestFile(file, map[string]string{
-		"sha256": strings.ToLower(expected),
+		algorithm.String(): strings.ToLower(digest),
 	})
 	return err
 }

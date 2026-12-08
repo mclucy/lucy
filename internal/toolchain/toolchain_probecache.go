@@ -10,12 +10,10 @@ import (
 	"github.com/mclucy/lucy/internal/fsutil"
 )
 
-// probeCacheVersion is the layout version of the probe cache file. A file of
-// another version is ignored.
+// probeCacheVersion is the layout version; other versions are ignored.
 const probeCacheVersion = 1
 
-// probeCacheFilename names the probe cache inside the toolchain directory of
-// Lucy's per-user cache.
+// probeCacheFilename names the cache in Lucy's per-user cache.
 const probeCacheFilename = "java-probes.json"
 
 // probeCacheFile is the persisted form of the probe cache.
@@ -24,9 +22,8 @@ type probeCacheFile struct {
 	Entries map[string]probeEntry `json:"entries"`
 }
 
-// probeEntry records one Java probe result. The map key is the resolved Java
-// executable. JavaHome is the JAVA_HOME of the probing process: changing it
-// makes a stub executable start another runtime, so it keys the entry too.
+// probeEntry records one probe result. JavaHome keys it too: changing it makes
+// a stub executable start another runtime.
 type probeEntry struct {
 	JavaHome     string           `json:"java_home"`
 	Executable   fileIdentity     `json:"executable"`
@@ -34,9 +31,8 @@ type probeEntry struct {
 	Installation JavaInstallation `json:"installation"`
 }
 
-// probeCache is the in-memory view of the probe cache file. Its methods are
-// safe for concurrent use, and a nil cache stores nothing. Every cache
-// failure costs a probe, never a result.
+// probeCache is the in-memory cache; a nil cache stores nothing, and every
+// cache failure costs a probe, never a result.
 type probeCache struct {
 	mutex   sync.Mutex
 	path    string
@@ -44,8 +40,7 @@ type probeCache struct {
 	dirty   bool
 }
 
-// loadProbeCache reads the cache of this user. A missing, unreadable, or
-// corrupt file yields an empty cache that the next save rewrites.
+// loadProbeCache yields an empty cache when the file is unusable.
 func loadProbeCache() *probeCache {
 	cache := &probeCache{
 		path:    probeCachePath(),
@@ -70,8 +65,7 @@ func loadProbeCache() *probeCache {
 	return cache
 }
 
-// lookup returns the recorded installation of executable while the executable,
-// the release file of its home, and JAVA_HOME keep the recorded values.
+// lookup requires the executable, its release file, and JAVA_HOME unchanged.
 func (c *probeCache) lookup(executable string) (JavaInstallation, bool) {
 	if c == nil {
 		return JavaInstallation{}, false
@@ -93,8 +87,7 @@ func (c *probeCache) lookup(executable string) (JavaInstallation, bool) {
 	return entry.Installation, true
 }
 
-// store records a probe result without writing the file. The installation must
-// carry no compiler: a compiler belongs to the build discovery that probed it.
+// store records a result without writing; it must carry no compiler.
 func (c *probeCache) store(executable string, installation JavaInstallation) {
 	if c == nil {
 		return
@@ -118,8 +111,7 @@ func (c *probeCache) store(executable string, installation JavaInstallation) {
 	c.mutex.Unlock()
 }
 
-// save writes the cache atomically and drops entries whose executables are
-// gone. It reports nothing: an unwritable cache only costs later probes.
+// save writes atomically and drops entries whose executables are gone.
 func (c *probeCache) save() {
 	if c == nil {
 		return
@@ -147,17 +139,13 @@ func (c *probeCache) save() {
 	c.dirty = false
 }
 
-// releaseMatches reports whether the release file of home still has the
-// recorded identity. A home without a release file matches only a recorded
-// absence.
+// releaseMatches compares the release file, including its absence.
 func releaseMatches(home string, recorded *fileIdentity) bool {
 	identity, present := identify(filepath.Join(home, "release"))
 	return present == (recorded != nil) && (!present || identity == *recorded)
 }
 
-// probeCachePath reports the probe cache file beneath Lucy's per-user cache
-// directory, in the layout of the network cache. It reports "" when the
-// platform names no cache directory.
+// probeCachePath returns "" when the platform names no cache directory.
 func probeCachePath() string {
 	dir, err := os.UserCacheDir()
 	if err != nil {
@@ -166,10 +154,8 @@ func probeCachePath() string {
 	return filepath.Join(dir, "lucy", "toolchain", probeCacheFilename)
 }
 
-// fileIdentity is the stat identity of a file. A rewrite, replacement, or
-// touch changes at least one field, so equal identities describe the same
-// generation of the file. Platforms without device or inode numbers leave
-// those fields zero and rely on the remaining fields.
+// fileIdentity identifies one generation of a file. Platforms without device
+// or inode numbers leave those fields zero.
 type fileIdentity struct {
 	Device   uint64 `json:"device"`
 	Inode    uint64 `json:"inode"`
@@ -178,8 +164,7 @@ type fileIdentity struct {
 	Changed  int64  `json:"changed_ns"`
 }
 
-// identify reports the stat identity of path, and false when path cannot be
-// inspected.
+// identify reports false when path cannot be inspected.
 func identify(path string) (fileIdentity, bool) {
 	info, err := os.Stat(path)
 	if err != nil {

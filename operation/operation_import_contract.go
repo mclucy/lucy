@@ -47,7 +47,11 @@ type ImportFacts struct {
 // whether the imported tree became a workspace.
 //
 //sumtype:decl
-type ImportResult interface{ isImportResult() }
+type ImportResult interface {
+	isImportResult()
+	// warningsList names the warning list both variants report.
+	warningsList() *[]string
+}
 
 // Extracted reports a tree published as-is because it declares no runtime.
 type Extracted struct {
@@ -68,6 +72,10 @@ type Imported struct {
 func (*Extracted) isImportResult() {}
 
 func (*Imported) isImportResult() {}
+
+func (r *Extracted) warningsList() *[]string { return &r.Warnings }
+
+func (r *Imported) warningsList() *[]string { return &r.Warnings }
 
 var importResultVariants = union.New([]union.Variant[ImportResult]{
 	{Kind: "extracted", Zero: (*Extracted)(nil)},

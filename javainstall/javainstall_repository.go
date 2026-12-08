@@ -4,22 +4,18 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/mclucy/lucy/java"
 )
 
-// Repository is a vendor package repository that a plan adds before its
-// steps.
+// Repository is a vendor package repository a plan adds before its steps.
 type Repository struct {
 	// Name is shown to the user, for example "Eclipse Adoptium apt repository".
 	Name string
 	// URL is the repository location shown to the user.
 	URL string
-	// Key is the signing key that the repository files reference. It is nil
-	// when the package manager verifies the source itself.
+	// Key is the signing key; nil when the package manager verifies the source.
 	Key *RepositoryKey
 	// Files are written as root after the key.
 	Files []RepositoryFile
@@ -27,17 +23,14 @@ type Repository struct {
 	Steps []Step
 }
 
-// RepositoryKey is an OpenPGP key that Lucy downloads and verifies against a
-// pinned fingerprint before it writes the key.
+// RepositoryKey is an OpenPGP key verified against a pinned fingerprint.
 type RepositoryKey struct {
 	URL string
-	// Fingerprint is the primary key fingerprint in upper-case hexadecimal
-	// without spaces.
+	// Fingerprint is the primary key fingerprint in upper-case hex.
 	Fingerprint string
 	// Path is where the verified key is written as root.
 	Path string
-	// Armored writes the key ASCII-armored; otherwise the key is written in
-	// binary form.
+	// Armored writes the key ASCII-armored instead of binary.
 	Armored bool
 }
 
@@ -47,8 +40,7 @@ type RepositoryFile struct {
 	Content string
 }
 
-// addRepository writes the verified key and the source files, then runs the
-// repository steps. Every write happens as root.
+// addRepository writes the verified key and sources, then runs the steps.
 func addRepository(
 	ctx context.Context,
 	repo *Repository,
@@ -62,27 +54,19 @@ func addRepository(
 		}
 	}
 	for _, file := range repo.Files {
-		if err := writeRootFile(
-			ctx,
-			file.Path,
-			[]byte(file.Content),
-			host,
-			input,
-			out,
-		); err != nil {
+		if err := writeRootFile(ctx, file.Path, []byte(file.Content), host, input, out); err != nil {
 			return fmt.Errorf("write %s: %w", file.Path, err)
 		}
 	}
 	for _, step := range repo.Steps {
-		if err := runStep(ctx, step, host, input, out); err != nil {
+		if err := runStep(ctx, step, host, input, out, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// aptRepository returns the vendor APT source for a build. It returns nil
-// when the vendor documents no source for this host.
+// aptRepository returns the vendor APT source, or nil when undocumented.
 func aptRepository(distribution java.Distribution, host *Host) *Repository {
 	switch distribution {
 	case java.DistributionTemurin:
@@ -94,32 +78,18 @@ func aptRepository(distribution java.Distribution, host *Host) *Repository {
 		if suite == "" {
 			return nil
 		}
-		return aptVendorRepository(
-			"Eclipse Adoptium apt repository",
-			"https://packages.adoptium.net/artifactory/deb",
-			"adoptium",
+		return aptVendorRepository("Eclipse Adoptium apt repository",
+			"https://packages.adoptium.net/artifactory/deb", "adoptium",
 			"3B04D753C9050D9A5D343F39843C48A565F8F04B",
-			"https://packages.adoptium.net/artifactory/api/gpg/key/public",
-			suite,
-		)
+			"https://packages.adoptium.net/artifactory/api/gpg/key/public", suite)
 	case java.DistributionZulu:
-		return aptVendorRepository(
-			"Azul Zulu apt repository",
-			"https://repos.azul.com/zulu/deb",
-			"azul",
-			"27BC0C8CB3D81623F59BDADCB1998361219BD9C9",
-			"https://repos.azul.com/azul-repo.key",
-			"stable",
-		)
+		return aptVendorRepository("Azul Zulu apt repository", "https://repos.azul.com/zulu/deb",
+			"azul", "27BC0C8CB3D81623F59BDADCB1998361219BD9C9",
+			"https://repos.azul.com/azul-repo.key", "stable")
 	case java.DistributionCorretto:
-		return aptVendorRepository(
-			"Amazon Corretto apt repository",
-			"https://apt.corretto.aws",
-			"corretto",
-			"6DC3636DAE534049C8B94623A122542AB04F24E3",
-			"https://apt.corretto.aws/corretto.key",
-			"stable",
-		)
+		return aptVendorRepository("Amazon Corretto apt repository", "https://apt.corretto.aws",
+			"corretto", "6DC3636DAE534049C8B94623A122542AB04F24E3",
+			"https://apt.corretto.aws/corretto.key", "stable")
 	case java.DistributionAny, java.DistributionLiberica,
 		java.DistributionMicrosoft, java.DistributionOracle,
 		java.DistributionOracleOpenJDK, java.DistributionGraalVM,
@@ -144,20 +114,12 @@ func aptVendorRepository(
 		Name: name,
 		URL:  repositoryURL,
 		Key: &RepositoryKey{
-			URL:         keyURL,
-			Fingerprint: fingerprint,
-			Path:        keyPath,
-			Armored:     true,
+			URL: keyURL, Fingerprint: fingerprint, Path: keyPath, Armored: true,
 		},
 		Files: []RepositoryFile{
 			{
-				Path: "/etc/apt/sources.list.d/" + vendor + ".list",
-				Content: fmt.Sprintf(
-					"deb [signed-by=%s] %s %s main\n",
-					keyPath,
-					repositoryURL,
-					suite,
-				),
+				Path:    "/etc/apt/sources.list.d/" + vendor + ".list",
+				Content: fmt.Sprintf("deb [signed-by=%s] %s %s main\n", keyPath, repositoryURL, suite),
 			},
 		},
 		Steps: []Step{
@@ -169,8 +131,7 @@ func aptVendorRepository(
 	}
 }
 
-// dnfRepository returns the vendor DNF source for a build. It returns nil when
-// the vendor documents no source for this host.
+// dnfRepository returns the vendor DNF source, or nil when undocumented.
 func dnfRepository(distribution java.Distribution, host *Host) *Repository {
 	switch distribution {
 	case java.DistributionTemurin:
@@ -178,23 +139,13 @@ func dnfRepository(distribution java.Distribution, host *Host) *Repository {
 		if repositoryURL == "" {
 			return nil
 		}
-		return dnfVendorRepository(
-			"Eclipse Adoptium RPM repository",
-			repositoryURL,
-			"adoptium",
+		return dnfVendorRepository("Eclipse Adoptium RPM repository", repositoryURL, "adoptium",
 			"3B04D753C9050D9A5D343F39843C48A565F8F04B",
-			"https://packages.adoptium.net/artifactory/api/gpg/key/public",
-			"Eclipse Adoptium",
-		)
+			"https://packages.adoptium.net/artifactory/api/gpg/key/public", "Eclipse Adoptium")
 	case java.DistributionCorretto:
-		return dnfVendorRepository(
-			"Amazon Corretto RPM repository",
-			"https://yum.corretto.aws/$basearch",
-			"corretto",
-			"6DC3636DAE534049C8B94623A122542AB04F24E3",
-			"https://yum.corretto.aws/corretto.key",
-			"Amazon Corretto",
-		)
+		return dnfVendorRepository("Amazon Corretto RPM repository", "https://yum.corretto.aws/$basearch",
+			"corretto", "6DC3636DAE534049C8B94623A122542AB04F24E3",
+			"https://yum.corretto.aws/corretto.key", "Amazon Corretto")
 	case java.DistributionAny, java.DistributionZulu,
 		java.DistributionLiberica, java.DistributionMicrosoft,
 		java.DistributionOracle, java.DistributionOracleOpenJDK,
@@ -206,8 +157,7 @@ func dnfRepository(distribution java.Distribution, host *Host) *Repository {
 	return nil
 }
 
-// adoptiumRPMRepository returns the Adoptium RPM base URL for this host. The
-// vendor publishes a directory per distribution and major version.
+// adoptiumRPMRepository names a directory per distribution and major.
 func adoptiumRPMRepository(host *Host) string {
 	release := host.systemRelease()
 	switch release["ID"] {
@@ -220,12 +170,7 @@ func adoptiumRPMRepository(host *Host) string {
 	if major == "" || arch == "" {
 		return ""
 	}
-	return fmt.Sprintf(
-		"https://packages.adoptium.net/artifactory/rpm/%s/%s/%s",
-		release["ID"],
-		major,
-		arch,
-	)
+	return fmt.Sprintf("https://packages.adoptium.net/artifactory/rpm/%s/%s/%s", release["ID"], major, arch)
 }
 
 func dnfVendorRepository(
@@ -239,11 +184,7 @@ func dnfVendorRepository(
 	keyPath := "/etc/pki/rpm-gpg/" + vendor + ".asc"
 	content := fmt.Sprintf(
 		"[%s]\nname=%s\nbaseurl=%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n",
-		vendor,
-		repositoryName,
-		repositoryURL,
-		keyPath,
-	)
+		vendor, repositoryName, repositoryURL, keyPath)
 	return &Repository{
 		Name: name,
 		URL:  repositoryURL,
@@ -268,8 +209,7 @@ func dnfVendorRepository(
 	}
 }
 
-// systemVersionMajor returns the leading release number, because vendor
-// repositories name a distribution by its major version.
+// systemVersionMajor returns the leading release number.
 func systemVersionMajor(version string) string {
 	major, _, _ := strings.Cut(version, ".")
 	return major
@@ -291,63 +231,4 @@ func systemRPMArch(goarch string) string {
 	default:
 		return ""
 	}
-}
-
-// restoreTimeout bounds a best-effort restore. Package execution may have ended
-// in failure or cancellation, so restoration detaches from that cancellation;
-// the bound keeps a stuck package tool or credential prompt from blocking exit.
-const restoreTimeout = 30 * time.Second
-
-// systemDefaultJava returns the resolved target of /usr/bin/java, or an empty
-// string when the host has no default Java.
-func systemDefaultJava(host *Host) string {
-	if host.goos != "linux" {
-		return ""
-	}
-	target, err := filepath.EvalSymlinks("/usr/bin/java")
-	if err != nil {
-		return ""
-	}
-	return target
-}
-
-// restoreSystemDefault points the java alternative back at previous when a
-// package moved it. It does nothing when the default did not change. A restore
-// runs even when the package execution failed or was canceled, so it detaches
-// from that cancellation and is bounded by restoreTimeout.
-func restoreSystemDefault(
-	ctx context.Context,
-	previous string,
-	host *Host,
-	input io.Reader,
-	out io.Writer,
-) error {
-	if host.goos != "linux" || previous == "" {
-		return nil
-	}
-	current := systemDefaultJava(host)
-	if filepath.Clean(current) == filepath.Clean(previous) {
-		return nil
-	}
-	host.logger.Info("restoring system default java", "path", previous)
-	restoreCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		restoreTimeout,
-	)
-	defer cancel()
-	return runStep(
-		restoreCtx,
-		Step{
-			Args: []string{
-				"update-alternatives",
-				"--set",
-				"java",
-				previous,
-			},
-			Elevation: ElevationRoot,
-		},
-		host,
-		input,
-		out,
-	)
 }

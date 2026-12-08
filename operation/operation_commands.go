@@ -73,8 +73,7 @@ func pinWorkspaceDocuments(basis *install.Basis, d *documentpkg.Manifest, old *d
 // servedEcosystems returns the package ecosystems the declared server can load,
 // sorted. requested, when not unspecified, is the only answer. A probed runtime
 // reports bridged ecosystems, such as Fabric through Sinytra Connector; only
-// ecosystems the declared product loads enter the set. Without a probe, the
-// declared product decides.
+// ecosystems the declared product loads enter the set.
 func servedEcosystems(
 	d *documentpkg.Manifest,
 	observed *workspace.Workspace,
@@ -90,10 +89,8 @@ func servedEcosystems(
 	if observed != nil {
 		var served []catalog.Ecosystem
 		for _, offer := range observed.ServedEcosystems() {
-			if resolved := resolve.SupportsPackages(target, offer.Ecosystem); !resolved {
-				continue
-			}
-			if slices.Contains(served, offer.Ecosystem) {
+			if !resolve.SupportsPackages(target, offer.Ecosystem) ||
+				slices.Contains(served, offer.Ecosystem) {
 				continue
 			}
 			served = append(served, offer.Ecosystem)
@@ -115,8 +112,7 @@ func servedEcosystems(
 	return nil
 }
 
-// servedEcosystem answers the single ecosystem a command must write into. A
-// manifest whose declared server loads packages answers without a request.
+// servedEcosystem answers the single ecosystem a command must write into.
 func servedEcosystem(
 	d *documentpkg.Manifest,
 	requested catalog.Ecosystem,
@@ -187,26 +183,70 @@ func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosy
 	return ref, request.Version, nil
 }
 
-func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
+// prepareRequirementChange reads the recovered documents, resolves the served
+// ecosystem, and pins the observation for the installation that follows.
+func prepareRequirementChange(
+	w *workspaceSession,
+	requested catalog.Ecosystem,
+	mode *install.Converge,
+) (*documentpkg.Manifest, *documentpkg.Lock, catalog.Ecosystem, error) {
+	d, err := w.manifestRequired()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	old, err := w.previousDocument()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	ecosystem, err := servedEcosystem(d, requested)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	mode.Basis.Manifest = d
+	mode.Basis.Previous = old
+	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
+		return nil, nil, "", err
+	}
+	mode.RequirementChange = true
+	return d, old, ecosystem, nil
+}
+
+// manifestPackages returns the requirement map for ecosystem, creating it on
+// demand. The manifest stores MCDR packages in a separate block.
+func manifestPackages(
+	d *documentpkg.Manifest,
+	ecosystem catalog.Ecosystem,
+	create bool,
+) (map[string]documentpkg.Requirement, error) {
+	if ecosystem == catalog.EcosystemMCDR {
+		if d.MCDR == nil {
+			return nil, fmt.Errorf("manifest has no MCDR runtime")
+		}
+		if create && d.MCDR.Packages == nil {
+			d.MCDR.Packages = map[string]documentpkg.Requirement{}
+		}
+		return d.MCDR.Packages, nil
+	}
+	packages := d.Server.Packages[ecosystem]
+	if create && packages == nil {
+		packages = map[string]documentpkg.Requirement{}
+		d.Server.Packages[ecosystem] = packages
+	}
+	return packages, nil
+}
+
+func (s *Service) Add(
+	ctx context.Context,
+	root string,
+	args []string,
+	ecosystem catalog.Ecosystem,
+	mode install.Converge,
+) (*install.Result, error) {
 	err := s.withWorkspace(root, func(w *workspaceSession) error {
-		d, err := w.manifestRequired()
+		d, old, ecosystem, err := prepareRequirementChange(w, ecosystem, &mode)
 		if err != nil {
 			return err
 		}
-		old, err := w.previousDocument()
-		if err != nil {
-			return err
-		}
-		ecosystem, err := servedEcosystem(d, ecosystem)
-		if err != nil {
-			return err
-		}
-		mode.Basis.Manifest = d
-		mode.Basis.Previous = old
-		if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
-			return err
-		}
-		mode.RequirementChange = true
 		for _, raw := range args {
 			ref, selector, err := commandReference(old, raw, ecosystem)
 			if err != nil {
@@ -216,9 +256,8 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 			if err != nil {
 				return err
 			}
-			// The manifest stores MCDR packages in a separate block. A package
-			// provider that does not serve the selected environment would be
-			// written where resolution can never select it.
+			// A package provider that does not serve the selected environment
+			// would be written where resolution can never select it.
 			if (provider == catalog.ProviderMCDR) != (ecosystem == catalog.EcosystemMCDR) {
 				return fmt.Errorf(
 					"provider %s cannot supply %s packages",
@@ -226,18 +265,15 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 					ecosystem,
 				)
 			}
-			packages := d.Server.Packages[ecosystem]
-			if ecosystem == catalog.EcosystemMCDR {
-				if d.MCDR == nil {
-					return fmt.Errorf("manifest has no MCDR runtime")
-				}
-				packages = d.MCDR.Packages
+			packages, err := manifestPackages(d, ecosystem, true)
+			if err != nil {
+				return err
 			}
 			if existing, ok := packages[ref]; ok {
 				// A bare add enables an existing declaration without discarding
 				// its version pin or file pattern. Explicit selectors still edit it.
 				explicit := strings.Contains(raw, "@")
-				if (existing.State == documentpkg.RequirementEnabled) && (!explicit || selector == existing.Selector) {
+				if existing.State == documentpkg.RequirementEnabled && (!explicit || selector == existing.Selector) {
 					continue
 				}
 				if explicit {
@@ -246,14 +282,6 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 				existing.State = documentpkg.RequirementEnabled
 				packages[ref] = existing
 			} else {
-				if packages == nil {
-					packages = make(map[string]documentpkg.Requirement)
-					if ecosystem == catalog.EcosystemMCDR {
-						d.MCDR.Packages = packages
-					} else {
-						d.Server.Packages[ecosystem] = packages
-					}
-				}
 				packages[ref] = documentpkg.Requirement{Selector: selector}
 			}
 			mode.PublishManifest = true
@@ -266,37 +294,26 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 	return s.install.Sync(ctx, root, mode)
 }
 
-func (s *Service) Remove(ctx context.Context, root string, args []string, ecosystem catalog.Ecosystem, mode install.Converge) (*install.Result, error) {
+func (s *Service) Remove(
+	ctx context.Context,
+	root string,
+	args []string,
+	ecosystem catalog.Ecosystem,
+	mode install.Converge,
+) (*install.Result, error) {
 	err := s.withWorkspace(root, func(w *workspaceSession) error {
-		d, err := w.manifestRequired()
+		d, old, ecosystem, err := prepareRequirementChange(w, ecosystem, &mode)
 		if err != nil {
 			return err
 		}
-		old, err := w.previousDocument()
-		if err != nil {
-			return err
-		}
-		ecosystem, err := servedEcosystem(d, ecosystem)
-		if err != nil {
-			return err
-		}
-		mode.Basis.Manifest = d
-		mode.Basis.Previous = old
-		if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
-			return err
-		}
-		mode.RequirementChange = true
 		for _, raw := range args {
 			ref, _, err := commandReference(old, raw, ecosystem)
 			if err != nil {
 				return err
 			}
-			packages := d.Server.Packages[ecosystem]
-			if ecosystem == catalog.EcosystemMCDR {
-				if d.MCDR == nil {
-					return fmt.Errorf("manifest has no MCDR runtime")
-				}
-				packages = d.MCDR.Packages
+			packages, err := manifestPackages(d, ecosystem, false)
+			if err != nil {
+				return err
 			}
 			if _, ok := packages[ref]; !ok {
 				return fmt.Errorf("direct requirement %s not found in %s", ref, ecosystem)

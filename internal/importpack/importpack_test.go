@@ -51,6 +51,21 @@ func writeZip(t *testing.T, files map[string]string) string {
 	return path
 }
 
+// inspectPlan reads a source's declarative plan without materializing it.
+func inspectPlan(t *testing.T, path string) (*Result, error) {
+	t.Helper()
+	a, err := openArchive(t.Context(), path)
+	if err != nil {
+		return nil, err
+	}
+	defer a.file.Close()
+	lay, err := buildLayout(a)
+	if err != nil {
+		return nil, err
+	}
+	return &lay.result, nil
+}
+
 func writeTarball(t *testing.T, files map[string]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "source.tar.gz")
@@ -98,9 +113,9 @@ func TestInspectMrpackMapsServerFilesAndLoader(t *testing.T) {
   "dependencies": {"minecraft":"1.21.4","fabric-loader":"0.16.9"}
 }`
 	path := writeZip(t, map[string]string{"modrinth.index.json": index})
-	plan, err := Inspect(context.Background(), path)
+	plan, err := inspectPlan(t, path)
 	if err != nil {
-		t.Fatalf("Inspect: %v", err)
+		t.Fatalf("inspectPlan: %v", err)
 	}
 	if _, ok := plan.Source.(Mrpack); !ok || plan.Minecraft != "1.21.4" ||
 		plan.Product != server.ProductFabric || plan.CoreVersion != "0.16.9" {
@@ -118,7 +133,7 @@ func TestInspectRejectsClientPackAndLauncher(t *testing.T) {
 			"overrides/config/a": "a",
 			"overrides/config/b": "b",
 		})
-		_, err := Inspect(context.Background(), path)
+		_, err := inspectPlan(t, path)
 		var formatErr *FormatError
 		if !asFormatError(err, &formatErr) || formatErr.Kind != RejectionClientPack {
 			t.Fatalf("err = %v", err)
@@ -126,7 +141,7 @@ func TestInspectRejectsClientPackAndLauncher(t *testing.T) {
 	})
 	t.Run("launcher", func(t *testing.T) {
 		path := writeZip(t, map[string]string{"mmc-pack.json": "{}", "minecraft/mods/a.jar": "x"})
-		_, err := Inspect(context.Background(), path)
+		_, err := inspectPlan(t, path)
 		var formatErr *FormatError
 		if !asFormatError(err, &formatErr) || formatErr.Kind != RejectionLauncherInstance {
 			t.Fatalf("err = %v", err)
@@ -163,9 +178,9 @@ func TestInspectRejectsWorkspaceDocumentAtRoot(t *testing.T) {
 		"lucy.yaml":         "name: server\n",
 		"server.properties": "level-name=world\n",
 	})
-	_, err := Inspect(t.Context(), path)
+	_, err := inspectPlan(t, path)
 	if !errors.Is(err, ErrUnsafeEntry) {
-		t.Fatalf("Inspect error = %v, want ErrUnsafeEntry", err)
+		t.Fatalf("inspectPlan error = %v, want ErrUnsafeEntry", err)
 	}
 }
 
@@ -317,7 +332,7 @@ func TestMaterializeMrpackSkipsClientAndAppliesServerOverrides(t *testing.T) {
 		t.Fatalf("Materialize: %v", err)
 	}
 	if result.Product != server.ProductNeoForge || result.CoreVersion != "21.1.80" {
-		t.Fatalf("plan = %+v", result.Plan)
+		t.Fatalf("plan = %+v", result)
 	}
 	if len(result.Skipped) != 1 || result.Skipped[0] != "mods/client.jar" {
 		t.Fatalf("skipped = %v", result.Skipped)
@@ -339,7 +354,7 @@ func TestInspectRejectsPlainText(t *testing.T) {
 	if err := os.WriteFile(path, []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Inspect(context.Background(), path)
+	_, err := inspectPlan(t, path)
 	var formatErr *FormatError
 	if !asFormatError(err, &formatErr) {
 		t.Fatalf("err = %v, want FormatError", err)
@@ -440,7 +455,7 @@ func TestTarScanHonorsContextCancellation(t *testing.T) {
 	defer cancel()
 	a := openTarTest(t, path, maxExtractedBytes)
 	calls := 0
-	err := a.visit(ctx, false, func(_ int, _ visited, _ io.Reader) error {
+	err := a.visit(ctx, false, func(_ entry, _ io.Reader) error {
 		calls++
 		cancel()
 		return nil

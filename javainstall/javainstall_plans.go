@@ -29,9 +29,9 @@ type candidate struct {
 	Repository *Repository
 }
 
-// methodRow is one row of the installation-method table. The planner below is
-// the only executor: a row supplies detection, candidates, and the commands,
-// and the planner turns them into plans.
+// methodRow is one row of the installation-method table. A row supplies
+// detection, candidates, and the commands, and the planner turns them into
+// plans.
 type methodRow struct {
 	method      Method
 	system      bool
@@ -146,10 +146,7 @@ var methodTable = []methodRow{
 // Plans lists the usable ways to install req, most native first, and the
 // plans that this invocation cannot use. A method that fails to answer is
 // skipped, because another method can still install the request.
-func (h *Host) Plans(
-	ctx context.Context,
-	req Request,
-) ([]Plan, []Skipped, error) {
+func (h *Host) Plans(ctx context.Context, req Request) ([]Plan, []Skipped, error) {
 	type ranked struct {
 		plan Plan
 		tier int
@@ -167,11 +164,7 @@ func (h *Host) Plans(
 			return nil, nil, ctx.Err()
 		}
 		if err != nil {
-			h.logger.Debug(
-				"java install method unavailable",
-				"method", row.method,
-				"reason", err,
-			)
+			h.logger.Debug("java install method unavailable", "method", row.method, "reason", err)
 			continue
 		}
 		tier := tierUser
@@ -187,23 +180,24 @@ func (h *Host) Plans(
 				!row.available(ctx, h, candidate.Package) {
 				continue
 			}
-			payload := installPlan{
-				Method:       row.method,
-				Package:      candidate.Package,
-				Distribution: candidate.Distribution,
-				Major:        req.Major,
-				Steps: []Step{{
+			plan := Plan{
+				summary: PlanSummary{
+					Method:       row.method,
+					Package:      candidate.Package,
+					Distribution: candidate.Distribution,
+					Major:        req.Major,
+				},
+				steps: []Step{{
 					Args:      candidate.Args,
 					Elevation: candidate.Elevation,
 					Input:     row.input,
 				}},
-				KeepDefault: row.keepDefault,
+				keepDefault: row.keepDefault,
 				root:        h.isRoot(),
 			}
-			plan := Plan(System{payload})
 			planTier := tier
 			if candidate.Repository != nil {
-				plan = VendorRepo{installPlan: payload, Repository: *candidate.Repository}
+				plan.repository = candidate.Repository
 				planTier = tierRepository
 			}
 			candidates = append(candidates, ranked{plan: plan, tier: planTier})
@@ -228,11 +222,9 @@ func (h *Host) Plans(
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		reason, repository := skipReason(candidate.plan, req, h)
-		if reason == SkipNone && !req.Interactive {
-			if _, managed := candidate.plan.(Managed); !managed {
-				reason = SkipNeedsInteractive
-			}
+		reason, repository := candidate.plan.skipReason(req, h)
+		if reason == SkipNone && !req.Interactive && candidate.plan.download == nil {
+			reason = SkipNeedsInteractive
 		}
 		if reason != SkipNone {
 			skipped = append(skipped, Skipped{
@@ -247,8 +239,7 @@ func (h *Host) Plans(
 	return usable, skipped, ctx.Err()
 }
 
-// distroCandidates returns the package names of a distribution-based package
-// manager, preferred first, and its vendor repository candidate last.
+// distroCandidates returns the manager's package names, then its repository.
 func distroCandidates(
 	host *Host,
 	req Request,
@@ -262,11 +253,7 @@ func distroCandidates(
 	}
 	candidates := make([]candidate, 0, len(formats)+1)
 	for _, format := range formats {
-		candidates = append(candidates, rootCandidate(
-			fmt.Sprintf(format, req.Major),
-			req.Distribution,
-			install,
-		))
+		candidates = append(candidates, rootCandidate(fmt.Sprintf(format, req.Major), req.Distribution, install))
 	}
 	if repository == nil {
 		return candidates
@@ -275,11 +262,7 @@ func distroCandidates(
 	if repo == nil {
 		return candidates
 	}
-	candidate := rootCandidate(
-		fmt.Sprintf(formats[0], req.Major),
-		req.Distribution,
-		install,
-	)
+	candidate := rootCandidate(fmt.Sprintf(formats[0], req.Major), req.Distribution, install)
 	candidate.Repository = repo
 	return append(candidates, candidate)
 }
@@ -302,15 +285,7 @@ func aptCandidates(_ context.Context, host *Host, req Request) ([]candidate, err
 }
 
 func aptInstall(pkg string) []string {
-	return []string{
-		"env",
-		"DEBIAN_FRONTEND=noninteractive",
-		"apt-get",
-		"install",
-		"-y",
-		"--no-install-recommends",
-		pkg,
-	}
+	return append([]string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends"}, pkg)
 }
 
 func dnfCandidates(_ context.Context, host *Host, req Request) ([]candidate, error) {
@@ -326,13 +301,7 @@ func zypperCandidates(_ context.Context, host *Host, req Request) ([]candidate, 
 }
 
 func zypperInstall(pkg string) []string {
-	return []string{
-		"zypper",
-		"--non-interactive",
-		"install",
-		"--no-recommends",
-		pkg,
-	}
+	return append([]string{"zypper", "--non-interactive", "install", "--no-recommends"}, pkg)
 }
 
 func apkCandidates(_ context.Context, host *Host, req Request) ([]candidate, error) {
@@ -366,8 +335,7 @@ func pacmanInstall(pkg string) []string {
 	return []string{"pacman", "-S", "--needed", "--noconfirm", pkg}
 }
 
-// aptPackageNames maps a distribution to the APT package name formats that
-// provide it, most preferred first. A format carries one %d for the major.
+// aptPackageNames maps a distribution to its APT formats; %d is the major.
 var aptPackageNames = map[java.Distribution][]string{
 	java.DistributionAny:      {"openjdk-%d-jre-headless"},
 	java.DistributionTemurin:  {"temurin-%d-jre", "temurin-%d-jdk"},
@@ -375,8 +343,7 @@ var aptPackageNames = map[java.Distribution][]string{
 	java.DistributionCorretto: {"java-%d-amazon-corretto-jdk"},
 }
 
-// dnfPackageNames maps a distribution to the DNF package name formats that
-// provide it, most preferred first.
+// dnfPackageNames maps a distribution to its DNF formats; %d is the major.
 var dnfPackageNames = map[java.Distribution][]string{
 	java.DistributionAny:      {"java-%d-openjdk-headless"},
 	java.DistributionTemurin:  {"temurin-%d-jre", "temurin-%d-jdk"},
@@ -428,17 +395,8 @@ func dnfAvailable(ctx context.Context, host *Host, pkg string) bool {
 }
 
 func zypperAvailable(ctx context.Context, host *Host, pkg string) bool {
-	_, err := host.systemProbe(
-		ctx,
-		"zypper",
-		"--non-interactive",
-		"--quiet",
-		"search",
-		"--match-exact",
-		"--type",
-		"package",
-		pkg,
-	)
+	_, err := host.systemProbe(ctx, "zypper", "--non-interactive", "--quiet",
+		"search", "--match-exact", "--type", "package", pkg)
 	if err != nil {
 		host.logger.Debug("zypper package probe failed", "package", pkg, "reason", err)
 		return false
@@ -479,9 +437,8 @@ func pacmanPackageAvailable(ctx context.Context, host *Host, pkg string) bool {
 	return ok
 }
 
-// pacmanProvidesMajor reports whether the package metadata names major in its
-// Provides field, which the unversioned package uses to follow the latest
-// release.
+// pacmanProvidesMajor reports whether metadata names major in Provides, which
+// the unversioned package uses to follow the latest release.
 func pacmanProvidesMajor(info string, major int) bool {
 	want := strconv.Itoa(major)
 	inProvides := false
@@ -524,24 +481,13 @@ func wingetCandidates(_ context.Context, _ *Host, req Request) ([]candidate, err
 		return nil, nil
 	}
 	return []candidate{{
-		Package:      identifier,
-		Distribution: distribution,
-		Elevation:    ElevationSelf,
-		Args: []string{
-			"winget",
-			"install",
-			"--exact",
-			"--id",
-			identifier,
-			"--source",
-			"winget",
-		},
+		Package: identifier, Distribution: distribution, Elevation: ElevationSelf,
+		Args: []string{"winget", "install", "--exact", "--id", identifier, "--source", "winget"},
 	}}, nil
 }
 
-// wingetJavaIdentifier returns the package identifier for req, the build it
-// installs, and whether winget packages req. The JRE package is preferred to
-// the JDK package.
+// wingetJavaIdentifier prefers the JRE package and reports whether requ is
+// packaged.
 func wingetJavaIdentifier(req Request) (string, java.Distribution, bool) {
 	distribution := req.Distribution
 	if distribution == java.DistributionAny {
@@ -572,26 +518,20 @@ func scoopCandidates(ctx context.Context, host *Host, req Request) ([]candidate,
 	}
 	pkg := "java/" + chosen.manifest
 	plan := candidate{
-		Package:      pkg,
-		Distribution: chosen.distribution,
-		Elevation:    ElevationNone,
-		Args:         []string{"scoop", "install", pkg},
+		Package: pkg, Distribution: chosen.distribution,
+		Args: []string{"scoop", "install", pkg},
 	}
 	if hasManifest == nil {
 		plan.Repository = &Repository{
-			Name: "Scoop java bucket",
-			URL:  scoopJavaBucketURL,
-			Steps: []Step{{
-				Args:      []string{"scoop", "bucket", "add", "java"},
-				Elevation: ElevationNone,
-			}},
+			Name:  "Scoop java bucket",
+			URL:   scoopJavaBucketURL,
+			Steps: []Step{{Args: []string{"scoop", "bucket", "add", "java"}}},
 		}
 	}
 	return []candidate{plan}, nil
 }
 
-// scoopPick returns the manifest that the java bucket installs req. A nil
-// hasManifest means the bucket is absent, so every manifest name is trusted.
+// scoopPick accepts every manifest name when hasManifest is nil (no bucket).
 func scoopPick(req Request, hasManifest func(string) bool) (scoopCandidate, bool) {
 	for _, candidate := range scoopCandidatesFor(req) {
 		if hasManifest == nil || hasManifest(candidate.manifest) {
@@ -625,13 +565,7 @@ func sdkmanCandidates(ctx context.Context, host *Host, req Request) ([]candidate
 	return []candidate{{
 		Package:      id,
 		Distribution: distribution,
-		Elevation:    ElevationNone,
-		Args: []string{
-			"bash",
-			"-c",
-			"source " + shell.Quote(initScript) +
-				" && sdk install java " + shell.Quote(id),
-		},
+		Args:         []string{"bash", "-c", "source " + shell.Quote(initScript) + " && sdk install java " + shell.Quote(id)},
 	}}, nil
 }
 
@@ -652,8 +586,7 @@ func sdkmanOwnsJava(_ context.Context, _ *Host) bool {
 	return false
 }
 
-// sdkmanHome returns the SDKMAN directory. It is unavailable when neither
-// SDKMAN_DIR nor the home directory names one.
+// sdkmanHome returns the SDKMAN directory, or false when none is named.
 func sdkmanHome() (string, bool) {
 	if dir := os.Getenv("SDKMAN_DIR"); dir != "" {
 		return dir, true
@@ -686,19 +619,15 @@ func sdkmanVersions(
 	host *Host,
 	platform string,
 ) ([]string, error) {
-	data, err := host.fetchMetadata(
-		ctx,
-		"https://api.sdkman.io/2/candidates/java/"+platform+"/versions/all",
-		time.Hour,
-	)
+	data, err := host.fetchMetadata(ctx,
+		"https://api.sdkman.io/2/candidates/java/"+platform+"/versions/all", time.Hour)
 	if err != nil {
 		return nil, err
 	}
 	return strings.Split(string(data), ","), nil
 }
 
-// sdkmanPick returns the newest plain candidate for the request. A candidate
-// is plain when it is exactly a version and one vendor suffix.
+// sdkmanPick returns the newest plain candidate (version plus one vendor).
 func sdkmanPick(versions []string, req Request) (string, java.Distribution, bool) {
 	wanted := req.Distribution
 	if wanted == java.DistributionAny {
@@ -728,8 +657,7 @@ func sdkmanPick(versions []string, req Request) (string, java.Distribution, bool
 	return best, wanted, best != ""
 }
 
-// sdkmanSplit discards variant builds, which carry a second dash or a variant
-// tag in the version.
+// sdkmanSplit rejects variant builds.
 func sdkmanSplit(id string) (string, string, bool) {
 	if strings.Count(id, "-") != 1 {
 		return "", "", false
@@ -768,8 +696,7 @@ func sdkmanCompareVersions(a, b []int) int {
 	return cmp.Compare(len(a), len(b))
 }
 
-// sdkmanVendors maps the vendor suffix of an SDKMAN candidate identifier to the
-// build it names. SDKMAN has no vendor suffix for the remaining distributions.
+// sdkmanVendors maps an SDKMAN vendor suffix to the build it names.
 var sdkmanVendors = map[string]java.Distribution{
 	"tem":     java.DistributionTemurin,
 	"zulu":    java.DistributionZulu,
@@ -801,15 +728,12 @@ func miseCandidates(ctx context.Context, host *Host, req Request) ([]candidate, 
 	}
 	pkg := "java@" + spec
 	return []candidate{{
-		Package:      pkg,
-		Distribution: distribution,
-		Elevation:    ElevationNone,
-		Args:         []string{"mise", "install", pkg},
+		Package: pkg, Distribution: distribution,
+		Args: []string{"mise", "install", pkg},
 	}}, nil
 }
 
-// miseVendor returns the vendor prefix for dist. The unspecified distribution
-// installs Temurin, the mise java default.
+// miseVendor defaults the unspecified distribution to Temurin.
 func miseVendor(dist java.Distribution) (string, java.Distribution, bool) {
 	if dist == java.DistributionAny {
 		return "temurin", java.DistributionTemurin, true
@@ -887,15 +811,12 @@ func asdfCandidates(ctx context.Context, host *Host, req Request) ([]candidate, 
 		return nil, nil
 	}
 	return []candidate{{
-		Package:      "java@" + spec,
-		Distribution: distribution,
-		Elevation:    ElevationNone,
-		Args:         []string{"asdf", "install", "java", "latest:" + spec},
+		Package: "java@" + spec, Distribution: distribution,
+		Args: []string{"asdf", "install", "java", "latest:" + spec},
 	}}, nil
 }
 
-// asdfVendor returns the vendor prefix for dist. The unspecified distribution
-// installs Temurin, the plugin's default build.
+// asdfVendor defaults the unspecified distribution to Temurin.
 func asdfVendor(dist java.Distribution) (string, java.Distribution, bool) {
 	if dist == java.DistributionAny {
 		return "temurin", java.DistributionTemurin, true
@@ -924,8 +845,7 @@ func asdfDataDir() string {
 	return filepath.Join(home, ".asdf")
 }
 
-// asdfHasJavaPlugin reports whether the java plugin is installed. asdf prints
-// one plugin name per line.
+// asdfHasJavaPlugin reads one plugin name per line.
 func asdfHasJavaPlugin(output string) bool {
 	for _, line := range strings.Split(output, "\n") {
 		if strings.TrimSpace(line) == "java" {
@@ -972,10 +892,8 @@ func brewCandidates(ctx context.Context, host *Host, req Request) ([]candidate, 
 			return nil, nil
 		}
 		return []candidate{{
-			Package:      token,
-			Distribution: java.DistributionAny,
-			Elevation:    ElevationNone,
-			Args:         []string{"brew", "install", token},
+			Package: token, Distribution: java.DistributionAny,
+			Args: []string{"brew", "install", token},
 		}}, nil
 	}
 	if host.goos != "darwin" {
@@ -990,15 +908,12 @@ func brewCandidates(ctx context.Context, host *Host, req Request) ([]candidate, 
 		return nil, nil
 	}
 	return []candidate{{
-		Package:      token,
-		Distribution: req.Distribution,
-		Elevation:    ElevationSelf,
-		Args:         []string{"brew", "install", "--cask", token},
+		Package: token, Distribution: req.Distribution, Elevation: ElevationSelf,
+		Args: []string{"brew", "install", "--cask", token},
 	}}, nil
 }
 
-// homebrewCasks maps a branded distribution to the base token of its macOS
-// cask. Homebrew publishes no cask for the remaining distributions.
+// homebrewCasks maps a distribution to the base token of its macOS cask.
 var homebrewCasks = map[java.Distribution]string{
 	java.DistributionTemurin:    "temurin",
 	java.DistributionZulu:       "zulu",
@@ -1034,9 +949,8 @@ func brewOwnsJava(ctx context.Context, host *Host) bool {
 	return false
 }
 
-// homebrewFormula returns the formula that installs the requested major. The
-// versioned formula is preferred; the unversioned openjdk formula qualifies
-// only when its current major matches.
+// homebrewFormula prefers the versioned formula; openjdk qualifies only when
+// its current major matches.
 func homebrewFormula(ctx context.Context, host *Host, major int) (string, bool) {
 	token := "openjdk@" + strconv.Itoa(major)
 	if version, ok := homebrewBottledFormulaVersion(ctx, host, token); ok && homebrewMajor(version) == major {
@@ -1049,9 +963,8 @@ func homebrewFormula(ctx context.Context, host *Host, major int) (string, bool) 
 	return "openjdk", true
 }
 
-// homebrewCask returns the cask that installs the requested major. A versioned
-// cask is preferred; the base cask qualifies only when its current major
-// matches.
+// homebrewCask prefers the versioned cask; the base qualifies only when its
+// current major matches.
 func homebrewCask(ctx context.Context, host *Host, base string, major int) (string, bool) {
 	for _, token := range []string{base + "@" + strconv.Itoa(major), base} {
 		version, ok := homebrewCaskVersion(ctx, host, token)
@@ -1062,9 +975,8 @@ func homebrewCask(ctx context.Context, host *Host, base string, major int) (stri
 	return "", false
 }
 
-// homebrewBottledFormulaVersion returns the stable version of a formula that
-// has a bottle. A formula without one compiles the JDK from source, which
-// takes long and is not a native install.
+// homebrewBottledFormulaVersion requires a bottle; otherwise the JDK would
+// compile from source, which is not a native install.
 func homebrewBottledFormulaVersion(ctx context.Context, host *Host, token string) (string, bool) {
 	output, err := homebrewInfo(ctx, host, "--formula", token)
 	if err != nil {
@@ -1090,11 +1002,8 @@ func homebrewBottledFormulaVersion(ctx context.Context, host *Host, token string
 	}
 	formula := info.Formulae[0]
 	if len(formula.Bottle.Stable.Files) == 0 {
-		host.logger.Debug(
-			"homebrew formula skipped",
-			"formula", token,
-			"reason", "no bottle, so it would build from source",
-		)
+		host.logger.Debug("homebrew formula skipped", "formula", token,
+			"reason", "no bottle, so it would build from source")
 		return "", false
 	}
 	return formula.Versions.Stable, true
@@ -1130,8 +1039,7 @@ func homebrewList(ctx context.Context, host *Host, kind string) (string, error) 
 	return string(output), err
 }
 
-// homebrewMajor returns the leading major of a formula or cask version, which
-// may carry a revision after a comma. Java 8 builds use the legacy 1.8 scheme.
+// homebrewMajor reads the leading major; Java 8 builds use the legacy 1.8.
 func homebrewMajor(version string) int {
 	version = strings.TrimPrefix(version, "1.")
 	end := 0
@@ -1183,9 +1091,8 @@ func scoopOwnsJava(_ context.Context, host *Host) bool {
 // scoopJavaBucketURL is the repository that serves the java bucket.
 const scoopJavaBucketURL = "https://github.com/ScoopInstaller/Java"
 
-// scoopJavaPackage describes the manifests of one distribution in the java
-// bucket. The formats carry one %d directive for the major. An empty format
-// marks a build the bucket does not package.
+// scoopJavaPackage describes one distribution's java bucket manifests; an
+// empty format marks a build the bucket does not package.
 type scoopJavaPackage struct {
 	distribution java.Distribution
 	jreFormat    string
@@ -1194,8 +1101,7 @@ type scoopJavaPackage struct {
 	jdkMajors    []int
 }
 
-// scoopJavaPackages lists the java bucket manifests that exist for each
-// distribution.
+// scoopJavaPackages lists the java bucket manifests per distribution.
 var scoopJavaPackages = []scoopJavaPackage{
 	{
 		distribution: java.DistributionTemurin,
@@ -1273,8 +1179,7 @@ var scoopJavaPackages = []scoopJavaPackage{
 	},
 }
 
-// scoopOpenJDKManifestMajors lists the majors with an unbranded openjdk
-// manifest. The bucket serves the manifest as openjdk<major>.
+// scoopOpenJDKManifestMajors lists the majors served as openjdk<major>.
 var scoopOpenJDKManifestMajors = []int{
 	9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
 }
@@ -1285,9 +1190,7 @@ type scoopCandidate struct {
 	distribution java.Distribution
 }
 
-// scoopCandidatesFor lists the manifests that can install req, preferred
-// first. A request for any build prefers Temurin and falls back to the
-// unbranded openjdk manifest.
+// scoopCandidatesFor prefers Temurin and falls back to unbranded openjdk.
 func scoopCandidatesFor(req Request) []scoopCandidate {
 	distribution := req.Distribution
 	if distribution == java.DistributionAny {
@@ -1296,19 +1199,13 @@ func scoopCandidatesFor(req Request) []scoopCandidate {
 	var candidates []scoopCandidate
 	for _, pkg := range scoopJavaPackages {
 		if pkg.distribution == distribution {
-			candidates = append(
-				candidates,
-				scoopPackageCandidates(pkg, req.Major)...,
-			)
+			candidates = append(candidates, scoopPackageCandidates(pkg, req.Major)...)
 			break
 		}
 	}
 	if req.Distribution == java.DistributionAny &&
 		slices.Contains(scoopOpenJDKManifestMajors, req.Major) {
-		candidates = append(candidates, scoopCandidate{
-			manifest:     fmt.Sprintf("openjdk%d", req.Major),
-			distribution: java.DistributionAny,
-		})
+		candidates = append(candidates, scoopCandidate{fmt.Sprintf("openjdk%d", req.Major), java.DistributionAny})
 	}
 	return candidates
 }
@@ -1317,33 +1214,17 @@ func scoopCandidatesFor(req Request) []scoopCandidate {
 func scoopPackageCandidates(pkg scoopJavaPackage, major int) []scoopCandidate {
 	var candidates []scoopCandidate
 	if pkg.jreFormat != "" && slices.Contains(pkg.jreMajors, major) {
-		candidates = append(candidates, scoopCandidate{
-			manifest:     fmt.Sprintf(pkg.jreFormat, major),
-			distribution: pkg.distribution,
-		})
+		candidates = append(candidates, scoopCandidate{fmt.Sprintf(pkg.jreFormat, major), pkg.distribution})
 	}
 	if pkg.jdkFormat != "" && slices.Contains(pkg.jdkMajors, major) {
-		candidates = append(candidates, scoopCandidate{
-			manifest:     fmt.Sprintf(pkg.jdkFormat, major),
-			distribution: pkg.distribution,
-		})
+		candidates = append(candidates, scoopCandidate{fmt.Sprintf(pkg.jdkFormat, major), pkg.distribution})
 	}
 	return candidates
 }
 
-// scoopJavaBucket returns a manifest check for the installed java bucket. A
-// nil check means the bucket is absent.
+// scoopJavaBucket returns a manifest check; nil means the bucket is absent.
 func scoopJavaBucket(ctx context.Context, host *Host) (func(string) bool, error) {
-	output, err := host.probe(
-		ctx,
-		probeTimeout,
-		nil,
-		"cmd.exe",
-		"/d",
-		"/s",
-		"/c",
-		"scoop bucket list",
-	)
+	output, err := host.probe(ctx, probeTimeout, nil, "cmd.exe", "/d", "/s", "/c", "scoop bucket list")
 	if err != nil {
 		return nil, fmt.Errorf("list scoop buckets: %w", err)
 	}
@@ -1361,8 +1242,7 @@ func scoopJavaBucket(ctx context.Context, host *Host) (func(string) bool, error)
 	}, nil
 }
 
-// scoopHasBucket reports whether the bucket list output names bucket. The
-// first column of each row is the bucket name.
+// scoopHasBucket reads bucket names from the first output column.
 func scoopHasBucket(output, bucket string) bool {
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
@@ -1385,9 +1265,8 @@ func scoopRoot() string {
 	return filepath.Join(home, "scoop")
 }
 
-// wingetJavaPackage describes the package identifiers of one distribution.
-// The formats carry one %d directive for the major. An empty format marks a
-// build that winget does not package.
+// wingetJavaPackage describes one distribution's identifiers; an empty format
+// marks a build winget does not package.
 type wingetJavaPackage struct {
 	distribution java.Distribution
 	jreFormat    string
@@ -1396,8 +1275,7 @@ type wingetJavaPackage struct {
 	jdkMajors    []int
 }
 
-// wingetJavaPackages lists the package identifiers that exist for each
-// distribution.
+// wingetJavaPackages lists the identifiers per distribution.
 var wingetJavaPackages = []wingetJavaPackage{
 	{
 		distribution: java.DistributionTemurin,

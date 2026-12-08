@@ -8,13 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/union"
 	"github.com/mclucy/lucy/javaruntime"
 	"github.com/mclucy/lucy/server"
-
-	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/filetrack"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -169,8 +168,7 @@ type Phase struct {
 // Result reports what one operation decided and changed. It carries facts
 // only; the command layer renders them.
 type Result struct {
-	Schema int `json:"schema"`
-	// Outcome names how the operation produced its lock.
+	Schema          int                    `json:"schema"`
 	Outcome         Outcome                `json:"outcome"`
 	Server          ServerChange           `json:"server"`
 	Packages        []PackageChange        `json:"packages"`
@@ -225,11 +223,7 @@ func (r *Result) addPhase(name PhaseKind, elapsed time.Duration) {
 	if r == nil {
 		return
 	}
-	r.Phases = append(r.Phases, Phase{
-		Name:    name,
-		Elapsed: elapsed,
-		Seconds: elapsed.Seconds(),
-	})
+	r.Phases = append(r.Phases, Phase{Name: name, Elapsed: elapsed, Seconds: elapsed.Seconds()})
 }
 
 // Changed reports whether the operation changed the workspace at all.
@@ -251,10 +245,7 @@ func (r *Result) Changed() bool {
 		r.Files.Removed > 0
 }
 
-func (r *Result) applyChanges(
-	before, after *document.Lock,
-	d *document.Manifest,
-) {
+func (r *Result) applyChanges(before, after *document.Lock, d *document.Manifest) {
 	if r == nil || after == nil {
 		return
 	}
@@ -289,10 +280,7 @@ type packageView struct {
 	dialect   versionpkg.Dialect
 }
 
-func packageChanges(
-	before, after *document.Lock,
-	d *document.Manifest,
-) []PackageChange {
+func packageChanges(before, after *document.Lock, d *document.Manifest) []PackageChange {
 	declared := map[requirementKey]document.Requirement{}
 	if d != nil {
 		declared = declaredRequirements(d)
@@ -322,10 +310,7 @@ func packageChanges(
 				if previous.releaseID == current.releaseID && previous.fileID == current.fileID {
 					continue
 				}
-				change.Change = Rebuilt{
-					Previous:          previous.version,
-					PreviousReleaseID: previous.releaseID,
-				}
+				change.Change = Rebuilt{Previous: previous.version, PreviousReleaseID: previous.releaseID}
 			default:
 				comparison, canCompare := comparePackageVersions(previous, current)
 				switch {
@@ -372,10 +357,7 @@ func packageChanges(
 	return changes
 }
 
-func packageViews(
-	doc *document.Lock,
-	declared map[requirementKey]document.Requirement,
-) map[string]packageView {
+func packageViews(doc *document.Lock, declared map[requirementKey]document.Requirement) map[string]packageView {
 	views := map[string]packageView{}
 	if doc == nil {
 		return views
@@ -432,11 +414,10 @@ func packageNames(doc *document.Lock) map[string]string {
 	}
 	for i := range doc.Packages {
 		p := &doc.Packages[i]
-		id := lockedPackageKey(p)
 		if p.ProjectID != "" {
-			names[id] = p.ProjectID
+			names[lockedPackageKey(p)] = p.ProjectID
 		} else {
-			names[id] = strings.TrimSuffix(p.Filename, filepath.Ext(p.Filename))
+			names[lockedPackageKey(p)] = strings.TrimSuffix(p.Filename, filepath.Ext(p.Filename))
 		}
 	}
 	moduleOwner := moduleOwners(doc)
@@ -461,10 +442,7 @@ func packageNames(doc *document.Lock) map[string]string {
 	return names
 }
 
-func dependencyNames(
-	doc *document.Lock,
-	views map[string]packageView,
-) map[string][]string {
+func dependencyNames(doc *document.Lock, views map[string]packageView) map[string][]string {
 	dependents := map[string][]string{}
 	if doc == nil {
 		return dependents
@@ -476,10 +454,7 @@ func dependencyNames(
 		for _, module := range p.Modules {
 			for _, dependency := range module.Dependencies {
 				target := dependencyTarget(p, dependency, moduleOwner, doc)
-				if target == "" {
-					continue
-				}
-				if slices.Contains(dependents[target], source) {
+				if target == "" || slices.Contains(dependents[target], source) {
 					continue
 				}
 				dependents[target] = append(dependents[target], source)
@@ -546,15 +521,12 @@ func lockedPackageKey(p *document.Package) string {
 	if identity == "" {
 		identity = p.Filename
 	}
-	return strings.Join(
-		[]string{
-			string(p.Environment),
-			string(p.Ecosystem),
-			string(p.Provider),
-			identity,
-		},
-		"|",
-	)
+	return strings.Join([]string{
+		string(p.Environment),
+		string(p.Ecosystem),
+		string(p.Provider),
+		identity,
+	}, "|")
 }
 
 func findPackage(doc *document.Lock, id string) *document.Package {
@@ -569,13 +541,9 @@ func findPackage(doc *document.Lock, id string) *document.Package {
 	return nil
 }
 
-func declaredReference(
-	p *document.Package,
-	declared map[requirementKey]document.Requirement,
-) string {
+func declaredReference(p *document.Package, declared map[requirementKey]document.Requirement) string {
 	for _, binding := range p.Requirements() {
-		key := requirementKey{p.Environment, p.Ecosystem, binding.Reference}
-		if _, ok := declared[key]; ok {
+		if _, ok := declared[requirementKey{p.Environment, p.Ecosystem, binding.Reference}]; ok {
 			return binding.Reference
 		}
 	}

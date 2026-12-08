@@ -41,7 +41,6 @@ type persistedState struct {
 	AcceptedIDs       []string         `json:"accepted_ids,omitempty"`
 	CooldownUntil     time.Time        `json:"cooldown_until,omitzero"`
 	LastError         string           `json:"last_error,omitempty"`
-	LastUploadAt      time.Time        `json:"last_upload_at,omitzero"`
 	UpdatedAt         time.Time        `json:"updated_at,omitzero"`
 }
 
@@ -108,7 +107,11 @@ func (c *Client) loadState(now time.Time) (*persistedState, bool, error) {
 		return nil, true, errCorruptState
 	}
 	if state.SchemaVersion > SchemaVersion {
-		return nil, true, fmt.Errorf("telemetry: state schema %d is newer than supported schema %d", state.SchemaVersion, SchemaVersion)
+		return nil, true, fmt.Errorf(
+			"telemetry: state schema %d is newer than supported schema %d",
+			state.SchemaVersion,
+			SchemaVersion,
+		)
 	}
 	if state.InstallationID != "" {
 		if _, err := normalizeUUID(state.InstallationID); err != nil {
@@ -181,15 +184,8 @@ func (state *persistedState) normalize(now time.Time) {
 	var maximumSequence int64
 	for _, entry := range state.Queue {
 		entryID, err := normalizeUUID(entry.ID)
-		if err != nil || entry.PayloadBytes <= 0 {
-			state.Dropped.Records++
-			continue
-		}
-		if entry.Type != recordTypeEvent && entry.Type != recordTypeReport {
-			state.Dropped.Records++
-			continue
-		}
-		if entry.Sequence < 1 {
+		if err != nil || entry.PayloadBytes <= 0 || entry.Sequence < 1 ||
+			(entry.Type != recordTypeEvent && entry.Type != recordTypeReport) {
 			state.Dropped.Records++
 			continue
 		}
@@ -203,9 +199,7 @@ func (state *persistedState) normalize(now time.Time) {
 	}
 	state.Queue = kept
 	state.QueueBytes = queueBytes
-	if state.NextSequence <= maximumSequence {
-		state.NextSequence = maximumSequence + 1
-	}
+	state.NextSequence = max(state.NextSequence, maximumSequence+1)
 	slices.SortFunc(state.Queue, func(left, right queueEntry) int {
 		return cmp.Compare(left.Sequence, right.Sequence)
 	})
@@ -235,10 +229,8 @@ func (state *persistedState) normalizeAcceptedIDs() {
 }
 
 func (state *persistedState) rememberAccepted(id string) bool {
-	for _, accepted := range state.AcceptedIDs {
-		if accepted == id {
-			return false
-		}
+	if slices.Contains(state.AcceptedIDs, id) {
+		return false
 	}
 	state.AcceptedIDs = append(state.AcceptedIDs, id)
 	if len(state.AcceptedIDs) > maxAcceptedIDHistory {
@@ -314,7 +306,6 @@ func (state *persistedState) resetIdentity(now time.Time) {
 	state.Transport = TransportStats{}
 	state.AcceptedIDs = nil
 	state.clearBackoff()
-	state.LastUploadAt = time.Time{}
 }
 
 func marshalCanonical(value any) ([]byte, error) {

@@ -15,12 +15,7 @@ import (
 	"github.com/mclucy/lucy/log"
 )
 
-func capture(
-	root string,
-	files *os.Root,
-	store *cas.Store,
-	name string,
-) (result workspacewrite.Image, resultErr error) {
+func capture(root string, files *os.Root, store *cas.Store, name string) (result workspacewrite.Image, resultErr error) {
 	result = workspacewrite.Absent{}
 	if err := workspacewrite.SafePath(root, name); err != nil {
 		return result, err
@@ -53,10 +48,7 @@ func capture(
 		return result, err
 	}
 	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return result, fmt.Errorf(
-			"file %s changed while taking its snapshot",
-			name,
-		)
+		return result, fmt.Errorf("file %s changed while taking its snapshot", name)
 	}
 	return workspacewrite.Present{
 		Digest: object.Digest,
@@ -68,11 +60,7 @@ func observe(files *os.Root, name string) (workspacewrite.Image, error) {
 	return workspacewrite.ObserveImage(files, name, nil)
 }
 
-func storeBytes(
-	store *cas.Store,
-	data []byte,
-	mode os.FileMode,
-) (workspacewrite.Image, error) {
+func storeBytes(store *cas.Store, data []byte, mode os.FileMode) (workspacewrite.Image, error) {
 	object, err := store.Put(bytes.NewReader(data), nil)
 	if err != nil {
 		return nil, err
@@ -83,46 +71,31 @@ func storeBytes(
 	}, nil
 }
 
-func imageReader(
-	store *cas.Store,
-	state workspacewrite.Image,
-) (io.ReadCloser, error) {
-	switch value := state.(type) {
-	case workspacewrite.Absent:
+func imageReader(store *cas.Store, state workspacewrite.Image) (io.ReadCloser, error) {
+	present, ok := state.(workspacewrite.Present)
+	if !ok {
 		return nil, os.ErrNotExist
-	case workspacewrite.Present:
-		return store.Open(value.Digest)
 	}
-	return nil, fmt.Errorf("workspace image has no variant")
+	return store.Open(present.Digest)
 }
 
 func imageMode(image workspacewrite.Image) uint32 {
-	switch value := image.(type) {
-	case workspacewrite.Absent:
-		return 0
-	case workspacewrite.Present:
-		return value.Mode
-	}
-	return 0
+	present, _ := image.(workspacewrite.Present)
+	return present.Mode
 }
 
 func imageHash(image workspacewrite.Image) string {
-	switch value := image.(type) {
-	case workspacewrite.Absent:
+	present, ok := image.(workspacewrite.Present)
+	if !ok {
 		return ""
-	case workspacewrite.Present:
-		return value.Digest.String()
 	}
-	return ""
+	return present.Digest.String()
 }
 
 func imageWithMode(image workspacewrite.Image, mode uint32) workspacewrite.Image {
-	switch value := image.(type) {
-	case workspacewrite.Absent:
-		return value
-	case workspacewrite.Present:
-		value.Mode = mode
-		return value
+	if present, ok := image.(workspacewrite.Present); ok {
+		present.Mode = mode
+		return present
 	}
 	return image
 }
@@ -139,42 +112,20 @@ func imageFromHash(hash string, mode uint32) (workspacewrite.Present, error) {
 // file still records its before image: the transaction read it, so a write
 // that happened during preparation must fail the commit instead of being
 // silently accepted.
-func appendReplacement(
-	journal *workspacewrite.Journal,
-	path string,
-	before, after workspacewrite.Image,
-) {
+func appendReplacement(journal *workspacewrite.Journal, path string, before, after workspacewrite.Image) {
 	switch value := after.(type) {
 	case workspacewrite.Absent:
-		switch before.(type) {
-		case workspacewrite.Absent:
-			journal.Entries = append(
-				journal.Entries,
-				workspacewrite.JournalEntry{
-					Path:   path,
-					Before: before,
-					Effect: workspacewrite.Keep{},
-				},
-			)
-		case workspacewrite.Present:
-			journal.Entries = append(
-				journal.Entries,
-				workspacewrite.JournalEntry{
-					Path:   path,
-					Before: before,
-					Effect: workspacewrite.Remove{},
-				},
-			)
+		var effect workspacewrite.Effect = workspacewrite.Keep{}
+		if _, present := before.(workspacewrite.Present); present {
+			effect = workspacewrite.Remove{}
 		}
+		journal.Entries = append(journal.Entries, workspacewrite.JournalEntry{
+			Path: path, Before: before, Effect: effect,
+		})
 	case workspacewrite.Present:
-		journal.Entries = append(
-			journal.Entries,
-			workspacewrite.JournalEntry{
-				Path:   path,
-				Before: before,
-				Effect: workspacewrite.Replace{After: value},
-			},
-		)
+		journal.Entries = append(journal.Entries, workspacewrite.JournalEntry{
+			Path: path, Before: before, Effect: workspacewrite.Replace{After: value},
+		})
 	}
 }
 
@@ -247,106 +198,62 @@ func commit(
 	return nil
 }
 
-func applyEntry(
-	files *os.Root,
-	store *cas.Store,
-	entry workspacewrite.JournalEntry,
-) error {
+func applyEntry(files *os.Root, store *cas.Store, entry workspacewrite.JournalEntry) (resultErr error) {
 	switch effect := entry.Effect.(type) {
 	case workspacewrite.Replace:
-		return applyReplace(files, store, entry, effect.After)
+		if workspacewrite.ImagesEqual(entry.Before, effect.After) {
+			return nil
+		}
+		if err := checkBefore(files, entry); err != nil {
+			return err
+		}
+		reader, err := store.Open(effect.After.Digest)
+		if err != nil {
+			return err
+		}
+		copyErr := fsutil.WriteRoot(files, entry.Path, reader, fsutil.WriteOptions{
+			Mode:    os.FileMode(effect.After.Mode),
+			Replace: true,
+			Check:   func() error { return checkBefore(files, entry) },
+		})
+		return errors.Join(copyErr, reader.Close())
 	case workspacewrite.Remove:
-		return applyRemove(files, entry)
+		if err := checkBefore(files, entry); err != nil {
+			return err
+		}
+		if err := files.Remove(entry.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	case workspacewrite.Append:
-		return applyAppend(files, store, entry, effect.Data)
+		if err := checkBefore(files, entry); err != nil {
+			return err
+		}
+		var before []byte
+		mode := os.FileMode(workspacewrite.EffectiveInstallMode(0o600))
+		if present, ok := entry.Before.(workspacewrite.Present); ok {
+			mode = os.FileMode(present.Mode)
+			reader, err := store.Open(present.Digest)
+			if err != nil {
+				return err
+			}
+			read, readErr := io.ReadAll(reader)
+			closeErr := reader.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return err
+			}
+			before = read
+		}
+		payload := append(append(make([]byte, 0, len(before)+len(effect.Data)), before...), effect.Data...)
+		return fsutil.WriteRoot(files, entry.Path, bytes.NewReader(payload), fsutil.WriteOptions{
+			Mode:    mode,
+			Replace: true,
+			Check:   func() error { return checkBefore(files, entry) },
+		})
 	case workspacewrite.Keep:
 		return nil
 	}
 	return fmt.Errorf("workspace journal entry %s has no effect", entry.Path)
-}
-
-func applyReplace(
-	files *os.Root,
-	store *cas.Store,
-	entry workspacewrite.JournalEntry,
-	after workspacewrite.Present,
-) (resultErr error) {
-	if workspacewrite.ImagesEqual(entry.Before, after) {
-		return nil
-	}
-	if err := checkBefore(files, entry); err != nil {
-		return err
-	}
-	reader, err := store.Open(after.Digest)
-	if err != nil {
-		return err
-	}
-	copyErr := fsutil.WriteRoot(
-		files,
-		entry.Path,
-		reader,
-		fsutil.WriteOptions{
-			Mode:    os.FileMode(after.Mode),
-			Replace: true,
-			Check:   func() error { return checkBefore(files, entry) },
-		},
-	)
-	return errors.Join(copyErr, reader.Close())
-}
-
-func applyRemove(
-	files *os.Root,
-	entry workspacewrite.JournalEntry,
-) error {
-	if err := checkBefore(files, entry); err != nil {
-		return err
-	}
-	if err := files.Remove(entry.Path); err != nil &&
-		!errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-func applyAppend(
-	files *os.Root,
-	store *cas.Store,
-	entry workspacewrite.JournalEntry,
-	data string,
-) error {
-	if err := checkBefore(files, entry); err != nil {
-		return err
-	}
-	var before []byte
-	mode := os.FileMode(workspacewrite.EffectiveInstallMode(0o600))
-	switch value := entry.Before.(type) {
-	case workspacewrite.Absent:
-	case workspacewrite.Present:
-		mode = os.FileMode(value.Mode)
-		reader, err := store.Open(value.Digest)
-		if err != nil {
-			return err
-		}
-		read, readErr := io.ReadAll(reader)
-		closeErr := reader.Close()
-		if err := errors.Join(readErr, closeErr); err != nil {
-			return err
-		}
-		before = read
-	}
-	payload := make([]byte, 0, len(before)+len(data))
-	payload = append(payload, before...)
-	payload = append(payload, data...)
-	return fsutil.WriteRoot(
-		files,
-		entry.Path,
-		bytes.NewReader(payload),
-		fsutil.WriteOptions{
-			Mode:    mode,
-			Replace: true,
-			Check:   func() error { return checkBefore(files, entry) },
-		},
-	)
 }
 
 func checkBefore(files *os.Root, entry workspacewrite.JournalEntry) error {
@@ -355,19 +262,12 @@ func checkBefore(files *os.Root, entry workspacewrite.JournalEntry) error {
 		return err
 	}
 	if !workspacewrite.ImagesEqual(current, entry.Before) {
-		return fmt.Errorf(
-			"file %s changed during operation preparation",
-			entry.Path,
-		)
+		return fmt.Errorf("file %s changed during operation preparation", entry.Path)
 	}
 	return nil
 }
 
-func verifyJournal(
-	files *os.Root,
-	store *cas.Store,
-	journal *workspacewrite.Journal,
-) error {
+func verifyJournal(files *os.Root, store *cas.Store, journal *workspacewrite.Journal) error {
 	for _, entry := range journal.Entries {
 		current, err := observe(files, entry.Path)
 		if err != nil {
@@ -380,23 +280,16 @@ func verifyJournal(
 		case workspacewrite.Remove:
 			expected = workspacewrite.Absent{}
 		case workspacewrite.Append:
-			appendImage, err := workspacewrite.AppendImage(
-				entry.Before,
-				effect.Data,
-				store.Open,
-			)
+			image, err := workspacewrite.AppendImage(entry.Before, effect.Data, store.Open)
 			if err != nil {
 				return err
 			}
-			expected = appendImage
+			expected = image
 		case workspacewrite.Keep:
 			expected = entry.Before
 		}
 		if !workspacewrite.ImagesEqual(current, expected) {
-			return fmt.Errorf(
-				"file %s changed before workspace commit",
-				entry.Path,
-			)
+			return fmt.Errorf("file %s changed before workspace commit", entry.Path)
 		}
 	}
 	return nil

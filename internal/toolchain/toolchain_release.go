@@ -8,9 +8,7 @@ import (
 	"github.com/mclucy/lucy/java"
 )
 
-// releaseProperties reads the release file of a Java home. A missing or
-// unreadable file yields an empty map. Lines are KEY="value"; quotes and
-// surrounding blanks are optional, and CRLF is accepted.
+// releaseProperties reads the release file; a missing file yields an empty map.
 func releaseProperties(home string) map[string]string {
 	properties := make(map[string]string)
 	data, err := os.ReadFile(filepath.Join(home, "release"))
@@ -26,21 +24,15 @@ func releaseProperties(home string) map[string]string {
 		if !ok {
 			continue
 		}
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
+		if key = strings.TrimSpace(key); key != "" {
+			properties[key] = strings.Trim(strings.TrimSpace(value), `"`)
 		}
-		value = strings.TrimSpace(value)
-		value = strings.Trim(value, `"`)
-		properties[key] = value
 	}
 	return properties
 }
 
-// distributionFromRelease maps the IMPLEMENTOR value to a distribution. A
-// vendor Lucy does not know is an unbranded build for the purpose of matching
-// a requirement. Oracle builds need extra keys to tell their three products
-// apart.
+// distributionFromRelease maps IMPLEMENTOR to a distribution. An unknown vendor
+// is unbranded; Oracle builds need extra keys to tell their three apart.
 func distributionFromRelease(properties map[string]string) java.Distribution {
 	implementor := properties["IMPLEMENTOR"]
 	if distribution, ok := implementorDistributions[implementor]; ok {
@@ -59,9 +51,8 @@ func distributionFromRelease(properties map[string]string) java.Distribution {
 	}
 }
 
-// implementorDistributions lists the IMPLEMENTOR values of the vendors Lucy
-// installs. Downloadable Oracle GraalVM reports Oracle Corporation and needs
-// the GRAALVM_VERSION key, so it is not listed here.
+// implementorDistributions maps the IMPLEMENTOR values of known vendors. Oracle
+// GraalVM reports Oracle Corporation, so it is handled by key instead.
 var implementorDistributions = map[string]java.Distribution{
 	"Eclipse Adoptium":   java.DistributionTemurin,
 	"Azul Systems, Inc.": java.DistributionZulu,

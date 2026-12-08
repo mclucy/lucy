@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -66,13 +67,9 @@ func MatchPaths(pattern string, paths []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	matched := make([]string, 0, len(paths))
-	for _, path := range paths {
-		if matcher.matches(path) {
-			matched = append(matched, path)
-		}
-	}
-	return matched, nil
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
+		return !matcher.matches(path)
+	}), nil
 }
 
 // matcher answers both filesystem walks and path lists with one parse of the
@@ -138,15 +135,17 @@ func (m matcher) matches(name string) bool {
 		return false
 	}
 	type position struct{ segment, component int }
-	type outcome struct{ selects, known bool }
 	segments := strings.Split(m.pattern, "/")
 	components := strings.Split(name, "/")
-	memo := make(map[position]outcome, len(segments)*len(components))
+	memo := make(map[position]int8, len(segments)*len(components))
 	var search func(segment, component int) bool
 	search = func(segment, component int) bool {
 		at := position{segment: segment, component: component}
-		if result := memo[at]; result.known {
-			return result.selects
+		switch memo[at] {
+		case 1:
+			return true
+		case 2:
+			return false
 		}
 		selects := false
 		switch {
@@ -164,7 +163,10 @@ func (m matcher) matches(name string) bool {
 					explicitDotSegment(segments[segment])) &&
 				search(segment+1, component+1)
 		}
-		memo[at] = outcome{selects: selects, known: true}
+		memo[at] = 2
+		if selects {
+			memo[at] = 1
+		}
 		return selects
 	}
 	return search(0, 0)

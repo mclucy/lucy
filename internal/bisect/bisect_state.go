@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/fsutil"
@@ -48,38 +49,29 @@ func lockFilePath(workDir string) string {
 // statePresent checks for a session without creating workspace state.
 func statePresent(workDir string) (bool, error) {
 	_, err := os.Stat(stateFilePath(workDir))
-	if err == nil {
+	switch {
+	case err == nil:
 		return true, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
+	case errors.Is(err, os.ErrNotExist):
 		return false, nil
 	}
 	return false, fmt.Errorf("inspect bisect state: %w", err)
 }
 
-// requireSession rejects a command that cannot have a session before the lock
-// creates .lucy in a directory that is not a bisect workspace.
-func requireSession(workDir string) error {
-	present, err := statePresent(workDir)
-	if err != nil {
-		return err
-	}
-	if !present {
-		return fmt.Errorf("no bisect session found, run `lucy bisect start` first")
-	}
-	return nil
-}
-
-// requireStartWorkspace rejects start before locking when there is neither a
-// session to resume nor a manifest to capture. A lock-only workspace cannot
-// start a bisect session because Original would be missing.
-func requireStartWorkspace(workDir string) error {
+// requireWorkspace rejects a command before the lock creates .lucy in a
+// directory that is not a bisect workspace. A start also needs a manifest to
+// capture when no session exists yet, because Original would otherwise be
+// missing.
+func requireWorkspace(workDir string, start bool) error {
 	present, err := statePresent(workDir)
 	if err != nil {
 		return err
 	}
 	if present {
 		return nil
+	}
+	if !start {
+		return fmt.Errorf("no bisect session found, run `lucy bisect start` first")
 	}
 	manifest := document.ManifestFile(workDir).Path()
 	if _, err := os.Stat(manifest); err != nil {
@@ -92,22 +84,20 @@ func requireStartWorkspace(workDir string) error {
 }
 
 // lockSession serializes every session transition across processes. It waits
-// instead of failing so a concurrent start, verdict, status, or reset observes
-// the previous command's committed state, and it stops waiting when the
-// command context ends so a canceled command cannot later mutate the session.
-// require runs before .lucy is created, so a command that cannot have a
-// session or manifest fails without leaving a workspace marker. It is
-// separate from the workspace writer lock because installation sync takes that
-// lock itself.
+// instead of failing so a concurrent command observes the previous command's
+// committed state, and it stops waiting when the command context ends so a
+// canceled command cannot later mutate the session. The workspace check runs
+// before .lucy is created. The workspace writer lock stays separate because
+// installation sync takes that lock itself.
 func lockSession(
 	ctx context.Context,
 	workDir string,
-	require func(string) error,
+	start bool,
 ) (*fsutil.FileLock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := require(workDir); err != nil {
+	if err := requireWorkspace(workDir, start); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -189,7 +179,10 @@ func loadSession(workDir string) (Session, error) {
 	return session, nil
 }
 
-func stateBytes(session Session) ([]byte, error) {
+func encodeState(session Session) ([]byte, error) {
+	if err := validateSession(session); err != nil {
+		return nil, err
+	}
 	data, err := json.Marshal(
 		&session,
 		jsontext.Multiline(true),
@@ -203,10 +196,7 @@ func stateBytes(session Session) ([]byte, error) {
 }
 
 func writeState(workDir string, session Session) error {
-	if err := validateSession(session); err != nil {
-		return err
-	}
-	data, err := stateBytes(session)
+	data, err := encodeState(session)
 	if err != nil {
 		return err
 	}
@@ -219,10 +209,7 @@ func writeState(workDir string, session Session) error {
 // createState publishes the first state of a session without replacing one
 // that another process may have created since the caller checked.
 func createState(workDir string, session Session) (resultErr error) {
-	if err := validateSession(session); err != nil {
-		return err
-	}
-	data, err := stateBytes(session)
+	data, err := encodeState(session)
 	if err != nil {
 		return err
 	}
@@ -275,7 +262,7 @@ func validateSession(session Session) error {
 			)
 		}
 	case *Found:
-		if index := modIndex(common.Mods, session.Mod); index < 0 {
+		if modIndex(common.Mods, session.Mod) < 0 {
 			return fmt.Errorf("invalid bisect state: found requirement is not a candidate")
 		}
 	case *Exhausted:
@@ -291,14 +278,13 @@ func validatePending(session Session, common *Common) error {
 		}
 		return nil
 	}
-	mods := len(common.Mods)
 	switch pending.(type) {
 	case *PendingStart:
 		if common.Applied != "" {
 			return fmt.Errorf("invalid bisect state: interrupted start already has a committed manifest digest")
 		}
 		active, ok := session.(*Active)
-		if !ok || active.Left != 0 || active.Right != mods-1 {
+		if !ok || active.Left != 0 || active.Right != len(common.Mods)-1 {
 			return fmt.Errorf("invalid bisect state: interrupted start does not own the full range")
 		}
 	case *PendingGood:
@@ -317,8 +303,7 @@ func validatePending(session Session, common *Common) error {
 		}
 	case *PendingReset:
 	}
-	target := pending.target()
-	if target.Digest == "" || target.Resolution == "" {
+	if target := pending.target(); target.Digest == "" || target.Resolution == "" {
 		return fmt.Errorf("invalid bisect state: pending transition records no manifest digest and resolution fingerprint")
 	}
 	return nil
@@ -410,8 +395,7 @@ const (
 	manifestOwned
 	// manifestRenamed means the manifest matches the pending target in every
 	// field the resolution fingerprint covers, but differs in a field it
-	// intentionally ignores, currently the server name. The caller adopts that
-	// name instead of rejecting a rename that cannot affect installation.
+	// intentionally ignores, currently the server name.
 	manifestRenamed
 )
 
@@ -455,6 +439,23 @@ func adoptRename(session Session, doc *document.Manifest) {
 	sessionCommon(session).Original.Name = doc.Name
 }
 
+// checkManifest classifies doc and refuses a foreign manifest. A rename that
+// cannot affect installation is adopted instead.
+func checkManifest(session Session, doc *document.Manifest) error {
+	relation, err := classifyManifest(session, doc)
+	if err != nil {
+		return err
+	}
+	switch relation {
+	case manifestForeign:
+		return errManifestChanged
+	case manifestRenamed:
+		adoptRename(session, doc)
+	case manifestOwned:
+	}
+	return nil
+}
+
 // toggleRange enables requirements through mid and disables the rest after
 // them without writing anything. It returns both the ownership digest and the
 // resolution fingerprint machinery pins during sync.
@@ -462,14 +463,9 @@ func toggleRange(
 	doc *document.Manifest,
 	mods []Mod,
 	mid int,
-) (
-	enabled, disabled, matched int,
-	digest, resolution string,
-	err error,
-) {
+) (enabled, disabled int, target Target, err error) {
 	for i, mod := range mods {
 		if setRequirementEnabled(doc, mod, i <= mid) {
-			matched++
 			if i <= mid {
 				enabled++
 			} else {
@@ -477,15 +473,11 @@ func toggleRange(
 			}
 		}
 	}
-	digest, err = manifestDigest(doc)
-	if err != nil {
-		return 0, 0, 0, "", "", err
+	if target.Digest, err = manifestDigest(doc); err != nil {
+		return 0, 0, Target{}, err
 	}
-	resolution, err = manifestResolutionFingerprint(doc)
-	if err != nil {
-		return 0, 0, 0, "", "", err
-	}
-	return enabled, disabled, matched, digest, resolution, nil
+	target.Resolution, err = manifestResolutionFingerprint(doc)
+	return enabled, disabled, target, err
 }
 
 // prepareRangeLocked writes the target digest to the pending transition
@@ -507,27 +499,15 @@ func prepareRangeLocked(
 	if err != nil {
 		return 0, 0, Target{}, fmt.Errorf("read manifest: %w", err)
 	}
-	relation, err := classifyManifest(session, doc)
-	if err != nil {
+	if err := checkManifest(session, doc); err != nil {
 		return 0, 0, Target{}, err
-	}
-	switch relation {
-	case manifestForeign:
-		return 0, 0, Target{}, errManifestChanged
-	case manifestOwned:
-		// An owned manifest already matches a state this session published,
-		// so toggling continues without adopting anything.
-	case manifestRenamed:
-		adoptRename(session, doc)
-	default:
-		return 0, 0, Target{}, fmt.Errorf("unknown manifest relation %d", relation)
 	}
 	mid := session.midpoint()
 	var matched int
-	enabled, disabled, matched, target.Digest, target.Resolution, err = toggleRange(doc, session.Mods, mid)
-	if err != nil {
+	if enabled, disabled, target, err = toggleRange(doc, session.Mods, mid); err != nil {
 		return 0, 0, Target{}, err
 	}
+	matched = enabled + disabled
 	pending.setTarget(target)
 	if err := ctx.Err(); err != nil {
 		return 0, 0, Target{}, err
@@ -563,24 +543,31 @@ func prepareRange(
 	return enabled, disabled, target, err
 }
 
+// requirementPackages returns the requirement map of one environment, or nil
+// when the manifest carries none.
+func requirementPackages(
+	doc *document.Manifest,
+	environment server.Environment,
+	ecosystem catalog.Ecosystem,
+) map[string]document.Requirement {
+	switch environment {
+	case server.EnvironmentServer:
+		if doc.Server.Packages != nil {
+			return doc.Server.Packages[ecosystem]
+		}
+	case server.EnvironmentMCDR:
+		if doc.MCDR != nil {
+			return doc.MCDR.Packages
+		}
+	case server.EnvironmentUnknown:
+	}
+	return nil
+}
+
 // setRequirementEnabled flips one manifest requirement and reports whether
 // the entry was present.
 func setRequirementEnabled(doc *document.Manifest, mod Mod, enabled bool) bool {
-	var packages map[string]document.Requirement
-	switch mod.Environment {
-	case server.EnvironmentServer:
-		if doc.Server.Packages == nil {
-			return false
-		}
-		packages = doc.Server.Packages[mod.Ecosystem]
-	case server.EnvironmentMCDR:
-		if doc.MCDR == nil {
-			return false
-		}
-		packages = doc.MCDR.Packages
-	case server.EnvironmentUnknown:
-		return false
-	}
+	packages := requirementPackages(doc, mod.Environment, mod.Ecosystem)
 	requirement, ok := packages[mod.Reference]
 	if !ok {
 		return false
@@ -616,20 +603,8 @@ func writeOriginal(
 		if err != nil {
 			return fmt.Errorf("read manifest: %w", err)
 		}
-		relation, err := classifyManifest(session, current)
-		if err != nil {
+		if err := checkManifest(session, current); err != nil {
 			return err
-		}
-		switch relation {
-		case manifestForeign:
-			return errManifestChanged
-		case manifestOwned:
-			// An owned manifest already matches a state this session published,
-			// so restoring the original needs no adoption.
-		case manifestRenamed:
-			adoptRename(session, current)
-		default:
-			return fmt.Errorf("unknown manifest relation %d", relation)
 		}
 		originalDigest, err := manifestDigest(common.Original)
 		if err != nil {
@@ -640,21 +615,19 @@ func writeOriginal(
 			return err
 		}
 		target = Target{Digest: originalDigest, Resolution: originalResolution}
-		switch pending.(type) {
-		case *PendingReset:
+		if _, reset := pending.(*PendingReset); reset {
 			// Reset supersedes an interrupted leaf. Keep that leaf's target
-			// digest until the original is written, so a retry can still
-			// recognize the manifest the failed reset left in place.
-			if current := pending.target(); current.Digest == "" || current.Resolution == "" {
-				if current.Digest == "" {
-					current.Digest = target.Digest
-				}
-				if current.Resolution == "" {
-					current.Resolution = target.Resolution
-				}
-				pending.setTarget(current)
+			// until the original is written, so a retry can still recognize the
+			// manifest the failed reset left in place.
+			current := pending.target()
+			if current.Digest == "" {
+				current.Digest = target.Digest
 			}
-		case *PendingStart, *PendingGood, *PendingBad:
+			if current.Resolution == "" {
+				current.Resolution = target.Resolution
+			}
+			pending.setTarget(current)
+		} else {
 			pending.setTarget(target)
 		}
 		if err := ctx.Err(); err != nil {
