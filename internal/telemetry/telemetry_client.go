@@ -178,7 +178,9 @@ func (c *Client) SetEnabled(ctx context.Context, enabled bool) error {
 		return err
 	}
 	if !enabled {
-		return c.finishDisabledPurge(state, now)
+		if err := c.purgeQueue(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

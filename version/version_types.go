@@ -77,25 +77,14 @@ const (
 
 // Valid reports whether d is a dialect defined by this package.
 func (d Dialect) Valid() bool {
-	switch d {
-	case DialectFabric,
-		DialectQuilt,
-		DialectMCDR,
-		DialectMaven,
-		DialectMinecraft,
-		DialectOpaque:
-		return true
-	default:
-		return false
-	}
+	_, ok := dialectTable[d]
+	return ok
 }
 
 // ResolvableVersion is a parsed version that belongs to exactly one dialect.
 //
 // A nil ResolvableVersion represents an invalid or unparseable version.
-// Implementations reject comparisons against a different dialect.
 type ResolvableVersion interface {
-	Compare(v2 ResolvableVersion) (int, bool)
 	Validate() bool
 	Dialect() Dialect
 }

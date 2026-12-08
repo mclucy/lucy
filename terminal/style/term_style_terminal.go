@@ -1,10 +1,8 @@
 package style
 
 import (
-	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 
 	"charm.land/lipgloss/v2"
@@ -17,73 +15,6 @@ const (
 	DefaultTerminalHeight = 24
 )
 
-// ImageProtocol selects the graphics protocol for inline Markdown images.
-type ImageProtocol int
-
-const (
-	// ImagesAuto detects the protocol from the terminal environment.
-	ImagesAuto ImageProtocol = iota
-	// ImagesOff keeps images as styled text and links.
-	ImagesOff
-	// ImagesKitty uses the Kitty graphics protocol.
-	ImagesKitty
-	// ImagesSixel uses the Sixel graphics format.
-	ImagesSixel
-)
-
-// ParseImageProtocol reads the protocol named by a flag value.
-func ParseImageProtocol(raw string) (ImageProtocol, error) {
-	switch raw {
-	case "auto":
-		return ImagesAuto, nil
-	case "off":
-		return ImagesOff, nil
-	case "kitty":
-		return ImagesKitty, nil
-	case "sixel":
-		return ImagesSixel, nil
-	default:
-		return ImagesAuto, fmt.Errorf("want auto, off, kitty, or sixel, got %q", raw)
-	}
-}
-
-func (p ImageProtocol) String() string {
-	switch p {
-	case ImagesOff:
-		return "off"
-	case ImagesKitty:
-		return "kitty"
-	case ImagesSixel:
-		return "sixel"
-	default:
-		return "auto"
-	}
-}
-
-// ResolveImageProtocol selects the protocol when detection is requested.
-// Unsupported terminals keep images as links.
-func ResolveImageProtocol(requested ImageProtocol, tty bool) ImageProtocol {
-	if requested != ImagesAuto {
-		return requested
-	}
-	if !tty {
-		return ImagesOff
-	}
-	term := strings.ToLower(os.Getenv("TERM"))
-	program := strings.ToLower(os.Getenv("TERM_PROGRAM"))
-	if strings.Contains(term, "kitty") ||
-		os.Getenv("KITTY_WINDOW_ID") != "" ||
-		program == "kitty" || program == "ghostty" || program == "wezterm" {
-		return ImagesKitty
-	}
-	if strings.Contains(term, "sixel") ||
-		program == "contour" || program == "foot" || program == "mlterm" ||
-		term == "foot" || term == "foot-extra" {
-		return ImagesSixel
-	}
-	return ImagesOff
-}
-
 // Terminal describes the capabilities of one output stream. Presentation that
 // renders to a stream derives its geometry and terminal state from that
 // stream alone, never from a package-level snapshot.
@@ -92,7 +23,6 @@ type Terminal struct {
 	Height     int
 	IsTTY      bool
 	Dark       bool
-	Images     ImageProtocol
 	background func() bool
 }
 

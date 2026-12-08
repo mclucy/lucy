@@ -62,7 +62,6 @@ type persistedState struct {
 	Rejected          rejectedState    `json:"rejected"`
 	Dropped           droppedState     `json:"dropped"`
 	Transport         transportState   `json:"transport"`
-	PurgePending      bool             `json:"purge_pending,omitzero"`
 	Queue             []queueEntry     `json:"queue,omitempty"`
 	QueueBytes        int64            `json:"queue_bytes"`
 	NextSequence      int64            `json:"next_sequence"`
@@ -144,15 +143,28 @@ func (c *Client) loadState(now time.Time) (*persistedState, bool, error) {
 		}
 	}
 	state.normalize(now)
-	if state.PurgePending {
-		if state.Policy != CollectionOptOut {
-			return nil, true, errCorruptState
-		}
-		if err := c.finishDisabledPurge(&state, now); err != nil {
+	// An opt-out removes queued payloads in the same state replacement that
+	// records the policy. A purge interrupted before the files are gone
+	// therefore retries here instead of waiting for collection to resume.
+	if state.Policy == CollectionOptOut {
+		if err := c.purgeQueue(); err != nil {
 			return nil, true, err
 		}
+		// The payload files are gone, so the index that named them must not
+		// outlive them in memory or in the next saved state.
+		state.Queue = nil
+		state.QueueBytes = 0
 	}
 	return &state, true, nil
+}
+
+// purgeQueue removes every queued payload file. The state file, not this
+// directory, decides whether collection is enabled.
+func (c *Client) purgeQueue() error {
+	if err := os.RemoveAll(c.queueDirectory()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("telemetry: remove queue: %w", err)
+	}
+	return nil
 }
 
 func (c *Client) saveState(state *persistedState, now time.Time) error {
@@ -307,20 +319,13 @@ func (state *persistedState) optIn(now time.Time) {
 	state.clearBackoff()
 }
 
-// optOut records an explicit opt-out. PurgePending makes the queue purge
-// resumable; the queue index is cleared only after its payloads are gone.
+// optOut records an explicit opt-out and clears the queued records in the same
+// state replacement. The caller removes their payload files afterwards.
 func (state *persistedState) optOut() {
 	state.Policy = CollectionOptOut
-	state.PurgePending = true
-	state.clearBackoff()
-}
-
-// completePurge clears the queue index and the purge marker after the payload
-// directory has been removed.
-func (state *persistedState) completePurge() {
 	state.Queue = nil
 	state.QueueBytes = 0
-	state.PurgePending = false
+	state.clearBackoff()
 }
 
 // resetIdentity rotates the installation UUID and restarts the statistics

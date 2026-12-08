@@ -13,12 +13,12 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// infoProjectEntry projects upstream project metadata. Version is the exact
-// version info genuinely resolved, or Any when the request stayed unpinned.
+// infoProjectEntry projects upstream project metadata. Version is the
+// version the user requested.
 func infoProjectEntry(
 	metadata catalog.Metadata,
 	ref catalog.Ref,
-	resolved version.Version,
+	requested version.Version,
 ) infoEntry {
 	entry := newInfoEntry()
 	entry.Title = infoTitle(metadata.Title, ref.Name.String())
@@ -26,7 +26,7 @@ func infoProjectEntry(
 	entry.Ref = infoProjectRef(
 		ref.Name.String(),
 		ref.Provider,
-		resolved,
+		requested,
 	)
 	entry.License = infoCleanLine(metadata.License)
 	entry.Description = infoDescription(metadata)
@@ -399,10 +399,20 @@ func infoProjectRef(
 	if infoProviderUsable(provider) {
 		ref = provider.String() + ":" + name
 	}
-	if resolved := infoVersionText(projectVersion); resolved != "" {
-		ref += "@" + resolved
+	if requested := infoProjectVersionText(projectVersion); requested != "" {
+		ref += "@" + requested
 	}
 	return ref
+}
+
+// infoProjectVersionText reports the version a user requested as typed. A
+// selector such as stable or beta names the request even when it infers a
+// concrete build; an unversioned reference stays unversioned.
+func infoProjectVersionText(value version.Version) string {
+	if value == "" || value == version.Any || value.IsInvalid() {
+		return ""
+	}
+	return infoCleanLine(value.String())
 }
 
 // infoVersionText reports a concrete version. Selectors and invalid sentinels

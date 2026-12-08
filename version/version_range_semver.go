@@ -6,12 +6,39 @@ import (
 	"strings"
 )
 
-// parseFabricConstraint parses fabric.mod.json dependency predicates. Each
-// entry of a VersionRange array is an alternative, which ParseConstraints
-// merges into OR clauses.
+// rangeStyle selects the differences between the Fabric and Quilt range
+// grammars. Both share predicate parsing; Quilt treats a bare version as a
+// caret range and separates predicates with commas.
+type rangeStyle struct {
+	name      string
+	bareCaret bool
+	separator func(rune) bool
+}
+
+var (
+	fabricStyle = rangeStyle{name: "Fabric"}
+	quiltStyle  = rangeStyle{
+		name:      "Quilt",
+		bareCaret: true,
+		separator: func(r rune) bool {
+			return r == ' ' || r == '\t' || r == ','
+		},
+	}
+)
+
+func fabricRange(raw string) (Expr, error) {
+	return parseFabricRange(raw, fabricStyle)
+}
+
+func quiltRange(raw string) (Expr, error) {
+	return parseFabricRange(raw, quiltStyle)
+}
+
+// parseFabricRange parses dependency predicates. Each entry of a VersionRange
+// array is an alternative, which ParseConstraints merges into OR clauses.
 //
 // Reference: https://wiki.fabricmc.net/documentation:fabric_mod_json_spec
-func parseFabricConstraint(raw string) (Expr, error) {
+func parseFabricRange(raw string, style rangeStyle) (Expr, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || isWildcardExpression(raw) {
 		return nil, nil
@@ -22,9 +49,13 @@ func parseFabricConstraint(raw string) (Expr, error) {
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			return nil, fmt.Errorf("empty alternative in Fabric range %q", raw)
+			return nil, fmt.Errorf(
+				"empty alternative in %s range %q",
+				style.name,
+				raw,
+			)
 		}
-		terms, err := parseFabricClause(part)
+		terms, err := parseFabricClause(part, style)
 		if err != nil {
 			return nil, err
 		}
@@ -39,15 +70,18 @@ func parseFabricConstraint(raw string) (Expr, error) {
 	return result, nil
 }
 
-func parseFabricClause(raw string) ([]SubExpr, error) {
+func parseFabricClause(raw string, style rangeStyle) ([]SubExpr, error) {
 	if strings.Contains(raw, " - ") {
 		return parseFabricHyphenRange(raw)
 	}
 
 	tokens := strings.Fields(raw)
+	if style.separator != nil {
+		tokens = strings.FieldsFunc(raw, style.separator)
+	}
 	terms := make([]SubExpr, 0, len(tokens))
 	for _, token := range tokens {
-		parsed, err := parseFabricToken(token)
+		parsed, err := parseFabricToken(token, style)
 		if err != nil {
 			return nil, err
 		}
@@ -72,7 +106,7 @@ func parseFabricHyphenRange(raw string) ([]SubExpr, error) {
 	}, nil
 }
 
-func parseFabricToken(raw string) ([]SubExpr, error) {
+func parseFabricToken(raw string, style rangeStyle) ([]SubExpr, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || isWildcardExpression(raw) {
 		return nil, nil
@@ -83,7 +117,7 @@ func parseFabricToken(raw string) ([]SubExpr, error) {
 		parts := strings.Split(raw, ",")
 		terms := make([]SubExpr, 0, len(parts))
 		for _, part := range parts {
-			parsed, err := parseFabricToken(part)
+			parsed, err := parseFabricToken(part, style)
 			if err != nil {
 				return nil, err
 			}
@@ -104,7 +138,7 @@ func parseFabricToken(raw string) ([]SubExpr, error) {
 		}
 	}
 	if versionToken == "" {
-		return nil, fmt.Errorf("invalid Fabric predicate %q", raw)
+		return nil, fmt.Errorf("invalid %s predicate %q", style.name, raw)
 	}
 
 	if hasWildcardComponent(versionToken) {
@@ -113,7 +147,8 @@ func parseFabricToken(raw string) ([]SubExpr, error) {
 			return parseFabricWildcardRange(versionToken)
 		default:
 			return nil, fmt.Errorf(
-				"Fabric wildcard predicate %q requires equality",
+				"%s wildcard predicate %q requires equality",
+				style.name,
 				raw,
 			)
 		}
@@ -121,14 +156,27 @@ func parseFabricToken(raw string) ([]SubExpr, error) {
 
 	lower := parseFabricVersion(Version(versionToken))
 	if lower == nil {
-		return nil, fmt.Errorf("invalid Fabric version %q", versionToken)
+		return nil, fmt.Errorf(
+			"invalid %s version %q",
+			style.name,
+			versionToken,
+		)
+	}
+
+	if style.bareCaret && operator == "" {
+		semantic, ok := lower.(*SemverVersion)
+		if !ok {
+			return nil, fmt.Errorf("invalid %s version %q", style.name, raw)
+		}
+		return parseCaretRange(semantic, raw, style.name)
 	}
 
 	if _, semantic := lower.(*SemverVersion); !semantic {
 		switch operator {
 		case ">", "<", "!=":
 			return nil, fmt.Errorf(
-				"Fabric predicate %q needs a semantic version",
+				"%s predicate %q needs a semantic version",
+				style.name,
 				raw,
 			)
 		default:
@@ -155,15 +203,34 @@ func parseFabricToken(raw string) ([]SubExpr, error) {
 	case "^", "~":
 		upper := semverUpperBound(lower.(*SemverVersion), operator)
 		if upper == nil {
-			return nil, fmt.Errorf("invalid Fabric predicate %q", raw)
+			return nil, fmt.Errorf("invalid %s predicate %q", style.name, raw)
 		}
 		return []SubExpr{
 			{Value: lower, Operator: OpGte},
 			{Value: upper, Operator: OpLt},
 		}, nil
 	default:
-		return nil, fmt.Errorf("invalid Fabric predicate %q", raw)
+		return nil, fmt.Errorf("invalid %s predicate %q", style.name, raw)
 	}
+}
+
+// parseCaretRange expands Quilt's bare version: from the version up to the next
+// major release.
+func parseCaretRange(
+	lower *SemverVersion,
+	raw string,
+	name string,
+) ([]SubExpr, error) {
+	upper := parseFabricVersion(
+		Version(fmt.Sprintf("%d.0.0-", lower.Major()+1)),
+	)
+	if upper == nil {
+		return nil, fmt.Errorf("invalid %s version %q", name, raw)
+	}
+	return []SubExpr{
+		{Value: lower, Operator: OpGte},
+		{Value: upper, Operator: OpLt},
+	}, nil
 }
 
 // parseFabricWildcardRange expands a Fabric X-range. Fabric includes

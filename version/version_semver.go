@@ -116,6 +116,75 @@ func parseMCDRVersion(raw string, allowWildcard bool) ResolvableVersion {
 	return parsed
 }
 
+func parseConcreteMCDRVersion(raw Version) ResolvableVersion {
+	return parseMCDRVersion(string(raw), false)
+}
+
+// compareFabricVersions orders Fabric values: semantic versions by their
+// numeric components and Fabric prerelease rules, and values outside the
+// semantic grammar as plain strings.
+func compareFabricVersions(left, right ResolvableVersion) (int, bool) {
+	return compareSemverValues(left, right, compareFabricPrerelease)
+}
+
+func compareMCDRVersions(left, right ResolvableVersion) (int, bool) {
+	return compareSemverValues(left, right, compareMCDRPrerelease)
+}
+
+func compareSemverValues(
+	left, right ResolvableVersion,
+	prerelease func(*SemverVersion, *SemverVersion) int,
+) (int, bool) {
+	leftSemver, leftSemantic := left.(*SemverVersion)
+	rightSemver, rightSemantic := right.(*SemverVersion)
+	if leftSemantic && rightSemantic {
+		if leftSemver == nil || rightSemver == nil {
+			return 0, false
+		}
+		if comparison := compareSemverNumbers(leftSemver, rightSemver); comparison != 0 {
+			return comparison, true
+		}
+		return prerelease(leftSemver, rightSemver), true
+	}
+
+	switch {
+	case leftSemantic:
+		rightString, ok := right.(*StringVersion)
+		if !ok || rightString == nil || leftSemver == nil {
+			return 0, false
+		}
+		return strings.Compare(leftSemver.String(), rightString.String()), true
+	case rightSemantic:
+		leftString, ok := left.(*StringVersion)
+		if !ok || leftString == nil || rightSemver == nil {
+			return 0, false
+		}
+		return strings.Compare(leftString.String(), rightSemver.String()), true
+	}
+
+	leftString, leftOK := left.(*StringVersion)
+	rightString, rightOK := right.(*StringVersion)
+	if !leftOK || !rightOK || leftString == nil || rightString == nil {
+		return 0, false
+	}
+	return strings.Compare(leftString.String(), rightString.String()), true
+}
+
+func compareSemverNumbers(left, right *SemverVersion) int {
+	count := max(len(left.numbers), len(right.numbers))
+	for index := range count {
+		leftNumber, leftWildcard := left.component(index)
+		rightNumber, rightWildcard := right.component(index)
+		if leftWildcard || rightWildcard {
+			continue
+		}
+		if comparison := compareUint(leftNumber, rightNumber); comparison != 0 {
+			return comparison
+		}
+	}
+	return 0
+}
+
 // validExtraIdentifiers accepts prerelease or build identifiers allowed by the
 // semantic grammars. An empty value is valid and denotes an empty prerelease.
 func validExtraIdentifiers(value string, allowPlus bool) bool {
@@ -219,44 +288,6 @@ func (s *SemverVersion) Dialect() Dialect {
 		return DialectUnknown
 	}
 	return s.dialect
-}
-
-func (s *SemverVersion) Compare(other ResolvableVersion) (int, bool) {
-	if s == nil || other == nil {
-		return 0, false
-	}
-	switch other := other.(type) {
-	case *SemverVersion:
-		if other.dialect != s.dialect {
-			return 0, false
-		}
-		count := max(len(s.numbers), len(other.numbers))
-		for index := range count {
-			left, leftWildcard := s.component(index)
-			right, rightWildcard := other.component(index)
-			if leftWildcard || rightWildcard {
-				continue
-			}
-			if comparison := compareUint(left, right); comparison != 0 {
-				return comparison, true
-			}
-		}
-		switch s.dialect {
-		case DialectFabric:
-			return compareFabricPrerelease(s, other), true
-		case DialectMCDR:
-			return compareMCDRPrerelease(s, other), true
-		default:
-			return 0, false
-		}
-	case *StringVersion:
-		if other.dialect != s.dialect {
-			return 0, false
-		}
-		return strings.Compare(s.String(), other.String()), true
-	default:
-		return 0, false
-	}
 }
 
 // compareFabricPrerelease follows Fabric Loader: a release outranks its

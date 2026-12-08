@@ -233,14 +233,6 @@ func (c *Client) deleteQueuePayloads(entries []queueEntry) {
 	}
 }
 
-func (c *Client) finishDisabledPurge(state *persistedState, now time.Time) error {
-	if err := os.RemoveAll(c.queueDirectory()); err != nil {
-		return fmt.Errorf("telemetry is off, but pending records could not be deleted: %w", err)
-	}
-	state.completePurge()
-	return c.saveState(state, now)
-}
-
 // pruneQueue removes stale records first, then oldest records until both queue
 // bounds hold. The record just enqueued has the highest sequence and survives
 // unless a single record exceeds MaxQueuedBytes (checked by the caller).

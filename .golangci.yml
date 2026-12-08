@@ -11,10 +11,13 @@ linters:
   enable:
     - bodyclose
     - depguard
+    - gochecksumtype
     - ineffassign
     - staticcheck
     - unconvert
   settings:
+    gochecksumtype:
+      default-signifies-exhaustive: false
     staticcheck:
       checks: ["all", "-QF*", "-ST*"]
     depguard:

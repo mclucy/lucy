@@ -7,10 +7,6 @@ type Expr [][]SubExpr
 type SubExpr struct {
 	Value    ResolvableVersion
 	Operator Operator
-	// Inverted records that Operator is the logical complement of a parsed
-	// predicate. Dialects with partial ordering use it to keep the complement
-	// consistent with their own predicate rules.
-	Inverted bool
 }
 
 // Negate returns the logical negation of the expression in disjunctive normal
@@ -70,8 +66,7 @@ func (term SubExpr) negated() (inverted SubExpr, always bool) {
 	}
 	return SubExpr{
 		Value:    term.Value,
-		Operator: term.Operator.Inverse(),
-		Inverted: !term.Inverted,
+		Operator: term.Operator.negate(),
 	}, false
 }
 
@@ -89,63 +84,120 @@ const (
 	OpNever
 )
 
+// operatorNegated marks a predicate that is the logical complement of its
+// relation. Dialects with partial ordering need this separately from the
+// relation itself: an incomparable operand satisfies a negated predicate but
+// not the opposite relation parsed directly.
+const operatorNegated Operator = 1 << 7
+
+type operatorSpec struct {
+	word     string
+	sign     string
+	opposite Operator
+	// holds reports the predicate for an ordered comparison.
+	holds func(comparison int) bool
+	// unordered reports the predicate for operands the dialect cannot order.
+	unordered func(equal bool) bool
+}
+
+var operatorTable = [...]operatorSpec{
+	OpEq: {
+		word:      "equal",
+		sign:      "=",
+		opposite:  OpNeq,
+		holds:     func(comparison int) bool { return comparison == 0 },
+		unordered: func(equal bool) bool { return equal },
+	},
+	OpNeq: {
+		word:      "not equal",
+		sign:      "!=",
+		opposite:  OpEq,
+		holds:     func(comparison int) bool { return comparison != 0 },
+		unordered: func(bool) bool { return false },
+	},
+	OpGt: {
+		word:      "greater than",
+		sign:      ">",
+		opposite:  OpLte,
+		holds:     func(comparison int) bool { return comparison > 0 },
+		unordered: func(bool) bool { return false },
+	},
+	OpGte: {
+		word:      "greater than or equal",
+		sign:      ">=",
+		opposite:  OpLt,
+		holds:     func(comparison int) bool { return comparison >= 0 },
+		unordered: func(equal bool) bool { return equal },
+	},
+	OpLt: {
+		word:      "less than",
+		sign:      "<",
+		opposite:  OpGte,
+		holds:     func(comparison int) bool { return comparison < 0 },
+		unordered: func(bool) bool { return false },
+	},
+	OpLte: {
+		word:      "less than or equal",
+		sign:      "<=",
+		opposite:  OpGt,
+		holds:     func(comparison int) bool { return comparison <= 0 },
+		unordered: func(equal bool) bool { return equal },
+	},
+	OpNever: {
+		word:      "never",
+		sign:      "!",
+		opposite:  OpNever,
+		holds:     func(int) bool { return false },
+		unordered: func(bool) bool { return false },
+	},
+}
+
+func (op Operator) spec() (operatorSpec, bool) {
+	relation := op &^ operatorNegated
+	if relation >= Operator(len(operatorTable)) {
+		return operatorSpec{}, false
+	}
+	return operatorTable[relation], true
+}
+
+func (op Operator) negated() bool {
+	return op&operatorNegated != 0
+}
+
+// negate returns the logical complement of op. OpNever is its own complement.
+func (op Operator) negate() Operator {
+	if op&^operatorNegated == OpNever {
+		return OpNever
+	}
+	return op ^ operatorNegated
+}
+
 func (op Operator) String() string {
-	switch op {
-	case OpEq:
-		return "equal"
-	case OpNeq:
-		return "not equal"
-	case OpGt:
-		return "greater than"
-	case OpGte:
-		return "greater than or equal"
-	case OpLt:
-		return "less than"
-	case OpLte:
-		return "less than or equal"
-	case OpNever:
-		return "never"
-	default:
+	spec, ok := op.spec()
+	if !ok {
 		return "unknown"
 	}
+	if op.negated() {
+		return operatorTable[spec.opposite].word
+	}
+	return spec.word
 }
 
 func (op Operator) ToSign() string {
-	switch op {
-	case OpEq:
-		return "="
-	case OpNeq:
-		return "!="
-	case OpGt:
-		return ">"
-	case OpGte:
-		return ">="
-	case OpLt:
-		return "<"
-	case OpLte:
-		return "<="
-	case OpNever:
-		return "!"
-	default:
+	spec, ok := op.spec()
+	if !ok {
 		return "unknown"
 	}
+	if op.negated() {
+		return operatorTable[spec.opposite].sign
+	}
+	return spec.sign
 }
 
 func (op Operator) Inverse() Operator {
-	switch op {
-	case OpEq:
-		return OpNeq
-	case OpNeq:
-		return OpEq
-	case OpGt:
-		return OpLte
-	case OpGte:
-		return OpLt
-	case OpLt:
-		return OpGte
-	case OpLte:
-		return OpGt
-	default:
+	spec, ok := op.spec()
+	if !ok {
 		return op
 	}
+	return spec.opposite
 }

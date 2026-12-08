@@ -2,7 +2,6 @@ package telemetry
 
 import (
 	"errors"
-	"slices"
 	"time"
 )
 
@@ -57,50 +56,6 @@ const (
 	OutcomeCanceled Outcome = "canceled"
 )
 
-// ContextStatus describes whether a typed context snapshot was available.
-type ContextStatus string
-
-const (
-	ContextPresent ContextStatus = "present"
-	ContextAbsent  ContextStatus = "absent"
-	ContextFailed  ContextStatus = "failed"
-)
-
-// ContextKind names a typed context snapshot. The wire type is a bounded
-// string; these constants name the kinds Lucy emits.
-type ContextKind string
-
-const (
-	ContextWorkspace ContextKind = "workspace"
-	ContextExecution ContextKind = "execution"
-)
-
-// ContextReason explains why a typed snapshot is absent or failed. It is a
-// bounded wire value; unrecognized reasons are rejected before enqueueing.
-type ContextReason string
-
-const (
-	ContextReasonNotObserved       ContextReason = "not_observed"
-	ContextReasonNotReached        ContextReason = "not_reached"
-	ContextReasonNotApplicable     ContextReason = "not_applicable"
-	ContextReasonNoResult          ContextReason = "no_result"
-	ContextReasonObservationFailed ContextReason = "observation_failed"
-)
-
-// Context is an optional typed snapshot attached to an event. Data must be
-// JSON-marshalable and fit in 8 KiB. Data is required when Status is present
-// and must be nil when Status is absent or failed. Reason is optional for
-// absent contexts (the default is not_observed) and failed contexts (the
-// default is observation_failed), and must be empty for present contexts.
-// Version is stamped as 1 by the writer; zero selects the current version.
-type Context struct {
-	Kind    ContextKind
-	Status  ContextStatus
-	Version int
-	Reason  ContextReason
-	Data    any
-}
-
 // Event describes one non-sensitive invocation observation. Operation is the
 // trusted normalized command path only (for example "java list"); Event
 // excludes arguments and their values.
@@ -114,7 +69,6 @@ type Event struct {
 	Outcome          Outcome
 	ErrorCode        string
 	OccurredAt       time.Time
-	Contexts         []Context
 }
 
 // ReportKind classifies an explicitly submitted report.
@@ -151,31 +105,16 @@ type Submission struct {
 	QueuedRecords int        `json:"queued_records"`
 }
 
-// FlushResult describes one bounded upload run. AcceptedIDs and RejectedIDs
-// contain record IDs the server permanently accepted or rejected in this run,
-// so a caller can check the fate of a specific report's Submission.RecordID.
-// Details are diagnostic text with no effect on CLI outcomes.
+// FlushResult describes one bounded upload run. Details are diagnostic text
+// with no effect on CLI outcomes.
 type FlushResult struct {
-	Attempted   int        `json:"attempted"`
-	Accepted    int        `json:"accepted"`
-	Rejected    int        `json:"rejected"`
-	Remaining   int        `json:"remaining"`
-	Skipped     bool       `json:"skipped"`
-	Reason      SkipReason `json:"reason,omitempty"`
-	Detail      string     `json:"detail,omitempty"`
-	AcceptedIDs []string   `json:"accepted_ids,omitempty"`
-	RejectedIDs []string   `json:"rejected_ids,omitempty"`
-}
-
-// WasAccepted reports whether the server durably accepted id during this run.
-func (result FlushResult) WasAccepted(id string) bool {
-	return slices.Contains(result.AcceptedIDs, id)
-}
-
-// WasRejected reports whether the server permanently rejected id during this
-// run. Rejected records are removed from the queue without a retry.
-func (result FlushResult) WasRejected(id string) bool {
-	return slices.Contains(result.RejectedIDs, id)
+	Attempted int        `json:"attempted"`
+	Accepted  int        `json:"accepted"`
+	Rejected  int        `json:"rejected"`
+	Remaining int        `json:"remaining"`
+	Skipped   bool       `json:"skipped"`
+	Reason    SkipReason `json:"reason,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
 }
 
 // AcceptedStats counts records the server durably accepted in the current

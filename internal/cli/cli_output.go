@@ -72,14 +72,10 @@ func (o *installOutput) Trace() *install.Trace {
 			Rejected: o.resolveRejected,
 		},
 	}
-	if observation := o.inv.TelemetryObservation; observation != nil {
-		trace.PackageCount = observation.ObservePackages
-	}
 	return trace
 }
 
 func (o *installOutput) phaseStarted(name string) {
-	o.inv.TelemetryObservation.PhaseStart(name)
 	o.phase = name
 	o.phaseCount = 0
 	o.phaseTotal = 0
@@ -104,15 +100,6 @@ func (o *installOutput) phaseProgress(name string, count, total int) {
 }
 
 func (o *installOutput) phaseDone(phase install.PhaseInfo) {
-	o.inv.TelemetryObservation.PhaseDone(phase.Name, phase.Elapsed)
-	switch phase.Name {
-	case "packages":
-		o.inv.TelemetryObservation.ObservePackages(phase.Count)
-	case "install", "files":
-		// Import reports the server files it materialized, and a committed
-		// installation reports the files it created and replaced.
-		o.inv.TelemetryObservation.ObserveFiles(phase.Count)
-	}
 	o.phase = ""
 	o.phaseCount = 0
 	o.phaseTotal = 0

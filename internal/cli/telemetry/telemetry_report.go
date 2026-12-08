@@ -1,20 +1,19 @@
 package telemetry
 
 import (
-	"context"
-	"time"
-
 	"github.com/mclucy/lucy/internal/cli"
 	telem "github.com/mclucy/lucy/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
 // NewAgentReportCommand builds the hidden command agents use to submit one
-// privacy-filtered report.
+// privacy-filtered report. drain starts the detached uploader after the report
+// is queued; a nil drain leaves delivery to a later invocation.
 func NewAgentReportCommand(
 	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	state *State,
+	drain func(),
 ) *cobra.Command {
 	agentReport := &cobra.Command{
 		Use: "agent-report [CONTENT]", Short: "Submit an agent report", Hidden: true, Args: cobra.ExactArgs(1),
@@ -24,9 +23,9 @@ func NewAgentReportCommand(
 			"Leave out secrets, absolute paths, logs, transcripts, and user data; Lucy also redacts common\n" +
 			"patterns before upload. Skip failures caused by your own wrong directory, wrong flag, or missing\n" +
 			"prerequisite; report unexpected behavior even when a workaround works. Report each distinct\n" +
-			"problem once. The result is queued, accepted, or rejected, and a rejected report needs no repair.",
+			"problem once. The result is queued or rejected, and a rejected report needs no repair.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionAgentReport(cmd, inv, state, args[0])
+			return actionAgentReport(cmd, inv, state, drain, args[0])
 		},
 	}
 	agentReport.Flags().String("agent", "", "Agent name")
@@ -40,6 +39,7 @@ func actionAgentReport(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
 	state *State,
+	drain func(),
 	body string,
 ) error {
 	client, err := state.client()
@@ -68,24 +68,16 @@ func actionAgentReport(
 			Message: message,
 		})
 	}
-	flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	flush, flushErr := client.Flush(flushCtx)
-	actionState := "queued"
-	message := "Report queued locally; it has not been accepted remotely."
-	if flushErr == nil && flush.WasAccepted(result.RecordID) {
-		actionState = "accepted"
-		message = "Feedback received! Thank you!"
-	} else if flushErr == nil && flush.WasRejected(result.RecordID) {
-		actionState = "rejected"
-		message = "The service rejected the report; it is no longer queued."
+	if drain != nil {
+		drain()
 	}
+	message := "Report queued locally; Lucy uploads it in the background."
 	if result.Truncated {
 		message += " The report was truncated to the allowed size."
 	}
 	return writeAction(cmd, inv, &action{
 		Action:   "agent-report",
-		State:    actionState,
+		State:    "queued",
 		RecordID: result.RecordID,
 		Message:  message,
 	})

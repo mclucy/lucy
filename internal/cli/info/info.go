@@ -170,19 +170,6 @@ func actionProjectInfo(
 	observed := infoObserveWorkspace(root)
 	lock := infoReadLock(root)
 
-	resolvedVersion, versionWarnings, err := infoResolveProjectVersion(
-		ctx,
-		router,
-		request,
-		result.info.Ref.Provider,
-		observed,
-		lock,
-	)
-	if err != nil {
-		return err
-	}
-	warnings = append(warnings, versionWarnings...)
-
 	builds, buildWarnings, err := infoProjectBuilds(ctx, router, result.info.Ref)
 	if err != nil {
 		return err
@@ -192,10 +179,9 @@ func actionProjectInfo(
 	entry := infoProjectEntry(
 		result.info.Metadata,
 		result.info.Ref,
-		resolvedVersion,
+		request.Version,
 	)
 	entry.Builds = append(entry.Builds, builds...)
-	entry.buildCriteria = infoBuildCriteriaFromLock(lock)
 	entry.Installed = infoInstalledAt(
 		root,
 		request.Ref,

@@ -9,27 +9,69 @@ import (
 // version constant.
 var ErrAmbiguousVersion = fmt.Errorf("attempting to parse an ambiguous version")
 
+// dialectSpec is one row of the dialect table. Every dialect parses concrete
+// values, parses ranges, and orders values through these functions.
+type dialectSpec struct {
+	// values is the dialect of the concrete versions parse returns. Quilt
+	// constraints constrain Fabric versions.
+	values     Dialect
+	parse      func(Version) ResolvableVersion
+	rangeParse func(string) (Expr, error)
+	compare    func(ResolvableVersion, ResolvableVersion) (int, bool)
+}
+
+var dialectTable = map[Dialect]*dialectSpec{
+	DialectFabric: {
+		values:     DialectFabric,
+		parse:      parseFabricVersion,
+		rangeParse: fabricRange,
+		compare:    compareFabricVersions,
+	},
+	DialectQuilt: {
+		values:     DialectFabric,
+		parse:      parseFabricVersion,
+		rangeParse: quiltRange,
+		compare:    compareFabricVersions,
+	},
+	DialectMCDR: {
+		values:     DialectMCDR,
+		parse:      parseConcreteMCDRVersion,
+		rangeParse: parseMCDRConstraint,
+		compare:    compareMCDRVersions,
+	},
+	DialectMaven: {
+		values:     DialectMaven,
+		parse:      parseMavenVersion,
+		rangeParse: parseMavenRange,
+		compare:    compareMavenVersions,
+	},
+	DialectMinecraft: {
+		values:     DialectMinecraft,
+		parse:      parseMinecraftVersion,
+		rangeParse: parseMinecraftConstraint,
+		compare:    compareMinecraftVersions,
+	},
+	DialectOpaque: {
+		values:     DialectOpaque,
+		parse:      parseOpaqueVersion,
+		rangeParse: parseOpaqueConstraint,
+		compare:    compareOpaqueVersions,
+	},
+}
+
 // Engine parses, orders, and matches versions under one grammar.
 type Engine struct {
 	kind Dialect
+	spec *dialectSpec
 }
 
 // NewEngine binds operations to a dialect identifier.
 func NewEngine(kind Dialect) (Engine, error) {
-	if !kind.Valid() {
+	spec, ok := dialectTable[kind]
+	if !ok {
 		return Engine{}, fmt.Errorf("unsupported version dialect %q", kind)
 	}
-	return Engine{kind: kind}, nil
-}
-
-// valueDialect returns the dialect of the concrete versions kind parses.
-// Quilt descriptors constrain Fabric versions, so their values belong to the
-// Fabric dialect and stay comparable with Fabric modules.
-func valueDialect(kind Dialect) Dialect {
-	if kind == DialectQuilt {
-		return DialectFabric
-	}
-	return kind
+	return Engine{kind: kind, spec: spec}, nil
 }
 
 // ParseVersion parses a concrete version. It rejects selectors, versions
@@ -40,24 +82,10 @@ func (d Engine) ParseVersion(raw Version) (ResolvableVersion, error) {
 		return nil, fmt.Errorf("%w: %s", ErrAmbiguousVersion, raw)
 	}
 
-	var parsed ResolvableVersion
-	switch d.kind {
-	case DialectFabric, DialectQuilt:
-		parsed = parseFabricVersion(raw)
-	case DialectMCDR:
-		parsed = parseMCDRVersion(string(raw), false)
-	case DialectMaven:
-		parsed = parseMavenVersion(raw)
-	case DialectMinecraft:
-		parsed = parseMinecraftRelease(raw)
-		if parsed == nil {
-			parsed = parseMinecraftSnapshot(raw)
-		}
-	case DialectOpaque:
-		parsed = parseOpaqueVersion(raw)
-	default:
+	if d.spec == nil {
 		return nil, fmt.Errorf("unsupported version dialect %q", d.kind)
 	}
+	parsed := d.spec.parse(raw)
 	if parsed == nil || !parsed.Validate() {
 		return nil, fmt.Errorf(
 			"invalid %s version %q",
@@ -76,22 +104,10 @@ func (d Engine) ParseConstraint(raw string) (Expr, error) {
 	if raw == "" || raw == "*" {
 		return nil, nil
 	}
-	switch d.kind {
-	case DialectFabric:
-		return parseFabricConstraint(raw)
-	case DialectQuilt:
-		return parseQuiltConstraint(raw)
-	case DialectMCDR:
-		return parseMCDRConstraint(raw)
-	case DialectMaven:
-		return parseMavenRange(raw)
-	case DialectMinecraft:
-		return parseMinecraftConstraint(raw)
-	case DialectOpaque:
-		return parseOpaqueConstraint(raw)
-	default:
+	if d.spec == nil {
 		return nil, fmt.Errorf("unsupported version dialect %q", d.kind)
 	}
+	return d.spec.rangeParse(raw)
 }
 
 // ParseConstraints parses each string as an alternative. One unconstrained
@@ -123,20 +139,13 @@ func (d Engine) ParseConstraints(raws []string) (Expr, error) {
 func (d Engine) Compare(
 	left, right ResolvableVersion,
 ) (int, bool) {
-	if left == nil || right == nil {
+	if d.spec == nil || left == nil || right == nil {
 		return 0, false
 	}
-	values := valueDialect(d.kind)
-	if left.Dialect() != values || right.Dialect() != values {
+	if left.Dialect() != d.spec.values || right.Dialect() != d.spec.values {
 		return 0, false
 	}
-	if comparison, ok := left.Compare(right); ok {
-		return comparison, true
-	}
-	if comparison, ok := right.Compare(left); ok {
-		return -comparison, true
-	}
-	return 0, false
+	return d.spec.compare(left, right)
 }
 
 // Match reports whether a parsed version satisfies an expression of this
@@ -148,7 +157,7 @@ func (d Engine) Match(
 	if len(expr) == 0 {
 		return true
 	}
-	if actual == nil || actual.Dialect() != valueDialect(d.kind) {
+	if d.spec == nil || actual == nil || actual.Dialect() != d.spec.values {
 		return false
 	}
 
@@ -194,76 +203,56 @@ func (d Engine) matchTerm(
 	if term.Operator == OpNever || term.Value == nil {
 		return false
 	}
-	values := valueDialect(d.kind)
-	if term.Value.Dialect() != values {
+	spec, ok := term.Operator.spec()
+	if !ok {
+		return false
+	}
+	if term.Value.Dialect() != d.spec.values {
 		return false
 	}
 
-	if values == DialectFabric {
+	if d.spec.values == DialectFabric {
 		_, actualSemantic := actual.(*SemverVersion)
 		_, boundSemantic := term.Value.(*SemverVersion)
 		if !actualSemantic || !boundSemantic {
-			return matchOpaqueOperator(
-				term.Operator,
-				term.Inverted,
+			return spec.matchUnordered(
 				actual,
 				term.Value,
+				term.Operator.negated(),
 			)
 		}
 	}
 
-	comparison, ok := d.Compare(actual, term.Value)
-	if !ok {
+	comparison, comparable := d.spec.compare(actual, term.Value)
+	if !comparable {
 		// An incomparable operand makes the parsed predicate false, so its
 		// complement is true.
-		return term.Inverted
+		return term.Operator.negated()
 	}
-	switch term.Operator {
-	case OpEq:
-		return comparison == 0
-	case OpNeq:
-		return comparison != 0
-	case OpGt:
-		return comparison > 0
-	case OpGte:
-		return comparison >= 0
-	case OpLt:
-		return comparison < 0
-	case OpLte:
-		return comparison <= 0
-	default:
-		return false
+	matched := spec.holds(comparison)
+	if term.Operator.negated() {
+		return !matched
 	}
+	return matched
 }
 
-// matchOpaqueOperator applies Fabric Loader's rule for versions outside its
-// semantic grammar: an inclusive predicate requires exact string equality,
-// while an exclusive predicate never matches. For a term produced by
-// negation, the result is the complement of the original predicate.
-func matchOpaqueOperator(
-	operator Operator,
-	inverted bool,
+// matchUnordered applies Fabric Loader's rule for versions outside its semantic
+// grammar: an inclusive predicate requires exact string equality, while an
+// exclusive predicate never matches.
+func (spec operatorSpec) matchUnordered(
 	left, right ResolvableVersion,
+	negated bool,
 ) bool {
 	leftString, leftOK := left.(fmt.Stringer)
 	rightString, rightOK := right.(fmt.Stringer)
 	if !leftOK || !rightOK {
 		return false
 	}
-	equal := leftString.String() == rightString.String()
-	if inverted {
-		return !matchOpaqueRaw(operator.Inverse(), equal)
+	matched := spec.unordered(leftString.String() == rightString.String())
+	if negated {
+		return !matched
 	}
-	return matchOpaqueRaw(operator, equal)
-}
-
-func matchOpaqueRaw(operator Operator, equal bool) bool {
-	switch operator {
-	case OpEq, OpGte, OpLte:
-		return equal
-	default:
-		return false
-	}
+	return matched
 }
 
 // ParseVersion parses a concrete version under dialect.

@@ -2,12 +2,10 @@ package docs
 
 import (
 	"fmt"
-	"io"
 
 	docscontent "github.com/mclucy/lucy/docs"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -38,29 +36,28 @@ func newReadCommand(inv *cli.Invocation) *cobra.Command {
 				}
 				selected = append(selected, found)
 			}
-			return cli.PageDocument(cmd, inv, cmd.OutOrStdout(), func(out io.Writer, _ style.Terminal) error {
-				for _, current := range selected {
-					if len(selected) > 1 {
-						if _, err := fmt.Fprintf(out, "===== %s =====\n", current.Slug); err != nil {
-							return err
-						}
-					}
-					if _, err := out.Write(current.Content); err != nil {
+			out := cmd.OutOrStdout()
+			for _, current := range selected {
+				if len(selected) > 1 {
+					if _, err := fmt.Fprintf(out, "===== %s =====\n", current.Slug); err != nil {
 						return err
 					}
-					if len(current.Content) > 0 && current.Content[len(current.Content)-1] != '\n' {
-						if _, err := fmt.Fprintln(out); err != nil {
-							return err
-						}
-					}
-					if len(selected) > 1 {
-						if _, err := fmt.Fprintln(out); err != nil {
-							return err
-						}
+				}
+				if _, err := out.Write(current.Content); err != nil {
+					return err
+				}
+				if len(current.Content) > 0 && current.Content[len(current.Content)-1] != '\n' {
+					if _, err := fmt.Fprintln(out); err != nil {
+						return err
 					}
 				}
-				return nil
-			})
+				if len(selected) > 1 {
+					if _, err := fmt.Fprintln(out); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
 		},
 	}
 }

@@ -5,7 +5,7 @@ Translates parsed commands into operation and service calls, then renders human 
 ## Wiring
 
 - `cmd/cmd_root.go` owns the command tree. It registers the root persistent flags and calls each `New<X>Command(contracts, invocation, dependencies)`.
-- `Invocation` carries one run's absolute directory, streams, theme, pager mode, and telemetry projections. Commands never read the process working directory.
+- `Invocation` carries one run's absolute directory, streams, theme, and telemetry enablement. Commands never read the process working directory.
 - `Dependencies` carries the assembled services: operations, file tracking, routing, network cache, registry, and Java host. The root fills it after server selection; a command uses only the fields its constructor receives.
 - `JSONContracts` maps commands to result types. Bind a result with `JSONResult[T].Bind`; `lucy schema` reads that map.
 

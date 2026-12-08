@@ -8,6 +8,7 @@ import (
 
 	"github.com/mclucy/lucy/terminal/progress"
 	"github.com/mclucy/lucy/terminal/report"
+	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -40,6 +41,14 @@ func (o *Output) Human() io.Writer {
 		return io.Discard
 	}
 	return o.human
+}
+
+// Document renders a command's human result to its output stream.
+func (o *Output) Document(render func(io.Writer, style.Terminal) error) error {
+	if o.JSON() {
+		return nil
+	}
+	return render(o.human, o.inv.Stdout)
 }
 
 func (o *Output) writeJSON(w io.Writer, value any) error {
@@ -112,7 +121,7 @@ func (o *Output) Progress() progress.Renderer {
 // RestartProgress rebuilds the renderer after a command suspended it, for
 // example while a package manager owned the terminal. Closing the previous
 // renderer is idempotent, so a caller that already ended it pays nothing and a
-// caller that did not cannot leak its animation goroutine.
+// caller that did not cannot leak its heartbeat goroutine.
 func (o *Output) RestartProgress() {
 	if o.renderer != nil {
 		o.renderer.Close()
@@ -125,10 +134,8 @@ func (o *Output) newProgress() progress.Renderer {
 		return progress.Discard()
 	}
 	return progress.New(progress.Options{
-		Writer:      o.cmd.ErrOrStderr(),
-		Theme:       o.inv.Theme,
-		Terminal:    o.inv.Stderr,
-		Interactive: o.inv.Interactive,
+		Writer: o.cmd.ErrOrStderr(),
+		Theme:  o.inv.Theme,
 	})
 }
 
