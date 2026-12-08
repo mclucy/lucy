@@ -47,50 +47,54 @@ func NewSelfUpdateCommand(
 	apps AppProvider,
 	build BuildInfo,
 ) *cobra.Command {
-	command := &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "self-update",
 		Short: "Update the lucy binary",
 		Long: "Update the lucy binary in place from the published release manifest. " +
 			"Installations managed by Homebrew, Go, Docker, or Nix update through their manager.",
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionSelfUpdate(cmd, inv, apps, build)
-		},
 	}
-	RegisterResult[selfUpdateDocument](contracts, command)
-	command.Flags().Bool(
+	cmd.Flags().Bool(
 		flagSelfUpdateCheck,
 		false,
 		"Report the available release without changing the binary",
 	)
-	command.Flags().Bool(
+	cmd.Flags().Bool(
 		flagSelfUpdateForce,
 		false,
 		"Reinstall the selected release over a non-release build or the same version",
 	)
-	return command
+	return (Command[selfUpdateDocument]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (selfUpdateDocument, error) {
+			return actionSelfUpdate(cmd, out, inv, apps, build)
+		},
+		Text: renderSelfUpdate,
+	}).Register(contracts, inv)
 }
 
 func actionSelfUpdate(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
 	apps AppProvider,
 	build BuildInfo,
-) error {
+) (selfUpdateDocument, error) {
 	check, _ := cmd.Flags().GetBool(flagSelfUpdateCheck)
 	force, _ := cmd.Flags().GetBool(flagSelfUpdateForce)
 	if check && force {
-		return fmt.Errorf("--%s cannot be combined with --%s", flagSelfUpdateCheck, flagSelfUpdateForce)
+		return selfUpdateDocument{}, fmt.Errorf(
+			"--%s cannot be combined with --%s",
+			flagSelfUpdateCheck,
+			flagSelfUpdateForce,
+		)
 	}
-
 	ctx := cmd.Context()
-
 	machine, err := apps()
 	if err != nil {
-		return err
+		return selfUpdateDocument{}, err
 	}
-	output := NewOutput(cmd, inv, Operation)
-	defer output.Close()
 	service := selfupdate.New(
 		machine.Network,
 		inv.Logger,
@@ -102,22 +106,17 @@ func actionSelfUpdate(
 		Official: build.Official,
 		Force:    force,
 	}
-
 	if check {
 		result, err := service.Check(ctx, options)
 		if err != nil {
-			return err
+			return selfUpdateDocument{}, err
 		}
-		return writeSelfUpdate(output, result, true)
+		return selfUpdateResult(result, "checked"), nil
 	}
-
-	progress := output.Progress()
+	progress := out.Progress()
 	options.OnResolved = func(result *selfupdate.Result) {
-		if output.JSON() {
-			return
-		}
 		fmt.Fprintf(
-			output.Human(),
+			out.Human(),
 			"Updating lucy %s → %s (%s/%s)\n",
 			selfUpdateVersionLabel(result.CurrentVersion),
 			result.LatestVersion,
@@ -129,65 +128,67 @@ func actionSelfUpdate(
 	result, err := service.Apply(ctx, options)
 	progress.DownloadDone()
 	if err != nil {
-		return err
+		return selfUpdateDocument{}, err
 	}
-	return writeSelfUpdate(output, result, false)
-}
-
-func writeSelfUpdate(output *Output, result *selfupdate.Result, check bool) error {
 	action := result.Action
-	switch {
-	case check:
-		action = "checked"
-	case action != "updated":
+	if action != "updated" {
 		action = "up-to-date"
 	}
+	return selfUpdateResult(result, action), nil
+}
 
-	if output.JSON() {
-		return output.WriteJSON(selfUpdateDocument{
-			Schema:          1,
-			Kind:            "self-update",
-			CurrentVersion:  result.CurrentVersion,
-			CurrentCommit:   result.CurrentCommit,
-			LatestVersion:   result.LatestVersion,
-			LatestChannel:   result.LatestChannel,
-			LatestCommit:    result.LatestCommit,
-			UpdateAvailable: result.UpdateAvailable,
-			Action:          action,
-			Asset:           result.Asset,
-			Checksum:        result.Checksum,
-			Executable:      result.Executable,
-			ReleaseURL:      result.ReleaseURL,
-			Warnings:        result.Notes,
-		})
+func selfUpdateResult(result *selfupdate.Result, action string) selfUpdateDocument {
+	return selfUpdateDocument{
+		Schema:          1,
+		Kind:            "self-update",
+		CurrentVersion:  result.CurrentVersion,
+		CurrentCommit:   result.CurrentCommit,
+		LatestVersion:   result.LatestVersion,
+		LatestChannel:   result.LatestChannel,
+		LatestCommit:    result.LatestCommit,
+		UpdateAvailable: result.UpdateAvailable,
+		Action:          action,
+		Asset:           result.Asset,
+		Checksum:        result.Checksum,
+		Executable:      result.Executable,
+		ReleaseURL:      result.ReleaseURL,
+		Warnings:        result.Notes,
 	}
+}
 
+func renderSelfUpdate(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result selfUpdateDocument,
+) error {
+	writer := out.Human()
 	switch {
 	case result.Action == "updated":
 		fmt.Fprintf(
-			output.Human(),
+			writer,
 			"%s Updated lucy %s → %s\n",
-			output.inv.Theme.Success("✓"),
+			out.inv.Theme.Success("✓"),
 			selfUpdateVersionLabel(result.CurrentVersion),
 			result.LatestVersion,
 		)
-		fmt.Fprintln(output.Human(), "  "+output.inv.Theme.Muted(result.Executable))
+		fmt.Fprintln(writer, "  "+out.inv.Theme.Muted(result.Executable))
 	case result.UpdateAvailable:
 		fmt.Fprintf(
-			output.Human(),
+			writer,
 			"lucy %s is available (current: %s).\n",
 			result.LatestVersion,
 			selfUpdateVersionLabel(result.CurrentVersion),
 		)
 	default:
 		fmt.Fprintf(
-			output.Human(),
+			writer,
 			"lucy %s is up to date.\n",
 			selfUpdateVersionLabel(result.CurrentVersion),
 		)
 	}
-	for _, note := range result.Notes {
-		output.Info(note)
+	for _, note := range result.Warnings {
+		out.Info(note)
 	}
 	return nil
 }

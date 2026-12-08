@@ -149,6 +149,87 @@
         "compatible_ecosystems",
         "package_directories"
       ]
+    },
+    "github.com.mclucy.lucy.internal.cli.statusSource": {
+      "oneOf": [
+        {
+          "properties": {
+            "server": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusServer"
+            },
+            "packages": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusPackage"
+              },
+              "type": "array"
+            },
+            "mcdr": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusMCDR"
+            },
+            "kind": {
+              "const": "live"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "server",
+            "packages",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "server": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusServer"
+            },
+            "packages": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusPackage"
+              },
+              "type": "array"
+            },
+            "mcdr": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusMCDR"
+            },
+            "kind": {
+              "const": "lock"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "server",
+            "packages",
+            "kind"
+          ]
+        },
+        {
+          "properties": {
+            "packages": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusPackage"
+              },
+              "type": "array"
+            },
+            "mcdr": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusMCDR"
+            },
+            "kind": {
+              "const": "empty"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "packages",
+            "kind"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "properties": {
@@ -158,33 +239,14 @@
     "kind": {
       "type": "string"
     },
-    "source": {
-      "type": "string"
-    },
     "root": {
       "type": "string"
     },
     "name": {
       "type": "string"
     },
-    "server": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusServer"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "packages": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusPackage"
-      },
-      "type": "array"
-    },
-    "mcdr": {
-      "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusMCDR"
+    "source": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusSource"
     },
     "warnings": {
       "items": {
@@ -198,11 +260,9 @@
   "required": [
     "schema",
     "kind",
-    "source",
     "root",
     "name",
-    "server",
-    "packages",
+    "source",
     "warnings"
   ],
   "title": "lucy status JSON result"

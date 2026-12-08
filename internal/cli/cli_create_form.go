@@ -128,12 +128,13 @@ func promptCreate(
 				return values.Product == createProductMinecraft
 			}),
 	}
+	installNow := values.Install.installs()
 	summary := huh.NewNote().
 		Title("Review").
 		DescriptionFunc(func() string {
-			return createFormSummary(values, base)
-		}, &values)
-	if values.InstallChosen {
+			return createFormSummary(values, base, installChoice(installNow))
+		}, []any{&values, &installNow})
+	if values.Install.chosen() {
 		summary = summary.Next(true).NextLabel("Create")
 		groups = append(groups, huh.NewGroup(summary).
 			Title("Finish").
@@ -145,8 +146,8 @@ func promptCreate(
 			Description("Not yet writes only lucy.yaml and lucy-lock.yaml; run lucy install later.").
 			Affirmative("Install").
 			Negative("Not yet").
-			Value(&values.Install)
-		if values.Java {
+			Value(&installNow)
+		if values.Java.provisions() {
 			install = install.Validate(func(install bool) error {
 				if !install {
 					return errors.New("--java needs installation; choose Install")
@@ -203,6 +204,9 @@ func promptCreate(
 		WithOutput(cmd.ErrOrStderr())
 	if err := RunPrompt(ctx, form); err != nil {
 		return createChoices{}, err
+	}
+	if !values.Install.chosen() {
+		values.Install = installChoice(installNow)
 	}
 	values.Directory = strings.TrimSpace(values.Directory)
 	if values.Directory == "" {
@@ -268,7 +272,7 @@ func createCoreVersionDescription(product serverpkg.Product) string {
 	return title + " build number, latest, or any."
 }
 
-func createFormSummary(values createChoices, base string) string {
+func createFormSummary(values createChoices, base string, install createInstall) string {
 	serverVersion := strings.TrimSpace(values.CoreVersion)
 	if values.Product == createProductMinecraft {
 		serverVersion = "the Minecraft version"
@@ -282,11 +286,11 @@ func createFormSummary(values createChoices, base string) string {
 		"Server: " + server + " for Minecraft " + values.Minecraft,
 		"Server version: " + serverVersion,
 	}
-	install := "not yet"
-	if values.Install {
-		install = "yes"
+	installAfterCreation := "not yet"
+	if install.installs() {
+		installAfterCreation = "yes"
 	}
-	lines = append(lines, "Install after creation: "+install)
+	lines = append(lines, "Install after creation: "+installAfterCreation)
 	if target, err := operation.InspectCreateTarget(
 		resolveInvocationPath(base, values.Directory),
 	); err == nil {

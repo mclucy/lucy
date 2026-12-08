@@ -174,41 +174,31 @@ func (o *Output) WriteError(err error, logPath string) {
 }
 
 func (o *Output) WriteHumanError(writer io.Writer, err error, logPath string, framework func()) {
-	if detail, ok := errors.AsType[*report.Detail](err); ok && detail != nil {
-		report.RenderDetail(writer, detail, o.inv.Theme)
-	} else if usage := ClassifyUsage(err); usage != NotUsage {
-		hint := UsageHint(o.cmd, err)
-		if framework != nil && usage == FrameworkUsage {
-			framework()
-			if hint != "" {
-				fmt.Fprintf(writer, "  %s %s\n", o.inv.Theme.Note("hint:"), hint)
-			}
-			return
-		}
-		if framework != nil {
-			report.New(writer, o.inv.Theme).Error(err)
-		} else {
-			fmt.Fprintln(writer, o.inv.Theme.Failure("error:")+" "+err.Error())
-			if hint == "" {
-				hint = "Run --help for usage."
-			}
+	detail := errorDetail(err)
+	if detail == nil && framework != nil && ClassifyUsage(err) == FrameworkUsage {
+		framework()
+		if hint := UsageHint(o.cmd, err); hint != "" {
 			fmt.Fprintf(writer, "  %s %s\n", o.inv.Theme.Note("hint:"), hint)
 		}
 	} else {
-		report.New(writer, o.inv.Theme).Error(err)
+		document := newFailureFields(o.cmd, err, detail, logPath, "")
+		report.RenderDetail(writer, &report.Detail{
+			Title: document.Title,
+			Lines: document.Details,
+			Hint:  document.Hint,
+		}, o.inv.Theme)
 	}
 	if logPath != "" {
 		fmt.Fprintf(writer, "  %s %s\n", o.inv.Theme.Muted("log:"), logPath)
 	}
 }
 
-func NewFailure(cmd *cobra.Command, err error, logPath, code string) Failure {
+func newFailureFields(cmd *cobra.Command, err error, detail *report.Detail, logPath, code string) FailureFields {
 	document := FailureFields{
 		Schema:  ErrorSchema,
 		Details: []string{},
 		Log:     logPath,
 	}
-	detail := errorDetail(err)
 	if detail != nil {
 		document.Title = plain(detail.Title)
 		for _, line := range detail.Lines {
@@ -242,6 +232,11 @@ func NewFailure(cmd *cobra.Command, err error, logPath, code string) Failure {
 			document.Hint = "Run --help for usage."
 		}
 	}
+	return document
+}
+
+func NewFailure(cmd *cobra.Command, err error, logPath, code string) Failure {
+	document := newFailureFields(cmd, err, errorDetail(err), logPath, code)
 	document.Facts = collectFacts(err)
 	_, panicked := errors.AsType[interface {
 		error

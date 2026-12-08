@@ -31,7 +31,11 @@ func loadStatusFixture(t *testing.T, name string) statusDocument {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	var document statusDocument
-	if err := json.Unmarshal(data, &document); err != nil {
+	if err := json.Unmarshal(
+		data,
+		&document,
+		json.WithUnmarshalers(statusSources.Unmarshalers()),
+	); err != nil {
 		t.Fatalf("decode %s: %v", name, err)
 	}
 	if document.Root != "." {
@@ -106,12 +110,13 @@ func TestStatusRenderLongPackages(t *testing.T) {
 	short := renderStatusForTest(document, false, style.LogoNone, 120, true)
 	long := renderStatusForTest(document, true, style.LogoNone, 120, true)
 
-	if len(document.Server.PackageDirectories) == 0 {
+	server := document.server()
+	if server == nil || len(server.PackageDirectories) == 0 {
 		t.Fatal("fixture declares no package directory")
 	}
-	directory := document.Server.PackageDirectories[0] + "/"
+	directory := server.PackageDirectories[0] + "/"
 	packagePath := ""
-	for _, pkg := range document.Packages {
+	for _, pkg := range document.packages() {
 		if strings.HasPrefix(pkg.Path, directory) {
 			packagePath = pkg.Path
 			break
@@ -265,17 +270,18 @@ func TestStatusWarningPrecedesFrame(t *testing.T) {
 
 // statusRenderLogoLines reports the logo art the document selects.
 func statusRenderLogoLines(document statusDocument, choice style.Logo) []string {
-	if document.Server == nil {
+	server := document.server()
+	if server == nil {
 		return nil
 	}
-	product, ok := serverpkg.ParseProduct(document.Server.Product.Name)
+	product, ok := serverpkg.ParseProduct(server.Product.Name)
 	if !ok {
 		return nil
 	}
 	raw := choice.Art(
 		product,
-		statusViewLogoEcosystem(document.Server),
-		versionpkg.Version(document.Server.Minecraft),
+		statusViewLogoEcosystem(server),
+		versionpkg.Version(server.Minecraft),
 		style.New(false),
 	)
 	return statusViewLogoLines(raw)

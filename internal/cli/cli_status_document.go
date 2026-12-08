@@ -7,6 +7,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	documentpkg "github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/union"
 	serverpkg "github.com/mclucy/lucy/server"
 	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
@@ -17,8 +18,9 @@ const (
 	statusDocumentSchema = 1
 	statusDocumentKind   = "status"
 
-	statusSourceLive = "live"
-	statusSourceLock = "lock"
+	statusSourceLive  = "live"
+	statusSourceLock  = "lock"
+	statusSourceEmpty = "empty"
 
 	statusActivityRunning = "running"
 	statusActivityStopped = "stopped"
@@ -29,20 +31,52 @@ const (
 	statusErrorSelectionFailed = "status.selection_failed"
 )
 
-// statusDocument is the one wire format both live observation and lock
-// rendering produce. Entries are never folded here; the human renderer bounds
-// its own view.
+// statusDocument is the one wire format every status source produces. Entries
+// are never folded here; the human renderer bounds its own view.
 type statusDocument struct {
-	Schema   int             `json:"schema"`
-	Kind     string          `json:"kind"`
-	Source   string          `json:"source"`
-	Root     string          `json:"root"`
-	Name     string          `json:"name"`
-	Server   *statusServer   `json:"server"`
-	Packages []statusPackage `json:"packages"`
-	MCDR     *statusMCDR     `json:"mcdr,omitempty"`
-	Warnings []string        `json:"warnings"`
+	Schema   int          `json:"schema"`
+	Kind     string       `json:"kind"`
+	Root     string       `json:"root"`
+	Name     string       `json:"name"`
+	Source   statusSource `json:"source"`
+	Warnings []string     `json:"warnings"`
 }
+
+// statusSource names the evidence one status document reports.
+//
+//sumtype:decl
+type statusSource interface{ isStatusSource() }
+
+// statusLive reports a server observed on disk.
+type statusLive struct {
+	Server   statusServer    `json:"server"`
+	Packages []statusPackage `json:"packages"`
+	MCDR     statusMCDR      `json:"mcdr,omitzero"`
+}
+
+// statusLocked reports the facts lucy-lock.yaml persists.
+type statusLocked struct {
+	Server   statusServer    `json:"server"`
+	Packages []statusPackage `json:"packages"`
+	MCDR     statusMCDR      `json:"mcdr,omitzero"`
+}
+
+// statusEmpty reports a workspace where no server was found. Discovered
+// packages and MCDReforged may still exist without a selected runtime.
+type statusEmpty struct {
+	Packages []statusPackage `json:"packages"`
+	MCDR     statusMCDR      `json:"mcdr,omitzero"`
+}
+
+func (statusLive) isStatusSource()   {}
+func (statusLocked) isStatusSource() {}
+func (statusEmpty) isStatusSource()  {}
+
+var statusSources = union.New([]union.Variant[statusSource]{
+	{Kind: statusSourceLive, Zero: statusLive{}},
+	{Kind: statusSourceLock, Zero: statusLocked{}},
+	{Kind: statusSourceEmpty, Zero: statusEmpty{}},
+}...)
 
 type statusServer struct {
 	Product              statusProduct     `json:"product"`
@@ -85,13 +119,55 @@ type statusMCDR struct {
 	Version   string `json:"version"`
 }
 
-func newStatusDocument(source, root string) statusDocument {
+// server returns the server the source reports, or nil when it proves none.
+func (d statusDocument) server() *statusServer {
+	switch source := d.Source.(type) {
+	case statusLive:
+		return &source.Server
+	case statusLocked:
+		return &source.Server
+	case statusEmpty:
+	}
+	return nil
+}
+
+// packages returns the content packages the source reports.
+func (d statusDocument) packages() []statusPackage {
+	switch source := d.Source.(type) {
+	case statusLive:
+		return source.Packages
+	case statusLocked:
+		return source.Packages
+	case statusEmpty:
+		return source.Packages
+	}
+	return nil
+}
+
+// mcdr returns the MCDReforged facts the source reports, or nil when absent.
+func (d statusDocument) mcdr() *statusMCDR {
+	switch source := d.Source.(type) {
+	case statusLive:
+		if source.MCDR != (statusMCDR{}) {
+			return &source.MCDR
+		}
+	case statusLocked:
+		if source.MCDR != (statusMCDR{}) {
+			return &source.MCDR
+		}
+	case statusEmpty:
+		if source.MCDR != (statusMCDR{}) {
+			return &source.MCDR
+		}
+	}
+	return nil
+}
+
+func newStatusDocument(root string) statusDocument {
 	return statusDocument{
 		Schema:   statusDocumentSchema,
 		Kind:     statusDocumentKind,
-		Source:   source,
 		Root:     root,
-		Packages: []statusPackage{},
 		Warnings: []string{},
 	}
 }
@@ -110,47 +186,77 @@ func newLiveStatusDocument(
 	observed *workspace.Workspace,
 	root string,
 ) statusDocument {
-	document := newStatusDocument(statusSourceLive, root)
+	document := newStatusDocument(root)
 	if observed == nil {
+		document.Source = statusEmpty{Packages: statusPackages(root, nil)}
 		return document
 	}
 	selection := observed.Runtime()
-	if selection != nil {
-		document.Server = statusServerFromObservation(observed, selection, root)
+	if selection == nil {
+		document.Source = statusEmpty{
+			Packages: statusPackagesFromObservation(observed.Packages, nil, root),
+			MCDR:     statusMCDRObserved(observed, root),
+		}
+		return document
 	}
-	document.Packages = statusPackagesFromObservation(
-		observed.Packages,
-		selection,
-		root,
-	)
-	document.MCDR = statusMCDRFromObservation(observed, root)
+	document.Source = statusLive{
+		Server:   statusServerFrom(statusEvidenceFromObservation(observed, selection, root)),
+		Packages: statusPackagesFromObservation(observed.Packages, selection, root),
+		MCDR:     statusMCDRObserved(observed, root),
+	}
 	return document
 }
 
-func statusServerFromObservation(
+// statusEvidence is the source-neutral set of server facts a status document
+// reports.
+type statusEvidence struct {
+	Product              statusProduct
+	Minecraft            string
+	Activity             string
+	Components           []catalog.VersionedRef
+	CompatibleEcosystems []workspace.ServedEcosystem
+	PackageDirectories   []string
+}
+
+// statusServerFrom maps source-neutral evidence onto the wire server facts.
+func statusServerFrom(evidence statusEvidence) statusServer {
+	return statusServer{
+		Product:              evidence.Product,
+		Minecraft:            evidence.Minecraft,
+		Activity:             evidence.Activity,
+		Components:           statusComponents(evidence.Components),
+		CompatibleEcosystems: statusCompatibleEcosystems(evidence.CompatibleEcosystems),
+		PackageDirectories:   evidence.PackageDirectories,
+	}
+}
+
+func statusEvidenceFromObservation(
 	observed *workspace.Workspace,
 	selection *discovery.Selected,
 	root string,
-) *statusServer {
+) statusEvidence {
 	activity := statusActivityStopped
 	if observed.Running() {
 		activity = statusActivityRunning
 	}
-	return &statusServer{
-		Product:              statusProductFromSelection(selection),
+	return statusEvidence{
+		Product:              statusProductObserved(selection, observed.ApplicableLock()),
 		Minecraft:            selection.MinecraftVersion().String(),
 		Activity:             activity,
-		Components:           statusComponents(statusRuntimeComponents(selection)),
-		CompatibleEcosystems: statusCompatibleEcosystems(observed.ServedEcosystems()),
+		Components:           statusRuntimeComponents(selection),
+		CompatibleEcosystems: observed.ServedEcosystems(),
 		PackageDirectories:   statusRelativePaths(root, observed.PackageDirs()),
 	}
 }
 
-// statusProductFromSelection reports the catalogued product identity rather
-// than the observed artifact identity. A launcher that records its full
-// filename as its version still reports the short product name.
-func statusProductFromSelection(
+// statusProductObserved reports the catalogued product identity rather than
+// the observed artifact identity. A launcher that records its full filename as
+// its version still reports the short product name. Paperclip carries no build
+// number, and an installed core may be renamed, so an unproven version falls
+// back to the build the lock adopted.
+func statusProductObserved(
 	selection *discovery.Selected,
+	lock *documentpkg.Lock,
 ) statusProduct {
 	if selection == nil || selection.Installation == nil {
 		return statusProduct{}
@@ -168,11 +274,22 @@ func statusProductFromSelection(
 	if ecosystem == catalog.EcosystemUnspecified {
 		ecosystem = identity.Ecosystem()
 	}
-	return statusProduct{
+	product := statusProduct{
 		Name:      name,
 		Version:   primary.Version.String(),
 		Ecosystem: ecosystem.String(),
 	}
+	if product.Version != "" && product.Version != versionpkg.Unknown.String() {
+		return product
+	}
+	// The lock states the build version only for the runtime its declaration
+	// selected. An inferred or explicitly chosen installation answers for
+	// itself, so an unproven version stays unknown there.
+	if selection.Source == discovery.SourceDeclared && lock != nil &&
+		lock.Server.CoreVersion != "" {
+		product.Version = lock.Server.CoreVersion.String()
+	}
+	return product
 }
 
 // statusRuntimeComponents reports the versioned components the selected
@@ -191,10 +308,14 @@ func statusComponents(
 ) []statusComponent {
 	result := make([]statusComponent, 0, len(components))
 	for _, component := range components {
+		provider := ""
+		if component.Provider != catalog.ProviderUnspecified {
+			provider = component.Provider.String()
+		}
 		result = append(result, statusComponent{
 			Name:      component.Name.String(),
 			Version:   component.Version.String(),
-			Provider:  component.Provider.String(),
+			Provider:  provider,
 			Ecosystem: component.Ecosystem.String(),
 		})
 	}
@@ -214,6 +335,29 @@ func statusCompatibleEcosystems(
 	return result
 }
 
+// statusPackageFacts are the source-neutral facts of one content package.
+type statusPackageFacts struct {
+	Ref         catalog.VersionedRef
+	Environment serverpkg.Environment
+	Path        string
+}
+
+// statusPackages maps source-neutral package facts onto the wire document.
+func statusPackages(root string, facts []statusPackageFacts) []statusPackage {
+	result := make([]statusPackage, 0, len(facts))
+	for _, fact := range facts {
+		result = append(result, statusPackage{
+			Name:        fact.Ref.Name.String(),
+			Version:     fact.Ref.Version.String(),
+			Provider:    fact.Ref.Provider.String(),
+			Ecosystem:   fact.Ref.Ecosystem.String(),
+			Environment: string(fact.Environment),
+			Path:        statusRelativePath(root, fact.Path),
+		})
+	}
+	return result
+}
+
 // statusPackagesFromObservation projects installed content packages. Runtime
 // components belong in the server document, and server products are not
 // content packages, so both are excluded from the package list.
@@ -222,7 +366,7 @@ func statusPackagesFromObservation(
 	selection *discovery.Selected,
 	root string,
 ) []statusPackage {
-	result := make([]statusPackage, 0, len(packages))
+	facts := make([]statusPackageFacts, 0, len(packages))
 	runtimeComponents := map[string]struct{}{}
 	if selection != nil {
 		for _, component := range statusRuntimeComponents(selection) {
@@ -240,28 +384,42 @@ func statusPackagesFromObservation(
 		if pkg.ID.Ecosystem == catalog.EcosystemMCDR {
 			environment = serverpkg.EnvironmentMCDR
 		}
-		result = append(result, statusPackage{
-			Name:        pkg.ID.Name.String(),
-			Version:     pkg.ID.Version.String(),
-			Provider:    pkg.ID.Provider.String(),
-			Ecosystem:   pkg.ID.Ecosystem.String(),
-			Environment: string(environment),
-			Path:        statusRelativePath(root, pkg.Path),
+		facts = append(facts, statusPackageFacts{
+			Ref:         pkg.ID,
+			Environment: environment,
+			Path:        pkg.Path,
 		})
 	}
-	return result
+	return statusPackages(root, facts)
 }
 
-func statusMCDRFromObservation(
+// statusMCDRObserved reports the wrapper the workspace exposes. MCDReforged is
+// provisioned locally, so a missing global executable leaves the observation
+// unknown; the lock carries the managed version and directory.
+func statusMCDRObserved(
 	observed *workspace.Workspace,
 	root string,
-) *statusMCDR {
-	if observed == nil || observed.Wrappers == nil {
-		return nil
+) statusMCDR {
+	mcdr := statusMCDR{}
+	if observed != nil && observed.Wrappers != nil {
+		mcdr = statusMCDR{
+			Directory: statusRelativePath(root, root),
+			Version:   observed.Wrappers.Version.String(),
+		}
 	}
-	return &statusMCDR{
-		Directory: statusRelativePath(root, root),
-		Version:   observed.Wrappers.Version.String(),
+	if mcdr.Version != "" && mcdr.Version != versionpkg.Unknown.String() {
+		return mcdr
+	}
+	if observed == nil || observed.Wrappers == nil {
+		return mcdr
+	}
+	lock := observed.ApplicableLock()
+	if lock == nil || lock.MCDR == nil {
+		return mcdr
+	}
+	return statusMCDR{
+		Directory: statusRelativePath(root, lock.MCDR.Directory),
+		Version:   lock.MCDR.Version.String(),
 	}
 }
 
@@ -269,11 +427,20 @@ func newLockStatusDocument(
 	root string,
 	lock *documentpkg.Lock,
 ) statusDocument {
-	document := newStatusDocument(statusSourceLock, root)
-	if lock == nil {
-		return document
+	document := newStatusDocument(root)
+	document.Source = statusLocked{
+		Server:   statusServerFrom(statusEvidenceFromLock(root, lock)),
+		Packages: statusPackagesFromLock(root, lock),
+		MCDR:     statusMCDRFromLock(root, lock),
 	}
-	document.Server = &statusServer{
+	return document
+}
+
+func statusEvidenceFromLock(
+	root string,
+	lock *documentpkg.Lock,
+) statusEvidence {
+	return statusEvidence{
 		Product: statusProduct{
 			Name:      lock.Server.Product.String(),
 			Version:   lock.Server.CoreVersion.String(),
@@ -285,52 +452,32 @@ func newLockStatusDocument(
 		CompatibleEcosystems: statusLockCompatibleEcosystems(lock),
 		PackageDirectories:   statusLockPackageDirectories(root, lock),
 	}
-	if lock.MCDR != nil {
-		document.MCDR = &statusMCDR{
-			Directory: statusRelativePath(root, lock.MCDR.Directory),
-			Version:   lock.MCDR.Version.String(),
-		}
-	}
-	document.Packages = make([]statusPackage, 0, len(lock.Packages))
-	for i := range lock.Packages {
-		pkg := &lock.Packages[i]
-		document.Packages = append(document.Packages, statusPackage{
-			Name:        statusLockPackageName(pkg),
-			Version:     pkg.Version.String(),
-			Provider:    pkg.Provider.String(),
-			Ecosystem:   pkg.Ecosystem.String(),
-			Environment: string(pkg.Environment),
-			Path:        statusRelativePath(root, statusLockPackageDestination(lock, pkg)),
-		})
-	}
-	return document
 }
 
 // statusLockComponents reports the runtime components the lock proves. The
 // lock records the core version and the Minecraft version, so loader cores
 // contribute their loader component exactly as live selection does.
-func statusLockComponents(lock *documentpkg.Lock) []statusComponent {
-	components := make([]statusComponent, 0, 2)
-	components = append(components, statusComponent{
+func statusLockComponents(lock *documentpkg.Lock) []catalog.VersionedRef {
+	components := []catalog.VersionedRef{{
 		Name:      "minecraft",
-		Version:   lock.Server.Minecraft.String(),
-		Ecosystem: catalog.EcosystemMinecraft.String(),
-	})
+		Version:   lock.Server.Minecraft,
+		Ecosystem: catalog.EcosystemMinecraft,
+	}}
 	component := lock.Server.Product.LoaderComponent()
 	if component == "" || !statusConcreteVersion(lock.Server.CoreVersion) {
 		return components
 	}
-	return append(components, statusComponent{
-		Name:      component.String(),
-		Version:   lock.Server.CoreVersion.String(),
-		Ecosystem: lock.Server.Product.Ecosystem().String(),
+	return append(components, catalog.VersionedRef{
+		Name:      component,
+		Version:   lock.Server.CoreVersion,
+		Ecosystem: lock.Server.Product.Ecosystem(),
 	})
 }
 
 func statusLockCompatibleEcosystems(
 	lock *documentpkg.Lock,
-) []statusEcosystem {
-	result := make([]statusEcosystem, 0, 3)
+) []workspace.ServedEcosystem {
+	result := make([]workspace.ServedEcosystem, 0, 3)
 	seen := make(map[catalog.Ecosystem]bool, 3)
 	add := func(ecosystem catalog.Ecosystem, compatibility workspace.Compatibility) {
 		if !ecosystem.Valid() ||
@@ -340,13 +487,12 @@ func statusLockCompatibleEcosystems(
 			return
 		}
 		seen[ecosystem] = true
-		result = append(result, statusEcosystem{
-			Ecosystem:     ecosystem.String(),
-			Compatibility: string(compatibility),
+		result = append(result, workspace.ServedEcosystem{
+			Ecosystem:     ecosystem,
+			Compatibility: compatibility,
 		})
 	}
-	native := statusLockNativeEcosystems(lock)
-	for _, offer := range native {
+	for _, offer := range statusLockNativeEcosystems(lock) {
 		add(offer.Ecosystem, offer.Compatibility)
 	}
 	productEcosystem := statusLockProductEcosystem(lock)
@@ -374,6 +520,43 @@ func statusLockCompatibleEcosystems(
 		add(catalog.EcosystemBukkit, workspace.CompatFull)
 	}
 	return result
+}
+
+// statusPackagesFromLock projects the packages the lock persists.
+func statusPackagesFromLock(
+	root string,
+	lock *documentpkg.Lock,
+) []statusPackage {
+	facts := make([]statusPackageFacts, 0, len(lock.Packages))
+	for i := range lock.Packages {
+		pkg := &lock.Packages[i]
+		facts = append(facts, statusPackageFacts{
+			Ref: catalog.VersionedRef{
+				Ref: catalog.Ref{
+					Name:     catalog.Name(statusLockPackageName(pkg)),
+					Provider: pkg.Provider,
+				},
+				Version:   pkg.Version,
+				Ecosystem: pkg.Ecosystem,
+			},
+			Environment: pkg.Environment,
+			Path:        statusLockPackageDestination(lock, pkg),
+		})
+	}
+	return statusPackages(root, facts)
+}
+
+func statusMCDRFromLock(
+	root string,
+	lock *documentpkg.Lock,
+) statusMCDR {
+	if lock.MCDR == nil {
+		return statusMCDR{}
+	}
+	return statusMCDR{
+		Directory: statusRelativePath(root, lock.MCDR.Directory),
+		Version:   lock.MCDR.Version.String(),
+	}
 }
 
 // statusLockHasConnectorBridge reports the same package roster the live
@@ -499,14 +682,14 @@ func statusLockNativeEcosystems(lock *documentpkg.Lock) []workspace.ServedEcosys
 	for _, input := range lock.Server.Inputs {
 		for _, module := range input.Modules {
 			components = append(components, catalog.VersionedRef{
-				Name:      catalog.Name(module.ID),
+				Ref:       catalog.Ref{Name: catalog.Name(module.ID)},
 				Version:   module.Version,
 				Ecosystem: module.Ecosystem,
 			})
 		}
 	}
 	product := catalog.VersionedRef{
-		Name:    catalog.Name(lock.Server.Product.String()),
+		Ref:     catalog.Ref{Name: catalog.Name(lock.Server.Product.String())},
 		Version: lock.Server.CoreVersion,
 	}
 	if match, ok := serverpkg.NormalizeProduct(product); ok {
@@ -517,7 +700,7 @@ func statusLockNativeEcosystems(lock *documentpkg.Lock) []workspace.ServedEcosys
 
 func statusLockProductEcosystem(lock *documentpkg.Lock) catalog.Ecosystem {
 	match, ok := serverpkg.NormalizeProduct(catalog.VersionedRef{
-		Name: catalog.Name(lock.Server.Product.String()),
+		Ref: catalog.Ref{Name: catalog.Name(lock.Server.Product.String())},
 	})
 	if ok && match.Ecosystem != catalog.EcosystemUnspecified {
 		return match.Ecosystem

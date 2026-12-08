@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/terminal/style"
@@ -19,41 +20,40 @@ func NewLeavesCommand(
 		Use:   "leaves",
 		Short: help.LeavesShort,
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionLeaves(cmd, inv, args)
-		},
 	}
-	RegisterResult[leavesOutput](contracts, leavesCmd)
-	return leavesCmd
+	return registerGraphCommand(
+		contracts,
+		inv,
+		leavesCmd,
+		func(
+			_ *cobra.Command,
+			_ *Output,
+			graph *depgraph.Graph,
+			warnings []string,
+		) leavesOutput {
+			return leavesDocument(graph, warnings)
+		},
+		renderLeavesResult,
+	)
 }
 
-func actionLeaves(
-	cmd *cobra.Command,
-	inv *Invocation,
+func renderLeavesResult(
+	_ *cobra.Command,
+	output *Output,
 	_ []string,
+	result leavesOutput,
 ) error {
-	ctx := cmd.Context()
-	output := NewOutput(cmd, inv, Query)
-	graph, err := depgraph.Load(inv.Directory)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if output.JSON() {
-		return output.WriteJSON(leavesDocument(graph, output.Warnings()))
-	}
-
 	return output.Document(func(out io.Writer, _ style.Terminal) error {
-		leaves := graph.Leaves()
-		if len(leaves) == 0 {
-			fmt.Fprintln(out, "No leaf packages found")
-		} else {
-			for _, leaf := range leaves {
-				fmt.Fprintln(out, nodeLabel(leaf))
+		if len(result.Leaves) == 0 {
+			_, err := fmt.Fprintln(out, "No leaf packages found")
+			return err
+		}
+		for _, leaf := range result.Leaves {
+			label := leaf.ID + "@" + leaf.Version
+			if leaf.Provider != catalog.ProviderUnspecified.String() {
+				label += " (" + leaf.Provider + ")"
 			}
+			fmt.Fprintln(out, label)
 		}
 		return nil
 	})

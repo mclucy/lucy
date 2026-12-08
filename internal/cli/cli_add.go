@@ -8,17 +8,10 @@ import (
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/operation"
-	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
 
-const (
-	flagWithOptionalName = "with-optional"
-	flagLockedName       = "locked"
-	flagOfflineName      = "offline"
-	flagDowngradeName    = "downgrade"
-	flagForceName        = "force"
-)
+const flagDowngradeName = "downgrade"
 
 func NewAddCommand(
 	contracts *JSONContracts,
@@ -76,9 +69,8 @@ func NewAddCommand(
 }
 
 func validateAddDowngradeFlags(cmd *cobra.Command, args []string) error {
-	force, _ := cmd.Flags().GetBool(flagForceName)
 	if !cmd.Flags().Changed(flagDowngradeName) {
-		if force {
+		if flagBool(cmd, flagForceName) {
 			return fmt.Errorf("--%s requires --%s", flagForceName, flagDowngradeName)
 		}
 		return nil
@@ -88,14 +80,14 @@ func validateAddDowngradeFlags(cmd *cobra.Command, args []string) error {
 	if steps < 1 {
 		return fmt.Errorf("--%s needs a positive step count", flagDowngradeName)
 	}
-	if locked, _ := cmd.Flags().GetBool(flagLockedName); locked {
+	if flagBool(cmd, flagLockedName) {
 		return fmt.Errorf(
 			"--%s cannot be combined with --%s",
 			flagDowngradeName,
 			flagLockedName,
 		)
 	}
-	if offline, _ := cmd.Flags().GetBool(flagOfflineName); offline {
+	if flagBool(cmd, flagOfflineName) {
 		return fmt.Errorf(
 			"--%s cannot be combined with --%s",
 			flagDowngradeName,
@@ -121,35 +113,17 @@ func actionAdd(
 	apps AppProvider,
 	args []string,
 ) (*install.Result, error) {
-	withOptional, _ := cmd.Flags().GetBool(flagWithOptionalName)
-	locked, _ := cmd.Flags().GetBool(flagLockedName)
-	offline, _ := cmd.Flags().GetBool(flagOfflineName)
-	force, _ := cmd.Flags().GetBool(flagForceName)
+	policy := readResolutionPolicy(cmd)
 	downgrade := cmd.Flags().Changed(flagDowngradeName)
 	steps, _ := cmd.Flags().GetInt(flagDowngradeName)
-
+	if downgrade && flagBool(cmd, flagForceName) {
+		policy.acceptPackageConflicts()
+	}
+	mode := policy.converge()
 	ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 
-	if locked && withOptional {
-		return nil, fmt.Errorf(
-			"--%s cannot be combined with --%s",
-			flagLockedName,
-			flagWithOptionalName,
-		)
-	}
-
-	mode := install.Converge{
-		Basis: install.Basis{
-			Acquisition: install.Acquisition{Offline: offline},
-			Strictness:  resolve.StrictnessStrict,
-		},
-		Dependencies: install.RequiredDependencies,
-	}
-	switch {
-	case locked:
-		mode.Locking = install.LockedRefused
-	case withOptional:
-		mode.Dependencies = install.OptionalDependencies
+	if err := validateResolutionFlags(cmd); err != nil {
+		return nil, err
 	}
 
 	output := out.installProgress()
@@ -162,9 +136,6 @@ func actionAdd(
 	}
 	var result *install.Result
 	if downgrade {
-		if force {
-			mode.Strictness = resolve.StrictnessAcceptPackageConflicts
-		}
 		result, err = machine.Operations.Downgrade(
 			ctx,
 			inv.Directory,

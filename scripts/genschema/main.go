@@ -23,6 +23,7 @@ import (
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli"
+	"github.com/mclucy/lucy/internal/cli/info"
 	"github.com/mclucy/lucy/internal/union"
 )
 
@@ -45,7 +46,7 @@ func generate(dir string, check bool) error {
 			return err
 		}
 	}
-	tables := cli.SchemaUnions()
+	tables := append(cli.SchemaUnions(), info.ResultUnions()...)
 	names := make(map[string]struct{}, len(types))
 	for _, path := range slices.Sorted(maps.Keys(types)) {
 		name := cli.SchemaFilename(path)
@@ -139,6 +140,7 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 				schema := reflector.ReflectFromType(variant)
 				maps.Copy(definitions, schema.Definitions)
 				schema.Definitions, schema.Version = nil, ""
+				pinInstallResultSchema(schema, variant)
 				if schema.Properties == nil {
 					schema.Properties = jsonschema.NewProperties()
 				}
@@ -146,7 +148,9 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 				schema.Required = append(schema.Required, union.Discriminator)
 				variants.OneOf = append(variants.OneOf, schema)
 			}
-			variants.OneOf = append(variants.OneOf, &jsonschema.Schema{Type: "null"})
+			if table.Nullable() {
+				variants.OneOf = append(variants.OneOf, &jsonschema.Schema{Type: "null"})
+			}
 		}
 		return &jsonschema.Schema{Ref: "#/$defs/" + name}
 	}
@@ -164,6 +168,7 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 	if definition, ok := definitions[typeName(reflect.TypeFor[cli.Failure]())]; ok {
 		pinFailureSchema(definition)
 	}
+	pinDependencyPlacements(definitions)
 	root := choices[0]
 	if len(choices) > 1 {
 		root = &jsonschema.Schema{AnyOf: choices}
@@ -205,6 +210,87 @@ func pinFailureSchema(schema *jsonschema.Schema) {
 			property.Const = cli.ErrorSchema
 		}
 	}
+}
+
+// pinDependencyPlacements narrows the archive entry's dependency lists to the
+// kinds each one carries. The union also names bundled, server, conflict, and
+// incompatible edges, which only the full dependencies list can hold.
+func pinDependencyPlacements(definitions jsonschema.Definitions) {
+	var dependency *jsonschema.Schema
+	for name, definition := range definitions {
+		if strings.HasSuffix(name, ".infoDependency") {
+			dependency = definition
+			break
+		}
+	}
+	if dependency == nil {
+		return
+	}
+	replacements := map[string]*jsonschema.Schema{
+		"needs":    dependencyPlacement(dependency, "required"),
+		"optional": dependencyPlacement(dependency, "optional"),
+	}
+	for _, definition := range definitions {
+		narrowDependencyLists(definition, replacements)
+	}
+}
+
+// dependencyPlacement selects the union variants of one placement kind.
+func dependencyPlacement(
+	dependency *jsonschema.Schema,
+	kind string,
+) *jsonschema.Schema {
+	placement := &jsonschema.Schema{}
+	for _, variant := range dependency.OneOf {
+		if variantKind(variant) == kind {
+			placement.OneOf = append(placement.OneOf, variant)
+		}
+	}
+	return placement
+}
+
+// variantKind reads the discriminator a union variant pins.
+func variantKind(variant *jsonschema.Schema) string {
+	if variant.Properties == nil {
+		return ""
+	}
+	property, ok := variant.Properties.Get(union.Discriminator)
+	if !ok {
+		return ""
+	}
+	kind, _ := property.Const.(string)
+	return kind
+}
+
+// narrowDependencyLists replaces the item schema of every placement list that
+// accepts the full dependency union.
+func narrowDependencyLists(
+	schema *jsonschema.Schema,
+	replacements map[string]*jsonschema.Schema,
+) {
+	if schema == nil {
+		return
+	}
+	if schema.Properties != nil {
+		for name, property := range schema.Properties.FromOldest() {
+			if replacement, isList := replacements[name]; isList &&
+				property.Type == "array" &&
+				property.Items != nil &&
+				strings.HasSuffix(property.Items.Ref, ".infoDependency") {
+				property.Items = replacement
+				continue
+			}
+			narrowDependencyLists(property, replacements)
+		}
+	}
+	for _, variant := range schema.OneOf {
+		narrowDependencyLists(variant, replacements)
+	}
+	for _, variant := range schema.AnyOf {
+		narrowDependencyLists(variant, replacements)
+	}
+	narrowDependencyLists(schema.Items, replacements)
+	narrowDependencyLists(schema.AdditionalProperties, replacements)
 }
 
 // carriesInstallResult reports whether typ's JSON object includes the shared

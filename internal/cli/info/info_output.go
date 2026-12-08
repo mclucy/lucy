@@ -3,12 +3,9 @@ package info
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/terminal/report"
-	"github.com/mclucy/lucy/terminal/style"
 )
 
 // infoOperationFailure converts an interruption into the shared cancelled
@@ -44,7 +41,7 @@ func infoNormalizeWarnings(warnings []string) []string {
 	normalized := make([]string, 0, len(warnings))
 	seen := make(map[string]struct{}, len(warnings))
 	for _, warning := range warnings {
-		warning = infoCleanLine(warning)
+		warning = infoClean(warning, infoTextLine)
 		if warning == "" {
 			continue
 		}
@@ -57,49 +54,23 @@ func infoNormalizeWarnings(warnings []string) []string {
 	return normalized
 }
 
-func infoWriteDocument(
+// infoFinalizeDocument attaches the warnings this invocation collected. The
+// document keeps them so machine output carries every partial failure. A
+// cancellation that arrived after the last observation still fails the
+// command instead of publishing a success.
+func infoFinalizeDocument(
 	ctx context.Context,
-	output *cli.Output,
-	inv *cli.Invocation,
 	document infoDocument,
 	warnings []string,
-	long bool,
-) error {
+	output *cli.Output,
+) (infoDocument, error) {
 	if err := ctx.Err(); err != nil {
-		return infoCancellation(err)
+		return nil, infoCancellation(err)
 	}
 	for _, warning := range infoNormalizeWarnings(warnings) {
 		output.Warn(errors.New(warning))
 	}
-	document.Warnings = output.Warnings()
-	if document.Entries == nil {
-		document.Entries = []infoEntry{}
-	}
-	if document.Warnings == nil {
-		document.Warnings = []string{}
-	}
-
-	if output.JSON() {
-		if err := output.WriteJSON(document); err != nil {
-			return infoWriteFailure(err)
-		}
-		return nil
-	}
-	return output.Document(func(out io.Writer, screen style.Terminal) error {
-		rendered := renderInfoDocument(
-			document,
-			long,
-			inv.Directory,
-			infoRenderContext{theme: inv.Theme, terminal: screen},
-		)
-		if rendered == "" {
-			return nil
-		}
-		if _, err := fmt.Fprintln(out, rendered); err != nil {
-			return infoWriteFailure(err)
-		}
-		return nil
-	})
+	return document.withWarnings(output.Warnings()), nil
 }
 
 func infoWriteFailure(err error) *report.Detail {

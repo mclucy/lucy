@@ -6,13 +6,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
-)
-
-const (
-	flagRemoveLockedName  = "locked"
-	flagRemoveOfflineName = "offline"
 )
 
 func NewRemoveCommand(
@@ -32,58 +26,54 @@ func NewRemoveCommand(
 			}
 			return nil
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionRemove(cmd, inv, apps, args)
-		},
 	}
-	RegisterResult[*install.Result](contracts, cmd)
 	cmd.Flags().Bool(
-		flagRemoveLockedName,
+		flagLockedName,
 		false,
 		"Do not resolve new versions; fail when the lock cannot satisfy",
 	)
 	cmd.Flags().Bool(
-		flagRemoveOfflineName,
+		flagOfflineName,
 		false,
 		"Disallow network acquisition for any re-resolution this triggers",
 	)
 	AddEcosystemFlag(cmd)
-	return cmd
+	return (Command[*install.Result]{
+		Cobra: cmd,
+		Sink:  Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (*install.Result, error) {
+			return actionRemove(cmd, out, inv, apps, args)
+		},
+		Text: renderInstallResult,
+	}).Register(contracts, inv)
 }
 
 func actionRemove(
 	cmd *cobra.Command,
+	out *Output,
 	inv *Invocation,
 	apps AppProvider,
 	args []string,
-) error {
-	locked, _ := cmd.Flags().GetBool(flagRemoveLockedName)
-	offline, _ := cmd.Flags().GetBool(flagRemoveOfflineName)
-
-	ecosystemArg, _ := cmd.Flags().GetString(FlagEcosystem)
-	ecosystem := catalog.Ecosystem(ecosystemArg)
-
-	mode := install.Converge{
-		Basis: install.Basis{
-			Acquisition: install.Acquisition{Offline: offline},
-			Strictness:  resolve.StrictnessStrict,
-		},
-	}
-	if locked {
-		mode.Locking = install.LockedRefused
-	}
+) (*install.Result, error) {
+	ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
+	mode := readResolutionPolicy(cmd).converge()
 
 	machine, err := apps()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	output := newInstallOutput(cmd, inv)
-	defer output.Close()
+	output := out.installProgress()
+	defer output.spool.Discard()
 	mode.Acquisition.Trace = output.Trace()
-	ctx := cmd.Context()
-	result, err := machine.Operations.Remove(ctx, inv.Directory, args, ecosystem, mode)
+	result, err := machine.Operations.Remove(
+		cmd.Context(),
+		inv.Directory,
+		args,
+		catalog.Ecosystem(ecosystem),
+		mode,
+	)
 	if err != nil {
-		return output.Failure(err)
+		return nil, output.Failure(err)
 	}
-	return output.Render(result)
+	return output.prepareResult(result), nil
 }

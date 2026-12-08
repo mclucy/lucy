@@ -14,52 +14,68 @@ type deinitDocument struct {
 	Warnings  []string `json:"warnings,omitempty"`
 }
 
-func NewDeinitCommand(contracts *JSONContracts, inv *Invocation, apps AppProvider) *cobra.Command {
-	deinitCmd := &cobra.Command{
-		Use:   "deinit",
-		Short: help.DeinitShort,
-		Long:  help.DeinitLong,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return actionDeinit(cmd, inv, apps)
+func NewDeinitCommand(
+	contracts *JSONContracts,
+	inv *Invocation,
+	apps AppProvider,
+) *cobra.Command {
+	return (Command[deinitDocument]{
+		Cobra: &cobra.Command{
+			Use:   "deinit",
+			Short: help.DeinitShort,
+			Long:  help.DeinitLong,
+			Args:  cobra.NoArgs,
 		},
-	}
-	RegisterResult[deinitDocument](contracts, deinitCmd)
-	return deinitCmd
+		Sink: Operation,
+		Run: func(cmd *cobra.Command, out *Output, args []string) (deinitDocument, error) {
+			return actionDeinit(cmd, out, inv, apps, args)
+		},
+		Text: renderDeinitResult,
+	}).Register(contracts, inv)
 }
 
-func actionDeinit(cmd *cobra.Command, inv *Invocation, apps AppProvider) error {
-	output := NewOutput(cmd, inv, Operation)
+func actionDeinit(
+	cmd *cobra.Command,
+	out *Output,
+	inv *Invocation,
+	apps AppProvider,
+	_ []string,
+) (deinitDocument, error) {
 	machine, err := apps()
 	if err != nil {
-		return err
+		return deinitDocument{}, err
 	}
 	result, err := machine.Operations.Deinitialize(inv.Directory)
 	if err != nil {
-		return err
+		return deinitDocument{}, err
 	}
 	for _, warning := range result.Warnings {
-		output.Warn(warning)
+		out.Warn(warning)
 	}
-	document := deinitDocument{
+	return deinitDocument{
 		Removed:   result.Removed,
 		Displaced: result.Displaced,
-		Warnings:  output.Warnings(),
-	}
-	if output.JSON() {
-		return output.WriteJSON(document)
-	}
-	out := output.Human()
+		Warnings:  out.Warnings(),
+	}, nil
+}
+
+func renderDeinitResult(
+	_ *cobra.Command,
+	out *Output,
+	_ []string,
+	result deinitDocument,
+) error {
+	writer := out.Human()
 	for _, name := range result.Removed {
-		if _, err := fmt.Fprintf(out, "removed %s\n", name); err != nil {
+		if _, err := fmt.Fprintf(writer, "removed %s\n", name); err != nil {
 			return err
 		}
 	}
 	if result.Displaced != "" {
-		if _, err := fmt.Fprintf(out, "kept displaced files in %s/\n", result.Displaced); err != nil {
+		if _, err := fmt.Fprintf(writer, "kept displaced files in %s/\n", result.Displaced); err != nil {
 			return err
 		}
 	}
-	_, err = fmt.Fprintln(out, "Lucy no longer manages this server")
+	_, err := fmt.Fprintln(writer, "Lucy no longer manages this server")
 	return err
 }

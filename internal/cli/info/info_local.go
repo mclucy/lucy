@@ -40,25 +40,23 @@ func isArtifactPath(root, path string) (bool, error) {
 func actionArtifactInfo(
 	ctx context.Context,
 	output *cli.Output,
-	inv *cli.Invocation,
 	router *routing.Router,
-	long bool,
 	root string,
 	filePath string,
-) error {
+) (infoDocument, error) {
 	if err := ctx.Err(); err != nil {
-		return infoCancellation(err)
+		return nil, infoCancellation(err)
 	}
 	infos, err := artifact.ReadInfo(filePath)
 	if err != nil {
-		return infoArtifactReadFailure(root, filePath, err)
+		return nil, infoArtifactReadFailure(root, filePath, err)
 	}
 	infos = artifact.PreferredPackageInfos(
 		infos,
 		catalog.EcosystemUnspecified,
 	)
 	if len(infos) == 0 {
-		return infoArtifactEmptyFailure(root, filePath)
+		return nil, infoArtifactEmptyFailure(root, filePath)
 	}
 
 	document, warnings, err := buildArtifactDocument(
@@ -69,9 +67,9 @@ func actionArtifactInfo(
 		infos,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return infoWriteDocument(ctx, output, inv, document, warnings, long)
+	return infoFinalizeDocument(ctx, document, warnings, output)
 }
 
 // artifactLookup is the upstream result for one artifact file. Ref is the
@@ -187,24 +185,21 @@ func buildArtifactDocument(
 ) (infoDocument, []string, error) {
 	lookup, err := lookupArtifactUpstream(ctx, router, filePath)
 	if err != nil {
-		return infoDocument{}, nil, err
+		return nil, nil, err
 	}
 
-	document := newInfoDocument(
-		infoKindArtifact,
-		infoDisplayPath(root, filePath),
-	)
 	warnings := append([]string{}, lookup.Warnings...)
 	single := len(infos) == 1
 	attributed := 0
+	entries := make([]infoArchiveDocumentEntry, 0, len(infos))
 	for _, info := range infos {
 		upstreamRef, match := infoArtifactUpstream(info, single, lookup)
 		if upstreamRef != nil {
 			attributed++
 		}
-		document.Entries = append(
-			document.Entries,
-			infoArtifactEntry(info, upstreamRef, match),
+		entries = append(
+			entries,
+			newInfoArchiveEntry(info, upstreamRef, match),
 		)
 	}
 	if lookup.Ref != nil && !single && attributed == 0 {
@@ -213,7 +208,10 @@ func buildArtifactDocument(
 			lookup.Ref.String(),
 		))
 	}
-	return document, warnings, nil
+	return newInfoArtifactDocument(
+		infoDisplayPath(root, filePath),
+		entries,
+	), warnings, nil
 }
 
 func infoArtifactPathFailure(root, path string, err error) *report.Detail {
@@ -221,7 +219,7 @@ func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 	if errors.Is(err, os.ErrNotExist) {
 		return &report.Detail{
 			Title: "file not found: " + label,
-			Lines: []string{infoCleanLine(err.Error())},
+			Lines: []string{infoClean(err.Error(), infoTextLine)},
 			Hint:  "Check the path, or pass a package reference instead.",
 			Code:  infoErrorArtifactMiss,
 			Cause: err,
@@ -229,7 +227,7 @@ func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 	}
 	return &report.Detail{
 		Title: "cannot inspect file: " + label,
-		Lines: []string{infoCleanLine(err.Error())},
+		Lines: []string{infoClean(err.Error(), infoTextLine)},
 		Hint:  "Check that the file is readable.",
 		Code:  infoErrorArtifactRead,
 		Cause: err,
@@ -239,7 +237,7 @@ func infoArtifactPathFailure(root, path string, err error) *report.Detail {
 func infoArtifactReadFailure(root, path string, err error) *report.Detail {
 	return &report.Detail{
 		Title: "cannot read file: " + infoDisplayPath(root, path),
-		Lines: []string{infoCleanLine(err.Error())},
+		Lines: []string{infoClean(err.Error(), infoTextLine)},
 		Hint:  "Pass a readable JAR, ZIP, PYZ, or MCDR file.",
 		Code:  infoErrorArtifactRead,
 		Cause: err,
@@ -260,7 +258,10 @@ func infoArtifactEmptyFailure(root, path string) *report.Detail {
 // infoDisplayPath keeps the document's file field and error labels stable
 // without exposing an absolute workspace path.
 func infoDisplayPath(root, path string) string {
-	return infoCleanPath(style.DisplayPath(root, resolveInfoPath(root, path)))
+	return infoClean(
+		style.DisplayPath(root, resolveInfoPath(root, path)),
+		infoTextPath,
+	)
 }
 
 // resolveInfoPath anchors a user-supplied artifact path at the invocation

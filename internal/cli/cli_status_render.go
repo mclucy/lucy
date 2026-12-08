@@ -55,12 +55,13 @@ func renderStatus(
 	}
 	infoWidth = max(1, infoWidth-2)
 
-	packages := statusViewPackageGroups(document.Packages)
+	packages := statusViewPackageGroups(document.packages())
 	facts := statusViewFacts(document, packages, long, theme)
 	info := facts.Render(infoWidth, theme)
 	if long {
-		hasContents := document.Server != nil &&
-			len(document.Server.CompatibleEcosystems) > 0
+		server := document.server()
+		hasContents := server != nil &&
+			len(server.CompatibleEcosystems) > 0
 		for index, group := range packages {
 			separator := "\n\n"
 			if index == 0 && hasContents {
@@ -118,18 +119,18 @@ func resolveStatusViewLogo(
 	document statusDocument,
 	theme style.Theme,
 ) statusViewLogo {
-	if document.Server != nil {
-		product, ok := serverpkg.ParseProduct(document.Server.Product.Name)
+	if server := document.server(); server != nil {
+		product, ok := serverpkg.ParseProduct(server.Product.Name)
 		if ok {
 			logo := statusViewLogo{
 				product:   product,
-				ecosystem: statusViewLogoEcosystem(document.Server),
-				version:   versionpkg.Version(document.Server.Minecraft),
+				ecosystem: statusViewLogoEcosystem(server),
+				version:   versionpkg.Version(server.Minecraft),
 			}
 			if logo.art(style.LogoSmall, theme) == "" {
 				fallback := logo
 				fallback.ecosystem = catalog.Ecosystem(
-					strings.ToLower(document.Server.Product.Ecosystem),
+					strings.ToLower(server.Product.Ecosystem),
 				)
 				if fallback.ecosystem.Valid() &&
 					fallback.ecosystem != catalog.EcosystemUnspecified &&
@@ -140,7 +141,7 @@ func resolveStatusViewLogo(
 			return logo
 		}
 	}
-	if document.MCDR != nil {
+	if document.mcdr() != nil {
 		return statusViewLogo{
 			product:   serverpkg.ProductMCDReforged,
 			ecosystem: catalog.EcosystemMCDR,
@@ -316,7 +317,8 @@ func statusViewFacts(
 ) style.FactTable {
 	var facts style.FactTable
 	facts.Section()
-	if server := document.Server; server != nil {
+	server := document.server()
+	if server != nil {
 		if server.Minecraft != "" {
 			facts.Add("Minecraft", server.Minecraft)
 		}
@@ -330,15 +332,15 @@ func statusViewFacts(
 	} else {
 		facts.Add("Server", theme.Muted("no server found"))
 	}
-	if document.MCDR != nil {
-		facts.Add("MCDR", statusViewMCDRValue(document.MCDR))
+	if mcdr := document.mcdr(); mcdr != nil {
+		facts.Add("MCDR", statusViewMCDRValue(mcdr))
 	}
 
 	facts.Section()
-	if document.Server != nil && len(document.Server.CompatibleEcosystems) > 0 {
+	if server != nil && len(server.CompatibleEcosystems) > 0 {
 		facts.Add(
 			"Ecosystems",
-			statusViewCompatibility(document.Server.CompatibleEcosystems, theme),
+			statusViewCompatibility(server.CompatibleEcosystems, theme),
 		)
 	}
 	if !long {
@@ -385,14 +387,16 @@ func statusViewProduct(product statusProduct) string {
 }
 
 func statusViewActivity(
-	source string,
+	source statusSource,
 	activity string,
 	theme style.Theme,
 ) string {
-	activity = strings.ToLower(strings.TrimSpace(activity))
-	if strings.EqualFold(strings.TrimSpace(source), statusSourceLock) {
+	switch source.(type) {
+	case statusLocked:
 		return theme.Muted("not observed")
+	case statusLive, statusEmpty:
 	}
+	activity = strings.ToLower(strings.TrimSpace(activity))
 	switch activity {
 	case statusActivityRunning:
 		return theme.Success("● running")
