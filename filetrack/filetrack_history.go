@@ -156,7 +156,7 @@ func validateEvent(previous []Event, event Event) error {
 			}
 		}
 		if change.Accepted {
-			if (event.Operation != Track && event.Operation != Update && event.Operation != Lock) || change.After == nil || change.After.Hash == "" || change.Revision != event.Sequence {
+			if (event.Operation != Track && event.Operation != Update && event.Operation != Lock) || change.After == nil || change.After.Hash() == "" || change.Revision != event.Sequence {
 				return fmt.Errorf("invalid accepted revision for %s", path)
 			}
 			if change.Parent != 0 {
@@ -166,7 +166,7 @@ func validateEvent(previous []Event, event Event) error {
 			}
 		} else if change.Revision != 0 {
 			revision, ok := revisionAt(previous, path, change.Revision)
-			if !ok || (change.After != nil && change.After.Hash != revision.hash) {
+			if !ok || (change.After != nil && change.After.Hash() != revision.hash) {
 				return fmt.Errorf("missing active revision for %s", path)
 			}
 		}
@@ -187,7 +187,7 @@ func revisionAt(events []Event, path string, sequence uint64) (acceptedRevision,
 	}
 	for _, change := range events[sequence-1].Changes {
 		if change.Path == path && change.Accepted && change.After != nil {
-			return acceptedRevision{sequence: sequence, parent: change.Parent, hash: change.After.Hash, mode: os.FileMode(change.Mode)}, true
+			return acceptedRevision{sequence: sequence, parent: change.Parent, hash: change.After.Hash(), mode: os.FileMode(change.Mode)}, true
 		}
 	}
 	return acceptedRevision{}, false

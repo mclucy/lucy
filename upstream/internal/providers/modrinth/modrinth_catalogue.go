@@ -79,6 +79,10 @@ func (p *Provider) candidateFromVersion(
 	tolerateIncompleteDependencies bool,
 	lookup versionByIdLookup,
 ) (upstream.Candidate, error) {
+	role := upstream.FileAdditional
+	if primary {
+		role = upstream.FilePrimary
+	}
 	hashes := map[string]string{}
 	if f.Hashes.Sha512 != "" {
 		hashes["sha512"] = f.Hashes.Sha512
@@ -97,7 +101,7 @@ func (p *Provider) candidateFromVersion(
 		Hashes:       hashes,
 		Channel:      upstream.ParseReleaseChannel(v.VersionType),
 		PublishedAt:  v.DatePublished,
-		PrimaryFile:  primary,
+		FileRole:     role,
 		Dependencies: []upstream.ProjectDependency{},
 	}
 	for _, d := range v.Dependencies {
@@ -116,7 +120,7 @@ func (p *Provider) candidateFromVersion(
 					"version", d.VersionId,
 					"error", e,
 				)
-				c.DependenciesUnknown = true
+				c.Knowledge |= upstream.KnowledgeDependenciesUnknown
 				continue
 			}
 			projectID = pinned.ProjectId

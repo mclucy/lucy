@@ -40,11 +40,11 @@ func TestSeedPreviousSkipsPackagesWithSupersededModules(t *testing.T) {
 	if _, err := finalizeModules(packages, target); err != nil {
 		t.Fatalf("finalizeModules() error = %v", err)
 	}
-	if !packages[0].ModulesSuperseded || packages[1].ModulesSuperseded {
+	if packages[0].ModuleCoverage != document.ModuleCoverageFiltered || packages[1].ModuleCoverage != document.ModuleCoverageComplete {
 		t.Fatalf(
-			"ModulesSuperseded = host %v, standalone %v; want true, false",
-			packages[0].ModulesSuperseded,
-			packages[1].ModulesSuperseded,
+			"module coverage = host %v, standalone %v; want filtered, complete",
+			packages[0].ModuleCoverage,
+			packages[1].ModuleCoverage,
 		)
 	}
 
@@ -57,7 +57,7 @@ func TestSeedPreviousSkipsPackagesWithSupersededModules(t *testing.T) {
 			target.DescriptorLoader(p.Ecosystem),
 			target.Minecraft,
 		)
-		if got, want := cache.has(key, p.Hashes), !p.ModulesSuperseded; got != want {
+		if got, want := cache.has(key, p.Hashes), p.ModuleCoverage == document.ModuleCoverageComplete; got != want {
 			t.Errorf("seeded %s = %v, want %v", p.ProjectID, got, want)
 		}
 	}

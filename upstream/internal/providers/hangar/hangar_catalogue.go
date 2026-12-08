@@ -105,6 +105,14 @@ func (p *Provider) Candidates(
 			hashes["sha256"] = hash
 		}
 
+		knowledge := upstream.KnowledgeKnown
+		if !dependenciesKnown {
+			knowledge |= upstream.KnowledgeDependenciesUnknown
+		}
+		if compatibilityUnknown {
+			knowledge |= upstream.KnowledgeCompatibilityUnknown
+		}
+
 		candidates = append(candidates, upstream.Candidate{
 			Artifact: catalog.Artifact{
 				Provider:  catalog.ProviderHangar,
@@ -116,12 +124,11 @@ func (p *Provider) Candidates(
 				URL:       fileURL,
 				Hashes:    hashes,
 			},
-			Channel:              upstream.ParseReleaseChannel(version.Channel.Name),
-			PublishedAt:          hangarPublishedAt(version.CreatedAt),
-			PrimaryFile:          true,
-			Dependencies:         dependencies,
-			DependenciesUnknown:  !dependenciesKnown,
-			CompatibilityUnknown: compatibilityUnknown,
+			Channel:      upstream.ParseReleaseChannel(version.Channel.Name),
+			PublishedAt:  hangarPublishedAt(version.CreatedAt),
+			FileRole:     upstream.FilePrimary,
+			Dependencies: dependencies,
+			Knowledge:    knowledge,
 		})
 	}
 

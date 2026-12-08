@@ -75,16 +75,16 @@ func actionFileHistory(
 }
 
 func writeHistoryChange(out io.Writer, change filetrack.Change) {
-	if change.Accepted && change.After != nil && change.After.Hash != "" {
+	if change.Accepted && change.After != nil && change.After.Hash() != "" {
 		fmt.Fprintf(
 			out,
 			"    %s accepted %s as revision %d\n",
 			change.Path,
-			change.After.Hash,
+			change.After.Hash(),
 			change.Revision,
 		)
 	} else if change.Revision != 0 && change.After != nil {
-		fmt.Fprintf(out, "    %s active revision %d: %s\n", change.Path, change.Revision, change.After.Hash)
+		fmt.Fprintf(out, "    %s active revision %d: %s\n", change.Path, change.Revision, change.After.Hash())
 	}
 	if change.BackupHash != "" {
 		fmt.Fprintf(

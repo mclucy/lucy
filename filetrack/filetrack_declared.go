@@ -84,7 +84,7 @@ func expandDeclaredPaths(
 			if !exists {
 				continue
 			}
-			if operation == Recover && file.Hash == "" {
+			if operation == Recover && file.Hash() == "" {
 				addSkipped(path)
 				continue
 			}

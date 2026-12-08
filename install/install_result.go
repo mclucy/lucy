@@ -320,7 +320,7 @@ func packageViews(
 		}
 		direct := reference != ""
 		if len(declared) == 0 {
-			direct = len(p.Requirements) > 0
+			direct = len(p.Requirements()) > 0
 		}
 		views[id] = packageView{
 			name:      name,
@@ -338,13 +338,13 @@ func packageViews(
 // package the current manifest no longer names, such as one being removed,
 // still carries the requirement that declared it.
 func enabledReference(p *document.Package) string {
-	for _, binding := range p.Requirements {
-		if binding.Enabled {
+	for _, binding := range p.Requirements() {
+		if binding.State == document.RequirementEnabled {
 			return binding.Reference
 		}
 	}
-	if len(p.Requirements) > 0 {
-		return p.Requirements[0].Reference
+	if len(p.Requirements()) > 0 {
+		return p.Requirements()[0].Reference
 	}
 	return ""
 }
@@ -499,7 +499,7 @@ func declaredReference(
 	p *document.Package,
 	declared map[requirementKey]document.Requirement,
 ) string {
-	for _, binding := range p.Requirements {
+	for _, binding := range p.Requirements() {
 		key := requirementKey{p.Environment, p.Ecosystem, binding.Reference}
 		if _, ok := declared[key]; ok {
 			return binding.Reference
@@ -523,14 +523,14 @@ func countDeclared(d *document.Manifest) int {
 	count := 0
 	for _, packages := range d.Server.Packages {
 		for _, requirement := range packages {
-			if requirement.IsEnabled() {
+			if requirement.State == document.RequirementEnabled {
 				count++
 			}
 		}
 	}
 	if d.MCDR != nil {
 		for _, requirement := range d.MCDR.Packages {
-			if requirement.IsEnabled() {
+			if requirement.State == document.RequirementEnabled {
 				count++
 			}
 		}

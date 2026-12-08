@@ -2,15 +2,11 @@ package document
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"slices"
 
 	"github.com/mclucy/lucy/catalog"
-	javapkg "github.com/mclucy/lucy/java"
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 	"go.yaml.in/yaml/v4"
@@ -22,12 +18,14 @@ const (
 )
 
 type Lock struct {
-	SchemaVersion       int           `yaml:"lock_version" json:"lock_version"`
-	ManifestFingerprint string        `yaml:"manifest_fingerprint" json:"manifest_fingerprint"`
-	Server              LockedServer  `yaml:"server" json:"server"`
-	MCDR                *LockedMCDR   `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
-	Packages            []Package     `yaml:"packages" json:"packages"`
-	Files               []TrackedFile `yaml:"files,omitempty" json:"files,omitempty"`
+	SchemaVersion       int          `yaml:"lock_version" json:"lock_version"`
+	ManifestFingerprint string       `yaml:"manifest_fingerprint" json:"manifest_fingerprint"`
+	Server              LockedServer `yaml:"server" json:"server"`
+	// MCDR is an additional wrapper layer, not an alternative runtime; see
+	// Manifest.MCDR.
+	MCDR     *LockedMCDR   `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
+	Packages []Package     `yaml:"packages" json:"packages"`
+	Files    []TrackedFile `yaml:"files,omitempty" json:"files,omitempty"`
 }
 
 type LockedServer struct {
@@ -49,24 +47,8 @@ type LockedServer struct {
 type LockedJava struct {
 	// Advisory is the Java major version that Mojang recommends for the
 	// Minecraft version. Lucy treats it as a minimum.
-	Advisory int `yaml:"advisory" json:"advisory"`
-	// Version is the major version that the manifest pins; zero follows the
-	// advisory.
-	Version int `yaml:"version,omitempty" json:"version,omitempty"`
-	// Distribution is the distribution that the manifest pins; empty accepts
-	// any build.
-	Distribution javapkg.Distribution `yaml:"distribution,omitempty" json:"distribution,omitempty"`
-}
-
-// NewLockedJava records the Mojang advisory with the override that the
-// manifest declares.
-func NewLockedJava(advisory int, override *ManifestJava) LockedJava {
-	java := LockedJava{Advisory: advisory}
-	if override != nil {
-		java.Version = override.Version
-		java.Distribution = override.Distribution
-	}
-	return java
+	Advisory  int           `yaml:"advisory" json:"advisory"`
+	Selection JavaSelection `yaml:"policy,omitempty" json:"policy,omitzero"`
 }
 
 type LockedMCDR struct {
@@ -108,11 +90,9 @@ func (l *Lock) Validate() error {
 	if l.Server.Java.Advisory <= 0 {
 		return fmt.Errorf("server.java.advisory must be positive")
 	}
-	distribution, ok := javapkg.ParseDistribution(string(l.Server.Java.Distribution))
-	if !ok {
-		return fmt.Errorf("unknown server.java.distribution %q", l.Server.Java.Distribution)
+	if err := l.Server.Java.Selection.normalize(); err != nil {
+		return err
 	}
-	l.Server.Java.Distribution = distribution
 	if l.MCDR != nil {
 		if l.MCDR.Directory == "" {
 			return fmt.Errorf("mcdr.directory is required")
@@ -166,6 +146,13 @@ func validateLockedPackage(pkg *Package) error {
 	if pkg.Artifact.Hashes["sha256"] == "" {
 		return fmt.Errorf("package %s has no sha256 hash", pkg.Artifact.ProjectID)
 	}
+	if pkg.ModuleCoverage != ModuleCoverageComplete && pkg.ModuleCoverage != ModuleCoverageFiltered {
+		return fmt.Errorf(
+			"package %s has invalid module coverage %q",
+			pkg.Artifact.ProjectID,
+			pkg.ModuleCoverage,
+		)
+	}
 	for j := range pkg.Modules {
 		module := &pkg.Modules[j]
 		if !module.VersionDialect.Valid() {
@@ -177,13 +164,15 @@ func validateLockedPackage(pkg *Package) error {
 			)
 		}
 	}
-	for j := range pkg.Requirements {
-		requirement := &pkg.Requirements[j]
+	for _, requirement := range pkg.Requirements() {
 		if requirement.Reference == "" {
 			return fmt.Errorf("package %s has an empty requirement reference", pkg.Artifact.ProjectID)
 		}
 		if requirement.Selector == "" {
 			return fmt.Errorf("package %s has an empty requirement selector", pkg.Artifact.ProjectID)
+		}
+		if requirement.State != RequirementEnabled && requirement.State != RequirementDisabled {
+			return fmt.Errorf("package %s has an invalid requirement state %q", pkg.Artifact.ProjectID, requirement.State)
 		}
 	}
 	return nil
@@ -220,12 +209,7 @@ func (l *Lock) Fingerprint() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(canonical, json.Deterministic(true))
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return fingerprint(canonical)
 }
 
 func (l *Lock) canonical() (*Lock, error) {
@@ -247,7 +231,7 @@ func (l *Lock) Snapshot() ([]byte, error) {
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	return NewCommenter(YAMLOptions{NoComments: true}).Render(l)
+	return yaml.Dump(l)
 }
 
 // MergeBytes writes l into existing and keeps the comments the existing lock
@@ -262,7 +246,7 @@ func (l *Lock) MergeBytes(existing []byte) ([]byte, error) {
 	if err := l.Validate(); err != nil {
 		return nil, err
 	}
-	return NewCommenter(YAMLOptions{NoComments: true}).Merge(existing, l)
+	return MergeYAML(existing, l)
 }
 
 // LookupReference expands a bare name against the package names in this lock.

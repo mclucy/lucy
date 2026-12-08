@@ -5,52 +5,97 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"reflect"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
 
-const yamlSchemaDirective = "yaml-language-server:"
-
-// YAMLOptions controls generated YAML comments.
-type YAMLOptions struct {
-	// NoComments writes the document without generated comments.
-	NoComments bool
-
-	// SchemaURL adds the editor schema directive as the document header.
-	SchemaURL string
+func checkYAMLFields(node *yaml.Node, fields ...string) error {
+	return checkYAMLFieldsPath(
+		node,
+		fields,
+		map[*yaml.Node]bool{},
+		map[*yaml.Node]bool{},
+	)
 }
 
-// Commenter applies the comments declared by serialized types. Descriptions
-// and examples belong to the Go types, so no document has a hand-written
-// commented template.
-type Commenter struct {
-	options YAMLOptions
-}
-
-// NewCommenter configures a commenter for one document family.
-func NewCommenter(options YAMLOptions) Commenter {
-	return Commenter{options: options}
-}
-
-// Render writes value as a fresh YAML document.
-func (c Commenter) Render(value any) ([]byte, error) {
-	node, err := c.node(value, true)
-	if err != nil {
-		return nil, err
+// checkYAMLFieldsPath checks the keys of one mapping. onPath holds the
+// containers the current walk reached, so a merge that reaches one of them
+// again is rejected instead of followed forever. done holds the containers
+// that already passed the walk, so a merge that reaches one of them again
+// skips it instead of validating its subtree once per reference.
+func checkYAMLFieldsPath(
+	node *yaml.Node,
+	fields []string,
+	onPath map[*yaml.Node]bool,
+	done map[*yaml.Node]bool,
+) error {
+	if node.Kind != yaml.MappingNode {
+		return errors.New("expected a YAML mapping")
 	}
-	return c.dump(node)
+	if onPath[node] {
+		return errors.New("YAML merge refers to a mapping that contains it")
+	}
+	if done[node] {
+		return nil
+	}
+	onPath[node] = true
+	defer delete(onPath, node)
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if key.Value == "<<" {
+			if err := checkMergedYAMLFields(value, fields, onPath, done); err != nil {
+				return err
+			}
+			continue
+		}
+		if !slices.Contains(fields, key.Value) {
+			return fmt.Errorf("unknown YAML field %q", key.Value)
+		}
+	}
+	done[node] = true
+	return nil
 }
 
-// Merge writes value into existing. Comments already present in existing are
-// never replaced: new nodes adopt the comments declared by value's type, and
-// blank comment slots on existing nodes are filled. A changed description
-// therefore reaches new documents and new fields without rewriting the
-// comments a user already has.
-func (c Commenter) Merge(existing []byte, value any) ([]byte, error) {
-	incoming, err := c.node(value, false)
-	if err != nil {
+// checkMergedYAMLFields checks the keys a merge key contributes.
+func checkMergedYAMLFields(
+	node *yaml.Node,
+	fields []string,
+	onPath map[*yaml.Node]bool,
+	done map[*yaml.Node]bool,
+) error {
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	switch node.Kind {
+	case yaml.MappingNode:
+		return checkYAMLFieldsPath(node, fields, onPath, done)
+	case yaml.SequenceNode:
+		if onPath[node] {
+			return errors.New("YAML merge refers to a sequence that contains it")
+		}
+		if done[node] {
+			return nil
+		}
+		onPath[node] = true
+		defer delete(onPath, node)
+		for _, item := range node.Content {
+			if err := checkMergedYAMLFields(item, fields, onPath, done); err != nil {
+				return err
+			}
+		}
+		done[node] = true
+		return nil
+	default:
+		return errors.New("YAML merge requires a mapping or a sequence of mappings")
+	}
+}
+
+// MergeYAML writes value into existing and preserves existing comments.
+func MergeYAML(existing []byte, value any) ([]byte, error) {
+	var incoming yaml.Node
+	if err := incoming.Encode(value); err != nil {
 		return nil, err
 	}
 	var target yaml.Node
@@ -65,102 +110,19 @@ func (c Commenter) Merge(existing []byte, value any) ([]byte, error) {
 	if root == nil {
 		header := strings.TrimSpace(string(existing))
 		if header == "" {
-			return c.dump(incoming)
+			return dumpYAMLNode(&incoming)
 		}
 		// A document that held only comments keeps them as a document header,
 		// independent of the entries written below.
 		document := &yaml.Node{
 			Kind:        yaml.DocumentNode,
 			HeadComment: header,
-			Content:     []*yaml.Node{incoming},
+			Content:     []*yaml.Node{&incoming},
 		}
-		return c.dump(document)
+		return dumpYAMLNode(document)
 	}
-	mergeYAMLNode(root, incoming)
-	c.removeSchemaDirective(&target)
-	return c.dump(&target)
-}
-
-// node encodes value and documents its fields. examples selects the template
-// form, which also shows omitted fields as commented examples; a merge into an
-// existing document documents only the fields it writes.
-func (c Commenter) node(value any, examples bool) (*yaml.Node, error) {
-	var node yaml.Node
-	if err := node.Encode(value); err != nil {
-		return nil, err
-	}
-	if c.options.NoComments {
-		return &node, nil
-	}
-	t := reflect.TypeOf(value)
-	if t == nil {
-		return &node, nil
-	}
-	if err := validateYAMLDescriptions(t, map[reflect.Type]bool{}); err != nil {
-		return nil, err
-	}
-	if err := describeYAML(&node, t, examples); err != nil {
-		return nil, err
-	}
-	return &node, nil
-}
-
-func (c Commenter) dump(node *yaml.Node) ([]byte, error) {
-	if node.Kind == yaml.MappingNode && len(node.Content) == 0 && node.FootComment != "" {
-		return commentBlock(node.FootComment), nil
-	}
-	data, err := dumpYAMLNode(node)
-	if err != nil {
-		return nil, err
-	}
-	if c.options.NoComments || c.options.SchemaURL == "" {
-		return data, nil
-	}
-	return append([]byte("# yaml-language-server: $schema="+c.options.SchemaURL+"\n"), data...), nil
-}
-
-// commentBlock renders a document that contains only generated examples.
-func commentBlock(comment string) []byte {
-	var output strings.Builder
-	for line := range strings.SplitSeq(strings.TrimRight(comment, "\n"), "\n") {
-		if !strings.HasPrefix(line, "#") {
-			output.WriteString("# ")
-		}
-		output.WriteString(line)
-		output.WriteByte('\n')
-	}
-	return []byte(output.String())
-}
-
-// removeSchemaDirective drops the schema header the previous write added, so
-// the next write can place the canonical one. User comments around it stay.
-func (c Commenter) removeSchemaDirective(document *yaml.Node) {
-	if c.options.SchemaURL == "" {
-		return
-	}
-	var walk func(*yaml.Node)
-	walk = func(node *yaml.Node) {
-		node.HeadComment = withoutDirective(node.HeadComment)
-		for _, child := range node.Content {
-			walk(child)
-		}
-	}
-	walk(document)
-}
-
-func withoutDirective(comment string) string {
-	if comment == "" {
-		return ""
-	}
-	kept := make([]string, 0, strings.Count(comment, "\n")+1)
-	for line := range strings.SplitSeq(comment, "\n") {
-		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "#"))
-		if strings.HasPrefix(text, yamlSchemaDirective) {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	return strings.Trim(strings.Join(kept, "\n"), "\n")
+	mergeYAMLNode(root, &incoming)
+	return dumpYAMLNode(&target)
 }
 
 func documentRoot(node *yaml.Node) *yaml.Node {
@@ -372,175 +334,4 @@ func dumpYAMLNode(node *yaml.Node) ([]byte, error) {
 	}
 	dumpErr := dumper.Dump(node)
 	return output.Bytes(), errors.Join(dumpErr, dumper.Close())
-}
-
-func yamlFieldName(field reflect.StructField) string {
-	name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
-	return name
-}
-
-func validateYAMLDescriptions(t reflect.Type, seen map[reflect.Type]bool) error {
-	if t == nil || seen[t] {
-		return nil
-	}
-	seen[t] = true
-	switch t.Kind() {
-	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
-		return validateYAMLDescriptions(t.Elem(), seen)
-	case reflect.Struct:
-		for i := range t.NumField() {
-			field := t.Field(i)
-			if !field.IsExported() || yamlFieldName(field) == "-" {
-				continue
-			}
-			if yamlFieldName(field) == "" || field.Tag.Get("description") == "" {
-				return fmt.Errorf("yaml field %s.%s requires a name and description", t.Name(), field.Name)
-			}
-			if err := validateYAMLDescriptions(field.Type, seen); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func describeYAML(node *yaml.Node, t reflect.Type, examples bool) error {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	switch t.Kind() {
-	case reflect.Struct:
-		if node.Kind != yaml.MappingNode {
-			return nil // Custom marshalers can select a scalar shorthand.
-		}
-		var pending strings.Builder
-		for i := range t.NumField() {
-			field := t.Field(i)
-			if !field.IsExported() || yamlFieldName(field) == "-" {
-				continue
-			}
-			name := yamlFieldName(field)
-			index := yamlKeyIndex(node, name)
-			if index < 0 {
-				if !examples {
-					continue
-				}
-				example, err := yamlFieldExample(field)
-				if err != nil {
-					return err
-				}
-				if example == nil {
-					continue
-				}
-				mapping := &yaml.Node{
-					Kind:    yaml.MappingNode,
-					Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, example},
-				}
-				data, err := dumpYAMLNode(mapping)
-				if err != nil {
-					return err
-				}
-				pending.WriteString(field.Tag.Get("description") + "\n")
-				pending.Write(data)
-				continue
-			}
-			key, child := node.Content[index], node.Content[index+1]
-			key.HeadComment = pending.String() + field.Tag.Get("description")
-			pending.Reset()
-			if err := describeYAML(child, field.Type, examples); err != nil {
-				return err
-			}
-		}
-		if pending.Len() != 0 {
-			if len(node.Content) == 0 {
-				node.FootComment = strings.TrimRight(pending.String(), "\n")
-			} else {
-				// A mapping's own foot comment escapes the indentation of its
-				// fields, while a key's foot comment stays in the mapping.
-				key := node.Content[len(node.Content)-2]
-				key.FootComment = strings.TrimRight(pending.String(), "\n")
-			}
-		}
-	case reflect.Map:
-		if node.Kind == yaml.MappingNode {
-			for i := 1; i < len(node.Content); i += 2 {
-				if err := describeYAML(node.Content[i], t.Elem(), examples); err != nil {
-					return err
-				}
-			}
-		}
-	case reflect.Slice, reflect.Array:
-		if node.Kind == yaml.SequenceNode {
-			for _, child := range node.Content {
-				if err := describeYAML(child, t.Elem(), examples); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func yamlKeyIndex(node *yaml.Node, name string) int {
-	for i := 0; i < len(node.Content); i += 2 {
-		if node.Content[i].Value == name {
-			return i
-		}
-	}
-	return -1
-}
-
-// yamlFieldExample builds the commented example a template shows for an
-// omitted field. An example tag of "-" suppresses that example, so the field
-// appears only once the document carries it.
-func yamlFieldExample(field reflect.StructField) (*yaml.Node, error) {
-	if example, ok := field.Tag.Lookup("example"); ok {
-		if example == "-" {
-			return nil, nil
-		}
-		var node yaml.Node
-		if err := yaml.Load([]byte(example), &node); err != nil {
-			return nil, fmt.Errorf("yaml example for %s: %w", field.Name, err)
-		}
-		if len(node.Content) != 0 {
-			return node.Content[0], nil
-		}
-	}
-	t := field.Type
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	node := &yaml.Node{}
-	switch t.Kind() {
-	case reflect.Struct:
-		node.Kind = yaml.MappingNode
-		for i := range t.NumField() {
-			child := t.Field(i)
-			if !child.IsExported() || yamlFieldName(child) == "-" {
-				continue
-			}
-			example, err := yamlFieldExample(child)
-			if err != nil {
-				return nil, err
-			}
-			if example == nil {
-				continue
-			}
-			node.Content = append(node.Content, &yaml.Node{
-				Kind:        yaml.ScalarNode,
-				Tag:         "!!str",
-				Value:       yamlFieldName(child),
-				HeadComment: child.Tag.Get("description"),
-			}, example)
-		}
-	case reflect.Map:
-		node.Kind = yaml.MappingNode
-	case reflect.Slice, reflect.Array:
-		node.Kind = yaml.SequenceNode
-	default:
-		if err := node.Encode(reflect.Zero(t).Interface()); err != nil {
-			return nil, err
-		}
-	}
-	return node, nil
 }

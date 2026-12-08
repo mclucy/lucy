@@ -78,7 +78,7 @@ func candidateFromCurseForgeFile(
 		Hashes:       hashes,
 		Channel:      curseForgeChannel(f.ChannelCode),
 		PublishedAt:  parseCurseforgeDate(f.FileDate),
-		PrimaryFile:  true,
+		FileRole:     upstream.FilePrimary,
 		Dependencies: []upstream.ProjectDependency{},
 	}
 	for _, d := range f.Dependencies {

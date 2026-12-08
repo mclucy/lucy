@@ -83,10 +83,10 @@ func writeChangeLine(
 ) {
 	fmt.Fprintf(out, "%s %s\n", resultVerbs[operation], change.Path)
 	switch {
-	case change.Accepted && change.After != nil && change.After.Hash != "":
-		fmt.Fprintf(out, "  accepted %s as revision %d\n", change.After.Hash, change.Revision)
-	case change.Revision != 0 && change.After != nil && change.After.Hash != "":
-		fmt.Fprintf(out, "  active revision %d: %s\n", change.Revision, change.After.Hash)
+	case change.Accepted && change.After != nil && change.After.Hash() != "":
+		fmt.Fprintf(out, "  accepted %s as revision %d\n", change.After.Hash(), change.Revision)
+	case change.Revision != 0 && change.After != nil && change.After.Hash() != "":
+		fmt.Fprintf(out, "  active revision %d: %s\n", change.Revision, change.After.Hash())
 	}
 	if displacedBytes(change) {
 		fmt.Fprintf(out, "  working backup %s\n", change.BackupHash)
@@ -100,7 +100,7 @@ func displacedBytes(change filetrack.Change) bool {
 	if change.BackupHash == "" {
 		return false
 	}
-	return change.After == nil || change.BackupHash != change.After.Hash
+	return change.After == nil || change.BackupHash != change.After.Hash()
 }
 
 // pathOrAllArgs enforces the selection shared by update and recover: --all

@@ -238,6 +238,10 @@ func (f *catalogueFixture) candidates(
 			if file.Hashes.SHA1 != "" {
 				hashes["sha1"] = file.Hashes.SHA1
 			}
+			role := upstream.FileAdditional
+			if file.Primary || (unmarked && i == 0) {
+				role = upstream.FilePrimary
+			}
 			candidate := upstream.Candidate{
 				Artifact: catalog.Artifact{
 					Provider:  catalog.ProviderModrinth,
@@ -251,7 +255,7 @@ func (f *catalogueFixture) candidates(
 				},
 				Channel:     upstream.ParseReleaseChannel(v.VersionType),
 				PublishedAt: v.DatePublished,
-				PrimaryFile: file.Primary || (unmarked && i == 0),
+				FileRole:    role,
 			}
 			for _, dependency := range v.Dependencies {
 				if dependency.ProjectID == "" {

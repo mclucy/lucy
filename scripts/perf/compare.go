@@ -78,32 +78,39 @@ func compare(refs [2]string) (resultErr error) {
 		if err := execute(build); err != nil {
 			return fmt.Errorf("build %s (%s): %w", name, commits[i], err)
 		}
-	}
-
-	runner, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate benchmark helper: %w", err)
-	}
-	if err := os.Symlink(runner, filepath.Join(work, "runner")); err != nil {
-		return fmt.Errorf("link benchmark helper: %w", err)
-	}
-	seedDir := filepath.Join(work, "seed", "workspace")
-	workspace := filepath.Join(work, "workspace")
-	for _, dir := range []string{seedDir, workspace, filepath.Join(work, "seed", "home")} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", dir, err)
+		// Each build seeds the fixture with its own document encoder, because a
+		// build cannot decode a document format another commit introduced.
+		runner := filepath.Join(tree, "runner")
+		helper := exec.Command(
+			"go", "build", "-o", runner,
+			"scripts/perf/compare.go", "scripts/perf/fixture.go",
+		)
+		helper.Dir = tree
+		helper.Env = append(helper.Environ(), "GOTOOLCHAIN=local", "GOWORK=off")
+		if err := execute(helper); err != nil {
+			return fmt.Errorf("build %s benchmark helper: %w", name, err)
 		}
-	}
-	generate := exec.Command(runner, "--seed", seedDir)
-	generate.Env = isolatedHome(generate.Environ(), filepath.Join(work, "seed", "home"))
-	if err := execute(generate); err != nil {
-		return err
+		seedDir := filepath.Join(tree, "seed", "workspace")
+		for _, dir := range []string{
+			seedDir,
+			filepath.Join(tree, "workspace"),
+			filepath.Join(tree, "seed", "home"),
+		} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return fmt.Errorf("create %s: %w", dir, err)
+			}
+		}
+		generate := exec.Command(runner, "--seed", seedDir)
+		generate.Env = isolatedHome(generate.Environ(), filepath.Join(tree, "seed", "home"))
+		if err := execute(generate); err != nil {
+			return fmt.Errorf("seed %s fixture: %w", name, err)
+		}
 	}
 
 	const flags = " --no-style install --locked --offline"
-	base := "../base/dist/lucy" + flags
-	head := "../head/dist/lucy" + flags
-	bench := func(file string, cases ...string) error {
+	command := "../dist/lucy" + flags
+	bench := func(build, file string, cases ...string) error {
+		tree := filepath.Join(work, build)
 		args := []string{
 			"--shell=none", "--warmup", "2", "--runs", "10",
 			"--prepare", "../runner --prepare ..",
@@ -111,19 +118,27 @@ func compare(refs [2]string) (resultErr error) {
 			"--export-json", filepath.Join(work, file),
 		}
 		cmd := exec.Command("hyperfine", append(args, cases...)...)
-		cmd.Dir = workspace
-		cmd.Env = isolatedHome(cmd.Environ(), filepath.Join(work, "home"))
+		cmd.Dir = filepath.Join(tree, "workspace")
+		cmd.Env = isolatedHome(cmd.Environ(), filepath.Join(tree, "home"))
 		return execute(cmd)
 	}
-	if err := bench("noise.json", "-n", "a1", base, "-n", "a2", base); err != nil {
+	// Each build runs in its own Hyperfine invocation, so the noise floor must
+	// come from separate invocations too; a single invocation hides run-order
+	// drift.
+	if err := bench("base", "a1.json", "-n", "a1", command); err != nil {
 		return fmt.Errorf("measure same-binary noise: %w", err)
 	}
-	order := []string{"-n", "base", base, "-n", "head", head}
-	if os.Getenv("LUCY_PERF_REVERSE") == "1" {
-		order = []string{"-n", "head", head, "-n", "base", base}
+	if err := bench("base", "a2.json", "-n", "a2", command); err != nil {
+		return fmt.Errorf("measure same-binary noise: %w", err)
 	}
-	if err := bench("comparison.json", order...); err != nil {
-		return fmt.Errorf("compare base and head: %w", err)
+	order := []string{"base", "head"}
+	if os.Getenv("LUCY_PERF_REVERSE") == "1" {
+		order = []string{"head", "base"}
+	}
+	for _, build := range order {
+		if err := bench(build, build+".json", "-n", build, command); err != nil {
+			return fmt.Errorf("measure %s build: %w", build, err)
+		}
 	}
 	return report(work, commits)
 }
@@ -172,7 +187,7 @@ func execute(cmd *exec.Cmd) error {
 }
 
 func report(work string, commits [2]string) error {
-	files := [2]string{"comparison.json", "noise.json"}
+	files := [4]string{"base.json", "head.json", "a1.json", "a2.json"}
 	outputs := make(map[string][]byte, len(files)+1)
 	results := make(map[string][]float64, 4)
 	for _, name := range files {

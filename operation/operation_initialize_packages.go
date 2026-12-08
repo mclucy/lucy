@@ -670,7 +670,7 @@ func (a *packageAdopter) adoptMapped(
 				release.Ref.Version,
 			))
 		}
-		candidate.CompatibilityUnknown = true
+		candidate.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	}
 	providerName := string(provider)
 	proposal.ecosystem = ecosystem

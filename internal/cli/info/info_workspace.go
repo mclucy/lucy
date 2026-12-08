@@ -176,7 +176,7 @@ func infoLockPackageMatches(
 	lockedPackage *document.Package,
 	request catalog.Ref,
 ) bool {
-	for _, binding := range lockedPackage.Requirements {
+	for _, binding := range lockedPackage.Requirements() {
 		provider, project, err := document.ParseReference(binding.Reference)
 		if err != nil {
 			continue
@@ -236,7 +236,7 @@ func infoLockPackageProvider(
 		return lockedPackage.Provider
 	}
 	provider := catalog.ProviderUnspecified
-	for _, binding := range lockedPackage.Requirements {
+	for _, binding := range lockedPackage.Requirements() {
 		candidate, _, err := document.ParseReference(binding.Reference)
 		if err != nil || !infoProviderUsable(candidate) {
 			continue
@@ -256,7 +256,7 @@ func infoLockPackageIdentity(
 	lockedPackage *document.Package,
 	request catalog.Ref,
 ) (catalog.Provider, string) {
-	for _, binding := range lockedPackage.Requirements {
+	for _, binding := range lockedPackage.Requirements() {
 		provider, project, err := document.ParseReference(binding.Reference)
 		if err != nil {
 			continue

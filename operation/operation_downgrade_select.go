@@ -84,7 +84,7 @@ func (s *Service) selectDowngradeTargets(
 				ecosystem,
 			)
 		}
-		if !requirement.IsEnabled() {
+		if requirement.State == document.RequirementDisabled {
 			return nil, fmt.Errorf("package %s is disabled in the manifest; enable it before downgrading", ref)
 		}
 		previous := downgradePreviousPackage(old, environment, ecosystem, ref)
@@ -165,7 +165,7 @@ func downgradePreviousPackage(
 		if p.Environment != environment || p.Ecosystem != ecosystem {
 			continue
 		}
-		for _, binding := range p.Requirements {
+		for _, binding := range p.Requirements() {
 			if binding.Reference == ref {
 				return p
 			}
@@ -236,7 +236,7 @@ func (s *Service) selectDowngradeVersion(
 			if !match {
 				continue
 			}
-		} else if !candidate.PrimaryFile {
+		} else if candidate.FileRole != upstream.FilePrimary {
 			continue
 		}
 		if record, seen := records[candidate.Version]; seen {
@@ -438,7 +438,7 @@ func downgradeSelectedPackage(packages []document.Package, target downgradeTarge
 		if p.Environment != target.Environment || p.Ecosystem != target.Ecosystem {
 			continue
 		}
-		for _, binding := range p.Requirements {
+		for _, binding := range p.Requirements() {
 			if binding.Reference == target.Reference {
 				return p
 			}

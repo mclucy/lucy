@@ -853,10 +853,10 @@ func quiltSubstitutionFixture() (document.Package, document.Package) {
 		"fabric-api": "0.87.0",
 		"fabric":     "0.87.0",
 	}
-	qfapi.Requirements = []document.RequirementBinding{{
-		Reference: "modrinth:qsl",
-		Enabled:   true,
-	}}
+	qfapi.Binding = document.BindPackage([]document.RequirementBinding{{
+		Reference:   "modrinth:qsl",
+		Requirement: document.Requirement{Selector: versionpkg.Any},
+	}}, nil, document.DependencyDormant)
 
 	fabricAPI := quiltTestPackage(
 		catalog.EcosystemFabric,
@@ -868,11 +868,10 @@ func quiltSubstitutionFixture() (document.Package, document.Package) {
 		),
 	)
 	fabricAPI.Modules[0].Provides = []string{"fabric"}
-	fabricAPI.Dependency = true
-	fabricAPI.DependencyOf = []catalog.Ref{{
+	fabricAPI.Binding = document.BindPackage(nil, []catalog.Ref{{
 		Provider: catalog.ProviderModrinth,
 		Name:     catalog.Name("friends-and-foes"),
-	}}
+	}}, document.DependencyRequired)
 	return qfapi, fabricAPI
 }
 
@@ -1066,8 +1065,8 @@ func TestSupersedeProvidedDependency(t *testing.T) {
 			t.Fatalf("superseded dependency stays selected")
 		}
 		provider, _ := state.selection(qfapiKey)
-		if !provider.Dependency ||
-			!slices.Contains(provider.DependencyOf, fabricAPI.DependencyOf[0]) {
+		if provider.Demand() != document.DependencyRequired ||
+			!slices.Contains(provider.Dependents(), fabricAPI.Dependents()[0]) {
 			t.Fatalf("provider = %+v, want the dependency edge", provider)
 		}
 		state.restoreAll(branches)
@@ -1115,11 +1114,10 @@ func TestSupersedeProvidedDependency(t *testing.T) {
 
 	t.Run("direct requirement is kept", func(t *testing.T) {
 		direct := fabricAPI
-		direct.Dependency = false
-		direct.Requirements = []document.RequirementBinding{{
-			Reference: "modrinth:fabric-api",
-			Enabled:   true,
-		}}
+		direct.Binding = document.BindPackage([]document.RequirementBinding{{
+			Reference:   "modrinth:fabric-api",
+			Requirement: document.Requirement{Selector: versionpkg.Any},
+		}}, nil, document.DependencyDormant)
 		state := newSelectionState()
 		state.install(fabricKey, direct, nil, false)
 		state.install(qfapiKey, qfapi, nil, false)
@@ -1149,10 +1147,10 @@ func TestProvidedDependencyReplacesStandaloneModule(t *testing.T) {
 			),
 		),
 	)
-	fabricUser.Requirements = []document.RequirementBinding{{
-		Reference: "modrinth:friends-and-foes",
-		Enabled:   true,
-	}}
+	fabricUser.Binding = document.BindPackage([]document.RequirementBinding{{
+		Reference:   "modrinth:friends-and-foes",
+		Requirement: document.Requirement{Selector: versionpkg.Any},
+	}}, nil, document.DependencyDormant)
 
 	both := []document.Package{qfapi, standalone, fabricUser}
 	if _, err := finalizeModules(both, quiltTestTarget()); err == nil {

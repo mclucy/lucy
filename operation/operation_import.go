@@ -368,7 +368,6 @@ func (s *Service) importSource(
 		Name:          name,
 		MCDRVersion:   opts.MCDRVersion,
 		Force:         force,
-		NoComments:    opts.NoComments,
 		Expectation:   opts.Expectation,
 		PromptRuntime: opts.PromptRuntime,
 		Trace:         opts.Trace,
@@ -599,7 +598,7 @@ func (s *Service) runTreeInstaller(
 	advisory := bootstrap.InstallerJavaAdvisory(installer)
 	lock := &document.Lock{Server: document.LockedServer{
 		Minecraft: installer.Minecraft,
-		Java:      document.NewLockedJava(advisory, nil),
+		Java:      document.LockedJava{Advisory: advisory},
 	}}
 	check, err := s.install.CheckJava(ctx, stage, lock)
 	if err != nil {

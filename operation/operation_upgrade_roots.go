@@ -34,7 +34,7 @@ func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, erro
 	var roots []upgradeRoot
 	for _, ecosystem := range sortedEcosystems(d.Server.Packages) {
 		for ref, requirement := range d.Server.Packages[ecosystem] {
-			if !requirement.IsEnabled() {
+			if requirement.State == document.RequirementDisabled {
 				continue
 			}
 			root, err := newUpgradeRoot(serverpkg.EnvironmentServer, ecosystem, ref, requirement, old)
@@ -46,7 +46,7 @@ func upgradeRoots(d *document.Manifest, old *document.Lock) ([]upgradeRoot, erro
 	}
 	if d.MCDR != nil {
 		for ref, requirement := range d.MCDR.Packages {
-			if !requirement.IsEnabled() {
+			if requirement.State == document.RequirementDisabled {
 				continue
 			}
 			root, err := newUpgradeRoot(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement, old)
@@ -107,7 +107,7 @@ func previousRootPackage(
 		if p.Environment != environment || p.Ecosystem != ecosystem {
 			continue
 		}
-		for _, binding := range p.Requirements {
+		for _, binding := range p.Requirements() {
 			if binding.Reference == ref {
 				return p
 			}
@@ -205,8 +205,9 @@ func upgradeTarget(old *document.Lock, coreModules []catalog.DescriptorModule) r
 // binding must keep the values its own section declares.
 func bindRootRequirements(d *document.Manifest, packages []document.Package) {
 	for i := range packages {
-		for j := range packages[i].Requirements {
-			binding := &packages[i].Requirements[j]
+		bindings := packages[i].Requirements()
+		for j := range bindings {
+			binding := &bindings[j]
 			_, requirement, ok := manifestRootRequirement(
 				d,
 				packages[i].Ecosystem,
@@ -215,10 +216,13 @@ func bindRootRequirements(d *document.Manifest, packages []document.Package) {
 			if !ok {
 				continue
 			}
-			binding.Selector = requirement.Selector
-			binding.FilePattern = requirement.FilePattern
-			binding.Enabled = requirement.IsEnabled()
+			binding.Requirement = requirement
 		}
+		packages[i].Binding = document.BindPackage(
+			bindings,
+			packages[i].Dependents(),
+			packages[i].Demand(),
+		)
 	}
 }
 
@@ -438,7 +442,7 @@ func (c *upgradeCatalogue) fallbackListing(
 		return nil, err
 	}
 	c.keep(previous, err)
-	locked.CompatibilityUnknown = true
+	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	return []upstream.Candidate{locked}, nil
 }
 
@@ -462,7 +466,7 @@ func lockedUpgradeCandidates(
 	if !ok {
 		return list
 	}
-	locked.CompatibilityUnknown = true
+	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	return []upstream.Candidate{locked}
 }
 

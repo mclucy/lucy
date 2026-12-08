@@ -332,7 +332,7 @@ func selectFiles(files []documentpkg.TrackedFile, request Request) ([]string, []
 	}
 	selected, skipped := make([]string, 0, len(files)), make([]string, 0)
 	for _, file := range files {
-		if (request.FromSource && file.RecoverURL == "") || (request.Operation == Recover && file.Hash == "") {
+		if (request.FromSource && file.RecoverURL() == "") || (request.Operation == Recover && file.Hash() == "") {
 			skipped = append(skipped, file.Path)
 			continue
 		}
@@ -347,7 +347,7 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 	file := documentpkg.TrackedFile{Path: path}
 	if previous != nil {
 		file = *previous
-		change.Revision = currentRevision(events, path, file.Hash).sequence
+		change.Revision = currentRevision(events, path, file.Hash()).sequence
 	}
 	if before.Exists {
 		change.BackupHash, change.BackupMode = before.Hash, before.Mode
@@ -357,9 +357,19 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 		if !before.Exists {
 			return change, after, fmt.Errorf("cannot track missing file %s", path)
 		}
-		file.Immutable, file.RecoverURL = request.Immutable, request.RecoverURL
-		if !request.NoHash {
-			file.Hash = before.Hash
+		switch {
+		case request.NoHash:
+			file.Policy = documentpkg.Observed{}
+		case request.RecoverURL != "":
+			drift := documentpkg.DriftAllowed
+			if request.Immutable {
+				drift = documentpkg.DriftWarn
+			}
+			file.Policy = documentpkg.Recoverable{Hash: before.Hash, URL: request.RecoverURL, Drift: drift}
+		case request.Immutable:
+			file.Policy = documentpkg.Immutable{Hash: before.Hash}
+		default:
+			file.Policy = documentpkg.Observed{Hash: before.Hash}
 		}
 	case Untrack:
 		return change, after, nil
@@ -376,9 +386,9 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 		} else if !before.Exists {
 			return change, after, fmt.Errorf("cannot accept missing file %s", path)
 		}
-		file.Hash = after.Hash
+		file.AcceptHash(after.Hash)
 	case Recover:
-		if file.Hash == "" {
+		if file.Hash() == "" {
 			return change, after, fmt.Errorf("file %s has no accepted hash to recover", path)
 		}
 		var err error
@@ -386,23 +396,23 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 		if err != nil {
 			return change, after, err
 		}
-		if revision := currentRevision(events, path, file.Hash); revision.mode != 0 {
+		if revision := currentRevision(events, path, file.Hash()); revision.mode != 0 {
 			after.Mode = uint32(revision.mode.Perm())
 		} else if before.Exists {
 			after.Mode = before.Mode
 		}
 	case Revert:
-		if file.Hash == "" {
+		if file.Hash() == "" {
 			return change, after, fmt.Errorf("file %s has no accepted revision", path)
 		}
-		revision, err := revertRevision(events, path, file.Hash, request.Hash, request.Revision)
+		revision, err := revertRevision(events, path, file.Hash(), request.Hash, request.Revision)
 		if err != nil {
 			return change, after, err
 		}
 		if err := verifyObject(store, revision.hash); err != nil {
 			return change, after, fmt.Errorf("historical backup unavailable for %s: %w", path, err)
 		}
-		file.Hash = revision.hash
+		file.AcceptHash(revision.hash)
 		after = image{Exists: true, Hash: revision.hash, Mode: uint32(revision.mode.Perm())}
 		if after.Mode == 0 {
 			after.Mode = 0o600
@@ -412,12 +422,12 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 		if !before.Exists {
 			return change, after, fmt.Errorf("cannot lock missing file %s", path)
 		}
-		file.Immutable, file.Hash = true, before.Hash
+		file.LockDigest(before.Hash)
 	case Unlock:
-		file.Immutable = false
+		file.UnlockDigest()
 	}
 	change.After = &file
-	if (request.Operation == Track || request.Operation == Update || request.Operation == Lock) && file.Hash != "" {
+	if (request.Operation == Track || request.Operation == Update || request.Operation == Lock) && file.Hash() != "" {
 		change.Parent = change.Revision
 		change.Revision = sequence
 		change.Accepted = true
@@ -467,11 +477,12 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 
 func sourceImage(ctx context.Context, client *http.Client, store *cas.Store, file documentpkg.TrackedFile, update, offline bool) (result image, resultErr error) {
 	if !update {
-		if err := verifyObject(store, file.Hash); err == nil {
-			return image{Exists: true, Hash: file.Hash, Mode: 0o600}, nil
+		if hash := file.Hash(); verifyObject(store, hash) == nil {
+			return image{Exists: true, Hash: hash, Mode: 0o600}, nil
 		}
 	}
-	if offline || file.RecoverURL == "" {
+	url := file.RecoverURL()
+	if offline || url == "" {
 		return result, fmt.Errorf("no verified local backup or recovery source for %s", file.Path)
 	}
 	if client == nil {
@@ -479,7 +490,7 @@ func sourceImage(ctx context.Context, client *http.Client, store *cas.Store, fil
 	}
 	ctx, cancel := context.WithTimeout(ctx, recoveryTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, file.RecoverURL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return result, err
 	}
@@ -501,7 +512,7 @@ func sourceImage(ctx context.Context, client *http.Client, store *cas.Store, fil
 	}
 	var expected *cas.Digest
 	if !update {
-		digest, err := cas.ParseDigest(file.Hash)
+		digest, err := cas.ParseDigest(file.Hash())
 		if err != nil {
 			return result, err
 		}

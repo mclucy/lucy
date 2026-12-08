@@ -38,8 +38,8 @@ func TestReferencesIncludesPendingTransaction(t *testing.T) {
 			Changes: []Change{
 				{
 					Path:       "a.txt",
-					Before:     &documentpkg.TrackedFile{Path: "a.txt", Hash: before},
-					After:      &documentpkg.TrackedFile{Path: "a.txt", Hash: after},
+					Before:     &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: before}},
+					After:      &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: after}},
 					BackupHash: backup,
 				},
 			},
@@ -160,7 +160,7 @@ func TestReclaimObjectsKeepsReferencesAndExcludesOwnState(t *testing.T) {
 	writePendingTransaction(t, root, transaction{
 		Event: Event{
 			Changes: []Change{
-				{Path: "a.txt", After: &documentpkg.TrackedFile{Path: "a.txt", Hash: keepObject.Digest.String()}},
+				{Path: "a.txt", After: &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: keepObject.Digest.String()}}},
 			},
 		},
 	})

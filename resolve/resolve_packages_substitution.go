@@ -84,8 +84,8 @@ func (s *selectionState) supersede(
 	for _, other := range s.keys() {
 		dependency := s.chosen[other]
 		if other == key ||
-			!dependency.Dependency ||
-			len(dependency.Requirements) > 0 ||
+			dependency.Demand() != document.DependencyRequired ||
+			len(dependency.Requirements()) > 0 ||
 			s.pinned[other] ||
 			dependency.Artifact.Filename == "" {
 			continue
@@ -94,7 +94,7 @@ func (s *selectionState) supersede(
 			continue
 		}
 		branches = append(branches, s.remove(other))
-		dependents = append(dependents, dependency.DependencyOf...)
+		dependents = append(dependents, dependency.Dependents()...)
 	}
 	if len(branches) == 0 {
 		return nil
@@ -126,13 +126,13 @@ func withDependents(p document.Package, dependents []catalog.Ref) document.Packa
 	if len(dependents) == 0 {
 		return p
 	}
-	p.Dependency = true
-	p.DependencyOf = slices.Clone(p.DependencyOf)
+	sources := slices.Clone(p.Dependents())
 	for _, dependent := range dependents {
-		if !slices.Contains(p.DependencyOf, dependent) {
-			p.DependencyOf = append(p.DependencyOf, dependent)
+		if !slices.Contains(sources, dependent) {
+			sources = append(sources, dependent)
 		}
 	}
+	p.Binding = document.BindPackage(p.Requirements(), sources, document.DependencyRequired)
 	return p
 }
 

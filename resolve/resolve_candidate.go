@@ -42,7 +42,7 @@ func decideCandidate(
 	// the dependent did not name can still satisfy the dependency.
 	constrained := false
 	for _, requirement := range request.requirements {
-		if !requirement.Enabled {
+		if requirement.State == document.RequirementDisabled {
 			continue
 		}
 		constrained = true
@@ -68,7 +68,7 @@ func decideCandidate(
 			if !match {
 				reject(RejectionFilePattern, requirement.FilePattern)
 			}
-		} else if !candidate.PrimaryFile && !keepsLockedFile(request, candidate) {
+		} else if candidate.FileRole != upstream.FilePrimary && !keepsLockedFile(request, candidate) {
 			// Only the primary file answers an unconstrained requirement. The
 			// lock records the file an earlier resolution or adoption chose,
 			// and that variant must stay eligible so a later resolution does
@@ -80,7 +80,7 @@ func decideCandidate(
 	// binding rejects the extra files a release publishes: the sources and dev
 	// jars carry a readable descriptor and would otherwise win the version race
 	// on publication date alone.
-	if !constrained && !candidate.PrimaryFile {
+	if !constrained && candidate.FileRole != upstream.FilePrimary {
 		reject(RejectionPrimaryFile, "")
 	}
 	return decision, nil
@@ -132,7 +132,7 @@ func preferReleaseBuilds(
 	}
 	prefer := false
 	for _, requirement := range requirements {
-		if !requirement.Enabled {
+		if requirement.State == document.RequirementDisabled {
 			continue
 		}
 		if requirement.Selector == versionpkg.Any || requirement.Selector == "" {
@@ -186,34 +186,10 @@ func preferReleaseHints(
 	return ordered
 }
 
-// candidateProvenance records the metadata a provider could not establish for
-// one candidate. It follows the selected artifact so resolution can report the
-// gap instead of letting missing metadata read as a negative answer.
-type candidateProvenance struct {
-	dependenciesUnknown  bool
-	compatibilityUnknown bool
-}
-
-// provenanceKey is the persisted candidate identity. URL is deliberately
-// excluded: merging selections keeps the artifact identity, not any mirror
-// the provider happened to return.
-func provenanceKey(
-	provider catalog.Provider,
-	ecosystem catalog.Ecosystem,
-	projectID, releaseID, fileID string,
-) string {
-	return provider.String() + "|" + ecosystem.String() + "|" +
-		projectID + "|" + releaseID + "|" + fileID
-}
-
-func packageProvenanceKey(p document.Package) string {
-	return provenanceKey(p.Provider, p.Ecosystem, p.ProjectID, p.ReleaseID, p.FileID)
-}
-
 // packageReference prefers the declared reference, which keeps a provider's
 // canonical project ID from replacing the identity the user wrote.
 func packageReference(p document.Package) string {
-	for _, requirement := range p.Requirements {
+	for _, requirement := range p.Requirements() {
 		if requirement.Reference != "" {
 			return requirement.Reference
 		}
@@ -226,18 +202,16 @@ func packageReference(p document.Package) string {
 // "none".
 func provenanceWarnings(
 	packages []document.Package,
-	provenance map[string]candidateProvenance,
 	target Target,
 	expandDependencies bool,
 ) []error {
 	var warnings []error
 	for _, p := range packages {
-		entry, known := provenance[packageProvenanceKey(p)]
-		if !known {
+		if p.Knowledge == upstream.KnowledgeKnown {
 			continue
 		}
 		reference := packageReference(p)
-		if entry.dependenciesUnknown && expandDependencies {
+		if p.Knowledge&upstream.KnowledgeDependenciesUnknown != 0 && expandDependencies {
 			warnings = append(warnings, fmt.Errorf(
 				"%s %s: %s does not report the dependencies of this build; Lucy did not add them",
 				reference,
@@ -245,7 +219,7 @@ func provenanceWarnings(
 				p.Provider.Title(),
 			))
 		}
-		if entry.compatibilityUnknown {
+		if p.Knowledge&upstream.KnowledgeCompatibilityUnknown != 0 {
 			warnings = append(warnings, fmt.Errorf(
 				"%s %s: %s has no compatibility data for Minecraft %s (%s); Lucy selected it anyway",
 				reference,
@@ -435,7 +409,7 @@ func (c *AnalysisCache) SeedPrevious(previous []document.Package, previousTarget
 	defer c.mu.Unlock()
 	for i := range previous {
 		p := &previous[i]
-		if p.Artifact.Filename == "" || len(p.Artifact.Modules) == 0 || p.ModulesSuperseded {
+		if p.Artifact.Filename == "" || len(p.Artifact.Modules) == 0 || p.ModuleCoverage == document.ModuleCoverageFiltered {
 			continue
 		}
 		loader := target.DescriptorLoader(p.Ecosystem)

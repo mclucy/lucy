@@ -100,7 +100,7 @@ func TestPackagesCanonicalAliasesCompatibleSelectorsBacktrack(t *testing.T) {
 		t.Fatalf("Packages() selected %s, want the older candidate that satisfies both selectors", selected.Version)
 	}
 	for _, reference := range []string{"modrinth:alias-slug", "modrinth:canonical"} {
-		if !slices.ContainsFunc(selected.Requirements, func(b document.RequirementBinding) bool {
+		if !slices.ContainsFunc(selected.Requirements(), func(b document.RequirementBinding) bool {
 			return b.Reference == reference
 		}) {
 			t.Fatalf("selection is missing the %s requirement binding", reference)
@@ -131,13 +131,12 @@ func TestPackagesWithOptionalDiscoversCataloguedOptionalDependency(t *testing.T)
 			Version:   versionpkg.Version("1.0.0"),
 			Filename:  "root-0.jar",
 		},
-		Channel:             upstream.ReleaseChannelRelease,
-		DependenciesUnknown: true,
-		Requirements: []document.RequirementBinding{{
-			Reference: "modrinth:root",
-			Selector:  versionpkg.Any,
-			Enabled:   true,
-		}},
+		Channel:   upstream.ReleaseChannelRelease,
+		Knowledge: upstream.KnowledgeDependenciesUnknown,
+		Binding: document.BindPackage([]document.RequirementBinding{{
+			Reference:   "modrinth:root",
+			Requirement: document.Requirement{Selector: versionpkg.Any},
+		}}, nil, document.DependencyDormant),
 	}}
 
 	out, warnings, err := resolve.Packages(resolve.PackagesRequest{
@@ -169,7 +168,7 @@ func TestPackagesWithOptionalDiscoversCataloguedOptionalDependency(t *testing.T)
 		t.Fatal("Packages() did not discover the catalogued optional dependency")
 	}
 	if slices.ContainsFunc(out, func(p document.Package) bool {
-		return p.ProjectID == "root" && p.DependenciesUnknown
+		return p.ProjectID == "root" && p.Knowledge&upstream.KnowledgeDependenciesUnknown != 0
 	}) {
 		t.Fatal("Packages() kept the incomplete pin metadata instead of the catalogue answer")
 	}

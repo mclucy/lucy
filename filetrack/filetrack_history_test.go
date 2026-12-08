@@ -16,7 +16,7 @@ func historyEvent(hash string) Event {
 		Changes: []Change{
 			{
 				Path:     "a.txt",
-				After:    &documentpkg.TrackedFile{Path: "a.txt", Hash: hash},
+				After:    &documentpkg.TrackedFile{Path: "a.txt", Policy: documentpkg.Observed{Hash: hash}},
 				Accepted: true,
 				Revision: 1,
 				Mode:     0o644,
@@ -52,7 +52,7 @@ func TestValidateEvent(t *testing.T) {
 	next.Changes[0].Revision = 2
 	next.Changes[0].Parent = 1
 	next.Changes[0].Mode = 0o600
-	next.Changes[0].After.Hash = behaviorDigest([]byte("revised contents"))
+	next.Changes[0].After.AcceptHash(behaviorDigest([]byte("revised contents")))
 
 	tests := []struct {
 		name     string
@@ -174,7 +174,7 @@ func TestValidateEvent(t *testing.T) {
 			name: "accepted without hash",
 			event: func() Event {
 				event := cloneHistoryEvent(valid)
-				event.Changes[0].After.Hash = ""
+				event.Changes[0].After.AcceptHash("")
 				return event
 			}(),
 			wantErr: true,
@@ -249,7 +249,7 @@ func TestHistoryRevisionNavigation(t *testing.T) {
 	second.ID = "event-2"
 	second.Changes[0].Revision = 2
 	second.Changes[0].Parent = 1
-	second.Changes[0].After.Hash = secondHash
+	second.Changes[0].After.AcceptHash(secondHash)
 	events := []Event{first, second}
 
 	revision, ok := revisionAt(events, "a.txt", 1)

@@ -134,7 +134,7 @@ func addDocumentReferences(
 		return err
 	}
 	for _, declaration := range declarations {
-		if err := addHash(referenced, declaration.Hash); err != nil {
+		if err := addHash(referenced, declaration.Hash()); err != nil {
 			return err
 		}
 	}
@@ -147,7 +147,7 @@ func addChangeReferences(referenced map[cas.Digest]struct{}, changes []Change) e
 			if state == nil {
 				continue
 			}
-			if err := addHash(referenced, state.Hash); err != nil {
+			if err := addHash(referenced, state.Hash()); err != nil {
 				return err
 			}
 		}

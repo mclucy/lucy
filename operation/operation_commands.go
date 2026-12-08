@@ -29,7 +29,6 @@ type InitOptions struct {
 	Name        string
 	MCDRVersion string
 	Force       bool
-	NoComments  bool
 	// Expectation narrows the observed installations by product and version
 	// for this initialization only; it is never persisted.
 	Expectation *discovery.Expectation
@@ -236,13 +235,13 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 			// A bare add enables an existing declaration without discarding
 			// its version pin or file pattern. Explicit selectors still edit it.
 			explicit := strings.Contains(raw, "@")
-			if existing.IsEnabled() && (!explicit || selector == existing.Selector) {
+			if (existing.State == documentpkg.RequirementEnabled) && (!explicit || selector == existing.Selector) {
 				continue
 			}
 			if explicit {
 				existing.Selector = selector
 			}
-			existing.Enabled = new(true)
+			existing.State = documentpkg.RequirementEnabled
 			packages[ref] = existing
 		} else {
 			if packages == nil {
@@ -253,7 +252,7 @@ func (s *Service) Add(ctx context.Context, root string, args []string, ecosystem
 					d.Server.Packages[ecosystem] = packages
 				}
 			}
-			packages[ref] = documentpkg.Requirement{Selector: selector, Enabled: new(true)}
+			packages[ref] = documentpkg.Requirement{Selector: selector}
 		}
 		opts.PublishManifest = true
 	}

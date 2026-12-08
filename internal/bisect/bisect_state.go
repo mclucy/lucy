@@ -607,8 +607,10 @@ func setRequirementEnabled(doc *document.Manifest, mod Mod, enabled bool) bool {
 	if !ok {
 		return false
 	}
-	value := enabled
-	requirement.Enabled = &value
+	requirement.State = document.RequirementDisabled
+	if enabled {
+		requirement.State = document.RequirementEnabled
+	}
 	packages[mod.Reference] = requirement
 	return true
 }

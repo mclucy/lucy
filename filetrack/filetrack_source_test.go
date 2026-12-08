@@ -24,9 +24,12 @@ func TestSourceImageRejectsMismatchedContents(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	file := documentpkg.TrackedFile{
-		Path:       "config/rules.txt",
-		Hash:       behaviorDigest([]byte("accepted contents")),
-		RecoverURL: server.URL,
+		Path: "config/rules.txt",
+		Policy: documentpkg.Recoverable{
+			Hash:  behaviorDigest([]byte("accepted contents")),
+			URL:   server.URL,
+			Drift: documentpkg.DriftAllowed,
+		},
 	}
 	if _, err := sourceImage(t.Context(), server.Client(), store, file, false, false); err == nil {
 		t.Fatal("sourceImage accepted contents that do not match the accepted digest")
@@ -51,9 +54,12 @@ func TestSourceImageRequiresClientForRemoteSource(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	file := documentpkg.TrackedFile{
-		Path:       "config/rules.txt",
-		Hash:       behaviorDigest([]byte("accepted contents")),
-		RecoverURL: "https://example.com/rules.txt",
+		Path: "config/rules.txt",
+		Policy: documentpkg.Recoverable{
+			Hash:  behaviorDigest([]byte("accepted contents")),
+			URL:   "https://example.com/rules.txt",
+			Drift: documentpkg.DriftAllowed,
+		},
 	}
 	if _, err := sourceImage(t.Context(), nil, store, file, false, false); err == nil ||
 		!strings.Contains(err.Error(), "requires an HTTP client") {

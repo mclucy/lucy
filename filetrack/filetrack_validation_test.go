@@ -119,8 +119,8 @@ func TestValidateRequest(t *testing.T) {
 func TestSelectFiles(t *testing.T) {
 	t.Parallel()
 	declared := []documentpkg.TrackedFile{
-		{Path: "a.txt", Hash: behaviorDigest([]byte("a"))},
-		{Path: "b.txt", Hash: behaviorDigest([]byte("b")), RecoverURL: "https://example.com/b.txt"},
+		{Path: "a.txt", Policy: documentpkg.Observed{Hash: behaviorDigest([]byte("a"))}},
+		{Path: "b.txt", Policy: documentpkg.Recoverable{Hash: behaviorDigest([]byte("b")), URL: "https://example.com/b.txt", Drift: documentpkg.DriftAllowed}},
 		{Path: "c.txt"},
 	}
 	tests := []struct {

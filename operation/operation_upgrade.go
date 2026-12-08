@@ -283,7 +283,7 @@ func selectedRootPackage(packages []document.Package, root upgradeRoot) *documen
 		if p.Environment != root.Environment || p.Ecosystem != root.Ecosystem {
 			continue
 		}
-		for _, binding := range p.Requirements {
+		for _, binding := range p.Requirements() {
 			if binding.Reference == root.Reference {
 				return p
 			}
@@ -371,7 +371,7 @@ func (s *Service) upgradePreflight(
 		}
 		return 0, fmt.Errorf("Java %d is required; run lucy install --java", check.Target)
 	}
-	if old.Server.Java.Version != 0 || check.Source == javaruntime.SourceConfigured {
+	if old.Server.Java.Selection.Major() != 0 || check.Source == javaruntime.SourceConfigured {
 		return check.Runtime.Major, nil
 	}
 	return 0, nil

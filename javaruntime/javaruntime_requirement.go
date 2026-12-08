@@ -88,8 +88,8 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 	settings := lock.Server.Java
 	r := Requirement{
 		Advisory:     settings.Advisory,
-		Version:      settings.Version,
-		Distribution: settings.Distribution,
+		Version:      settings.Selection.Major(),
+		Distribution: settings.Selection.Distribution(),
 	}
 	advisory := settings.Advisory
 	r.Constraints = append(r.Constraints, Constraint{
@@ -98,7 +98,7 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 		kind:       constraintAdvisory,
 		accepts:    func(major int) bool { return major >= advisory },
 	})
-	if pinned := settings.Version; pinned != 0 {
+	if pinned := r.Version; pinned != 0 {
 		r.Constraints = append(r.Constraints, Constraint{
 			Source:     document.ManifestFilename,
 			Expression: strconv.Itoa(pinned),

@@ -535,17 +535,8 @@ func (s *Service) publishInitialization(
 		runtimeFiles = runtimeObserved.files
 	}
 
-	manifestFile := documentpkg.ManifestFile(root)
-	if opts.Force {
-		manifestFile = manifestFile.WithoutMerge()
-	}
-	if opts.NoComments {
-		manifestFile = manifestFile.WithEncoder(
-			(*documentpkg.Manifest).PlainBytes,
-		)
-	}
 	var manifestMerge func([]byte) ([]byte, error)
-	if !opts.Force && !opts.NoComments {
+	if !opts.Force {
 		manifestMerge = manifest.MergeBytes
 	}
 	publishLock := resolved != old
@@ -557,18 +548,16 @@ func (s *Service) publishInitialization(
 	// resolution materialized while the workspace still had no visible lock.
 	var committedErr *install.CommittedError
 	adoptWarnings, adoptErr := install.AdoptExistingWorkspace(root, install.AdoptOptions{
-		Manifest:     manifest,
-		Lock:         resolved,
-		Image:        image,
-		RuntimeFiles: runtimeFiles,
-		Packages:     adoptedPackages,
-		Logger:       s.logger,
-		PublishLock:  publishLock,
-		ManifestSnapshot: func() ([]byte, error) {
-			return manifestFile.Snapshot(manifest)
-		},
-		ManifestMerge: manifestMerge,
-		Preconditions: documents,
+		Manifest:         manifest,
+		Lock:             resolved,
+		Image:            image,
+		RuntimeFiles:     runtimeFiles,
+		Packages:         adoptedPackages,
+		Logger:           s.logger,
+		PublishLock:      publishLock,
+		ManifestSnapshot: manifest.CanonicalBytes,
+		ManifestMerge:    manifestMerge,
+		Preconditions:    documents,
 	})
 	if adoptErr != nil && !errors.As(adoptErr, &committedErr) {
 		return initResult(observed), adoptErr

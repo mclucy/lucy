@@ -146,7 +146,7 @@ func TestFileCommandsPreserveRuntimePinsAndReceipt(t *testing.T) {
 		t.Fatalf("the lock is not current after the file change: %s", current.ManifestFingerprint)
 	}
 	if len(current.Files) != 1 || current.Files[0].Path != "config/rules.txt" ||
-		current.Files[0].Immutable {
+		current.Files[0].Immutable() {
 		t.Fatalf("the lock did not publish the declaration: %+v", current.Files)
 	}
 	receiptBytes := operationTestRead(t, root, ".lucy/install.yaml")
@@ -259,8 +259,8 @@ func TestInstallProvisionsMissingTrackedFileFromCAS(t *testing.T) {
 				t.Fatal("provisioning touched the installed core")
 			}
 			statuses, err := filetrack.Inspect(root, []document.TrackedFile{{
-				Path: "config/rules.txt",
-				Hash: "sha256:" + operationTestDigest(rules),
+				Path:   "config/rules.txt",
+				Policy: document.Observed{Hash: "sha256:" + operationTestDigest(rules)},
 			}})
 			if err != nil {
 				t.Fatalf("inspect provisioned file: %v", err)
@@ -321,9 +321,8 @@ func TestInstallReportsImmutableDriftWithoutRestoring(t *testing.T) {
 		t.Fatal("the warned install touched the installed core")
 	}
 	statuses, err := filetrack.Inspect(root, []document.TrackedFile{{
-		Path:      "config/rules.txt",
-		Immutable: true,
-		Hash:      "sha256:" + operationTestDigest(rules),
+		Path:   "config/rules.txt",
+		Policy: document.Immutable{Hash: "sha256:" + operationTestDigest(rules)},
 	}})
 	if err != nil {
 		t.Fatalf("inspect drift: %v", err)
@@ -366,7 +365,7 @@ func TestFileOnlyChangeKeepsStaleLockStale(t *testing.T) {
 	if fresh.ManifestFingerprint != stale.ManifestFingerprint {
 		t.Fatalf("a file-only change stamped a fresh fingerprint onto a stale lock: %s", fresh.ManifestFingerprint)
 	}
-	if len(fresh.Files) != 1 || fresh.Files[0].Path != "config/rules.txt" || !fresh.Files[0].Immutable {
+	if len(fresh.Files) != 1 || fresh.Files[0].Path != "config/rules.txt" || !fresh.Files[0].Immutable() {
 		t.Fatalf("the file-only change lost the declaration: %+v", fresh.Files)
 	}
 	if !reflect.DeepEqual(fresh.Server, lock.Server) {

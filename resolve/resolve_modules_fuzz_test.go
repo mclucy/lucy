@@ -379,12 +379,11 @@ func moduleFixture(t *testing.T, scenario moduleScenario, demand bool) *catalogu
 }
 
 func moduleManifest(demand bool) *document.Manifest {
-	disabled := false
 	packages := make(map[string]document.Requirement, len(fuzzProjectNames))
 	for p, name := range fuzzProjectNames {
 		requirement := document.Requirement{Selector: versionpkg.Any}
 		if demand && p == 1 {
-			requirement.Enabled = &disabled
+			requirement.State = document.RequirementDisabled
 		}
 		packages["modrinth:"+name] = requirement
 	}
@@ -648,7 +647,7 @@ func validateModuleBindings(demand bool, out []document.Package) error {
 			return fmt.Errorf(
 				"selected %s is not enabled for installation; requirements = %#v",
 				pkg.ProjectID,
-				pkg.Requirements,
+				pkg.Requirements(),
 			)
 		}
 		name := fuzzProjectNames[project]
@@ -656,30 +655,28 @@ func validateModuleBindings(demand bool, out []document.Package) error {
 			// The disabled direct declaration stays on the package alongside
 			// the dependency demand that selected it.
 			direct := document.RequirementBinding{
-				Reference: "modrinth:" + name,
-				Selector:  versionpkg.Any,
-				Enabled:   false,
+				Reference:   "modrinth:" + name,
+				Requirement: document.Requirement{Selector: versionpkg.Any, State: document.RequirementDisabled},
 			}
-			if !slices.Contains(pkg.Requirements, direct) {
+			if !slices.Contains(pkg.Requirements(), direct) {
 				return fmt.Errorf(
 					"selected %s lost its disabled direct binding; requirements = %#v",
 					pkg.ProjectID,
-					pkg.Requirements,
+					pkg.Requirements(),
 				)
 			}
 			continue
 		}
 		want := document.RequirementBinding{
-			Reference: "modrinth:" + name,
-			Selector:  versionpkg.Any,
-			Enabled:   true,
+			Reference:   "modrinth:" + name,
+			Requirement: document.Requirement{Selector: versionpkg.Any},
 		}
-		if !slices.Contains(pkg.Requirements, want) {
+		if !slices.Contains(pkg.Requirements(), want) {
 			return fmt.Errorf(
 				"selected %s lost its direct binding %#v; requirements = %#v",
 				pkg.ProjectID,
 				want,
-				pkg.Requirements,
+				pkg.Requirements(),
 			)
 		}
 	}

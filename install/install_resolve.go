@@ -104,7 +104,7 @@ func (s *Service) resolveInstall(
 			Artifact:    core.Artifact,
 			Bootstrap:   core.Bootstrap,
 			Inputs:      core.Inputs,
-			Java:        document.NewLockedJava(core.JavaAdvisory, d.Server.Java),
+			Java:        document.LockedJava{Advisory: core.JavaAdvisory, Selection: d.Server.Java},
 		},
 		Packages: []document.Package{},
 		Files:    slices.Clone(d.Files),
@@ -245,22 +245,14 @@ func (s *Service) resolveInstall(
 	resolved.Packages = packages
 	if opts.WithOptional {
 		for _, p := range packages {
-			for _, request := range p.Requirements {
+			for _, request := range p.Requirements() {
 				if p.Environment == server.EnvironmentMCDR {
-					d.MCDR.Packages[request.Reference] = document.Requirement{
-						Selector:    request.Selector,
-						FilePattern: request.FilePattern,
-						Enabled:     new(request.Enabled),
-					}
+					d.MCDR.Packages[request.Reference] = request.Requirement
 				} else {
 					if d.Server.Packages[p.Ecosystem] == nil {
 						d.Server.Packages[p.Ecosystem] = map[string]document.Requirement{}
 					}
-					d.Server.Packages[p.Ecosystem][request.Reference] = document.Requirement{
-						Selector:    request.Selector,
-						FilePattern: request.FilePattern,
-						Enabled:     new(request.Enabled),
-					}
+					d.Server.Packages[p.Ecosystem][request.Reference] = request.Requirement
 				}
 			}
 		}

@@ -29,6 +29,10 @@ func lockRelativeDirectory(value string) bool {
 }
 
 func lockDocument(directory, tracked, pinVersion, selector string, enabled bool) *documentpkg.Lock {
+	state := documentpkg.RequirementEnabled
+	if !enabled {
+		state = documentpkg.RequirementDisabled
+	}
 	return &documentpkg.Lock{
 		SchemaVersion:       documentpkg.LockSchemaVersion,
 		ManifestFingerprint: "sha256:manifest",
@@ -57,11 +61,10 @@ func lockDocument(directory, tracked, pinVersion, selector string, enabled bool)
 				Filename:  "sodium.jar",
 				Hashes:    map[string]string{"sha256": acceptedDigest},
 			},
-			Requirements: []documentpkg.RequirementBinding{{
-				Reference: "modrinth:sodium",
-				Selector:  versionpkg.Version(selector),
-				Enabled:   enabled,
-			}},
+			Binding: documentpkg.BindPackage([]documentpkg.RequirementBinding{{
+				Reference:   "modrinth:sodium",
+				Requirement: documentpkg.Requirement{Selector: versionpkg.Version(selector), State: state},
+			}}, nil, documentpkg.DependencyDormant),
 		}},
 		Files: []documentpkg.TrackedFile{{Path: tracked}},
 	}
@@ -94,7 +97,13 @@ func FuzzLockReplayPersistence(f *testing.F) {
 		selector = printable(selector)
 
 		document := lockDocument(directory, tracked, pinVersion, selector, enabled)
-		document.Packages[0].Dependency = dependency
+		if dependency {
+			pkg := &document.Packages[0]
+			pkg.Binding = documentpkg.BindPackage(pkg.Requirements(), []catalog.Ref{{
+				Provider: catalog.ProviderModrinth,
+				Name:     "consumer",
+			}}, documentpkg.DependencyRequired)
+		}
 		wantPath, pathOK := portablePath(tracked)
 		pin := versionpkg.Version(pinVersion)
 		concretePin := pinVersion != "" && !pin.CanInfer() && !pin.IsInvalid()
@@ -136,7 +145,7 @@ func FuzzLockReplayPersistence(f *testing.F) {
 		if decoded.Server.Directory != directory {
 			t.Fatalf("directory = %q, want %q", decoded.Server.Directory, directory)
 		}
-		if len(decoded.Packages) != 1 || len(decoded.Packages[0].Requirements) != 1 {
+		if len(decoded.Packages) != 1 || len(decoded.Packages[0].Requirements()) != 1 {
 			t.Fatalf("packages = %+v, want one package with one binding", decoded.Packages)
 		}
 		pkg := decoded.Packages[0]
@@ -147,10 +156,10 @@ func FuzzLockReplayPersistence(f *testing.F) {
 			pkg.Artifact.Hashes["sha256"] != acceptedDigest {
 			t.Fatalf("pinned artifact = %+v", pkg.Artifact)
 		}
-		binding := pkg.Requirements[0]
+		binding := pkg.Requirements()[0]
 		if binding.Reference != "modrinth:sodium" ||
 			binding.Selector != versionpkg.Version(selector) ||
-			binding.Enabled != enabled {
+			(binding.State == documentpkg.RequirementEnabled) != enabled {
 			t.Fatalf("binding = %+v", binding)
 		}
 		if wantEnabled := enabled || dependency; pkg.Enabled() != wantEnabled {
@@ -186,21 +195,22 @@ func FuzzLockReplayPersistence(f *testing.F) {
 }
 
 // FuzzLockJavaDistributionReplay protects the replay boundary for Java
-// distributions: a spelling ParseDistribution accepts must decode to its
+// distributions: a spelling ParseJavaDistribution accepts must decode to its
 // canonical form, survive Snapshot/Decode, and accept a matching runtime
 // through the same RequirementOf/Misses path installation uses.
 func FuzzLockJavaDistributionReplay(f *testing.F) {
 	for _, spelling := range []string{
-		"", "any", "ANY", "temurin", "TEMURIN", "Temurin", " zulu ", "bogus",
+		"", "any", "ANY", "auto", "temurin", "TEMURIN", "Temurin", " zulu ", "bogus",
 	} {
 		f.Add(spelling)
 	}
 	f.Fuzz(func(t *testing.T, spelling string) {
 		spelling = printable(spelling)
-		canonical, supported := javapkg.ParseDistribution(spelling)
+		canonical, parseErr := documentpkg.ParseJavaDistribution(spelling)
+		supported := parseErr == nil
 
 		document := lockDocument(".", "config/server.properties", "1.0.0", ">=1.0", true)
-		document.Server.Java.Distribution = javapkg.Distribution(spelling)
+		document.Server.Java.Selection = documentpkg.SelectJava(0, javapkg.Distribution(spelling))
 		raw, err := yaml.Dump(document)
 		if err != nil {
 			t.Fatalf("marshal lock with distribution %q: %v", spelling, err)
@@ -215,10 +225,10 @@ func FuzzLockJavaDistributionReplay(f *testing.F) {
 		if err != nil {
 			t.Fatalf("lock rejected supported Java distribution %q: %v", spelling, err)
 		}
-		if decoded.Server.Java.Distribution != canonical {
+		if decoded.Server.Java.Selection.Distribution() != canonical {
 			t.Fatalf(
 				"decoded distribution = %q, want canonical %q for %q",
-				decoded.Server.Java.Distribution, canonical, spelling,
+				decoded.Server.Java.Selection.Distribution(), canonical, spelling,
 			)
 		}
 
@@ -230,10 +240,10 @@ func FuzzLockJavaDistributionReplay(f *testing.F) {
 		if err != nil {
 			t.Fatalf("decode lock snapshot: %v", err)
 		}
-		if replayed.Server.Java.Distribution != canonical {
+		if replayed.Server.Java.Selection.Distribution() != canonical {
 			t.Fatalf(
 				"snapshot distribution = %q, want canonical %q for %q",
-				replayed.Server.Java.Distribution, canonical, spelling,
+				replayed.Server.Java.Selection.Distribution(), canonical, spelling,
 			)
 		}
 

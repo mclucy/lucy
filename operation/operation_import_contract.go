@@ -16,7 +16,6 @@ type ImportOptions struct {
 	Directory     string
 	Name          string
 	MCDRVersion   string
-	NoComments    bool
 	SHA256        string
 	Expectation   *discovery.Expectation
 	PromptRuntime func(discovery.Result) (*discovery.Installation, error)

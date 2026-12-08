@@ -13,7 +13,7 @@ Package `document` owns the persisted server specification files: the manifest d
 - **Semantic Fingerprints**: Document `Fingerprint()` methods produce a `sha256:<hex>` digest over deterministic JSON of normalized content.
   - Manifest fingerprint excludes the server name so renaming does not invalidate resolution.
   - Lock fingerprint normalizes declaration order and canonical forms so formatting variations do not change identity.
-- **Comment-Preserving Codec**: `Commenter` renders fresh documents with schema directives and documentation comments. Its `Merge` path updates existing YAML trees while preserving user comments and filling empty comment slots from struct tags.
+- **Comment-Preserving Codec**: `MergeYAML` rewrites an existing YAML tree in place and keeps every comment it carries; fresh documents are plain `yaml.Dump` output. Union-typed fields (`JavaSelection`, `Binding`, `FilePolicy`) decode at this boundary through their custom YAML hooks, so the persisted document stays human-readable.
 - **YAML Types**: Codecs and custom hooks use `go.yaml.in/yaml/v4`. Every `yaml.Node` hook must use that package's type; mixing major-version node types causes a migration error rather than invoking the hook.
 - **Path Safety**: Normalization and validation enforce safe relative paths and reject path traversal before persistence.
 

@@ -30,7 +30,7 @@ func renameWorkspace(t *testing.T) (string, *document.Manifest) {
 				Product:        serverpkg.ProductPaper,
 				ProductVersion: "1.21.4",
 			},
-			Java: &document.ManifestJava{Version: 21},
+			Java: document.SelectJava(21, ""),
 			Packages: map[catalog.Ecosystem]map[string]document.Requirement{
 				catalog.EcosystemPaper: {
 					"modrinth:essentialsx": {
@@ -48,8 +48,8 @@ func renameWorkspace(t *testing.T) (string, *document.Manifest) {
 			},
 		},
 		Files: []document.TrackedFile{{
-			Path: "server.properties",
-			Hash: "sha256:" + strings.Repeat("a", 64),
+			Path:   "server.properties",
+			Policy: document.Observed{Hash: "sha256:" + strings.Repeat("a", 64)},
 		}},
 	}
 	if err := document.ManifestFile(root).Write(declared); err != nil {

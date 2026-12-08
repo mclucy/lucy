@@ -237,15 +237,11 @@ func (s *Service) Downgrade(
 func recordResolvedRequirements(d *document.Manifest, packages []document.Package) error {
 	for i := range packages {
 		p := &packages[i]
-		for _, requirement := range p.Requirements {
+		for _, requirement := range p.Requirements() {
 			if _, _, declared := manifestRootRequirement(d, p.Ecosystem, requirement.Reference); declared {
 				continue
 			}
-			recorded := document.Requirement{
-				Selector:    requirement.Selector,
-				FilePattern: requirement.FilePattern,
-				Enabled:     new(requirement.Enabled),
-			}
+			recorded := requirement.Requirement
 			if p.Environment == serverpkg.EnvironmentMCDR {
 				if d.MCDR == nil {
 					return fmt.Errorf("resolution selected MCDR package %s but the manifest has no MCDR runtime", p.ProjectID)

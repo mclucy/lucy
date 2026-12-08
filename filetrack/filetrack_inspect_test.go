@@ -46,7 +46,7 @@ func TestProvisionRestoresMissingAcceptedFileFromLocalStore(t *testing.T) {
 	diagnostics, err := NewService(nil, nil).Provision(
 		t.Context(),
 		root,
-		[]documentpkg.TrackedFile{{Path: "config/rules.txt", Hash: hash}},
+		[]documentpkg.TrackedFile{{Path: "config/rules.txt", Policy: documentpkg.Observed{Hash: hash}}},
 		true,
 	)
 	if err != nil {
@@ -100,13 +100,16 @@ func TestProvisionPreservesPresentFilesAndReportsImmutableDrift(t *testing.T) {
 			t.Parallel()
 			root := provisionWorkspace(t)
 			behaviorWrite(t, root, "config/rules.txt", test.content, 0o644)
+			var policy documentpkg.FilePolicy = documentpkg.Observed{Hash: hash}
+			if test.immutable {
+				policy = documentpkg.Immutable{Hash: hash}
+			}
 			diagnostics, err := NewService(nil, nil).Provision(
 				t.Context(),
 				root,
 				[]documentpkg.TrackedFile{{
-					Path:      "config/rules.txt",
-					Immutable: test.immutable,
-					Hash:      hash,
+					Path:   "config/rules.txt",
+					Policy: policy,
 				}},
 				true,
 			)
@@ -151,7 +154,7 @@ func TestProvisionReportsUnavailableAcceptedSource(t *testing.T) {
 	diagnostics, err := NewService(nil, nil).Provision(
 		t.Context(),
 		root,
-		[]documentpkg.TrackedFile{{Path: "config/rules.txt", Hash: hash}},
+		[]documentpkg.TrackedFile{{Path: "config/rules.txt", Policy: documentpkg.Observed{Hash: hash}}},
 		true,
 	)
 	if err != nil {
@@ -175,9 +178,12 @@ func TestProvisionFetchesAcceptedFileFromSource(t *testing.T) {
 		t.Context(),
 		root,
 		[]documentpkg.TrackedFile{{
-			Path:       "config/rules.txt",
-			Hash:       behaviorDigest(content),
-			RecoverURL: server.URL,
+			Path: "config/rules.txt",
+			Policy: documentpkg.Recoverable{
+				Hash:  behaviorDigest(content),
+				URL:   server.URL,
+				Drift: documentpkg.DriftAllowed,
+			},
 		}},
 		false,
 	)
@@ -203,9 +209,12 @@ func TestProvisionReportsSourceFailure(t *testing.T) {
 		t.Context(),
 		root,
 		[]documentpkg.TrackedFile{{
-			Path:       "config/rules.txt",
-			Hash:       behaviorDigest([]byte("never served")),
-			RecoverURL: server.URL,
+			Path: "config/rules.txt",
+			Policy: documentpkg.Recoverable{
+				Hash:  behaviorDigest([]byte("never served")),
+				URL:   server.URL,
+				Drift: documentpkg.DriftAllowed,
+			},
 		}},
 		false,
 	)
@@ -236,9 +245,12 @@ func TestProvisionKeepsFileThatAppearsDuringRecovery(t *testing.T) {
 		t.Context(),
 		root,
 		[]documentpkg.TrackedFile{{
-			Path:       "config/rules.txt",
-			Hash:       behaviorDigest(content),
-			RecoverURL: server.URL,
+			Path: "config/rules.txt",
+			Policy: documentpkg.Recoverable{
+				Hash:  behaviorDigest(content),
+				URL:   server.URL,
+				Drift: documentpkg.DriftAllowed,
+			},
 		}},
 		false,
 	)
@@ -328,13 +340,13 @@ func TestDeclaredFilesPrefersManifest(t *testing.T) {
 	root := t.TempDir()
 	hash := behaviorDigest([]byte("declared contents"))
 	manifest := behaviorManifest()
-	manifest.Files = []documentpkg.TrackedFile{{Path: "config/rules.txt", Hash: hash}}
+	manifest.Files = []documentpkg.TrackedFile{{Path: "config/rules.txt", Policy: documentpkg.Observed{Hash: hash}}}
 	behaviorWriteManifest(t, root, manifest)
 	files, err := DeclaredFiles(root)
 	if err != nil {
 		t.Fatalf("DeclaredFiles: %v", err)
 	}
-	if len(files) != 1 || files[0].Path != "config/rules.txt" || files[0].Hash != hash {
+	if len(files) != 1 || files[0].Path != "config/rules.txt" || files[0].Hash() != hash {
 		t.Fatalf("DeclaredFiles = %+v", files)
 	}
 }
@@ -372,10 +384,10 @@ func TestInspectReportsObservedStates(t *testing.T) {
 	behaviorWrite(t, root, "modified.txt", modified, 0o644)
 	behaviorWrite(t, root, "presence.txt", []byte("presence\n"), 0o644)
 	declarations := []documentpkg.TrackedFile{
-		{Path: "matching.txt", Hash: behaviorDigest(matching)},
-		{Path: "modified.txt", Hash: behaviorDigest([]byte("accepted contents\n"))},
+		{Path: "matching.txt", Policy: documentpkg.Observed{Hash: behaviorDigest(matching)}},
+		{Path: "modified.txt", Policy: documentpkg.Observed{Hash: behaviorDigest([]byte("accepted contents\n"))}},
 		{Path: "presence.txt"},
-		{Path: "missing.txt", Hash: behaviorDigest([]byte("missing contents\n"))},
+		{Path: "missing.txt", Policy: documentpkg.Observed{Hash: behaviorDigest([]byte("missing contents\n"))}},
 	}
 	statuses, err := Inspect(root, declarations)
 	if err != nil {

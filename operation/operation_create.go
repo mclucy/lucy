@@ -252,10 +252,11 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		return nil, newCreateResolveError(root, document, err)
 	}
 	manifestFile := documentpkg.ManifestFile(root)
+	writeManifest := manifestFile.Write
 	if opts.Force {
-		manifestFile = manifestFile.WithoutMerge()
+		writeManifest = manifestFile.Replace
 	}
-	if err := manifestFile.Write(document); err != nil {
+	if err := writeManifest(document); err != nil {
 		return nil, &CreatePublishError{Workspace: root, Err: err}
 	}
 	publishedLock := resolved != old
