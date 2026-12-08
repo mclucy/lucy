@@ -158,16 +158,28 @@ func (s *Service) resolveInstall(
 			})
 		}
 	}
-	preserveLocked := old != nil &&
+	pinPolicy := resolve.PinIgnore
+	if old != nil &&
 		old.Server.Minecraft == resolved.Server.Minecraft &&
 		old.Server.Product == resolved.Server.Product &&
-		old.Server.CoreVersion == resolved.Server.CoreVersion
+		old.Server.CoreVersion == resolved.Server.CoreVersion {
+		pinPolicy = resolve.PinPreserve
+		if !opts.ForceResolve && len(opts.Adopted) == 0 && !opts.WithOptional {
+			pinPolicy = resolve.PinPrefer
+		}
+	}
+	dependencies := resolve.DependenciesRequired
+	switch {
+	case opts.declaredOnly:
+		dependencies = resolve.DependenciesDeclaredOnly
+	case opts.WithOptional:
+		dependencies = resolve.DependenciesOptional
+	}
 	packageRequest := resolve.PackagesRequest{
-		Context:        ctx,
-		Manifest:       d,
-		Previous:       previousPackages,
-		PreserveLocked: preserveLocked,
-		PreferLocked:   !opts.ForceResolve && len(opts.Adopted) == 0,
+		Context:   ctx,
+		Manifest:  d,
+		Previous:  previousPackages,
+		PinPolicy: pinPolicy,
 		Target: resolve.Target{
 			Product:     resolved.Server.Product,
 			Minecraft:   resolved.Server.Minecraft,
@@ -175,12 +187,11 @@ func (s *Service) resolveInstall(
 			MCDRVersion: mcdrVersion,
 			CoreModules: resolved.Server.Artifact.Modules,
 		},
-		Materialize:        store.materialize,
-		WithOptional:       opts.WithOptional,
-		AcceptBroken:       opts.AcceptBroken,
-		ExpandDependencies: !opts.declaredOnly,
-		Logger:             s.logger,
-		Trace:              opts.Trace.resolveTrace(),
+		Materialize:  store.materialize,
+		Strictness:   opts.Strictness,
+		Dependencies: dependencies,
+		Logger:       s.logger,
+		Trace:        opts.Trace.resolveTrace(),
 	}
 	if old != nil {
 		packageRequest.PreviousTarget = resolve.Target{

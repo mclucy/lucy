@@ -84,15 +84,15 @@ func (s *Service) Check(ctx context.Context, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	installation, err := s.detect(opts, false)
+	detection, err := s.detect(opts, false)
 	if err != nil {
 		return nil, err
 	}
 
 	result := resolved.result(opts)
 	result.Action = "checked"
-	result.Executable = installation.Executable
-	result.Notes = append(result.Notes, installation.Notes...)
+	result.Executable = detection.Executable
+	result.Notes = append(result.Notes, detection.Notes()...)
 	return result, nil
 }
 
@@ -105,33 +105,45 @@ func (s *Service) Apply(ctx context.Context, opts Options) (*Result, error) {
 	}
 	result := resolved.result(opts)
 	if !resolved.updateAvailable && !opts.Force {
-		installation, err := s.detect(opts, false)
+		detection, err := s.detect(opts, false)
 		if err != nil {
 			return nil, err
 		}
 		result.Action = "up-to-date"
-		result.Executable = installation.Executable
-		result.Notes = append(result.Notes, installation.Notes...)
+		result.Executable = detection.Executable
+		result.Notes = append(result.Notes, detection.Notes()...)
 		return result, nil
 	}
 
-	installation, err := s.detect(opts, true)
+	detection, err := s.detect(opts, true)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case installation.Blocked:
-		return nil, fmt.Errorf("this lucy cannot replace itself; %s", installation.Guidance)
-	case installation.Managed:
+	switch installation := detection.Installation.(type) {
+	case Archive:
+	case BlockedArchive:
+		return nil, fmt.Errorf("this lucy cannot replace itself; %s", installation.Note())
+	case Homebrew:
 		return nil, fmt.Errorf(
-			"lucy self-update is unavailable for a %s installation; %s",
-			installation.Method,
-			installation.Guidance,
+			"lucy self-update is unavailable for a Homebrew installation; %s",
+			installation.Note(),
 		)
-	case !installation.Updatable && !opts.Force:
-		return nil, fmt.Errorf("this lucy cannot replace itself; %s", installation.Guidance)
+	case Nix:
+		return nil, fmt.Errorf(
+			"lucy self-update is unavailable for a Nix installation; %s",
+			installation.Note(),
+		)
+	case Container:
+		return nil, fmt.Errorf(
+			"lucy self-update is unavailable for a container installation; %s",
+			installation.Note(),
+		)
+	case Source:
+		if !opts.Force {
+			return nil, fmt.Errorf("this lucy cannot replace itself; %s", installation.Note())
+		}
 	}
-	result.Executable = installation.Executable
+	result.Executable = detection.Executable
 
 	lock, err := acquireLock()
 	if err != nil {
@@ -147,19 +159,19 @@ func (s *Service) Apply(ctx context.Context, opts Options) (*Result, error) {
 		"current", opts.Version,
 		"latest", resolved.manifest.Version,
 		"asset", resolved.file.Name,
-		"executable", installation.Executable,
+		"executable", detection.Executable,
 	)
 	if opts.OnResolved != nil {
 		opts.OnResolved(result)
 	}
-	if err := s.downloadAndReplace(ctx, opts, resolved, installation.Executable); err != nil {
+	if err := s.downloadAndReplace(ctx, opts, resolved, detection.Executable); err != nil {
 		return nil, err
 	}
 	result.Action = "updated"
 	s.logDebug("self-update installed",
 		"previous", opts.Version,
 		"version", resolved.manifest.Version,
-		"executable", installation.Executable,
+		"executable", detection.Executable,
 	)
 	return result, nil
 }

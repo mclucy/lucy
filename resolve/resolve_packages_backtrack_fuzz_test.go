@@ -61,8 +61,9 @@ func FuzzPackagesBacktrackDemand(f *testing.F) {
 		}
 		packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
 			Context: t.Context(), Manifest: document, Target: fuzzTarget,
-			Candidates:  fixture.candidates,
-			Materialize: fixture.materialize, ExpandDependencies: true,
+			Candidates:   fixture.candidates,
+			Materialize:  fixture.materialize,
+			Dependencies: resolve.DependenciesRequired,
 		})
 		if err != nil || len(warnings) != 0 {
 			t.Fatalf("resolve graph with valid fallback: %v; warnings=%v", err, warnings)
@@ -78,8 +79,9 @@ func FuzzPackagesBacktrackDemand(f *testing.F) {
 		}
 		reduced, warnings, err := resolve.Packages(resolve.PackagesRequest{
 			Context: t.Context(), Manifest: document, Target: fuzzTarget,
-			Candidates:  fixture.candidates,
-			Materialize: fixture.materialize, ExpandDependencies: true,
+			Candidates:   fixture.candidates,
+			Materialize:  fixture.materialize,
+			Dependencies: resolve.DependenciesRequired,
 		})
 		if err != nil || len(warnings) != 0 {
 			t.Fatalf("resolve reduced graph keeping %q: %v; warnings=%v", keep, err, warnings)

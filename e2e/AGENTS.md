@@ -79,7 +79,7 @@ Each file in `e2e/heuristic/testdata/` holds a YAML sequence of cases for one co
 | `id`       | yes      | Unique kebab-case identifier within the file; becomes the Go subtest name.                                                               |
 | `smoke`    | no       | `true` includes the case in the smoke layer.                                                                                             |
 | `manifest` | yes      | Literal string written byte-for-byte as `lucy.yaml`. An empty string writes an empty file. Invalid manifest text is valid input.                                                   |
-| `args`     | yes      | List of CLI arguments after the command. `add` and `remove` require at least one argument. `upgrade` may use `[]` and MUST NOT pass a positional package target. Flags such as `--policy=later` are fine. |
+| `args`     | yes      | List of CLI arguments after the command. `add` and `remove` require at least one argument. `upgrade` accepts zero or more positional package targets. |
 | `setup`    | no       | List of Lucy arguments whose first word is the command, run before the main command in the same isolated root and home. `[install]` runs `lucy install` so `upgrade` has a real lock. An empty list is a fixture error; an absent key means no setup stage. |
 | `files`    | no       | Map of workspace-relative path to literal file contents. MUST NOT contain `lucy.yaml`.                                                                                                              |
 

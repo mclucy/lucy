@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/artifactstore"
@@ -52,7 +51,7 @@ type Service struct {
 
 // NewService constructs the installation service from its explicit
 // dependencies. network performs artifact transfers; tracker provisions
-// tracked files; python supplies interpreter and process capabilities;
+// tracked files; python locates and probes the MCDReforged runtime;
 // registry records successful installations for the artifact store's
 // retention sweep; githubProxy mirrors release asset downloads when
 // non-empty; link selects how stored content reaches the workspace.
@@ -210,23 +209,6 @@ func (s *Service) ApplyPlan(
 	}
 	if err := s.registerServer(root, plan.Result); err != nil {
 		return nil, err
-	}
-	// The isolated MCDReforged environment is keyed by its Python requirements,
-	// so staging provisions a fresh environment whenever this list changes.
-	if previous := plan.Previous; previous != nil && previous.MCDR != nil &&
-		plan.Resolved.MCDR != nil {
-		before := mcdrPythonRequirements(previous)
-		after := mcdrPythonRequirements(plan.Resolved)
-		if !slices.Equal(before, after) {
-			if plan.Result == nil {
-				plan.Result = newResult()
-			}
-			plan.Result.MCDR = &MCDRChange{
-				Version:        plan.Resolved.MCDR.Version,
-				Inputs:         len(after),
-				PreviousInputs: len(before),
-			}
-		}
 	}
 	result = plan.Result
 	if result == nil {

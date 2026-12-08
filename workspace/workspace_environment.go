@@ -54,7 +54,6 @@ func detectMCDRWrapper(dir string, wrappers *WrapperInfo) []error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	version := versionpkg.Unknown
-	// MCDReforged is provisioned by install, so absence from PATH is normal.
 	if output, err := exec.CommandContext(ctx, "mcdreforged", "--version").Output(); err == nil {
 		// An unparsable reply leaves the version unknown, which the
 		// observation already records. No user action can change it.

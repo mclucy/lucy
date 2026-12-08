@@ -5,7 +5,8 @@ import (
 
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/javainstall"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/spf13/cobra"
 )
 
@@ -18,7 +19,6 @@ const (
 	flagInstallForceName            = "force"
 	flagInstallJavaName             = "java"
 	flagInstallJavaRepoName         = "add-java-repository"
-	flagInstallMCDRVenvName         = "mcdr-venv"
 	flagInstallRefreshBootstrapName = "refresh-bootstrap"
 )
 
@@ -79,11 +79,6 @@ func NewInstallCommand(
 		"Let --java add the Java vendor's package repository to the system package manager",
 	)
 	cmd.Flags().Bool(
-		flagInstallMCDRVenvName,
-		false,
-		"Create an isolated MCDReforged Python environment instead of using the global MCDReforged executable",
-	)
-	cmd.Flags().Bool(
 		flagInstallRefreshBootstrapName,
 		false,
 		"Run bootstrap again instead of reusing the current runtime or a snapshot",
@@ -105,7 +100,6 @@ func actionInstall(
 	force, _ := cmd.Flags().GetBool(flagInstallForceName)
 	installJava, _ := cmd.Flags().GetBool(flagInstallJavaName)
 	addJavaRepository, _ := cmd.Flags().GetBool(flagInstallJavaRepoName)
-	mcdrVenv, _ := cmd.Flags().GetBool(flagInstallMCDRVenvName)
 	refreshBootstrap, _ := cmd.Flags().GetBool(flagInstallRefreshBootstrapName)
 	if addJavaRepository && !installJava {
 		return fmt.Errorf("--%s needs --%s", flagInstallJavaRepoName, flagInstallJavaName)
@@ -114,12 +108,13 @@ func actionInstall(
 	opts := install.Options{
 		Locked:           locked,
 		Offline:          offline,
-		AcceptBroken:     acceptBroken || force,
 		Overwrite:        overwrite || force,
 		WithOptional:     withOptional,
-		MCDRVenv:         mcdrVenv,
 		PublishManifest:  false,
 		RefreshBootstrap: refreshBootstrap,
+	}
+	if acceptBroken || force {
+		opts.Strictness = resolve.StrictnessAcceptBroken
 	}
 
 	output := newInstallOutput(cmd, inv)
@@ -128,7 +123,7 @@ func actionInstall(
 	if installJava {
 		opts.ProvisionJava = output.provisionJava(
 			deps.JavaHost,
-			javainstall.Policy{
+			javainstall.Request{
 				Interactive:     NewPromptGate(cmd, inv).Available(),
 				AllowRepository: addJavaRepository,
 			},

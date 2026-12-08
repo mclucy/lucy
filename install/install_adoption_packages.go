@@ -22,7 +22,6 @@ func adoptPackages(
 	opts AdoptOptions,
 	tracked map[string]bool,
 	ledger *adoptionLedger,
-	check currentCheck,
 ) error {
 	for _, pkg := range opts.Packages {
 		if pkg.Path == "" {
@@ -42,7 +41,7 @@ func adoptPackages(
 		if tracked[strings.ToLower(cleanRel)] || installPathReserved(root, cleanRel) {
 			continue
 		}
-		image, err := workspacewrite.ObserveInstallImageCached(files, cleanRel, check.memo)
+		image, err := workspacewrite.ObserveInstallImageCached(files, cleanRel, ledger.memo)
 		if err != nil || image == nil {
 			if pkg.ExpectedSHA256 != "" {
 				if err != nil {
@@ -113,8 +112,7 @@ func lockedPackageID(lock *document.Lock, path string) string {
 }
 
 // adoptMCDRWrapper claims the MCDR wrapper launcher when installation would
-// generate exactly those bytes. Initialization selects no isolated
-// environment, so a customized or venv-specific wrapper stays unowned.
+// generate exactly those bytes.
 func adoptMCDRWrapper(
 	root string,
 	opts AdoptOptions,
@@ -148,11 +146,7 @@ func adoptMCDRWrapper(
 	if err != nil {
 		return err
 	}
-	matched, err := matchesGeneratedWrapper(root, opts.Lock, data)
-	if err != nil {
-		return err
-	}
-	if !matched {
+	if !bytes.Equal(data, []byte(mcdrWrapperLauncher)) {
 		if opts.Logger != nil {
 			opts.Logger.Debug(
 				"MCDR wrapper launcher left unowned; bytes do not match a generated launcher",
@@ -167,33 +161,4 @@ func adoptMCDRWrapper(
 		"",
 		workspacewrite.InstallBytesImage(data, info.Mode().Perm()),
 	)
-}
-
-// matchesGeneratedWrapper reports whether data equals one of the launcher
-// scripts installation can generate for the lock. An isolated launcher is only
-// valid while the interpreter it names exists in the workspace.
-func matchesGeneratedWrapper(
-	root string,
-	lock *document.Lock,
-	data []byte,
-) (bool, error) {
-	for _, variant := range mcdrLauncherVariants(lock) {
-		if !bytes.Equal(data, variant.Script) {
-			continue
-		}
-		if variant.Interpreter == "" {
-			return true, nil
-		}
-		if !workspacePathSafe(root, variant.Interpreter) {
-			continue
-		}
-		info, err := os.Lstat(
-			filepath.Join(root, filepath.FromSlash(variant.Interpreter)),
-		)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		return true, nil
-	}
-	return false, nil
 }

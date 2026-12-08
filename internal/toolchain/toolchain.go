@@ -46,8 +46,8 @@ type Inventory struct {
 
 // DiscoverJava probes installed Java runtimes without provisioning tools and
 // without running their compilers. Missing tools and unusable candidates are
-// inventory results; additional homes are local JDK hints. A command may
-// discover several times, so results are memoized for this process.
+// inventory results; additional homes are local JDK hints. Probe results are
+// cached on disk, so repeated discovery in one process stays cheap.
 func DiscoverJava(ctx context.Context, homes ...string) (Inventory, error) {
 	if err := ctx.Err(); err != nil {
 		return Inventory{}, err
@@ -56,21 +56,7 @@ func DiscoverJava(ctx context.Context, homes ...string) (Inventory, error) {
 	if err != nil {
 		return Inventory{}, err
 	}
-	key := discoveryKey(environment, homes)
-	javaDiscovery.Lock()
-	defer javaDiscovery.Unlock()
-	if inventory, ok := javaDiscovery.inventories[key]; ok {
-		return cloneInventory(inventory), nil
-	}
-	inventory, err := discover(ctx, environment, homes, false)
-	if err != nil {
-		return Inventory{}, err
-	}
-	if javaDiscovery.inventories == nil {
-		javaDiscovery.inventories = make(map[string]Inventory)
-	}
-	javaDiscovery.inventories[key] = inventory
-	return cloneInventory(inventory), nil
+	return discover(ctx, environment, homes, false)
 }
 
 // DiscoverBuildTools probes installed Java runtimes, their compilers, and
@@ -84,35 +70,6 @@ func DiscoverBuildTools(ctx context.Context, homes ...string) (Inventory, error)
 		return Inventory{}, err
 	}
 	return discover(ctx, environment, homes, true)
-}
-
-// javaDiscovery memoizes the Java discovery of one process. Its key carries
-// every input that changes the candidate list.
-var javaDiscovery struct {
-	sync.Mutex
-	inventories map[string]Inventory
-}
-
-// discoveryKey joins the environment values, roots, and hints that decide
-// which Java candidates discovery considers, so a change reselects instead of
-// reusing.
-func discoveryKey(environment envVars, homes []string) string {
-	fields := []string{
-		environment.javaHome,
-		environment.pathJava,
-		environment.gradleUserHome,
-		environment.home,
-		environment.path,
-	}
-	fields = append(fields, javaRoots(environment)...)
-	fields = append(fields, homes...)
-	return strings.Join(fields, "\x00")
-}
-
-func cloneInventory(inventory Inventory) Inventory {
-	inventory.Java = slices.Clone(inventory.Java)
-	inventory.Problems = slices.Clone(inventory.Problems)
-	return inventory
 }
 
 func discover(ctx context.Context, environment envVars, homes []string, compilers bool) (Inventory, error) {

@@ -92,31 +92,23 @@ func AdoptExistingWorkspace(root string, opts AdoptOptions) (warnings []error, r
 	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
 	tracked := trackedPaths(opts.Lock)
 	memo := fileidentity.NewMemo()
-	check := currentCheck{
-		memo:     memo,
-		evidence: newCurrentEvidence(root, memo, opts.Logger),
-	}
-
-	current, legacy, ledger, err := loadAdoptionReceipt(
+	current, ledger, err := loadAdoptionReceipt(
 		files,
 		root,
 		opts.Preconditions,
 		tracked,
-		check,
+		memo,
 	)
 	if err != nil {
 		return nil, err
 	}
-	if err := adoptRuntime(files, root, opts, tracked, ledger, check); err != nil {
+	if err := adoptRuntime(files, root, opts, tracked, ledger); err != nil {
 		return nil, err
 	}
-	if err := adoptPackages(files, root, opts, tracked, ledger, check); err != nil {
+	if err := adoptPackages(files, root, opts, tracked, ledger); err != nil {
 		return nil, err
 	}
 	if err := adoptMCDRWrapper(root, opts, tracked, ledger); err != nil {
-		return nil, err
-	}
-	if err := ledger.rejectUnclaimedLegacy(); err != nil {
 		return nil, err
 	}
 	next, err := ledger.build(root, opts.Lock)
@@ -124,118 +116,79 @@ func AdoptExistingWorkspace(root string, opts AdoptOptions) (warnings []error, r
 		return nil, err
 	}
 
-	publishReceipt := adoptionReceiptChanged(
-		current,
-		legacy,
-		next,
-		opts.Preconditions.documents[receipt.Filename].image != nil,
-	)
-	return ledger.warnings, publishAdoption(root, opts, next, publishReceipt, ledger.images, ledger.seedPaths, check)
+	publishReceipt := adoptionReceiptChanged(current, next)
+	return ledger.warnings, publishAdoption(root, opts, next, publishReceipt, ledger.images, ledger.seedPaths, memo)
 }
 
-// adoptionLedger accumulates ownership claims over the receipt read at
-// adoption start. It keeps accepted baselines separate from the entries being
-// built so a claim can never silently reset a protected file.
+// adoptionLedger preserves accepted baselines and accumulates new claims.
 type adoptionLedger struct {
-	previous             map[string]receipt.Entry
 	entries              map[string]receipt.Entry
 	images               map[string]*workspacewrite.InstallImage
-	legacyUnclaimed      map[string]struct{}
 	bootstrapFingerprint string
 	// seedPaths names the seed files the fingerprint requires to exist.
 	seedPaths []string
 	warnings  []error
-	check     currentCheck
+	memo      *fileidentity.Memo
 }
 
-func newAdoptionLedger(check currentCheck) *adoptionLedger {
+func newAdoptionLedger(memo *fileidentity.Memo) *adoptionLedger {
 	return &adoptionLedger{
-		previous:        make(map[string]receipt.Entry),
-		entries:         make(map[string]receipt.Entry),
-		images:          make(map[string]*workspacewrite.InstallImage),
-		legacyUnclaimed: make(map[string]struct{}),
-		check:           check,
+		entries: make(map[string]receipt.Entry),
+		images:  make(map[string]*workspacewrite.InstallImage),
+		memo:    memo,
 	}
 }
 
 // loadAdoptionReceipt decodes the receipt captured at adoption start and
 // preserves its accepted baselines, without reading the document a second
-// time. Legacy entries lack origin attribution, so they are held aside until
-// adoption re-identifies their paths; an entry that stays unattributed fails
-// closed instead of entering a receipt that cannot validate.
+// time.
 func loadAdoptionReceipt(
 	files *os.Root,
 	root string,
 	documents WorkspaceDocuments,
 	tracked map[string]bool,
-	check currentCheck,
-) (*receipt.Receipt, bool, *adoptionLedger, error) {
+	memo *fileidentity.Memo,
+) (*receipt.Receipt, *adoptionLedger, error) {
 	captured, ok := documents.documents[receipt.Filename]
 	if !ok {
-		return nil, false, nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"adoption preconditions do not pin %s",
 			receipt.Filename,
 		)
 	}
-	var current *receipt.Receipt
-	legacy := false
-	if captured.image != nil {
-		parsed, err := receipt.Decode(bytes.NewReader(captured.raw))
-		var legacyErr *receipt.ErrLegacyReceipt
-		switch {
-		case errors.As(err, &legacyErr):
-			current = legacyErr.Receipt
-			legacy = true
-		case err != nil:
-			return nil, false, nil, fmt.Errorf("read existing receipt: %w", err)
-		default:
-			current = parsed
-		}
+	ledger := newAdoptionLedger(memo)
+	if captured.image == nil {
+		return nil, ledger, nil
 	}
-
-	ledger := newAdoptionLedger(check)
-	if current == nil {
-		return nil, false, ledger, nil
-	}
-	if current.Version != receipt.Version {
-		return nil, false, nil, fmt.Errorf(
-			"unsupported installation receipt version %d",
-			current.Version,
-		)
+	current, err := receipt.Decode(bytes.NewReader(captured.raw))
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, entry := range current.Entries {
 		cleanPath := cleanWorkspacePath(entry.Path)
 		if !workspacePathSafe(root, cleanPath) {
-			return nil, false, nil, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"unsafe existing receipt path %q",
 				entry.Path,
 			)
 		}
 		if tracked[strings.ToLower(cleanPath)] {
-			return nil, false, nil, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"tracked file %s collides with previously managed output in receipt",
 				cleanPath,
 			)
 		}
-		image, err := verifyExistingBaseline(files, cleanPath, entry, check)
+		image, err := verifyExistingBaseline(files, cleanPath, entry, memo)
 		if err != nil {
-			return nil, false, nil, err
+			return nil, nil, err
 		}
-		ledger.previous[cleanPath] = entry
 		ledger.images[cleanPath] = image
-		if !legacy || attributedOrigin(entry.Origin) {
-			ledger.entries[cleanPath] = entry
-			continue
-		}
-		ledger.legacyUnclaimed[cleanPath] = struct{}{}
+		ledger.entries[cleanPath] = entry
 	}
-	return current, legacy, ledger, nil
+	return current, ledger, nil
 }
 
-// claim records that adoption owns path with the given origin and identity.
-// An existing entry or accepted baseline must agree; a changed digest, mode,
-// origin, or package identity fails closed so adoption never resets a
-// protected file.
+// claim records ownership without replacing an accepted baseline.
 func (l *adoptionLedger) claim(
 	path string,
 	origin string,
@@ -259,99 +212,22 @@ func (l *adoptionLedger) claim(
 		return nil
 	}
 
-	prior, exists := l.previous[path]
-	if !exists {
-		l.entries[path] = receipt.Entry{
-			Path:    path,
-			SHA256:  observed.SHA256,
-			Mode:    observed.Mode,
-			Origin:  origin,
-			Package: packageID,
-		}
-		l.images[path] = observed
-		return nil
-	}
-
-	if prior.SHA256 == "" {
-		return fmt.Errorf(
-			"managed output %s has no accepted baseline; remove its receipt entry before re-initializing",
-			path,
-		)
-	}
-	if observed.SHA256 != "" && !strings.EqualFold(prior.SHA256, observed.SHA256) {
-		return fmt.Errorf(
-			"locally modified managed output %s cannot be re-initialized without explicit conflict resolution",
-			path,
-		)
-	}
-	if prior.Mode != 0 && workspacewrite.EffectiveInstallMode(
-		os.FileMode(prior.Mode),
-	) != observed.Mode {
-		return fmt.Errorf(
-			"managed output %s changed mode from %#o to %#o; resolve the modification before re-initializing",
-			path, prior.Mode, observed.Mode,
-		)
-	}
-	if prior.Origin != "" && prior.Origin != origin &&
-		!(prior.Origin == receipt.OriginBootstrap && origin == receipt.OriginMCDR) {
-		return fmt.Errorf(
-			"path %s has conflicting ownership origins: %s and %s",
-			path, prior.Origin, origin,
-		)
-	}
-	if prior.Origin == receipt.OriginPackage &&
-		prior.Package != "" && packageID != "" && prior.Package != packageID {
-		return fmt.Errorf(
-			"path %s has conflicting package identity: %s and %s",
-			path, prior.Package, packageID,
-		)
-	}
-
-	// Preserve the accepted baseline the local edit is measured against; a
-	// legacy entry without a recorded mode adopts the observed one. Keep the
-	// image observed when the receipt was read, so a missing path stays a
-	// missing-path precondition and any reappearance is a conflict.
-	baselineMode := prior.Mode
-	if baselineMode == 0 {
-		baselineMode = observed.Mode
-	}
 	l.entries[path] = receipt.Entry{
 		Path:    path,
-		SHA256:  prior.SHA256,
-		Mode:    baselineMode,
+		SHA256:  observed.SHA256,
+		Mode:    observed.Mode,
 		Origin:  origin,
 		Package: packageID,
 	}
-	delete(l.legacyUnclaimed, path)
+	l.images[path] = observed
 	return nil
-}
-
-// rejectUnclaimedLegacy fails when a legacy entry could not be re-identified
-// by this explicit adoption, because its origin and protection cannot be
-// carried into a modern receipt safely.
-func (l *adoptionLedger) rejectUnclaimedLegacy() error {
-	if len(l.legacyUnclaimed) == 0 {
-		return nil
-	}
-	unclaimed := make([]string, 0, len(l.legacyUnclaimed))
-	for path := range l.legacyUnclaimed {
-		unclaimed = append(unclaimed, path)
-	}
-	slices.Sort(unclaimed)
-	return fmt.Errorf(
-		"legacy installation receipt records paths initialization could not re-identify: %s; "+
-			"restore the files and rerun lucy init --force, or delete %s and rerun "+
-			"lucy init --force to rebuild the receipt from observed files",
-		strings.Join(unclaimed, ", "),
-		receipt.Filename,
-	)
 }
 
 // build finalizes the receipt: package fingerprint, sorted entries, alias
 // rejection, and schema validation.
 func (l *adoptionLedger) build(root string, lock *document.Lock) (receipt.Receipt, error) {
 	var packageFingerprint string
-	if packageSetObserved(root, lock, l.entries, l.check) {
+	if packageSetObserved(root, lock, l.entries, l.memo) {
 		fingerprint, err := receipt.PackageFingerprint(lock)
 		if err != nil {
 			return receipt.Receipt{}, err
@@ -383,13 +259,4 @@ func (l *adoptionLedger) build(root string, lock *document.Lock) (receipt.Receip
 		return receipt.Receipt{}, fmt.Errorf("validate adopted receipt: %w", err)
 	}
 	return next, nil
-}
-
-func attributedOrigin(origin string) bool {
-	switch origin {
-	case receipt.OriginBootstrap, receipt.OriginPackage, receipt.OriginMCDR:
-		return true
-	default:
-		return false
-	}
 }

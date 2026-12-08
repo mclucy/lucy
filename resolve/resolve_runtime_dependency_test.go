@@ -46,10 +46,10 @@ func TestDependencyAcrossLoadedEcosystems(t *testing.T) {
 						catalog.EcosystemQuilt:  {"modrinth:shared": {Selector: "any"}},
 					},
 				}},
-				Target:             target,
-				Candidates:         f.candidates,
-				Materialize:        f.materialize,
-				ExpandDependencies: true,
+				Target:       target,
+				Candidates:   f.candidates,
+				Materialize:  f.materialize,
+				Dependencies: resolve.DependenciesRequired,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -62,7 +62,7 @@ func TestDependencyAcrossLoadedEcosystems(t *testing.T) {
 	}
 }
 
-func TestFailedSubstitutionsConsumeRetryBudget(t *testing.T) {
+func TestFailedSubstitutionsConsumeBacktrackBudget(t *testing.T) {
 	f := newCatalogueFixture(t)
 	consumer := stubVersionEntry("consumer", 0, "1", "release", true)
 	roots := map[string]document.Requirement{}
@@ -93,12 +93,12 @@ func TestFailedSubstitutionsConsumeRetryBudget(t *testing.T) {
 				catalog.EcosystemQuilt:  roots,
 			},
 		}},
-		Target:             target,
-		Candidates:         f.candidates,
-		Materialize:        f.materialize,
-		ExpandDependencies: true,
+		Target:       target,
+		Candidates:   f.candidates,
+		Materialize:  f.materialize,
+		Dependencies: resolve.DependenciesRequired,
 	})
 	if _, ok := errors.AsType[*resolve.SearchLimitError](err); !ok {
-		t.Fatalf("expected retry exhaustion, got %v", err)
+		t.Fatalf("expected backtrack exhaustion, got %v", err)
 	}
 }

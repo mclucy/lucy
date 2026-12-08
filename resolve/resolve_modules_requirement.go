@@ -196,6 +196,24 @@ func matchModuleConstraint(
 	return matchesLoaderCompatibility(dep.Constraint, dep.ID, target, dialect)
 }
 
+func (s moduleScope) checks(dep *catalog.DescriptorDependency) bool {
+	return dep.Role != catalog.DependencyPython && (dep.ID != "java" || s.target.JavaMajor != 0)
+}
+
+func (s moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
+	if s.runtime[normalizeModuleID(s.ecosystem, dep.ID)].Version == "" {
+		return false
+	}
+	for _, conditions := range [...][]catalog.DescriptorDependency{dep.AnyOf, dep.AllOf, dep.Unless} {
+		for i := range conditions {
+			if !s.fixedByRuntime(&conditions[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // checkModuleDependencies reports the problems of one module's dependencies
 // and binds each holding dependency to the package module that answers it.
 func checkModuleDependencies(
@@ -206,9 +224,7 @@ func checkModuleDependencies(
 	var problems []ModuleProblem
 	for di := range m.Dependencies {
 		dep := &m.Dependencies[di]
-		// A Java requirement is checked against the Java runtime that runs
-		// the server, and only warns.
-		if dep.Role == catalog.DependencyPython || dep.ID == "java" {
+		if !scope.checks(dep) {
 			continue
 		}
 		outcome, err := scope.evaluate(dep, false)
@@ -233,6 +249,8 @@ func checkModuleDependencies(
 				problem.Error(),
 			)
 			entry.cause = problem
+			// A nested module may lose its identity to another package.
+			entry.fixedRuntime = m.NestedPath == "" && scope.fixedByRuntime(dep)
 			problems = append(problems, entry)
 		}
 		if !outcome.matched || outcome.waived {

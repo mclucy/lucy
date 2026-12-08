@@ -7,9 +7,8 @@ import (
 	"testing"
 )
 
-// A caller may hand over a stat that predates a permission change. The
-// observation must describe the file it read, because the identity it
-// persists comes from the same read.
+// The observation must describe the file it read, even if the caller's stat
+// predates a permission change.
 func TestObserveRootInfoReportsModeOfReadHandle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permission bits are not modeled on Windows")

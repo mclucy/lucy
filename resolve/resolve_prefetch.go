@@ -161,16 +161,15 @@ func (p *prefetcher) release() {
 	<-p.slots
 }
 
-// prefetchRequests starts the listings and pinned analyses the search will
-// need for requests it has just learned about. skipLocked reports requests a
-// lock pin settles without listing alternatives.
+// prefetchRequests starts listings for new requests unless the search can
+// try an eligible pin first.
 func (p *prefetcher) prefetchRequests(
 	requests []projectRequest,
 	previous lockIndex,
-	pinsPreferred bool,
+	policy PinPolicy,
 ) {
 	for _, r := range requests {
-		if pinsPreferred {
+		if policy == PinPrefer {
 			prior := previous.byProject[r.key]
 			if pin, found, err := pinAccepts(prior, r); err == nil && found {
 				p.startAnalysis(pin, r.key.ecosystem)
@@ -393,14 +392,12 @@ func (p *prefetcher) analyzeSerial(
 	return analysisResult{modules: modules, hashes: a.Hashes}
 }
 
-// pinAccepts reports whether the locked file answers the request without
-// listing alternatives. The search and the prefetcher share this test, so the
-// prefetcher never lists a project the search settles from the lock.
+// pinAccepts reports whether the search can try the locked file before listing.
 func pinAccepts(
 	prior *document.Package,
 	request projectRequest,
 ) (upstream.Candidate, bool, error) {
-	pin, found := lockedCandidate(prior)
+	pin, found := LockedCandidate(prior)
 	if !found {
 		return upstream.Candidate{}, false, nil
 	}

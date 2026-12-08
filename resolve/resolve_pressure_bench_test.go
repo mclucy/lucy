@@ -126,8 +126,8 @@ func BenchmarkPackageSearch(b *testing.B) {
 				Manifest: &document.Manifest{Server: document.ManifestServer{
 					Packages: map[catalog.Ecosystem]map[string]document.Requirement{catalog.EcosystemFabric: roots},
 				}},
-				Target:             fuzzTarget,
-				ExpandDependencies: true,
+				Target:       fuzzTarget,
+				Dependencies: resolve.DependenciesRequired,
 				Candidates: func(_ context.Context, _ catalog.Provider, name, _ string, _ catalog.Ecosystem) ([]upstream.Candidate, error) {
 					lookups.Add(1)
 					return builds[name], nil
@@ -165,8 +165,7 @@ func BenchmarkPackageSearch(b *testing.B) {
 						b.Fatal("pkg0464 already present in previous graph; fixture no longer adds a new package")
 					}
 				}
-				r.PreserveLocked = true
-				r.PreferLocked = true
+				r.PinPolicy = resolve.PinPrefer
 				roots["modrinth:pkg0464"] = document.Requirement{Selector: "any"}
 			}
 			lookups.Store(0)

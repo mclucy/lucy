@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/java"
 )
 
@@ -73,7 +74,7 @@ var anyDistributionOrder = []java.Distribution{
 	java.DistributionLiberica,
 }
 
-func (h *Host) downloadPlan(ctx context.Context, req Request) (*Plan, error) {
+func (h *Host) downloadPlan(ctx context.Context, req Request) (*Managed, error) {
 	architecture, ok := downloadArchitecture(h.goarch)
 	if !ok {
 		return nil, nil
@@ -102,7 +103,7 @@ func (h *Host) downloadPlanFor(
 	distributions []java.Distribution,
 	architecture string,
 	operatingSystem string,
-) (*Plan, error) {
+) (*Managed, error) {
 	listings := make(map[string][]foojayPackage, 2)
 	for _, distribution := range distributions {
 		for _, packageType := range []string{"jre", "jdk"} {
@@ -156,13 +157,11 @@ func (h *Host) downloadPlanFor(
 				if err != nil {
 					return nil, fmt.Errorf("find the Java runtime directory: %w", err)
 				}
-				return &Plan{
-					Method:       MethodDownload,
+				return &Managed{
 					Package:      download.filename,
 					Distribution: distribution,
 					Major:        major,
-					root:         h.isRoot(),
-					managedRoot:  root,
+					root:         root,
 					download:     download,
 				}, nil
 			}
@@ -406,9 +405,9 @@ func (d *download) describe(root string) []string {
 	}
 }
 
-// runDownload downloads, verifies, and extracts the archive under the
-// per-user root captured by the plan. A directory that already exists is a
-// finished installation.
+// runDownload downloads, verifies, and extracts the archive under the root
+// captured by the plan. A directory that already exists is a finished
+// installation. A lock serializes concurrent callers of one root.
 func runDownload(
 	ctx context.Context,
 	host *Host,
@@ -424,6 +423,14 @@ func runDownload(
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("create java runtime directory: %w", err)
+	}
+	lock, err := lockRuntimeDirectory(ctx, root)
+	if err != nil {
+		return fmt.Errorf("lock java runtime directory: %w", err)
+	}
+	defer lock.Close()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	target := filepath.Join(root, d.destination)
 	if installed, err := downloadTargetExists(target); err != nil {
@@ -480,6 +487,26 @@ func runDownload(
 	}
 	downloadProgress(out, "Installed %s", target)
 	return nil
+}
+
+// lockRuntimeDirectory waits for the runtime root lock without outliving ctx.
+// A second install sleeps between attempts so cancellation ends the wait.
+func lockRuntimeDirectory(ctx context.Context, root string) (*fsutil.FileLock, error) {
+	path := filepath.Join(root, ".lock")
+	for {
+		lock, err := fsutil.TryLockFile(path)
+		if err == nil {
+			return lock, nil
+		}
+		if !errors.Is(err, fsutil.ErrLocked) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // downloadTargetExists reports whether path is an installed runtime. A file

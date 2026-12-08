@@ -16,8 +16,7 @@ import (
 )
 
 // receiptImage returns the content and normalized permission mode an accepted
-// receipt entry records. A zero mode predates mode recording, so callers match
-// it without permission evidence.
+// receipt entry records.
 func receiptImage(entry receipt.Entry) *workspacewrite.InstallImage {
 	return &workspacewrite.InstallImage{
 		SHA256: strings.ToLower(entry.SHA256),
@@ -26,7 +25,7 @@ func receiptImage(entry receipt.Entry) *workspacewrite.InstallImage {
 }
 
 // matchesReceipt reports whether current still satisfies an accepted receipt
-// entry. A zero mode is a legacy wildcard; every other mode is exact.
+// entry. A zero mode means permissions were not recorded.
 func matchesReceipt(entry receipt.Entry, current *workspacewrite.InstallImage) bool {
 	return workspacewrite.InstallImagesMatch(
 		current,
@@ -38,7 +37,7 @@ func matchesReceipt(entry receipt.Entry, current *workspacewrite.InstallImage) b
 // packageFilePinned reports whether target still holds every digest the
 // artifact pins. The observation is memoized, so a package whose stat identity
 // this command already hashed is not read again.
-func packageFilePinned(check currentCheck, target string, pins map[string]string) bool {
+func packageFilePinned(memo *fileidentity.Memo, target string, pins map[string]string) bool {
 	algorithms := make([]string, 0, len(pins))
 	for algorithm, digest := range pins {
 		if algorithm == "sha256" || strings.TrimSpace(digest) == "" {
@@ -46,7 +45,7 @@ func packageFilePinned(check currentCheck, target string, pins map[string]string
 		}
 		algorithms = append(algorithms, algorithm)
 	}
-	observation, err := check.memo.ObservePath(target, algorithms)
+	observation, err := memo.ObservePath(target, algorithms)
 	if err != nil || !observation.Exists || !observation.Regular {
 		return false
 	}
@@ -70,20 +69,14 @@ func verifyExistingBaseline(
 	files *os.Root,
 	cleanPath string,
 	entry receipt.Entry,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) (*workspacewrite.InstallImage, error) {
-	current, err := workspacewrite.ObserveInstallImageCached(files, cleanPath, check.memo)
+	current, err := workspacewrite.ObserveInstallImageCached(files, cleanPath, memo)
 	if err != nil {
 		return nil, fmt.Errorf("inspect existing managed path %s: %w", cleanPath, err)
 	}
 	if current == nil {
 		return nil, nil
-	}
-	if entry.SHA256 == "" {
-		return nil, fmt.Errorf(
-			"existing managed path %s has no accepted baseline; remove its receipt entry before re-initializing",
-			cleanPath,
-		)
 	}
 	if matchesReceipt(entry, current) {
 		return current, nil
@@ -101,23 +94,15 @@ func verifyExistingBaseline(
 }
 
 // adoptionReceiptChanged reports whether adoption must rewrite the receipt.
-// An unchanged receipt keeps its exact bytes, including hand-formatted fields;
-// a legacy receipt always needs the modern origins Snapshot emits.
-func adoptionReceiptChanged(
-	previous *receipt.Receipt,
-	legacy bool,
-	next receipt.Receipt,
-	exists bool,
-) bool {
-	if !exists || previous == nil {
+// An unchanged receipt keeps its exact bytes, including hand-formatted fields.
+func adoptionReceiptChanged(previous *receipt.Receipt, next receipt.Receipt) bool {
+	if previous == nil {
 		return len(next.Entries) > 0 ||
 			len(next.SeedPaths) > 0 ||
 			next.BootstrapFingerprint != "" ||
 			next.PackageFingerprint != ""
 	}
-	if legacy || previous.LockFingerprint != "" ||
-		previous.Version != next.Version ||
-		previous.BootstrapFingerprint != next.BootstrapFingerprint ||
+	if previous.BootstrapFingerprint != next.BootstrapFingerprint ||
 		!slices.Equal(previous.SeedPaths, next.SeedPaths) ||
 		previous.PackageFingerprint != next.PackageFingerprint {
 		return true
@@ -145,7 +130,7 @@ func packageSetObserved(
 	root string,
 	lock *document.Lock,
 	entries map[string]receipt.Entry,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) bool {
 	if len(lock.Packages) == 0 && lock.MCDR != nil {
 		return false
@@ -174,7 +159,7 @@ func packageSetObserved(
 			return false
 		}
 		target := filepath.Join(root, filepath.FromSlash(cleanDest))
-		if !packageFilePinned(check, target, pkg.Artifact.Hashes) {
+		if !packageFilePinned(memo, target, pkg.Artifact.Hashes) {
 			return false
 		}
 		claimed[cleanDest] = struct{}{}
@@ -203,20 +188,14 @@ func verifyAdoptedOutputs(
 	files *os.Root,
 	root string,
 	expected map[string]*workspacewrite.InstallImage,
-	check currentCheck,
+	memo *fileidentity.Memo,
 ) error {
 	paths := make([]string, 0, len(expected))
 	for path := range expected {
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	type verifiedOutput struct {
-		image       *workspacewrite.InstallImage
-		identity    fileidentity.Identity
-		hasIdentity bool
-		err         error
-	}
-	results := make([]verifiedOutput, len(paths))
+	results := make([]error, len(paths))
 	workers := min(len(paths), installFileWorkers)
 	var next atomic.Int64
 	var group sync.WaitGroup
@@ -230,12 +209,12 @@ func verifyAdoptedOutputs(
 				path := paths[index]
 				want := expected[path]
 				if err := workspacewrite.SafePath(root, path); err != nil {
-					results[index].err = err
+					results[index] = err
 					return
 				}
-				current, identity, hasIdentity, err := workspacewrite.ObserveInstallImageEvidence(files, path, check.memo)
+				current, err := workspacewrite.ObserveInstallImageCached(files, path, memo)
 				if err != nil {
-					results[index].err = fmt.Errorf(
+					results[index] = fmt.Errorf(
 						"inspect adopted output %s before publication: %w",
 						path,
 						err,
@@ -245,32 +224,28 @@ func verifyAdoptedOutputs(
 				switch {
 				case want == nil:
 					if current != nil {
-						results[index].err = fmt.Errorf(
+						results[index] = fmt.Errorf(
 							"adopted output %s appeared before publication",
 							path,
 						)
 						return
 					}
 				case current == nil:
-					results[index].err = fmt.Errorf(
+					results[index] = fmt.Errorf(
 						"adopted output %s disappeared before publication",
 						path,
 					)
 					return
 				case workspacewrite.InstallImagesEqual(current, want):
-					results[index] = verifiedOutput{
-						image:       current,
-						identity:    identity,
-						hasIdentity: hasIdentity,
-					}
+					continue
 				case !strings.EqualFold(current.SHA256, want.SHA256):
-					results[index].err = fmt.Errorf(
+					results[index] = fmt.Errorf(
 						"adopted output %s changed before publication",
 						path,
 					)
 					return
 				default:
-					results[index].err = fmt.Errorf(
+					results[index] = fmt.Errorf(
 						"adopted output %s changed mode before publication",
 						path,
 					)
@@ -280,19 +255,10 @@ func verifyAdoptedOutputs(
 		})
 	}
 	group.Wait()
-	for index, path := range paths {
-		result := results[index]
-		if result.err != nil {
-			return result.err
+	for _, err := range results {
+		if err != nil {
+			return err
 		}
-		if result.image == nil {
-			continue
-		}
-		check.evidence.observe(
-			receipt.Entry{Path: path, SHA256: result.image.SHA256},
-			result.identity,
-			result.hasIdentity,
-		)
 	}
 	return nil
 }

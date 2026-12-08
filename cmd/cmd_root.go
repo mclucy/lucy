@@ -16,7 +16,6 @@ import (
 	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/agent"
 	"github.com/mclucy/lucy/internal/cipher"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/compile"
@@ -26,7 +25,7 @@ import (
 	"github.com/mclucy/lucy/internal/cli/search"
 	telemetrycli "github.com/mclucy/lucy/internal/cli/telemetry"
 	"github.com/mclucy/lucy/internal/fsutil"
-	"github.com/mclucy/lucy/internal/javainstall"
+	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/operation"
 	"github.com/mclucy/lucy/serverregistry"
@@ -296,7 +295,7 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 		router,
 		network,
 		files,
-		install.NewPythonHost(r.invocation.Directory, r.invocation.Logger),
+		install.NewPythonHost(),
 		registry,
 		r.invocation.Logger,
 		proxy,
@@ -306,7 +305,7 @@ func (r *Runner) configureServices(cmd *cobra.Command) error {
 	r.dependencies.Router = router
 	r.dependencies.Files = files
 	r.dependencies.Operations = operation.NewService(installer, router, registry, r.invocation.Logger)
-	r.dependencies.JavaHost = javainstall.NewHost(network, r.invocation.Logger)
+	r.dependencies.JavaHost = javainstall.NewHost(network, r.invocation.Logger, "")
 	return nil
 }
 
@@ -379,7 +378,7 @@ func (r *Runner) configureLogging(cmd *cobra.Command) error {
 func (r *Runner) applyAgentDefaults() {
 	r.setPersistentBoolDefault(cli.FlagNoInteractive, false)
 	r.setPersistentBoolDefault(cli.FlagJSONCompact, false)
-	if !agent.Detected() {
+	if !agentDetected() {
 		return
 	}
 	r.setPersistentBoolDefault(cli.FlagNoInteractive, true)
@@ -408,7 +407,7 @@ func (r *Runner) setPersistentBoolDefault(name string, value bool) {
 // injectAgentInstructions adds the agent notice to every help text. Help is
 // rendered from Long, so this works for both fang and Cobra help paths.
 func (r *Runner) injectAgentInstructions() {
-	if r.agentHelpInjected || !agent.Detected() {
+	if r.agentHelpInjected || !agentDetected() {
 		return
 	}
 	r.agentHelpInjected = true

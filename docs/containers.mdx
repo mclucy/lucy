@@ -9,7 +9,7 @@ description: "Run the lucy CLI from the official container image"
 
 ## What is inside
 
-The image contains the CLI and the tools its commands call directly, including Git for [`lucy compile`](/commands/compile) and Python 3 for MCDReforged provisioning.
+The image contains the CLI and tools it calls directly, including Git for [`lucy compile`](/commands/compile).
 
 ## Converge a server directory
 
@@ -52,7 +52,7 @@ Alternatively mount a JDK into the container and point `JAVA_HOME` at it, or sel
 
 ## MCDReforged
 
-For MCDReforged, pass `--mcdr-venv` to [`lucy install`](/commands/install#mcdreforged), which builds the isolated environment inside the server directory for the server process to use.
+When `lucy.yaml` or the lock includes MCDReforged, extend the image with the matching `mcdreforged` version on `PATH` so `lucy install` can verify it, and install the Python packages its plugins need in that same environment. Use the extended image in place of `ghcr.io/mclucy/lucy` in every example on this page. A run without `--locked` resolves the version and the plugin set again, so add both to the image before that run. The server that runs the workspace also needs the same `mcdreforged` command on its own `PATH`, with those packages installed in the Python environment that command uses; extending the install image does not provide them.
 
 ## Kubernetes init container
 

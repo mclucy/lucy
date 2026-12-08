@@ -7,74 +7,133 @@ import (
 	"strings"
 )
 
-// Installation describes where the running executable came from and whether
-// this command may replace it.
-type Installation struct {
-	Executable string
-	Method     string
-	Managed    bool
-	Updatable  bool
-	Blocked    bool
-	Guidance   string
-	Notes      []string
+// Installation names the manager that owns the running executable.
+//
+//sumtype:decl
+type Installation interface {
+	isInstallation()
+	// Note tells the user how to update an installation this command cannot
+	// replace.
+	Note() string
 }
 
-func (s *Service) detect(opts Options, probe bool) (Installation, error) {
+// Archive is an official release unpacked into a directory this command may
+// replace.
+type Archive struct{}
+
+// BlockedArchive is an official release in a directory the user cannot write.
+type BlockedArchive struct {
+	Directory string
+	Problem   error
+}
+
+// Homebrew is a cask installed by Homebrew.
+type Homebrew struct{}
+
+// Nix is a binary from the Nix store.
+type Nix struct{}
+
+// Container is a binary inside a container image.
+type Container struct{}
+
+// Source is a build that no release manager installed.
+type Source struct{}
+
+func (Archive) isInstallation()        {}
+func (BlockedArchive) isInstallation() {}
+func (Homebrew) isInstallation()       {}
+func (Nix) isInstallation()            {}
+func (Container) isInstallation()      {}
+func (Source) isInstallation()         {}
+
+func (Archive) Note() string {
+	return ""
+}
+
+func (installation BlockedArchive) Note() string {
+	return fmt.Sprintf(
+		"cannot write to %s: %v; install lucy in a user-writable directory",
+		installation.Directory,
+		installation.Problem,
+	)
+}
+
+func (Homebrew) Note() string {
+	return "run `brew upgrade --cask lucy`"
+}
+
+func (Nix) Note() string {
+	return "upgrade the Nix profile or flake input"
+}
+
+func (Container) Note() string {
+	return "pull the latest image instead"
+}
+
+func (Source) Note() string {
+	return "rebuild it with `task build`, reinstall it with " +
+		"`go install github.com/mclucy/lucy@latest`, or use --force"
+}
+
+// Detection reports the running executable and the installation that owns it.
+type Detection struct {
+	Executable   string
+	Installation Installation
+}
+
+// Notes reports the update guidance for an installation this command cannot
+// replace.
+func (d Detection) Notes() []string {
+	if note := d.Installation.Note(); note != "" {
+		return []string{note}
+	}
+	return nil
+}
+
+func (s *Service) detect(opts Options, probe bool) (Detection, error) {
 	executable := opts.Executable
 	if executable == "" {
 		found, err := os.Executable()
 		if err != nil {
-			return Installation{}, fmt.Errorf("locate the lucy executable: %w", err)
+			return Detection{}, fmt.Errorf("locate the lucy executable: %w", err)
 		}
 		executable = found
 	}
 	executable, err := filepath.Abs(executable)
 	if err != nil {
-		return Installation{}, fmt.Errorf("resolve the lucy executable: %w", err)
+		return Detection{}, fmt.Errorf("resolve the lucy executable: %w", err)
 	}
 	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
 		executable = resolved
 	}
 
 	path := filepath.ToSlash(executable)
-	installation := Installation{Executable: executable}
+	detection := Detection{Executable: executable}
 	switch {
 	case strings.Contains(path, "/Caskroom/lucy/"), strings.Contains(path, "/Cellar/lucy/"):
-		installation.Method = "Homebrew"
-		installation.Managed = true
-		installation.Guidance = "run `brew upgrade --cask lucy`"
+		detection.Installation = Homebrew{}
 	case strings.HasPrefix(path, "/nix/store/"):
-		installation.Method = "Nix"
-		installation.Managed = true
-		installation.Guidance = "upgrade the Nix profile or flake input"
+		detection.Installation = Nix{}
 	case inContainer():
-		installation.Method = "container"
-		installation.Managed = true
-		installation.Guidance = "pull the latest image instead"
+		detection.Installation = Container{}
 	case !opts.Official:
-		installation.Method = "source"
-		installation.Guidance = "rebuild it with `task build`, reinstall it with `go install github.com/mclucy/lucy@latest`, or use --force"
+		detection.Installation = Source{}
 	default:
-		installation.Method = "archive"
+		directory := filepath.Dir(executable)
 		if !probe {
-			installation.Updatable = true
+			detection.Installation = Archive{}
 			break
 		}
-		if err := probeDirectory(filepath.Dir(executable)); err != nil {
-			installation.Blocked = true
-			installation.Guidance = fmt.Sprintf(
-				"cannot write to %s: %v; install lucy in a user-writable directory",
-				filepath.Dir(executable),
-				err,
-			)
-			return installation, nil
+		if err := probeDirectory(directory); err != nil {
+			detection.Installation = BlockedArchive{
+				Directory: directory,
+				Problem:   err,
+			}
+			break
 		}
-		installation.Updatable = true
+		detection.Installation = Archive{}
 	}
-	if !installation.Updatable {
-		installation.Notes = append(installation.Notes, installation.Guidance)
-	}
-	return installation, nil
+	return detection, nil
 }
 
 func inContainer() bool {

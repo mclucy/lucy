@@ -24,7 +24,6 @@ const repositoryKeyMaxBytes = 1 << 20
 func addRepositoryKey(
 	ctx context.Context,
 	key *RepositoryKey,
-	policy Policy,
 	host *Host,
 	input io.Reader,
 	out io.Writer,
@@ -37,7 +36,7 @@ func addRepositoryKey(
 	if err != nil {
 		return err
 	}
-	return writeRootFile(ctx, key.Path, data, policy, host, input, out)
+	return writeRootFile(ctx, key.Path, data, host, input, out)
 }
 
 // fetchRepositoryKey downloads and verifies the pinned key. A key URL must

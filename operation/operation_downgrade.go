@@ -25,10 +25,6 @@ type DowngradeOptions struct {
 	// immediately older than the lock, two the next one, and so on. Zero means
 	// one; negative values are invalid.
 	Steps int
-	// AcceptPackageConflicts reports package module and metadata conflicts as
-	// warnings. Runtime-provided requirements and acquisition failures stay
-	// fatal.
-	AcceptPackageConflicts bool
 	// Install carries the shared installation options. Locked and Offline are
 	// rejected because a downgrade must resolve candidate history.
 	Install install.Options
@@ -60,6 +56,11 @@ func (s *Service) Downgrade(
 	}
 	if opts.Install.Offline {
 		return nil, fmt.Errorf("downgrade cannot run with --offline; candidate history requires network access")
+	}
+	switch opts.Install.Strictness {
+	case resolve.StrictnessStrict, resolve.StrictnessAcceptPackageConflicts:
+	default:
+		return nil, fmt.Errorf("downgrade cannot accept a graph with runtime problems")
 	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
@@ -152,20 +153,23 @@ func (s *Service) Downgrade(
 		return nil, err
 	}
 	lockTarget := upgradeTarget(old, coreModules)
+	dependencies := resolve.DependenciesRequired
+	if opts.Install.WithOptional {
+		dependencies = resolve.DependenciesOptional
+	}
 	packages, warnings, err := resolve.Packages(resolve.PackagesRequest{
-		Context:                ctx,
-		Manifest:               nextManifest,
-		Previous:               old.Packages,
-		PreviousTarget:         lockTarget,
-		Target:                 lockTarget,
-		Candidates:             candidates,
-		Materialize:            materialize,
-		WithOptional:           opts.Install.WithOptional,
-		AcceptPackageConflicts: opts.AcceptPackageConflicts,
-		ExpandDependencies:     true,
-		Cache:                  resolve.NewAnalysisCache(),
-		Logger:                 s.logger,
-		Trace:                  upgradeResolveTrace(opts.Install.Trace),
+		Context:        ctx,
+		Manifest:       nextManifest,
+		Previous:       old.Packages,
+		PreviousTarget: lockTarget,
+		Target:         lockTarget,
+		Candidates:     candidates,
+		Materialize:    materialize,
+		Strictness:     opts.Install.Strictness,
+		Dependencies:   dependencies,
+		Cache:          resolve.NewAnalysisCache(),
+		Logger:         s.logger,
+		Trace:          upgradeResolveTrace(opts.Install.Trace),
 	})
 	if err != nil {
 		return nil, err
@@ -181,19 +185,7 @@ func (s *Service) Downgrade(
 	if err := nextManifest.Normalize(); err != nil {
 		return nil, err
 	}
-	requirements := rootRequirements(nextManifest)
-	for i := range packages {
-		for j := range packages[i].Requirements {
-			binding := &packages[i].Requirements[j]
-			requirement, ok := requirements[binding.Reference]
-			if !ok {
-				continue
-			}
-			binding.Selector = requirement.Selector
-			binding.FilePattern = requirement.FilePattern
-			binding.Enabled = requirement.IsEnabled()
-		}
-	}
+	bindRootRequirements(nextManifest, packages)
 	nextFingerprint, err := nextManifest.Fingerprint()
 	if err != nil {
 		return nil, err
@@ -233,7 +225,6 @@ func (s *Service) Downgrade(
 	applyOpts := opts.Install
 	applyOpts.Locked = false
 	applyOpts.Offline = false
-	applyOpts.AcceptBroken = false
 	applyOpts.Overwrite = false
 	applyOpts.ForceResolve = false
 	applyOpts.RequirementChange = false
@@ -247,7 +238,7 @@ func recordResolvedRequirements(d *document.Manifest, packages []document.Packag
 	for i := range packages {
 		p := &packages[i]
 		for _, requirement := range p.Requirements {
-			if _, _, declared := downgradeRootRequirement(d, p.Ecosystem, requirement.Reference); declared {
+			if _, _, declared := manifestRootRequirement(d, p.Ecosystem, requirement.Reference); declared {
 				continue
 			}
 			recorded := document.Requirement{

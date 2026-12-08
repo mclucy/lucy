@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,16 +24,6 @@ import (
 // probeTimeout bounds a read-only package manager query. A query that exceeds
 // it counts as a missing package.
 const probeTimeout = 30 * time.Second
-
-// Policy carries the command boundary's choices for a Java installation.
-type Policy struct {
-	// Interactive reports that a terminal can answer password and agreement
-	// prompts.
-	Interactive bool
-	// AllowRepository records the user's consent to add a vendor package
-	// repository to the system package manager.
-	AllowRepository bool
-}
 
 // Command is one process invocation for the host. Args[0] names the
 // executable.
@@ -127,17 +118,18 @@ func detectMusl() bool {
 	return false
 }
 
-// Host is the per-invocation host boundary for Java provisioning. It finds
-// executables, runs read-only probes, names the managed runtime directory,
-// reads system release and elevation facts, and reaches the network through
-// the invocation's cache client. Planning and execution share one Host, and
-// every fact is probed only when a plan needs it. A Host must not be copied
-// after first use.
+// Host is the boundary for Java provisioning. It finds executables, runs
+// read-only probes, names the managed runtime directory, reads system release
+// and elevation facts, and reaches the network through the supplied cache
+// client. Planning and execution share one Host, and every fact is probed only
+// when a plan needs it. A Host must not be copied after first use.
 type Host struct {
 	network *cache.Client
 	logger  *log.Logger
 	goos    string
 	goarch  string
+
+	managed string
 
 	managedOnce sync.Once
 	managedPath string
@@ -151,31 +143,32 @@ type Host struct {
 
 	rootOnce sync.Once
 	root     bool
-
-	sudoMu    sync.Mutex
-	sudoKnown bool
-	sudo      bool
 }
 
 // NewHost returns the host boundary for one invocation. It probes nothing
 // until planning or execution needs a fact. network carries the invocation's
 // HTTP transport and cache, and logger records planning decisions; a nil
-// logger records nothing.
+// logger records nothing. managedRoot is the directory that holds downloaded
+// Java runtimes; an empty value selects the per-user default.
 func NewHost(
 	network *cache.Client,
 	logger *log.Logger,
+	managedRoot string,
 ) *Host {
 	return &Host{
 		network: network,
 		logger:  logger,
 		goos:    runtime.GOOS,
 		goarch:  runtime.GOARCH,
+		managed: managedRoot,
 	}
 }
 
-// managedRoot returns the per-user directory that holds downloaded Java
-// runtimes.
+// managedRoot returns the directory that holds downloaded Java runtimes.
 func (h *Host) managedRoot() (string, error) {
+	if h.managed != "" {
+		return h.managed, nil
+	}
 	h.managedOnce.Do(func() {
 		h.managedPath, h.managedErr = toolchain.ManagedJavaRoot()
 	})
@@ -214,56 +207,26 @@ func (h *Host) isRoot() bool {
 	return h.root
 }
 
-// rootAvailable reports whether a step that needs root can run. Without a
-// terminal, sudo can only run when it does not ask for a password.
-func (h *Host) rootAvailable(ctx context.Context, policy Policy) (bool, error) {
+// rootAvailable reports whether a step that needs root can run. A
+// non-interactive invocation never elevates.
+func (h *Host) rootAvailable(interactive bool) bool {
 	if h.isRoot() {
-		return true, nil
+		return true
 	}
-	path, err := exec.LookPath("sudo")
-	if err != nil {
-		return false, nil
-	}
-	if policy.Interactive {
-		return true, nil
-	}
-	return h.passwordlessSudo(ctx, path)
-}
-
-func (h *Host) passwordlessSudo(ctx context.Context, sudo string) (bool, error) {
-	h.sudoMu.Lock()
-	defer h.sudoMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if h.sudoKnown {
-		return h.sudo, nil
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	err := runCommand(probeCtx, Command{
-		Args: []string{sudo, "-n", "true"},
-		Env:  os.Environ(),
-	})
-	if err := probeCtx.Err(); err != nil {
-		return false, err
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false, err
-	}
-	h.sudo = err == nil
-	h.sudoKnown = true
-	return h.sudo, nil
-}
-
-// systemToolAvailable reports whether every named binary is on PATH. System
-// package managers run only on Linux.
-func (h *Host) systemToolAvailable(names ...string) bool {
-	if h.goos != "linux" {
+	if !interactive {
 		return false
 	}
-	for _, name := range names {
-		if _, err := exec.LookPath(name); err != nil {
+	_, err := exec.LookPath("sudo")
+	return err == nil
+}
+
+// rowAvailable reports whether the row's platform and tools are present.
+func (h *Host) rowAvailable(row methodRow) bool {
+	if len(row.goos) > 0 && !slices.Contains(row.goos, h.goos) {
+		return false
+	}
+	for _, tool := range row.tools {
+		if _, err := exec.LookPath(tool); err != nil {
 			return false
 		}
 	}

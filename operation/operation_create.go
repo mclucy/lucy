@@ -244,9 +244,8 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		document,
 		old,
 		install.Options{
-			AcceptBroken: false,
-			Trace:        opts.Trace,
-			Materialize:  opts.Materialize,
+			Trace:       opts.Trace,
+			Materialize: opts.Materialize,
 		},
 	)
 	if err != nil {

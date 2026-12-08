@@ -13,7 +13,6 @@ import (
 func addRepositoryKey(
 	_ context.Context,
 	_ *RepositoryKey,
-	_ Policy,
 	_ *Host,
 	_ io.Reader,
 	_ io.Writer,

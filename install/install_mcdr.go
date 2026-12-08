@@ -60,24 +60,24 @@ func (s *Service) latestMCDRVersion(ctx context.Context) (version.Version, error
 	return version.Version(raw), nil
 }
 
-// mcdrPythonRequirements returns the pip requirements that the locked MCDR
-// package set needs. The interpreter resolves and downloads wheels on the
-// machine that runs install, so no Python version or wheel is recorded in the
-// portable lock. The isolated environment is keyed by this list, so a changed
-// list provisions a fresh environment.
+// mcdrPythonRequirements returns the Python distribution requirements of
+// the enabled plugins selected by the lock.
 func mcdrPythonRequirements(d *documentpkg.Lock) []string {
 	if d == nil || d.MCDR == nil {
 		return nil
 	}
-	requirements := []string{"mcdreforged==" + string(d.MCDR.Version)}
+	var requirements []string
 	for _, p := range d.Packages {
+		if !p.Enabled() {
+			continue
+		}
 		for _, m := range p.Modules {
 			for _, dependency := range m.Dependencies {
 				if dependency.Role != catalog.DependencyPython {
 					continue
 				}
 				id := strings.TrimSpace(dependency.ID)
-				if id == "" || id == "mcdreforged" {
+				if id == "" || strings.EqualFold(id, "mcdreforged") {
 					continue
 				}
 				requirements = append(requirements, id)

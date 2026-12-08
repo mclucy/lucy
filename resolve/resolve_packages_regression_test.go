@@ -108,10 +108,7 @@ func TestPackagesCanonicalAliasesCompatibleSelectorsBacktrack(t *testing.T) {
 	}
 }
 
-// TestPackagesWithOptionalDiscoversCataloguedOptionalDependency pins the
-// WithOptional contract for an incomplete pin: a lock that adopted a release
-// without dependency metadata cannot answer --with-optional alone, so the
-// catalogue's optional dependency must still be discovered and selected.
+// An adopted lock may lack optional dependency metadata that the catalogue knows.
 func TestPackagesWithOptionalDiscoversCataloguedOptionalDependency(t *testing.T) {
 	fixture := newCatalogueFixture(t)
 	root := stubVersionEntry("root", 0, "1.0.0", "release", true)
@@ -155,14 +152,12 @@ func TestPackagesWithOptionalDiscoversCataloguedOptionalDependency(t *testing.T)
 				},
 			},
 		},
-		Previous:           previous,
-		PreserveLocked:     true,
-		PreferLocked:       true,
-		WithOptional:       true,
-		ExpandDependencies: true,
-		Target:             fuzzTarget,
-		Candidates:         fixture.candidates,
-		Materialize:        fixture.materialize,
+		Previous:     previous,
+		PinPolicy:    resolve.PinPrefer,
+		Dependencies: resolve.DependenciesOptional,
+		Target:       fuzzTarget,
+		Candidates:   fixture.candidates,
+		Materialize:  fixture.materialize,
 	})
 	if err != nil {
 		t.Fatalf("Packages() error = %v", err)
