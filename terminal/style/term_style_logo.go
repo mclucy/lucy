@@ -1,4 +1,4 @@
-package terminal
+package style
 
 import (
 	"embed"
@@ -11,19 +11,68 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// LogoVariant selects between the large and small logo variants.
-type LogoVariant int
+// Logo selects the status view's platform logo.
+type Logo uint8
 
 const (
-	// LogoLargePlain selects the full-size ASCII art logo.
-	LogoLargePlain LogoVariant = iota
-	// LogoSmallPlain selects the compact ASCII art logo.
-	LogoSmallPlain
-	LogoLargeColored
-	LogoSmallColored
+	// LogoNone omits the logo.
+	LogoNone Logo = iota
+	// LogoSmall shows the compact art.
+	LogoSmall
+	// LogoLarge shows the full-size art.
+	LogoLarge
 )
 
-// The logo assets are generated from terminal/assets/logos.yaml by scripts/genlogo.
+// ParseLogo parses a --logo flag value; an empty value selects the small logo.
+func ParseLogo(s string) (Logo, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "small":
+		return LogoSmall, true
+	case "none":
+		return LogoNone, true
+	case "large":
+		return LogoLarge, true
+	default:
+		return LogoSmall, false
+	}
+}
+
+// Art returns the logo art for the product at the selected size. Colored art
+// is used when the theme allows color and the asset exists.
+func (l Logo) Art(
+	product server.Product,
+	ecosystem catalog.Ecosystem,
+	minecraftVersion version.Version,
+	theme Theme,
+) string {
+	size, ok := l.size()
+	if !ok {
+		return ""
+	}
+	name := logoAssetName(product, ecosystem, minecraftVersion)
+	if name == "" {
+		return ""
+	}
+	if theme.Colors() {
+		if art := embeddedLogoAssets[size+"_colored/"+name+".txt"]; art != "" {
+			return art
+		}
+	}
+	return embeddedLogoAssets[size+"_plain/"+name+".txt"]
+}
+
+func (l Logo) size() (string, bool) {
+	switch l {
+	case LogoSmall:
+		return "small", true
+	case LogoLarge:
+		return "large", true
+	default:
+		return "", false
+	}
+}
+
+// The logo assets are generated from assets/logos.yaml by scripts/genlogo.
 // Colored assets carry their own SGR escapes.
 //
 //go:embed assets/large_plain/*.txt assets/small_plain/*.txt assets/large_colored/*.txt assets/small_colored/*.txt
@@ -51,40 +100,6 @@ func loadEmbeddedLogoAssets() map[string]string {
 		panic(err)
 	}
 	return assets
-}
-
-// GetLogo returns the logo for the server product, ecosystem, Minecraft
-// version, and variant.
-func GetLogo(
-	product server.Product,
-	ecosystem catalog.Ecosystem,
-	minecraftVersion version.Version,
-	variant LogoVariant,
-) string {
-	name := logoAssetName(product, ecosystem, minecraftVersion)
-	if name == "" {
-		return ""
-	}
-	directory, ok := logoVariantDirectory(variant)
-	if !ok {
-		return ""
-	}
-	return embeddedLogoAssets[directory+"/"+name+".txt"]
-}
-
-func logoVariantDirectory(variant LogoVariant) (string, bool) {
-	switch variant {
-	case LogoLargePlain:
-		return "large_plain", true
-	case LogoSmallPlain:
-		return "small_plain", true
-	case LogoLargeColored:
-		return "large_colored", true
-	case LogoSmallColored:
-		return "small_colored", true
-	default:
-		return "", false
-	}
 }
 
 func logoAssetName(

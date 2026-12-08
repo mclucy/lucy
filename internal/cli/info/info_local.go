@@ -10,8 +10,8 @@ import (
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/cli"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/report"
+	"github.com/mclucy/lucy/terminal/style"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/routing"
 )
@@ -260,7 +260,7 @@ func infoArtifactEmptyFailure(root, path string) *report.Detail {
 // infoDisplayPath keeps the document's file field and error labels stable
 // without exposing an absolute workspace path.
 func infoDisplayPath(root, path string) string {
-	return infoCleanPath(terminal.DisplayPath(root, resolveInfoPath(root, path)))
+	return infoCleanPath(style.DisplayPath(root, resolveInfoPath(root, path)))
 }
 
 // resolveInfoPath anchors a user-supplied artifact path at the invocation

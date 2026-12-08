@@ -157,14 +157,14 @@ tasks:
       - go -C scripts build -o ../.build/bin/ ./genlogo
 
   logos:gen:
-    desc: "Generate the status logos from terminal/assets/logos.yaml (args: -- -only papermc -preview _scratch/logos)"
+    desc: "Generate the status logos from terminal/style/assets/logos.yaml (args: -- -only papermc -preview _scratch/logos)"
     deps:
       - genlogo:build
     cmds:
       - .build/bin/genlogo {{.CLI_ARGS}}
 
   logos:check:
-    desc: Fail when the committed status logos differ from what terminal/assets/logos.yaml generates
+    desc: Fail when the committed status logos differ from what terminal/style/assets/logos.yaml generates
     deps:
       - genlogo:build
     cmds:

@@ -7,7 +7,6 @@ import (
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
@@ -74,13 +73,13 @@ func actionCacheLs(
 		return b.CreatedAt.Compare(a.CreatedAt)
 	})
 
-	facts := make([]terminal.Fact, 0, len(entries)+1)
-	facts = append(facts, terminal.Fact{
+	facts := make([]style.Fact, 0, len(entries)+1)
+	facts = append(facts, style.Fact{
 		Key:   "Cache",
 		Value: fmt.Sprintf("%d entries", len(entries)),
 	})
 	for _, entry := range entries {
-		facts = append(facts, terminal.Fact{
+		facts = append(facts, style.Fact{
 			Key: entry.Key,
 			Value: fmt.Sprintf(
 				"%s  %s  %s",
@@ -94,7 +93,7 @@ func actionCacheLs(
 	return output.Document(func(out io.Writer, screen style.Terminal) error {
 		_, err := fmt.Fprintln(
 			out,
-			terminal.RenderFacts(facts, screen.Width, inv.Theme),
+			style.RenderFacts(facts, screen.Width, inv.Theme),
 		)
 		return err
 	})

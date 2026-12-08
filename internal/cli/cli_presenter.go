@@ -19,7 +19,7 @@ type Output struct {
 	inv      *Invocation
 	json     JSONRendering
 	human    io.Writer
-	renderer progress.Renderer
+	renderer *progress.Renderer
 	warnings []string
 }
 
@@ -111,7 +111,7 @@ func (o *Output) Error(err error) {
 }
 
 // Progress starts a renderer only when a command has work to narrate.
-func (o *Output) Progress() progress.Renderer {
+func (o *Output) Progress() *progress.Renderer {
 	if o.renderer == nil {
 		o.renderer = o.newProgress()
 	}
@@ -129,13 +129,15 @@ func (o *Output) RestartProgress() {
 	o.renderer = o.newProgress()
 }
 
-func (o *Output) newProgress() progress.Renderer {
+func (o *Output) newProgress() *progress.Renderer {
+	mode := progress.Plain
 	if o.JSON() {
-		return progress.Discard()
+		mode = progress.Off
 	}
 	return progress.New(progress.Options{
 		Writer: o.cmd.ErrOrStderr(),
 		Theme:  o.inv.Theme,
+		Mode:   mode,
 	})
 }
 

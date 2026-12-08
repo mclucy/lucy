@@ -7,7 +7,6 @@ import (
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/serverregistry"
-	"github.com/mclucy/lucy/terminal"
 	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
@@ -128,7 +127,7 @@ func writeServerList(
 		_, err := fmt.Fprintln(out, "No servers registered")
 		return err
 	}
-	facts := make([]terminal.Fact, 0, len(entries))
+	facts := make([]style.Fact, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name
 		if name == "" {
@@ -138,9 +137,9 @@ func writeServerList(
 		if entry.Problem != "" {
 			value += "\n" + theme.Muted(entry.Problem)
 		}
-		facts = append(facts, terminal.Fact{Key: name, Value: value})
+		facts = append(facts, style.Fact{Key: name, Value: value})
 	}
-	_, err := fmt.Fprintln(out, terminal.RenderFacts(facts, width, theme))
+	_, err := fmt.Fprintln(out, style.RenderFacts(facts, width, theme))
 	return err
 }
 

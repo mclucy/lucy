@@ -129,8 +129,10 @@ linters:
           files:
             - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,serverregistry,upstream,workspace}/*.go"
             - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,serverregistry,upstream,workspace}/**/*.go"
-            - "**/internal/{bisect,buildrepo,depgraph,github,toolchain,workspaceguard,workspacewrite}/*.go"
-            - "**/internal/{bisect,buildrepo,depgraph,github,toolchain,workspaceguard,workspacewrite}/**/*.go"
+            - "**/internal/{bisect,buildrepo,github,toolchain,workspaceguard,workspacewrite}/*.go"
+            - "**/internal/{bisect,buildrepo,github,toolchain,workspaceguard,workspacewrite}/**/*.go"
+            - "**/depgraph/*.go"
+            - "**/depgraph/**/*.go"
             - "**/javainstall/*.go"
             - "**/javainstall/**/*.go"
           deny:
@@ -181,19 +183,17 @@ linters:
         depgraph-domain:
           list-mode: lax
           files:
-            - "**/internal/depgraph/*.go"
-            - "**/internal/depgraph/**/*.go"
+            - "**/depgraph/*.go"
+            - "**/depgraph/**/*.go"
           deny:
             - pkg: github.com/mclucy/lucy/install$
-              desc: Graph loading observes workspace facts; installation orchestration is a higher layer.
+              desc: Graph loading reads lock facts; installation orchestration is a higher layer.
             - pkg: github.com/mclucy/lucy/operation$
               desc: Graph loading returns facts to application operations.
             - pkg: github.com/mclucy/lucy/internal/fsutil
               desc: Graph analysis owns no filesystem mechanism.
             - pkg: github.com/mclucy/lucy/internal/workspacewrite
               desc: Graph analysis owns no filesystem writes.
-            - pkg: github.com/mclucy/lucy/upstream/routing
-              desc: Inject candidate lookup through identify.HashLookup instead of selecting global infrastructure.
 
         bisect-session:
           list-mode: lax

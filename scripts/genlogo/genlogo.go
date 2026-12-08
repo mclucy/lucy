@@ -33,8 +33,8 @@ const fillGlyphs = ".:-=+*#%@"
 
 func main() {
 	defaultCache, _ := os.UserCacheDir()
-	manifestPath := flag.String("manifest", "terminal/assets/logos.yaml", "logo manifest")
-	outDir := flag.String("out", "terminal/assets", "directory that receives <variant>_plain/ and <variant>_colored/")
+	manifestPath := flag.String("manifest", "terminal/style/assets/logos.yaml", "logo manifest")
+	outDir := flag.String("out", "terminal/style/assets", "directory that receives <variant>_plain/ and <variant>_colored/")
 	cacheDir := flag.String("cache", filepath.Join(defaultCache, "lucy-genlogo"), "download cache directory")
 	only := flag.String("only", "", "comma-separated logo ids to generate")
 	previewDir := flag.String("preview", "", "also write a PNG preview of each logo into this directory")

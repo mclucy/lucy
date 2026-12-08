@@ -19,7 +19,7 @@ A tracked-file declaration contains a workspace-relative path, optional accepted
 
 Working-file tracking stores captured bytes in the workspace-local `.lucy/objects/sha256/` content-addressed store and appends events to `.lucy/history/files.jsonl`. History distinguishes an event sequence from the accepted revision activated by that event. An accepted revision has a parent, so reverting follows that revision chain rather than toggling between the last two events. Captured working bytes can exist without being an accepted revision.
 
-Tracked-file mutations share the workspace writer lock. Their journal, `.lucy/file-commit.json`, records before and after images and the intended history event. Recovery uses history to choose an image and refuses to overwrite an unrelated edit. [Installation](/agents/resolution) has a separate journal and recovery path. Read-only file history refuses an unfinished transaction.
+Tracked-file mutations share the workspace writer lock and the [installation journal](/agents/resolution), `.lucy/commit.yaml`. The journal records before images, replacement, removal, or append effects, and one commit marker; tracked-file before images live in the workspace object store while installation keeps a rollback directory. Recovery restores the before images before the commit point and completes cleanup after it, refusing to overwrite an unrelated edit. Read-only file history refuses an unfinished transaction.
 
 Tracked files and runtime-owned outputs are different ownership domains. Tracked files take precedence: installation preserves existing tracked working files and can provision missing accepted content from a verified local object or recovery URL. A hash in a declaration is an identity for bytes, not a transfer of those bytes.
 

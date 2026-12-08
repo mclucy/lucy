@@ -1,4 +1,4 @@
-package terminal
+package style
 
 import (
 	"fmt"
@@ -7,14 +7,13 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/mclucy/lucy/terminal/style"
 )
 
-func FoldHint(hidden int, theme style.Theme) string {
+func FoldHint(hidden int, theme Theme) string {
 	return theme.Muted(fmt.Sprintf("… %d more, use --long to expand", hidden))
 }
 
-func FoldLinesHint(hidden int, theme style.Theme) string {
+func foldLinesHint(hidden int, theme Theme) string {
 	return theme.Muted(fmt.Sprintf("… %d more lines, use --long to expand", hidden))
 }
 
@@ -25,7 +24,7 @@ func BlankLine(line string) bool {
 
 // CenterElide keeps both ends of prose and prefers complete paragraphs.
 // The budget includes the omission marker; long output bypasses this function.
-func CenterElide(text string, budget int, theme style.Theme) string {
+func CenterElide(text string, budget int, theme Theme) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	if budget < 3 || len(lines) <= budget {
 		return text
@@ -55,7 +54,7 @@ func CenterElide(text string, budget int, theme style.Theme) string {
 		return text
 	}
 	visible := append([]string{}, lines[:head]...)
-	visible = append(visible, FoldLinesHint(tail-head, theme))
+	visible = append(visible, foldLinesHint(tail-head, theme))
 	visible = append(visible, lines[tail:]...)
 	return strings.Join(visible, "\n")
 }
