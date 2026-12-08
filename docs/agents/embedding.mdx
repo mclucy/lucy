@@ -1,0 +1,88 @@
+---
+title: "Embedding lucy"
+description: "Use lucy's core packages as a Go library"
+---
+
+Lucy's core is a library with the CLI as one consumer. A service can create many short-lived server workspaces in one process while sharing artifacts, cache entries, the server registry, and managed Java runtimes. This page describes the supported surface and its ownership rules.
+
+## Supported packages
+
+Everything a consumer needs is public. Packages under `internal/` and the command packages are not part of the library surface.
+
+| Package | Provides |
+| --- | --- |
+| `app` | Composition root: one machine scope with paths, services, and lifecycle. |
+| `operation` | Workspace use cases: create, initialize, import, sync, add, remove, upgrade, downgrade, deinitialize, rename, and Java selection. |
+| `install` | Installation pipeline, installation modes, results, errors, and progress tracing. |
+| `resolve` | One package-resolution search over injected candidate lookup and artifact materialization. |
+| `document` | Manifest and lock models, fingerprints, decoding, and safe document writes. |
+| `workspace` | Local-only observation of a server directory. `workspace/discovery` holds the installation model and selection; `workspace/identify` performs explicit upstream identification. |
+| `upstream` and `upstream/routing` | Provider-neutral capability interfaces and the configured router. |
+| `catalog`, `artifact`, `server`, `version`, `linkmode`, `log` | Domain models and shared value types. |
+| `cache`, `artifactstore`, `cas` | Network cache, durable artifact store, and content-addressed storage. |
+| `bootstrap` and `bootstrap/snapshot` | Locked server preparation, output contracts, and reusable bootstrap snapshots. |
+| `java`, `javainstall`, `javaruntime` | Java distributions, provisioning plans, requirement evaluation, and runtime selection. |
+| `filetrack`, `receipt`, `serverregistry`, `depgraph`, `input` | Tracked files, installation receipt, named workspaces, dependency graph, and reference parsing. |
+
+## App lifecycle
+
+Construct one `App` per machine scope:
+
+```go
+machine, err := app.New(app.Options{
+	Paths: app.Paths{
+		Data:   dataDir,
+		Config: configDir,
+		Cache:  cacheDir,
+	},
+	HTTPClient: client,
+	LinkMode:   linkmode.Clone,
+})
+if err != nil {
+	return err
+}
+defer machine.Close()
+```
+
+`app.New` is cheap and safe to call before any command is known: it performs no filesystem mutation and no network I/O. The network cache and artifact store open lazily on first use. `App.Close` releases the cache, an opened artifact store, and an HTTP client the `App` created; it is idempotent. An `App` and its services must not be copied after first use. They contain synchronization state that belongs to one instance.
+
+`App` exposes `Paths`, `SettingsPath`, `SettingsError`, `LinkMode`, `GitHubProxy`, `CurseForgeKey`, `Network`, `Router`, `Files`, `Registry`, `Operations`, and `JavaHost`. `ArtifactStore()` returns the shared store. `Settings(root)` opens workspace settings layered over the machine configuration and re-reads the files on every call.
+
+## Paths and settings
+
+`app.Paths` injects the three machine roots. An empty field selects the platform default; a set value is used as given. A data root that cannot be resolved is a construction error because the artifact store, registry, and managed Java runtimes need it. A configuration root that cannot be resolved leaves `SettingsPath` empty and reports the cause in `SettingsError`; workspace-scoped operations still run. The network cache falls back to a temporary directory.
+
+The managed Java root is `<Data>/java` unless a consumer constructs its own `javainstall.Host` with another root. `store.link`, the GitHub proxy, and the CurseForge key are machine-scoped values the CLI reads from settings and passes to `app.Options`; a library consumer can supply them directly. Workspace-scoped configuration stays in each workspace and is never read by `app.New`.
+
+## Operations and roots
+
+Call operations on `machine.Operations`. Every workspace operation takes an absolute workspace root; a relative root is rejected before any file is touched. `Create` and `Import` name their target directory in their option struct instead. The process working directory is never read or changed.
+
+- `Sync(ctx, root, install.Converge)` converges a workspace; `install.Resolve`, `install.Preview`, `install.Apply`, and `install.Adopt` are the other modes `install.Service.Sync` accepts.
+- `Initialize` adopts an existing server, `Create` writes a new one, and `Import` materializes an archive or remote source.
+- `Add`, `Remove`, `Downgrade`, `Deinitialize`, `RenameServer`, and `SetJava` change one workspace.
+- `PlanUpgrade` previews the newest compatible versions without staging or committing the upgrade. Planning still fetches artifacts into the store and recovers an interrupted workspace transaction first. `ApplyUpgrade` commits that preview through the ordinary installation transaction.
+
+Operations return typed results. `install.Result` carries the outcome union (`replayed`, `resolved`, `rebound`, `adopted`), per-package changes (`added`, `removed`, `upgraded`, `downgraded`, `rebuilt`, `changed`, `unchanged`), file and fetch counts, phases, diagnostics, the selected Java check, and warnings. `operation` results add workspace facts; `operation.Import` returns `Extracted` or `Imported`, and `operation.CreateFailure` distinguishes pre-publication from post-publication failures.
+
+Results carry JSON tags, and the CLI renders them through the same types. A consumer that encodes an installation result as JSON must pass `install.ResultMarshalers()` so the `kind` discriminators are written; operation union results encode themselves. `install.ResultUnions()` and `operation.ResultUnions()` expose the tables the schema generator reads.
+
+## Errors and progress
+
+Errors are ordinary Go values. Structured errors are available where a caller can act on them: `resolve.Failure` carries the project, provider, candidate count, and typed rejection groups; `resolve.SearchLimitError` reports an exhausted search budget; `install.CommittedError` marks a failure after the workspace commit point, when files and documents stay in place and nothing is rolled back. `report.Detail` adds a title, code, and hint for a presentation boundary. No library API panics for a user-facing failure.
+
+Progress is opt-in through `install.Trace`. Its function fields report phase start, bounded phase progress, phase completion, transfer start/progress/completion, the package count an operation starts from, and subprocess output. A nil field reports nothing. Pass a trace through `install.Acquisition{Trace: trace}` or the operation's `Trace` option. Callbacks can run from worker goroutines, so keep them thread-safe and non-blocking. Cancelling the operation context cancels HTTP requests, subprocesses, staging, and the resolution search.
+
+## Java provisioning
+
+`machine.JavaHost` plans and runs Java installations. `Plans(ctx, javainstall.Request{...})` returns usable plans and skipped plans with reasons. Rank order is a user manager that already owns Java, another user manager, a system package manager, a vendor repository, and finally a managed download. `Execute` runs the chosen plan; a managed download returns the installed Java home.
+
+A library consumer without a terminal sets `Interactive: false`. Any package-manager or repository plan is then skipped, so the managed download is the only usable plan when one is available: that path never elevates, never prompts, and writes under the host's managed root. System package managers and vendor repositories are for an interactive human path and can be skipped for missing elevation, a terminal, or repository consent.
+
+## Concurrency
+
+One `App` can serve concurrent operations on different workspace roots: the cache client, artifact store, and registry coordinate through their own locks, and an artifact lease protects bytes from collection while a candidate-resolving operation runs. Mutating operations on one root are mutually exclusive, not queued: the workspace writer lock rejects an overlapping operation with an error stating that another Lucy operation owns the workspace, across goroutines and processes. Serialize same-root requests yourself or handle that error. Close the `App` after all operations finish, and use one context per operation so cancellation reaches every layer.
+
+## Proof
+
+`e2e/consumer` is the executable proof. It imports only `app` and `linkmode`, creates temporary data, config, and cache roots, opens an artifact store, and closes the app. `go -C e2e/consumer test ./...` also checks that the consumer's dependency closure contains no command package, CLI framework, or terminal UI package. `go -C e2e/consumer run .` prints the data root it used.

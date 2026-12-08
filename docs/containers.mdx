@@ -48,11 +48,25 @@ Let the install provision a Java runtime:
 docker run --rm -v "$PWD:/workspace" ghcr.io/mclucy/lucy install --java
 ```
 
+A container run without a terminal is non-interactive, so lucy never elevates and never offers a system package manager. Provisioning uses the managed download into the container's home directory: it needs network access, writes no system files, and needs a writable home. Under an arbitrary user ID, add `-e HOME=/tmp`. In CI, keep `/home/lucy` (or the configured home) on a volume to reuse the runtime across jobs.
+
 Alternatively mount a JDK into the container and point `JAVA_HOME` at it, or select it with `java.home` in [`lucy config`](/commands/config). Under `--offline`, the runtime must already be present because provisioning downloads it.
 
 ## MCDReforged
 
-When `lucy.yaml` or the lock includes MCDReforged, extend the image with the matching `mcdreforged` version on `PATH` so `lucy install` can verify it, and install the Python packages its plugins need in that same environment. Use the extended image in place of `ghcr.io/mclucy/lucy` in every example on this page. A run without `--locked` resolves the version and the plugin set again, so add both to the image before that run. The server that runs the workspace also needs the same `mcdreforged` command on its own `PATH`, with those packages installed in the Python environment that command uses; extending the install image does not provide them.
+When `lucy.yaml` or the lock includes MCDReforged, extend the image so the matching `mcdreforged` executable is on `PATH`. The base image ships no Python, so install it first:
+
+```dockerfile
+FROM ghcr.io/mclucy/lucy:latest
+USER root
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 python3-venv pipx \
+  && rm -rf /var/lib/apt/lists/*
+RUN pipx install mcdreforged==2.14.0
+ENV PATH="/home/lucy/.local/bin:${PATH}"
+```
+
+Use the extended image in place of `ghcr.io/mclucy/lucy` in every example on this page. Use the lock-pinned version under `lucy install --locked`. A run without `--locked` resolves the version and the plugin set again, so add both to the image before that run. A floating selector such as `latest` keeps the exact version already recorded in `lucy-lock.yaml`, so install that version. When the container runs as the `lucy` account instead of root, install MCDReforged under that account and put its `pipx` bin directory on `PATH`. Install the Python packages the plugins need into that same environment. If a separate server container runs the workspace, it needs `mcdreforged` on its own `PATH`, with those packages installed in the Python environment that command uses.
 
 ## Kubernetes init container
 

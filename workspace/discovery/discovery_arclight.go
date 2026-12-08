@@ -145,6 +145,11 @@ func arclightLoaderComponent(
 		name = "neoforge"
 	case catalog.EcosystemForge:
 		name = "forge"
+	case catalog.EcosystemUnspecified, catalog.EcosystemMinecraft,
+		catalog.EcosystemQuilt, catalog.EcosystemBukkit,
+		catalog.EcosystemPaper, catalog.EcosystemBungeeCord,
+		catalog.EcosystemVelocity, catalog.EcosystemSponge,
+		catalog.EcosystemMCDR:
 	}
 	return catalog.VersionedRef{
 		Ecosystem: loader,
@@ -170,6 +175,11 @@ func parseArclightLoaderVersion(
 		version = metadata.Installer.NeoForge
 	case catalog.EcosystemForge:
 		version = metadata.Installer.Forge
+	case catalog.EcosystemUnspecified, catalog.EcosystemMinecraft,
+		catalog.EcosystemQuilt, catalog.EcosystemBukkit,
+		catalog.EcosystemPaper, catalog.EcosystemBungeeCord,
+		catalog.EcosystemVelocity, catalog.EcosystemSponge,
+		catalog.EcosystemMCDR:
 	}
 
 	loaderVersion := versionpkg.Version(strings.TrimSpace(version))

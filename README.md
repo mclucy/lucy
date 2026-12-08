@@ -117,6 +117,7 @@ Use `lucy` to host a Technical Minecraft server with Minecraft 26.2 for me.
 | `lucy remove <pkg>...` | Drop requirements, re-resolve, and prune artifacts nothing needs                                    |
 | `lucy deinit`          | Remove lucy's manifest, lock, and local state from a server directory                               |
 | `lucy install`         | Converge the server with the lock; re-resolve when stale, with `--locked` and `--offline` controls  |
+| `lucy upgrade [pkg...]` | Move every enabled package, or the named ones, to the newest compatible version                     |
 | `lucy status`          | Show the live server identity, files, and packages; `--from-lock` renders the lock                  |
 | `lucy search <query>`  | Search Modrinth, CurseForge, Hangar, Spiget, and the MCDReforged catalogue                          |
 

@@ -126,26 +126,6 @@ func NewCommand(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
-	trackCmd := newTrackCmd(inv, apps)
-	untrackCmd := newUntrackCmd(inv, apps)
-	updateCmd := newUpdateCmd(inv, apps)
-	recoverCmd := newRecoverCmd(inv, apps)
-	revertCmd := newRevertCmd(inv, apps)
-	lockCmd := newLockCmd(inv, apps)
-	unlockCmd := newUnlockCmd(inv, apps)
-	listCmd := newListCmd(inv, apps)
-	historyCmd := newHistoryCmd(inv, apps)
-
-	cli.RegisterResult[fileResultView](contracts, trackCmd)
-	cli.RegisterResult[fileResultView](contracts, untrackCmd)
-	cli.RegisterResult[fileResultView](contracts, updateCmd)
-	cli.RegisterResult[fileResultView](contracts, recoverCmd)
-	cli.RegisterResult[fileResultView](contracts, revertCmd)
-	cli.RegisterResult[fileResultView](contracts, lockCmd)
-	cli.RegisterResult[fileResultView](contracts, unlockCmd)
-	cli.RegisterResult[fileListDocument](contracts, listCmd)
-	cli.RegisterResult[[]filetrack.Event](contracts, historyCmd)
-
 	fileCmd := &cobra.Command{
 		Use:   "file <subcommand>",
 		Short: FileShort,
@@ -157,15 +137,15 @@ func NewCommand(
 	}
 	cli.MarkHelpOnly(fileCmd)
 	fileCmd.AddCommand(
-		trackCmd,
-		untrackCmd,
-		updateCmd,
-		recoverCmd,
-		revertCmd,
-		lockCmd,
-		unlockCmd,
-		listCmd,
-		historyCmd,
+		newTrackCmd(contracts, inv, apps),
+		newUntrackCmd(contracts, inv, apps),
+		newUpdateCmd(contracts, inv, apps),
+		newRecoverCmd(contracts, inv, apps),
+		newRevertCmd(contracts, inv, apps),
+		newLockCmd(contracts, inv, apps),
+		newUnlockCmd(contracts, inv, apps),
+		newListCmd(contracts, inv),
+		newHistoryCmd(contracts, inv),
 	)
 	return fileCmd
 }

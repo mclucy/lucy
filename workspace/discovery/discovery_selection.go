@@ -508,8 +508,7 @@ func entryPointOwnershipRank(installation *Installation) int {
 			rank = 2
 		case OwnershipUnmanaged:
 			rank = 1
-		default:
-			rank = 0
+		case OwnershipUnknown:
 		}
 		if rank > best {
 			best = rank

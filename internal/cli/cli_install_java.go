@@ -130,6 +130,8 @@ func skipText(s javainstall.Skipped) string {
 		return offer + ", but it needs root; rerun as root or with sudo access"
 	case javainstall.SkipNeedsInteractive:
 		return offer + ", but it is offered only to interactive runs; rerun in an interactive terminal"
+	case javainstall.SkipNone:
+		return offer
 	default:
 		return offer
 	}

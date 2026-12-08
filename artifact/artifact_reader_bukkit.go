@@ -30,7 +30,6 @@ type bukkitPluginDescriptor struct {
 	SoftDepend        []string `yaml:"softdepend"`
 	LoadBefore        []string `yaml:"loadbefore"`
 	Libraries         []string `yaml:"libraries"`
-	FoliaSupported    bool     `yaml:"folia-supported"`
 	PaperPluginLoader string   `yaml:"paper-plugin-loader"`
 	Dependencies      map[string]map[string]struct {
 		Required      *bool  `yaml:"required"`
@@ -136,7 +135,6 @@ func bukkitDecodedDescriptor(
 		NestedPath:     member,
 		DescriptorPath: descriptorPath,
 		APIVersion:     descriptor.APIVersion,
-		FoliaSupported: descriptor.FoliaSupported,
 		Provides:       descriptor.Provides,
 		Dependencies:   bukkitModuleDependencies(descriptor),
 	}

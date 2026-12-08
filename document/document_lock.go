@@ -128,7 +128,10 @@ func validateVersion(field string, v version.Version, allowSelector bool) error 
 func validateLockedPackage(pkg *Package) error {
 	switch pkg.Environment {
 	case server.EnvironmentServer, server.EnvironmentMCDR:
+	case server.EnvironmentUnknown:
+		return fmt.Errorf("package %s has unknown environment %q", pkg.Artifact.ProjectID, pkg.Environment)
 	default:
+		// Reject documents that name an environment outside the modeled set.
 		return fmt.Errorf("package %s has unknown environment %q", pkg.Artifact.ProjectID, pkg.Environment)
 	}
 	if !pkg.Ecosystem.Valid() || pkg.Ecosystem == catalog.EcosystemUnspecified {

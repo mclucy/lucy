@@ -243,6 +243,10 @@ func conflictDependencies(candidate upstream.Candidate) []upstream.ProjectDepend
 		switch dep.Role {
 		case catalog.DependencyIncompatible, catalog.DependencyConflict:
 			out = append(out, dep)
+		case catalog.DependencyUnknown, catalog.DependencyRequired,
+			catalog.DependencyOptional, catalog.DependencyRecommended,
+			catalog.DependencySuggested, catalog.DependencyEmbedded,
+			catalog.DependencyServerProvided, catalog.DependencyPython:
 		}
 	}
 	return out

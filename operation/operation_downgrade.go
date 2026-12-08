@@ -55,6 +55,8 @@ func (s *Service) Downgrade(
 	}
 	switch opts.Install.Strictness {
 	case resolve.StrictnessStrict, resolve.StrictnessAcceptPackageConflicts:
+	case resolve.StrictnessAcceptBroken:
+		return nil, fmt.Errorf("downgrade cannot accept a graph with runtime problems")
 	default:
 		return nil, fmt.Errorf("downgrade cannot accept a graph with runtime problems")
 	}

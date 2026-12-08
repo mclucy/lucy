@@ -43,6 +43,7 @@
           "commands/init",
           "commands/import",
           "commands/install",
+          "commands/upgrade",
           "commands/self-update",
           "commands/java",
           "commands/config",

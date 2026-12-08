@@ -434,6 +434,8 @@ func verifyDigest(file string, algorithm cache.HashAlgorithm, expected string) e
 		h = sha512.New()
 	case cache.HashSHA1:
 		h = sha1.New()
+	case cache.HashNone, cache.HashSHA256:
+		return fmt.Errorf("unsupported digest algorithm %s", algorithm)
 	default:
 		return fmt.Errorf("unsupported digest algorithm %s", algorithm)
 	}

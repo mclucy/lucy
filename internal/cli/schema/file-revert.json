@@ -115,6 +115,38 @@
         "path"
       ]
     },
+    "github.com.mclucy.lucy.filetrack.Event": {
+      "properties": {
+        "sequence": {
+          "type": "integer"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Change"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "sequence",
+        "time",
+        "id",
+        "operation",
+        "changes"
+      ]
+    },
     "github.com.mclucy.lucy.filetrack.Reclaimed": {
       "properties": {
         "objects": {
@@ -129,14 +161,8 @@
     }
   },
   "properties": {
-    "operation": {
-      "type": "string"
-    },
-    "changes": {
-      "items": {
-        "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Change"
-      },
-      "type": "array"
+    "event": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.filetrack.Event"
     },
     "skipped": {
       "items": {
@@ -151,7 +177,7 @@
   "additionalProperties": false,
   "type": "object",
   "required": [
-    "operation"
+    "event"
   ],
   "title": "lucy file revert JSON result"
 }

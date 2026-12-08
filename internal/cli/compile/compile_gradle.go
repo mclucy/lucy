@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/huh/v2"
 	"github.com/mclucy/lucy/catalog"
 
 	_ "embed"
@@ -300,12 +301,29 @@ func selectProject(ctx context.Context, model gradleModel, opts *options, gate c
 		// An explicit --project never reaches this branch, so the prompt only
 		// ever replaces an absent flag.
 		if opts.project == "" && gate.Available() {
-			picked, err := promptModProject(ctx, candidates, gate)
-			if err != nil {
+			// gradleProject is not comparable (it holds slices), so the select
+			// carries the candidate index instead of the struct.
+			options := make([]huh.Option[int], 0, len(candidates))
+			for i, project := range candidates {
+				label := nameProject(project.Path) + " [" + joinEcosystems(project.Ecosystems) + "]"
+				options = append(options, huh.NewOption(label, i))
+			}
+			var picked int
+			form := huh.NewForm(huh.NewGroup(
+				huh.NewSelect[int]().
+					Title("Select a mod project").
+					Description("Multiple Forge, NeoForge, or Fabric mod projects were found.").
+					Options(options...).
+					Filtering(true).
+					Value(&picked),
+			)).
+				WithInput(gate.Input()).
+				WithOutput(gate.Output())
+			if err := cli.RunPrompt(ctx, form); err != nil {
 				return gradleProject{}, err
 			}
-			opts.project = picked.Path
-			candidates = []gradleProject{picked}
+			opts.project = candidates[picked].Path
+			candidates = []gradleProject{candidates[picked]}
 		} else {
 			paths := make([]string, 0, len(candidates))
 			for _, project := range candidates {

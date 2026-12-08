@@ -578,7 +578,7 @@ func setRequirementEnabled(doc *document.Manifest, mod Mod, enabled bool) bool {
 			return false
 		}
 		packages = doc.MCDR.Packages
-	default:
+	case server.EnvironmentUnknown:
 		return false
 	}
 	requirement, ok := packages[mod.Reference]

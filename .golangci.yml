@@ -11,11 +11,14 @@ linters:
   enable:
     - bodyclose
     - depguard
+    - exhaustive
     - gochecksumtype
     - ineffassign
     - staticcheck
     - unconvert
   settings:
+    exhaustive:
+      default-signifies-exhaustive: false
     gochecksumtype:
       default-signifies-exhaustive: false
     staticcheck:

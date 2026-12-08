@@ -44,6 +44,8 @@ func (d *docsRefs) UnmarshalYAML(node *yaml.Node) error {
 			return err
 		}
 		*d = items
+	case yaml.DocumentNode, yaml.MappingNode, yaml.AliasNode, yaml.StreamNode:
+		return fmt.Errorf("docs must be a string or a list of strings")
 	default:
 		return fmt.Errorf("docs must be a string or a list of strings")
 	}

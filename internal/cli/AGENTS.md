@@ -4,9 +4,9 @@ Translates parsed commands into operation and service calls, then renders human 
 
 ## Wiring
 
-- `cmd/cmd_root.go` owns the command tree. It registers the root persistent flags and calls each `New<X>Command(contracts, invocation, dependencies)`.
+- `cmd/cmd_root.go` owns the command tree. It registers the root persistent flags and calls each `New<X>Command(contracts, invocation, services)`.
 - `Invocation` carries one run's absolute directory, streams, theme, and telemetry enablement. Commands never read the process working directory.
-- `Dependencies` carries the assembled services: operations, file tracking, routing, network cache, registry, and Java host. The root fills it after server selection; a command uses only the fields its constructor receives.
+- `AppProvider` is a lazy `func() (*app.App, error)`. `app.App` is the machine scope: operations, file tracking, routing, network cache, registry, and Java host. The root assembles it on first use; a command that never calls the provider pays nothing, so documentation, schema, and completion stay service-free.
 - `Command[R]` binds one Go result type to the Cobra action, text renderer, and generated JSON contract. Regenerate with `task schema:gen`.
 
 ## Command Shape
@@ -19,7 +19,8 @@ Translates parsed commands into operation and service calls, then renders human 
 
 - Use `Query` for human results on stdout and `Operation` for progress or summaries on stderr. Machine results use stdout.
 - `Output.Warn` records a warning for the result document. `Output.Info` and `Output.Error` are human-only notices; machine results carry the same facts in their document.
-- Render long human documents through `Output.Document` so paging, `--no-interactive`, and pipes see the same bytes.
+- Render long human documents through `Output.Document` so human output and pipes see the same bytes; machine mode writes nothing there.
+- Register every result type with `Command[R]` so `task schema:gen` emits its schema. Union variants encode with a `kind` discriminator.
 - Return errors to the command boundary. The runner classifies them as `Failure` variants and writes the JSON failure to stderr.
 
 ## Tests

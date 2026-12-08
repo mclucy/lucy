@@ -11,22 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type fileResultView struct {
-	Operation filetrack.Operation `json:"operation"`
-	Changes   []filetrack.Change  `json:"changes,omitempty"`
-	Skipped   []string            `json:"skipped,omitempty"`
-	Reclaimed filetrack.Reclaimed `json:"reclaimed,omitzero"`
-}
-
-func newFileResultView(result filetrack.Result) fileResultView {
-	return fileResultView{
-		Operation: result.Event.Operation,
-		Changes:   result.Event.Changes,
-		Skipped:   result.Skipped,
-		Reclaimed: result.Reclaimed,
-	}
-}
-
 var resultVerbs = map[filetrack.Operation]string{
 	filetrack.Track:   "tracked",
 	filetrack.Untrack: "untracked",
@@ -37,19 +21,16 @@ var resultVerbs = map[filetrack.Operation]string{
 	filetrack.Unlock:  "unlocked",
 }
 
-func reportFileResult(
-	cmd *cobra.Command,
-	inv *cli.Invocation,
+// renderFileResult reports one accepted-state transition.
+func renderFileResult(
+	_ *cobra.Command,
+	output *cli.Output,
+	_ []string,
 	result filetrack.Result,
 ) error {
-	output := cli.NewOutput(cmd, inv, cli.Operation)
-	if output.JSON() {
-		return output.WriteJSON(newFileResultView(result))
-	}
-
 	out := output.Human()
 	for _, change := range result.Event.Changes {
-		writeChangeLine(out, result.Event.Operation, change)
+		writeChangeLine(out, result.Event.Operation, change, "")
 	}
 	for _, skipped := range result.Skipped {
 		if result.Event.Operation == filetrack.Untrack {
@@ -74,20 +55,36 @@ func reportFileResult(
 	return nil
 }
 
+// writeChangeLine prints one change and its revision facts. Output and history
+// share it; indent places the block under its event header.
 func writeChangeLine(
 	out io.Writer,
 	operation filetrack.Operation,
 	change filetrack.Change,
+	indent string,
 ) {
-	fmt.Fprintf(out, "%s %s\n", resultVerbs[operation], change.Path)
+	fmt.Fprintf(out, "%s%s %s\n", indent, resultVerbs[operation], change.Path)
+	detail := indent + "  "
 	switch {
 	case change.Accepted && change.After != nil && change.After.Hash() != "":
-		fmt.Fprintf(out, "  accepted %s as revision %d\n", change.After.Hash(), change.Revision)
+		fmt.Fprintf(
+			out,
+			"%saccepted %s as revision %d\n",
+			detail,
+			change.After.Hash(),
+			change.Revision,
+		)
 	case change.Revision != 0 && change.After != nil && change.After.Hash() != "":
-		fmt.Fprintf(out, "  active revision %d: %s\n", change.Revision, change.After.Hash())
+		fmt.Fprintf(
+			out,
+			"%sactive revision %d: %s\n",
+			detail,
+			change.Revision,
+			change.After.Hash(),
+		)
 	}
 	if displacedBytes(change) {
-		fmt.Fprintf(out, "  working backup %s\n", change.BackupHash)
+		fmt.Fprintf(out, "%sworking backup %s\n", detail, change.BackupHash)
 	}
 }
 

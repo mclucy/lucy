@@ -11,6 +11,7 @@ import (
 )
 
 func newUpdateCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
@@ -19,9 +20,6 @@ func newUpdateCmd(
 		Short: UpdateShort,
 		Long:  UpdateLong,
 		Args:  pathOrAllArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileUpdate(cmd, inv, apps, args)
-		},
 	}
 	cmd.Flags().Bool(
 		flagFromSource,
@@ -33,10 +31,21 @@ func newUpdateCmd(
 		false,
 		"Update every tracked file atomically",
 	)
-	return cmd
+	return (cli.Command[filetrack.Result]{
+		Cobra: cmd,
+		Sink:  cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
+			return actionFileUpdate(cmd, inv, apps, args)
+		},
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func newRecoverCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
@@ -45,19 +54,27 @@ func newRecoverCmd(
 		Short: RecoverShort,
 		Long:  RecoverLong,
 		Args:  pathOrAllArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileRecover(cmd, inv, apps, args)
-		},
 	}
 	cmd.Flags().Bool(
 		flagAll,
 		false,
 		"Restore every tracked file with an accepted hash atomically",
 	)
-	return cmd
+	return (cli.Command[filetrack.Result]{
+		Cobra: cmd,
+		Sink:  cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
+			return actionFileRecover(cmd, inv, apps, args)
+		},
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func newRevertCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
@@ -66,16 +83,23 @@ func newRevertCmd(
 		Short: RevertShort,
 		Long:  RevertLong,
 		Args:  revertArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileRevert(cmd, inv, apps, args)
-		},
 	}
 	cmd.Flags().Uint64(
 		flagRevision,
 		0,
 		"Restore one exact historical revision sequence",
 	)
-	return cmd
+	return (cli.Command[filetrack.Result]{
+		Cobra: cmd,
+		Sink:  cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
+			return actionFileRevert(cmd, inv, apps, args)
+		},
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func actionFileUpdate(
@@ -83,13 +107,13 @@ func actionFileUpdate(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	fromSource, _ := cmd.Flags().GetBool(flagFromSource)
 	all, _ := cmd.Flags().GetBool(flagAll)
 
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -100,9 +124,9 @@ func actionFileUpdate(
 		},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }
 
 func actionFileRecover(
@@ -110,12 +134,12 @@ func actionFileRecover(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	all, _ := cmd.Flags().GetBool(flagAll)
 
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -123,9 +147,9 @@ func actionFileRecover(
 		filetrack.RecoverRequest{Selection: requestSelection(all, args)},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }
 
 func actionFileRevert(
@@ -133,17 +157,22 @@ func actionFileRevert(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	revision, _ := cmd.Flags().GetUint64(flagRevision)
 	if cmd.Flags().Changed(flagRevision) && revision == 0 {
-		return fmt.Errorf("--revision requires a positive history sequence")
+		return filetrack.Result{}, fmt.Errorf(
+			"--revision requires a positive history sequence",
+		)
 	}
 	var target filetrack.RevertTarget = filetrack.Previous{}
 	switch {
 	case len(args) == 2:
 		digest, err := cas.ParseDigest(args[1])
 		if err != nil {
-			return fmt.Errorf("invalid revision hash: %w", err)
+			return filetrack.Result{}, fmt.Errorf(
+				"invalid revision hash: %w",
+				err,
+			)
 		}
 		target = filetrack.RevertHash{Digest: digest}
 	case revision != 0:
@@ -152,7 +181,7 @@ func actionFileRevert(
 
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -160,9 +189,9 @@ func actionFileRevert(
 		filetrack.RevertRequest{Path: args[0], Target: target},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }
 
 // requestSelection maps the shared --all flag onto the update and recover

@@ -29,8 +29,9 @@ func TestRenderSearchCompactFitsWidth(t *testing.T) {
 		},
 	}
 	for _, width := range []int{40, 60, 100, 140} {
-		rendered := renderSearchCompact(
-			response,
+		rendered := renderSearchResults(
+			[]upstream.SearchResponse{response},
+			false,
 			style.New(false),
 			style.Terminal{Width: width},
 		)
@@ -60,13 +61,15 @@ func TestRenderSearchCompactExpandsDescription(t *testing.T) {
 			},
 		},
 	}
-	narrow := ansi.Strip(renderSearchCompact(
-		response,
+	narrow := ansi.Strip(renderSearchResults(
+		[]upstream.SearchResponse{response},
+		false,
 		style.New(false),
 		style.Terminal{Width: 60},
 	))
-	wide := ansi.Strip(renderSearchCompact(
-		response,
+	wide := ansi.Strip(renderSearchResults(
+		[]upstream.SearchResponse{response},
+		false,
 		style.New(false),
 		style.Terminal{Width: 140},
 	))

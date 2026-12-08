@@ -9,6 +9,7 @@ import (
 )
 
 func newTrackCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
@@ -17,9 +18,6 @@ func newTrackCmd(
 		Short: TrackShort,
 		Long:  TrackLong,
 		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return actionFileTrack(cmd, inv, apps, args)
-		},
 	}
 	cmd.Flags().Bool(
 		flagImmutable,
@@ -38,52 +36,86 @@ func newTrackCmd(
 	)
 	cmd.MarkFlagsMutuallyExclusive(flagNoHash, flagImmutable)
 	cmd.MarkFlagsMutuallyExclusive(flagNoHash, flagRecoverURL)
-	return cmd
+	return (cli.Command[filetrack.Result]{
+		Cobra: cmd,
+		Sink:  cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
+			return actionFileTrack(cmd, inv, apps, args)
+		},
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func newUntrackCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
-	return &cobra.Command{
-		Use:   "untrack <path>...",
-		Short: UntrackShort,
-		Long:  UntrackLong,
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+	return (cli.Command[filetrack.Result]{
+		Cobra: &cobra.Command{
+			Use:   "untrack <path>...",
+			Short: UntrackShort,
+			Long:  UntrackLong,
+			Args:  cobra.MinimumNArgs(1),
+		},
+		Sink: cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
 			return actionFileUntrack(cmd, inv, apps, args)
 		},
-	}
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func newLockCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
-	return &cobra.Command{
-		Use:   "lock <path>...",
-		Short: LockShort,
-		Long:  LockLong,
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+	return (cli.Command[filetrack.Result]{
+		Cobra: &cobra.Command{
+			Use:   "lock <path>...",
+			Short: LockShort,
+			Long:  LockLong,
+			Args:  cobra.MinimumNArgs(1),
+		},
+		Sink: cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
 			return actionFileLock(cmd, inv, apps, args)
 		},
-	}
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func newUnlockCmd(
+	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
-	return &cobra.Command{
-		Use:   "unlock <path>...",
-		Short: UnlockShort,
-		Long:  UnlockLong,
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+	return (cli.Command[filetrack.Result]{
+		Cobra: &cobra.Command{
+			Use:   "unlock <path>...",
+			Short: UnlockShort,
+			Long:  UnlockLong,
+			Args:  cobra.MinimumNArgs(1),
+		},
+		Sink: cli.Operation,
+		Run: func(cmd *cobra.Command, _ *cli.Output, args []string) (
+			filetrack.Result,
+			error,
+		) {
 			return actionFileUnlock(cmd, inv, apps, args)
 		},
-	}
+		Text: renderFileResult,
+	}).Register(contracts, inv)
 }
 
 func actionFileTrack(
@@ -91,7 +123,7 @@ func actionFileTrack(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	immutable, _ := cmd.Flags().GetBool(flagImmutable)
 	noHash, _ := cmd.Flags().GetBool(flagNoHash)
 	recoverURL, _ := cmd.Flags().GetString(flagRecoverURL)
@@ -111,7 +143,7 @@ func actionFileTrack(
 	}
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -119,9 +151,9 @@ func actionFileTrack(
 		filetrack.TrackRequest{Paths: args, Policy: policy},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }
 
 func actionFileUntrack(
@@ -129,10 +161,10 @@ func actionFileUntrack(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -140,9 +172,9 @@ func actionFileUntrack(
 		filetrack.UntrackRequest{Paths: args},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }
 
 func actionFileLock(
@@ -150,10 +182,10 @@ func actionFileLock(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -161,9 +193,9 @@ func actionFileLock(
 		filetrack.LockRequest{Paths: args},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }
 
 func actionFileUnlock(
@@ -171,10 +203,10 @@ func actionFileUnlock(
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 	args []string,
-) error {
+) (filetrack.Result, error) {
 	files, err := fileService(apps)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
 	result, err := files.Run(
 		cmd.Context(),
@@ -182,7 +214,7 @@ func actionFileUnlock(
 		filetrack.UnlockRequest{Paths: args},
 	)
 	if err != nil {
-		return err
+		return filetrack.Result{}, err
 	}
-	return reportFileResult(cmd, inv, result)
+	return result, nil
 }

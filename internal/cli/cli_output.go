@@ -201,6 +201,13 @@ func (o *installOutput) statusText() string {
 			parts = append(parts, fmt.Sprintf("%d of %d packages", o.phaseCount, o.phaseTotal))
 		case install.PhaseProcessors:
 			parts = append(parts, fmt.Sprintf("%d of %d processors", o.phaseCount, o.phaseTotal))
+		case install.PhaseNone, install.PhaseResolveServer,
+			install.PhaseResolvePackages, install.PhaseIdentify,
+			install.PhaseAdopt, install.PhaseRestoreBootstrap,
+			install.PhaseInstall, install.PhaseDownloadPack,
+			install.PhaseDownloadArchive, install.PhaseWriteFiles,
+			install.PhasePrepareLoader, install.PhaseRunLoader,
+			install.PhaseRuntimeImage:
 		}
 	}
 	if fetched := o.fetchedBytes + o.activeBytes(); fetched > 0 {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
@@ -26,7 +27,13 @@ const (
 )
 
 func seed(root string) (resultErr error) {
-	store, err := artifactstore.Open()
+	// The store lives under the data root the benchmarked binary resolves, so
+	// that root is named explicitly instead of the store picking a default.
+	paths, err := (app.Paths{}).Resolve()
+	if err != nil {
+		return err
+	}
+	store, err := artifactstore.OpenAt(filepath.Join(paths.Data, artifactstore.DirectoryName))
 	if err != nil {
 		return err
 	}

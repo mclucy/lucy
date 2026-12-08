@@ -7,11 +7,34 @@ description: "How lucy discovers installations, identifies packages, and tracks 
 
 Installation discovery scans a server directory and reconciles recognizer results into installations. An installation has an identity and a collection of members with roles such as entry point or payload. A server JAR used as another installation's payload is not necessarily an independent server. Equivalent identities and overlapping claims are reconciled before selection; diagnostics retain conflicts and unreadable or unknown artifacts.
 
-Discovery and selection are separate. Selection owns runtime choice and workspace declarations: it uses a directly chosen installation when supplied, otherwise an identity expectation, otherwise a persisted declaration, otherwise the installation whose recognized entry points, payloads, and libraries account for strictly more files than any other candidate's, otherwise an inference policy. Configuration files do not take part in that comparison. Lucy uses the strict majority and warns `multiple server runtimes found; using X automatically`, naming the other runtimes and the `lucy init --core <product>` command that selects one; a tie stays ambiguous. Entry-point members prove launchability but never become the selection result. A missing declared installation and an ambiguous selection are distinct outcomes; neither proves that the directory has no server files.
+The discovery model is typed data. An `Identity` combines the primary versioned reference (the product spelling and its core build), the Minecraft version, and loader components that recognizers proved; constructors normalize it and the zero value is invalid. An `Installation` holds that identity, the core path, and one member collection; a member records an absolute path built from the scan root's spelling, a `FileRole` (`entry_point`, `payload`, `library`, `configuration`), and receipt `Ownership` (`unmanaged`, `managed`, `modified`, `unreadable`). Discovery resolves symlinks inside the root to their targets, but a symlink path given as the scan root stays in every member path. Entry points prove launchability and never become the selection result; configuration files never take part in coverage comparisons.
+
+`Result` keeps installations, a typed `Finding` list, and one `SelectionOutcome`. Findings cover unreadable files, conflicting identities, invalid identities, unknown root artifacts, receipt and ownership errors, modified files, an unmanaged installation, automatic selection, ambiguous or unmatched installations, and a missing declared installation. Presentation translates findings into messages; discovery never formats them.
+
+`Select` takes a `Request`: a directly chosen installation, an invocation expectation, a persisted declaration, or inference under a policy. It produces exactly one `SelectionOutcome`: no selection, selected with a source (`explicit`, `declared`, `inferred`, `coverage`, `preferred`), ambiguous matches, unmatched observed installations, a missing declared installation, or invalid candidates. Selection never writes files.
+
+Precedence follows that order. Coverage counts readable entry points, payloads, and libraries; unreadable members and configuration files do not count. A candidate must strictly exceed every other candidate's coverage. Lucy warns `multiple server runtimes found; using X automatically`, naming the other runtimes and the `lucy init --core <product>` command that selects one. A coverage tie stays ambiguous under the strict policy; `status` and `info` select under the preference policy, which resolves a tie to the preferred installation. A missing declared installation and an ambiguous selection are distinct outcomes; neither proves that the directory has no server files. The preference policy compares product tier and product order before entry-point ownership, then falls back to a stable identity and path order.
 
 Workspace observation assembles local observations of installations, environment wrappers, declarations, and package files. Reselection refreshes package observations; upstream identification must be repeated afterward.
 
 Package descriptors provide local module metadata. Observation keeps distinct paths when two JARs declare one identity. Adoption selects one descriptor per file; a file stays unmanaged when descriptors conflict, are client-only or unreadable, name an ecosystem the server does not load, or have no upstream identity.
+
+## Paper-family detection
+
+A confirmed CraftBukkit-derived runtime is identified from API artifact coordinates in `META-INF/libraries.list`, from class and marker probes inside the JAR, and from legacy titles, main classes, and patch markers. Discovery combines every claim and keeps the most-derived brand, so a `Reaper` title selects Reaper even when the list names `paper-api`. A confirmed child brand subsumes its parent; unrelated sibling claims stay separate installations so ambiguity is reported instead of guessed.
+
+| Brand | Derives from | API coordinate | Plugin contract |
+| --- | --- | --- | --- |
+| `paper` | — | `io.papermc.paper:paper-api`, `com.destroystokyo.paper:paper-mojangapi` | Paper |
+| `folia` | Paper | `dev.folia:folia-api` | Folia |
+| `purpur` | Paper | `org.purpurmc.purpur:purpur-api` | Paper |
+| `leaf` | Paper | `cn.dreeam.leaf:leaf-api` | Paper |
+| `leaves` | Paper | `org.leavesmc.leaves:leaves-api` | Paper |
+| `divine` | Paper | `org.bxteam.divinemc:divinemc-api` | Paper |
+| `reaper` | Paper | — (title `Reaper`, patch marker `paperMC.patch`) | Paper |
+| `youer` | Paper | — (title `Youer`, main class `youer`) | Paper |
+
+The brand and the plugin contract are different facts. Only a recognized API coordinate or a Paper-family marker gives the Paper plugin contract. A confirmed CraftBukkit runtime whose list holds only an unrecognized `-api` coordinate and no brand marker keeps the Bukkit contract and reports no Paper-family brand. The plugin contract decides what installed plugins may call, while the brand is the reported product and the identity selection and reporting use.
 
 ## Tracked-file state
 
@@ -19,7 +42,7 @@ A tracked-file declaration contains a workspace-relative path, optional accepted
 
 Working-file tracking stores captured bytes in the workspace-local `.lucy/objects/sha256/` content-addressed store and appends events to `.lucy/history/files.jsonl`. History distinguishes an event sequence from the accepted revision activated by that event. An accepted revision has a parent, so reverting follows that revision chain rather than toggling between the last two events. Captured working bytes can exist without being an accepted revision.
 
-Tracked-file mutations share the workspace writer lock and the [installation journal](/agents/resolution), `.lucy/commit.yaml`. The journal records before images, replacement, removal, or append effects, and one commit marker; tracked-file before images live in the workspace object store while installation keeps a rollback directory. Recovery restores the before images before the commit point and completes cleanup after it, refusing to overwrite an unrelated edit. Read-only file history refuses an unfinished transaction.
+Tracked-file mutations and installation share one transaction journal, `.lucy/commit.yaml`, and the workspace writer lock. The journal records before images, replacement, removal, or append effects, and one commit marker; tracked-file before images live in the workspace object store while installation keeps a rollback directory. Recovery restores the before images before the commit point and completes cleanup after it, refusing to overwrite an unrelated edit. Read-only file history refuses an unfinished transaction.
 
 Tracked files and runtime-owned outputs are different ownership domains. Tracked files take precedence: installation preserves existing tracked working files and can provision missing accepted content from a verified local object or recovery URL. A hash in a declaration is an identity for bytes, not a transfer of those bytes.
 

@@ -295,6 +295,7 @@ func installationFindingMessage(
 		label = "server Lucy manages, but its files changed"
 	case discovery.OwnershipUnreadable, discovery.OwnershipUnknown:
 		label = "server Lucy cannot read"
+	case discovery.OwnershipUnmanaged, discovery.OwnershipManaged:
 	}
 	return fmt.Sprintf(
 		"%s: %s; left unchanged",

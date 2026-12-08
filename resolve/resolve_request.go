@@ -103,6 +103,8 @@ func (t Target) PackageRuntime() (catalog.Ecosystem, bool) {
 	case catalog.EcosystemUnspecified:
 		// Registered forks without a native ecosystem are Paperclip servers.
 		return catalog.EcosystemPaper, true
+	case catalog.EcosystemMinecraft, catalog.EcosystemBungeeCord,
+		catalog.EcosystemVelocity, catalog.EcosystemSponge, catalog.EcosystemMCDR:
 	}
 	return catalog.EcosystemUnspecified, false
 }
@@ -119,12 +121,6 @@ func SupportsPackages(target Target, ecosystem catalog.Ecosystem) bool {
 func (t Target) moduleNamespace(d catalog.Ecosystem) catalog.Ecosystem {
 	runtime, _ := t.PackageRuntime()
 	return runtime.ModuleNamespace(d)
-}
-
-// ModuleNamespace returns the ecosystem that scopes module identities of
-// descriptor ecosystem d on target.
-func (t Target) ModuleNamespace(d catalog.Ecosystem) catalog.Ecosystem {
-	return t.moduleNamespace(d)
 }
 
 // DescriptorLoader returns the loader whose descriptor precedence reads an

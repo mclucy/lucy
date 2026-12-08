@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/document"
@@ -156,30 +155,4 @@ func validateContract(locked document.LockedServer) (map[string]OutputSpec, []Ou
 	}
 
 	return exact, scopes, nil
-}
-
-// OutputSpecs reports the declared output paths and bounded scopes of a locked server.
-func OutputSpecs(locked document.LockedServer) []OutputSpec {
-	exact, scopes, err := validateContract(locked)
-	if err != nil {
-		return nil
-	}
-	specs := make([]OutputSpec, 0, len(exact)+len(scopes))
-	for _, spec := range exact {
-		specs = append(specs, spec)
-	}
-	specs = append(specs, scopes...)
-	slices.SortFunc(specs, func(a, b OutputSpec) int {
-		if a.Path != "" && b.Path != "" {
-			return strings.Compare(a.Path, b.Path)
-		}
-		if a.Path != "" {
-			return -1
-		}
-		if b.Path != "" {
-			return 1
-		}
-		return strings.Compare(a.Scope, b.Scope)
-	})
-	return specs
 }

@@ -1,0 +1,46 @@
+---
+title: "lucy upgrade"
+description: "Move packages to the newest compatible versions"
+---
+
+`lucy upgrade` advances packages declared in `lucy.yaml` to the newest versions compatible with the locked server. The server runtime and MCDReforged runtime stay fixed.
+
+```bash
+lucy upgrade
+lucy upgrade modrinth:lithium modrinth:sodium
+lucy upgrade --dry-run
+```
+
+`up` and `update` are aliases. With no package arguments, every enabled direct package is upgraded. Named packages must be enabled direct entries in `lucy.yaml`; use the same `modrinth:project`, `curseforge:project`, `hangar:owner/slug`, `spiget:id`, or `mcdr:project` references accepted by [`lucy add`](/commands/add). A bare name matches one enabled entry. Naming a version other than `@any`, a dependency, a disabled entry, or a name that matches several entries fails without applying an upgrade.
+
+The lock must match the current manifest. Run [`lucy install`](/commands/install) first when it does not.
+
+## What changes
+
+Upgrade resolves once and selects among compatible builds in publication order, not by version label: a build published more recently is tried first, even when its version label is lower. Releases come before prereleases unless the selector is `beta`; `stable` admits only releases. The locked version is a floor when release labels compare: a package never moves to a lower one. When labels do not compare, only the locked build and builds published after it can be chosen. One exception: Spiget lists only its current release, so when that release differs from the lock and the locked label does not compare, upgrade takes it without a date comparison and can select a build older than the lock. Packages that were not chosen stay at their locked builds; dependency packages resolve again and can change.
+
+A chosen package declared with an exact version is rewritten in `lucy.yaml` to the selected build. The pin keeps the kind of identity it used, so a version pin changes only when the selected version differs, while a release or file pin follows the selected build even when its version label matches. A floating selector such as `any`, `stable`, or `beta` stays floating. When the selected build is the locked one, `lucy.yaml` is left alone.
+
+Upgrade installs the result through the same transaction as [`lucy install`](/commands/install): it adds, replaces, and removes the files it manages. An unmanaged file at a package destination stops the upgrade, and tracked working files are preserved. A runtime output with other bytes is replaced. When lucy installed the existing file and it is unchanged since, the replacement keeps no copy; otherwise the previous content stays under `.lucy/displaced/`.
+
+When nothing changes, lucy reports that the workspace is already up to date and stages no upgrade. Planning still replays an interrupted transaction's journal first, so a stopped workspace can have files restored and its journal removed even when the plan is empty.
+
+## Confirmation and preview
+
+An interactive run shows the planned package and manifest changes and asks for confirmation before it applies them. Declining applies no upgrade, though planning may already have restored files from a pending journal.
+
+`--dry-run` resolves and prints the same plan without applying it or publishing the upgrade. `--no-interactive` applies without asking. `--json` also skips the prompt so the invocation completes unattended.
+
+## Machine-readable output
+
+An upgrade outcome is `planned`, `applied`, or `declined`. With `--json`, the result object carries that token in `kind`: `planned` with `--dry-run`, and `applied` after the upgrade is applied. An up-to-date workspace also reports `applied`, even though it applies no changes; do not read `applied` alone as proof that files changed. A declined confirmation produces no result document, and `--json` skips the prompt. Use `lucy schema upgrade` for the full JSON Schema.
+
+## Flags
+
+<ParamField query="--dry-run" type="boolean" default="false">
+  Resolve and show the planned changes without applying them.
+</ParamField>
+
+`--no-interactive`, `--json`, and `--json-compact` are inherited from [Global Flags](/commands/global-flags).
+
+See also [`lucy add`](/commands/add), [`lucy remove`](/commands/remove), and [`lucy install`](/commands/install).

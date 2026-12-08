@@ -9,7 +9,7 @@ Metadata and artifacts have separate policy limits and lifetimes. The default me
 
 A read-only POST lookup opts into caching; its key digests method, URL, body, and headers, so lookup bodies and credentials never share responses and state-changing POSTs stay uncached. Metadata requests with an upstream digest check it on hits and fresh responses, refetching a failing hit, but CurseForge responses with uncorrelatable exact matches or omitted file IDs are skipped; other matches stay usable.
 
-The client owns its HTTP client, policy, and logger; command composition supplies the disk root. Indexes initialize lazily. Invocations share cached objects but not transport or provider configuration. Caller context covers cache-hit reads and copies. The configured TTL applies without an override; closing drains active operations and leaves unused stores unopened.
+The cache client owns its policy and logger, and receives its HTTP client and disk root from the `app` composition root. One `App` shares cached objects and transport across every workspace it serves; separate `App` instances do not share configuration. Indexes initialize lazily. Caller context covers cache-hit reads and copies. The configured TTL applies without an override; closing drains active operations and leaves unused stores unopened.
 
 ## Index persistence
 
@@ -27,7 +27,7 @@ Installation writes verified artifacts to the per-user artifact store, a content
 
 The network cache, the per-user artifact store, and each workspace's tracked-file store all use content-addressed storage but have different owners and retention rules. The network cache index represents reusable request results and expires them. The artifact store retains installed artifacts across cache clearing, and a registered server's lock keeps the objects it pins. `.lucy/objects/sha256/` contains captured working-file contents referenced by declarations, history, and pending transactions. Clearing the network cache leaves tracked-file history, the artifact store, and a server's working files in place.
 
-`lucy store list` shows every stored object. `lucy store gc` removes objects no registered server's lock references. It takes the operation gate, workspace writer locks, and the registry mutation lock, reads references, then the content store lock to sweep. A missing, unreadable, or unknowable reference set fails before any deletion. Holding the gate from lease check to last removal blocks artifact acquisition between reference read and deletion.
+`lucy store list` shows every stored object. `lucy store gc` removes objects no registered server's lock references and bootstrap snapshots no registered lock needs. It takes the operation gate, workspace writer locks, and the registry mutation lock, reads references, then the content store lock to sweep. A missing, unreadable, or unknowable reference set fails before any deletion. Holding the gate from lease check to last removal blocks artifact acquisition between reference read and deletion.
 
 The operation gate and leases occupy a private operations directory apart from the content store's staging namespace. Concurrent artifact operations and collection must share one Lucy version. Each store owns its layout; consumers take object paths from the store, never rebuilding digest paths.
 

@@ -7,12 +7,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Fact is a human-facing label with a possibly multiline value.
-type Fact struct {
-	Key   string
-	Value string
-}
-
 // FactTable builds one document's facts. Sections are separated by a blank
 // line and share one label column.
 type FactTable struct {
@@ -88,14 +82,4 @@ func (t *FactTable) Render(width int, theme Theme) string {
 		}
 	}
 	return output.String()
-}
-
-// RenderFacts renders one group of facts.
-func RenderFacts(facts []Fact, width int, theme Theme) string {
-	var table FactTable
-	table.Section()
-	for _, fact := range facts {
-		table.Add(fact.Key, fact.Value)
-	}
-	return table.Render(width, theme)
 }

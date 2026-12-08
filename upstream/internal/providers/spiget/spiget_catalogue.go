@@ -120,9 +120,13 @@ func spigetServesLoader(loader catalog.Ecosystem) bool {
 	case catalog.EcosystemUnspecified, catalog.EcosystemBukkit,
 		catalog.EcosystemPaper:
 		return true
-	default:
-		return false
+	case catalog.EcosystemMinecraft, catalog.EcosystemFabric,
+		catalog.EcosystemQuilt, catalog.EcosystemForge,
+		catalog.EcosystemNeoForge, catalog.EcosystemBungeeCord,
+		catalog.EcosystemVelocity, catalog.EcosystemSponge,
+		catalog.EcosystemMCDR:
 	}
+	return false
 }
 
 func releaseTime(unix int64) time.Time {

@@ -206,8 +206,10 @@ func (r *Registry) RegisterInstallation(root string) ([]Entry, error) {
 	entry := observe(root)
 	switch entry.State {
 	case StateAvailable, StateLockOnly:
-	default:
+	case StateMissing, StateUnreadable, StateInvalid:
 		return nil, fmt.Errorf("register server %s: %s", root, entry.Problem)
+	default:
+		return nil, fmt.Errorf("register server %s: unknown state %q", root, entry.State)
 	}
 	return r.registerEntry(root, entry)
 }
@@ -344,6 +346,11 @@ func (r *Registry) Forget(path string) (Entry, error) {
 			return Entry{}, fmt.Errorf(
 				"registered server %s still exists; run `lucy deinit` in that directory to remove it",
 				target,
+			)
+		case StateMissing, StateUnreadable, StateInvalid:
+			return Entry{}, fmt.Errorf(
+				"cannot confirm registered server %s is missing (%s): %s",
+				target, match.entry.State, match.entry.Problem,
 			)
 		default:
 			return Entry{}, fmt.Errorf(

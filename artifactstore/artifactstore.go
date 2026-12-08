@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 
 	"github.com/mclucy/lucy/cas"
-	"github.com/mclucy/lucy/internal/appdata"
 	"github.com/mclucy/lucy/internal/fsutil"
 )
 
@@ -23,24 +22,6 @@ const (
 
 	operationsDirectoryName = "operations"
 )
-
-// Directory reports the per-user artifact store directory without creating it.
-func Directory() (string, error) {
-	root, err := appdata.Root()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(root, DirectoryName), nil
-}
-
-// Open opens the per-user store, creating its private namespaces when absent.
-func Open() (*Store, error) {
-	directory, err := Directory()
-	if err != nil {
-		return nil, fmt.Errorf("locate artifact store: %w", err)
-	}
-	return OpenAt(directory)
-}
 
 // OpenAt opens a store at an explicit directory. It creates the same private
 // object, staging, and operation namespaces as the per-user store.

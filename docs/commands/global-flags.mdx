@@ -5,7 +5,7 @@ description: "Common output and diagnostic options"
 
 ## Output and automation
 
-Use `--no-color` to disable colors, or `--no-interactive` to disable prompts and animated progress. If a command needs a choice, `--no-interactive` fails with the flag to use instead. `--no-style` combines both options.
+Use `--no-color` to disable colors, or `--no-interactive` to disable prompts. Progress prints as append-only lines and follows the color state; `--json` suppresses it. A command that must ask for a choice without a terminal fails and names the flag that supplies it. `lucy upgrade` also fails when its plan has changes without a terminal, unless `--no-interactive` or JSON output is enabled. `--no-style` combines both options.
 
 Commands that support machine-readable output accept `--json` or `--json-compact`. For example:
 
@@ -14,7 +14,9 @@ lucy status --json
 lucy schema status
 ```
 
-`lucy schema` lists supported commands and describes their JSON results. `lucy compile` does not support JSON output. See a command's help for its options.
+Machine output is typed. Where a result or a nested choice has several shapes, the object carries a `kind` member that names the shape, so a reader selects the shape before decoding its fields. Package changes, installation outcomes, import outcomes, upgrade outcomes, and failures all work this way. Failures are a typed union too, classified as usage, cancellation, panic, resolution, or operation.
+
+`lucy schema` lists the commands that support JSON output. `lucy schema <COMMAND...>` prints the JSON Schema for one command's result, and `lucy schema --error` prints the shared failure schema. `lucy compile` does not support JSON output. See a command's help for its options.
 
 ## Diagnostics
 
@@ -50,7 +52,7 @@ The value must be an available name from [`lucy server list`](/commands/install#
 </ParamField>
 
 <ParamField query="--no-interactive" type="boolean" default="false">
-  Disable interactive effects such as progress bars, spinners, and prompts. A command that would have to ask for input fails instead, naming the flag that carries the same choice — every interactive selection has one.
+  Disable prompts and other interactive effects. A command that would have to ask for input fails instead, naming the flag that carries the same choice.
 </ParamField>
 
 <ParamField query="--no-style" type="boolean" default="false">

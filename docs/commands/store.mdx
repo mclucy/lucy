@@ -24,7 +24,7 @@ lucy store list --json
 
 ## lucy store gc
 
-Removes objects that no registered server's lock references. A lock retains every artifact it pins, including disabled packages. Objects used only by a transient resolution or a failed installation are reclaimed.
+Removes objects that no registered server's lock references, and reusable bootstrap snapshots that no registered lock needs. A lock retains every artifact it pins, including disabled packages. Objects used only by a transient resolution or a failed installation are reclaimed.
 
 Garbage collection is deliberately conservative:
 
@@ -39,7 +39,7 @@ lucy store gc
 lucy store gc --json
 ```
 
-`--json` prints `removed` and `bytes`.
+`--json` prints `removed`, `bytes`, and `snapshots_removed`.
 
 ## Location
 

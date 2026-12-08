@@ -2,6 +2,7 @@ package compile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -62,23 +63,69 @@ func isDriveLetter(c byte) bool {
 	return ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z')
 }
 
-// refSuffix describes the requested ref for the clone narration lines, so the
-// user can see which branch or tag the checkout landed on.
-func refSuffix(branch, tag string) string {
+// checkout names the Git ref compile checks out before building.
+//
+//sumtype:decl
+type checkout interface {
+	isCheckout()
+	// names reports the requested branch and tag for the debug log; at most one
+	// is set.
+	names() (string, string)
+	// suffix describes the requested ref for the clone narration lines, so the
+	// user can see which branch or tag the checkout landed on.
+	suffix() string
+}
+
+// head checks out the remote's default branch with its submodules.
+type head struct{}
+
+// branch checks out a branch from the origin remote.
+type branch struct{ name string }
+
+// tag checks out a tag.
+type tag struct{ name string }
+
+func (head) isCheckout() {}
+
+func (head) names() (string, string) { return "", "" }
+
+func (head) suffix() string { return "" }
+
+func (branch) isCheckout() {}
+
+func (b branch) names() (string, string) { return b.name, "" }
+
+func (b branch) suffix() string { return " (branch " + b.name + ")" }
+
+func (tag) isCheckout() {}
+
+func (t tag) names() (string, string) { return "", t.name }
+
+func (t tag) suffix() string { return " (tag " + t.name + ")" }
+
+// parseCheckout reads the mutually exclusive --branch and --tag flags. A ref
+// name that starts with '-' would be read by git as an option.
+func parseCheckout(branchName, tagName string) (checkout, error) {
+	branchName = strings.TrimSpace(branchName)
+	tagName = strings.TrimSpace(tagName)
 	switch {
-	case branch != "":
-		return " (branch " + branch + ")"
-	case tag != "":
-		return " (tag " + tag + ")"
+	case branchName != "" && tagName != "":
+		return nil, errors.New("--branch and --tag are mutually exclusive")
+	case strings.HasPrefix(branchName, "-") || strings.HasPrefix(tagName, "-"):
+		return nil, errors.New("branch and tag names must not start with '-'")
+	case branchName != "":
+		return branch{name: branchName}, nil
+	case tagName != "":
+		return tag{name: tagName}, nil
 	default:
-		return ""
+		return head{}, nil
 	}
 }
 
-// clone fetches remote into dir. Its raw output goes to output rather than
-// straight to the terminal, so a large checkout stays quiet and a rejected
-// remote is reported with git's own reason.
-func clone(ctx context.Context, remote, dir, branch, tag string, output *processLog) error {
+// clone fetches remote into dir and checks out wanted. Its raw output goes to
+// output rather than straight to the terminal, so a large checkout stays quiet
+// and a rejected remote is reported with git's own reason.
+func clone(ctx context.Context, remote, dir string, wanted checkout, output *processLog) error {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return fmt.Errorf("find git: %w", err)
@@ -109,30 +156,30 @@ func clone(ctx context.Context, remote, dir, branch, tag string, output *process
 	// without a checkout, resolve the exact namespace, and only then check
 	// out that commit and initialize the submodules.
 	args := []string{"-c", "protocol.ext.allow=never", "clone"}
-	if branch == "" && tag == "" {
+	switch wanted.(type) {
+	case head:
 		args = append(args, "--recurse-submodules")
-	} else {
+	case branch, tag:
 		args = append(args, "--no-checkout")
 	}
 	args = append(args, "--", remote, dir)
 	if err := run("clone repository", args); err != nil {
 		return err
 	}
-	if branch == "" && tag == "" {
-		return nil
-	}
 	// A clone keeps the fetched branches under the origin remote and copies the
 	// tags verbatim, so branches resolve through refs/remotes/origin and tags
 	// through refs/tags.
-	kind, namespace := "branch", "refs/remotes/origin/"
-	if branch == "" {
-		kind, namespace = "tag", "refs/tags/"
+	var kind, name, ref string
+	switch wanted := wanted.(type) {
+	case head:
+		return nil
+	case branch:
+		kind, name = "branch", wanted.name
+		ref = "refs/remotes/origin/" + name
+	case tag:
+		kind, name = "tag", wanted.name
+		ref = "refs/tags/" + name
 	}
-	name := branch
-	if name == "" {
-		name = tag
-	}
-	ref := namespace + name
 	if err := run(fmt.Sprintf("remote has no %s %q", kind, name),
 		[]string{"-c", "protocol.ext.allow=never", "-C", dir, "show-ref", "--verify", "--quiet", ref},
 	); err != nil {
