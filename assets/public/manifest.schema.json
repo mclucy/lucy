@@ -65,8 +65,8 @@
                 },
                 "distribution": {
                   "enum": [
-                    "auto",
                     "any",
+                    "auto",
                     "temurin",
                     "zulu",
                     "corretto",

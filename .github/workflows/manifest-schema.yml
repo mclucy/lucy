@@ -22,7 +22,7 @@ jobs:
           cache: false
 
       - name: Regenerate manifest schema
-        run: go run scripts/ci/manifest-schema.go
+        run: go -C scripts run ci/manifest-schema.go
 
       - name: Commit if changed
         run: bash scripts/ci/commit-schema.sh

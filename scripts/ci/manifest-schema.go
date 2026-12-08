@@ -181,7 +181,7 @@ func main() {
 		os.Exit(1)
 	}
 	raw = append(raw, '\n')
-	path := "assets/public/manifest.schema.json"
+	path := "../assets/public/manifest.schema.json"
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
