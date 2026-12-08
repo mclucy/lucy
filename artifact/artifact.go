@@ -27,9 +27,9 @@ func supportedExt(ext string) bool {
 }
 
 // ReadInfo extracts package metadata from an artifact file. For .jar/.zip
-// files all readers are tried; for .pyz/.mcdr only the MCDR reader runs. An
-// archive may carry descriptors for several ecosystems, so callers select the
-// runtime identity with PreferredPackageInfos.
+// files every loader descriptor is tried; for .pyz/.mcdr only the MCDR
+// descriptor runs. An archive may carry descriptors for several ecosystems, so
+// callers select the runtime identity with PreferredPackageInfos.
 func ReadInfo(filePath string) ([]PackageInfo, error) {
 	return readInfo(filePath, nil)
 }
@@ -56,24 +56,31 @@ func readInfo(filePath string, inputs *descriptorInputs) ([]PackageInfo, error) 
 		return nil, fmt.Errorf("read zip: %w", err)
 	}
 
-	var results []PackageInfo
-
 	if ext == ".pyz" || ext == ".mcdr" {
-		return new(mcdrReader).readWithInputs(zipReader, filePath, inputs)
+		decoded, err := decodeMCDRDescriptor(zipReader, descriptorRead{
+			view:   packageDescriptors,
+			inputs: inputs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return packageInfosFromDecoded(filePath, decoded), nil
 	}
 
-	for _, r := range readers {
-		var infos []PackageInfo
-		var err error
-		if reader, ok := r.(inputReader); ok && inputs != nil {
-			infos, err = reader.readWithInputs(zipReader, filePath, inputs)
-		} else {
-			infos, err = r.Read(zipReader, filePath)
-		}
-		if err != nil {
-			continue
-		}
-		results = append(results, infos...)
+	decoded, err := readDescriptors(
+		zipReader,
+		catalog.EcosystemUnspecified,
+		descriptorRead{view: packageDescriptors, inputs: inputs},
+	)
+	if err != nil {
+		return nil, err
+	}
+	var results []PackageInfo
+	for _, descriptor := range decoded {
+		results = append(
+			results,
+			packageInfosFromDecoded(filePath, descriptor)...,
+		)
 	}
 	if jarEcosystemsConflict(results) {
 		return nil, fmt.Errorf(

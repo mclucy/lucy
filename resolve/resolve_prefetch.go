@@ -11,9 +11,9 @@ import (
 	"github.com/mclucy/lucy/upstream"
 )
 
-// prefetchLimit bounds the candidate listings and artifact analyses that run
-// beside the search. The search itself stays sequential, so this only decides
-// how much upstream work may overlap.
+// prefetchLimit bounds the listings and analyses that run beside the search.
+// The search itself stays sequential, so this only decides how much upstream
+// work may overlap.
 const prefetchLimit = 8
 
 // listingKey identifies one candidate listing. A listing answers the same
@@ -50,9 +50,6 @@ func NewCandidateCache() *CandidateCache {
 }
 
 func (c *CandidateCache) contains(key listingKey) bool {
-	if c == nil {
-		return false
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_, ok := c.entries[key]
@@ -60,9 +57,6 @@ func (c *CandidateCache) contains(key listingKey) bool {
 }
 
 func (c *CandidateCache) lookup(key listingKey) ([]upstream.Candidate, bool) {
-	if c == nil {
-		return nil, false
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	list, ok := c.entries[key]
@@ -70,9 +64,6 @@ func (c *CandidateCache) lookup(key listingKey) ([]upstream.Candidate, bool) {
 }
 
 func (c *CandidateCache) store(key listingKey, list []upstream.Candidate) {
-	if c == nil {
-		return
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[key] = slices.Clone(list)
@@ -101,10 +92,10 @@ type listingFuture struct {
 	err  error
 }
 
-// prefetcher overlaps upstream work with the sequential search. It starts
-// candidate listings and analyses in the background, and the search consumes
-// them in its own deterministic order. Unused work is cancelled; an error of
-// unused work is dropped, so attribution stays identical to a serial search.
+// prefetcher warms the candidate listings and artifact analyses the search has
+// learned about, so their upstream cost overlaps the sequential search. The
+// work is best effort: results land in the shared caches, the search reads a
+// warm result when it is ready, and a result nobody needs is dropped.
 type prefetcher struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -129,6 +120,9 @@ func newPrefetcher(
 	shared *CandidateCache,
 ) *prefetcher {
 	ctx, cancel := context.WithCancel(ctx)
+	if shared == nil {
+		shared = NewCandidateCache()
+	}
 	return &prefetcher{
 		ctx:         ctx,
 		cancel:      cancel,
@@ -161,8 +155,8 @@ func (p *prefetcher) release() {
 	<-p.slots
 }
 
-// prefetchRequests starts listings for new requests unless the search can
-// try an eligible pin first.
+// prefetchRequests starts listings for new requests unless the search can try
+// an eligible pin first.
 func (p *prefetcher) prefetchRequests(
 	requests []projectRequest,
 	previous lockIndex,
@@ -203,6 +197,11 @@ func (p *prefetcher) startListing(key listingKey) {
 			return
 		}
 		defer p.release()
+		if list, ok := p.shared.lookup(key); ok {
+			future.list = list
+			close(future.done)
+			return
+		}
 		list, err := p.source(
 			p.ctx,
 			key.provider,
@@ -211,18 +210,18 @@ func (p *prefetcher) startListing(key listingKey) {
 			key.ecosystem,
 		)
 		future.list, future.err = list, err
-		if err == nil && len(list) > 0 {
+		if err == nil {
 			p.shared.store(key, list)
-			// Register the analysis before the listing completes, so the
-			// search joins it instead of reading the artifact again.
-			p.startAnalysis(list[0], key.ecosystem)
+			if len(list) > 0 {
+				p.startAnalysis(list[0], key.ecosystem)
+			}
 		}
 		close(future.done)
 	}()
 }
 
-// list returns the candidate listing for key, waiting for a speculative one
-// when it is already running.
+// list returns the candidate listing for key, joining the speculative one
+// already running.
 func (p *prefetcher) list(
 	ctx context.Context,
 	key projectKey,
@@ -254,6 +253,9 @@ func (p *prefetcher) list(
 		return nil, ctx.Err()
 	}
 	if future.err != nil {
+		if list, ok := p.shared.lookup(listing); ok {
+			return list, nil
+		}
 		return nil, future.err
 	}
 	return slices.Clone(future.list), nil

@@ -28,21 +28,30 @@ func TestSummaryTieBreakIgnoresNestedRejections(t *testing.T) {
 	deep := failureTestKey("deep")
 	shallow := failureTestKey("shallow")
 
-	ledger.record(deep, "Deep", "1.8.0", "missing required module", RejectionModules)
+	ledger.record(
+		deep,
+		"Deep",
+		"1.8.0",
+		RejectedModules{Problem: ModuleProblem{Message: "missing required module"}},
+	)
 	for i := range 8 {
 		ledger.record(
 			deep,
 			"Deep",
 			fmt.Sprintf("1.%d.0", i),
-			"a required dependency could not be resolved",
-			RejectionNested,
+			RejectedNested{},
 		)
 	}
 	ledger.markFailed(deep)
 
-	ledger.record(shallow, "Shallow", "1.0.0", "requires a module the server cannot satisfy", RejectionModules)
-	ledger.record(shallow, "Shallow", "1.1.0", "did not match 1.2.x", RejectionVersionMismatch)
-	ledger.record(shallow, "Shallow", "1.2.0", "did not match 1.2.x", RejectionVersionMismatch)
+	ledger.record(
+		shallow,
+		"Shallow",
+		"1.0.0",
+		RejectedModules{Problem: ModuleProblem{Message: "requires a module the server cannot satisfy"}},
+	)
+	ledger.record(shallow, "Shallow", "1.1.0", RejectedVersionMismatch{Selector: "1.2.x"})
+	ledger.record(shallow, "Shallow", "1.2.0", RejectedVersionMismatch{Selector: "1.2.x"})
 	ledger.markFailed(shallow)
 
 	failure := ledger.summary(versionpkg.Version("1.21.4"), errors.New("resolution failed"))
@@ -64,8 +73,8 @@ func TestSummaryNestedOnlyProjectsKeepTotalComparison(t *testing.T) {
 	few := failureTestKey("few")
 	many := failureTestKey("many")
 
-	ledger.record(few, "Few", "1.0.0", "a required dependency could not be resolved", RejectionNested)
-	ledger.record(few, "Few", "1.1.0", "a required dependency could not be resolved", RejectionNested)
+	ledger.record(few, "Few", "1.0.0", RejectedNested{})
+	ledger.record(few, "Few", "1.1.0", RejectedNested{})
 	ledger.markFailed(few)
 
 	for i := range 5 {
@@ -73,8 +82,7 @@ func TestSummaryNestedOnlyProjectsKeepTotalComparison(t *testing.T) {
 			many,
 			"Many",
 			fmt.Sprintf("1.%d.0", i),
-			"a required dependency could not be resolved",
-			RejectionNested,
+			RejectedNested{},
 		)
 	}
 	ledger.markFailed(many)
@@ -87,8 +95,8 @@ func TestSummaryNestedOnlyProjectsKeepTotalComparison(t *testing.T) {
 		t.Fatalf("summary picked %q; nested-only projects keep the total comparison", failure.Project)
 	}
 	for _, group := range failure.Groups {
-		if group.Kind != RejectionNested {
-			t.Fatalf("nested-only failure reported a %q group", group.Kind)
+		if _, nested := group.Rejection.(RejectedNested); !nested {
+			t.Fatalf("nested-only failure reported a %q group", group.Rejection.Kind())
 		}
 	}
 }
@@ -104,13 +112,12 @@ func TestSummaryDirectEvidenceOutranksNestedRejections(t *testing.T) {
 			nestedOnly,
 			"NestedOnly",
 			fmt.Sprintf("1.%d.0", i),
-			"a required dependency could not be resolved",
-			RejectionNested,
+			RejectedNested{},
 		)
 	}
 	ledger.markFailed(nestedOnly)
 
-	ledger.record(direct, "Direct", "1.0.0", "did not match 1.2.x", RejectionVersionMismatch)
+	ledger.record(direct, "Direct", "1.0.0", RejectedVersionMismatch{Selector: "1.2.x"})
 	ledger.markFailed(direct)
 
 	failure := ledger.summary(versionpkg.Version("1.21.4"), errors.New("resolution failed"))

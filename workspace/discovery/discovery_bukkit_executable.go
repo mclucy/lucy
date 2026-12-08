@@ -1,77 +1,172 @@
 package discovery
 
 import (
-	"bufio"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
+	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
 
 const (
-	bukkitManifestPath              = "META-INF/MANIFEST.MF"
 	bukkitManifestMainClass         = "org.bukkit.craftbukkit.Main"
 	bukkitImplementationCraftBukkit = "CraftBukkit"
-	bukkitPaperClassPrefix          = "io/papermc/paper/"
-	bukkitLegacyPaperClassPrefix    = "com/destroystokyo/paper/"
+	paperLibrariesListPath          = "META-INF/libraries.list"
+	paperVersionsListPath           = "META-INF/versions.list"
+	paperMetaMainClassPath          = "META-INF/main-class"
+	paperBuildInfoPath              = "META-INF/build-info"
+	paperBuildInfoLeavesPrefix      = "Leaves\t"
+	paperPatchPropertiesPath        = "patch.properties"
+	paperPatchReaperToken           = "paperMC.patch"
+	paperLeavesclipVersionPath      = "META-INF/leavesclip-version"
+	paperLeaperNamespace            = "cn/dreeam/leaper/"
+	paperLeavesclipNamespace        = "org/leavesmc/leavesclip/"
+	paperYouerNamespace             = "com/mohistmc/launcher/youer/"
+	bukkitFork                      = "bukkit"
 )
 
-var bukkitVersionPrefixPattern = regexp.MustCompile(`^(\d+\.\d+(?:\.\d+)?)`)
+// paperPluginAPI is the plugin contract a confirmed Bukkit-family runtime
+// implements.
+type paperPluginAPI uint8
 
-type bukkitManifestSignals struct {
-	mainClass            string
-	specificationTitle   string
-	specificationVendor  string
-	implementationTitle  string
-	implementationVendor string
-	implementationVer    string
+const (
+	paperAPIBukkit paperPluginAPI = iota
+	paperAPIPaper
+	paperAPIFolia
+)
+
+// paperEvidence names the legacy marker that alone proves a Bukkit-family
+// runtime. The other markers of a row are hints that need a Bukkit signal.
+type paperEvidence uint8
+
+const (
+	paperEvidenceHint paperEvidence = iota
+	// paperEvidencePatch means the patch marker confirms.
+	paperEvidencePatch
+	// paperEvidenceIdentity means a manifest title or main class confirms.
+	paperEvidenceIdentity
+)
+
+// paperBrandRow is one supported Paper-family fork. Coordinates are the API
+// artifacts listed in META-INF/libraries.list; titles, main classes, and patch
+// markers are the legacy fallback for jars without that list. The most-derived
+// confirmed row wins.
+type paperBrandRow struct {
+	product     server.Product
+	parent      server.Product
+	pluginAPI   paperPluginAPI
+	coordinates []string
+	titles      []string
+	mainClasses []string
+	patches     []string
+	// evidence names the legacy marker that alone proves a Bukkit-family
+	// runtime without a CraftBukkit manifest signal.
+	evidence paperEvidence
+}
+
+var paperBrandRows = [...]paperBrandRow{
+	{
+		product:   server.ProductPaper,
+		pluginAPI: paperAPIPaper,
+		coordinates: []string{
+			"io.papermc.paper:paper-api",
+			"com.destroystokyo.paper:paper-mojangapi",
+		},
+		titles: []string{"Paper"},
+	},
+	{
+		product:     server.ProductFolia,
+		parent:      server.ProductPaper,
+		pluginAPI:   paperAPIFolia,
+		coordinates: []string{"dev.folia:folia-api"},
+		titles:      []string{"Folia"},
+	},
+	{
+		product:     server.ProductPurpur,
+		parent:      server.ProductPaper,
+		pluginAPI:   paperAPIPaper,
+		coordinates: []string{"org.purpurmc.purpur:purpur-api"},
+		titles:      []string{"Purpur"},
+	},
+	{
+		product:     server.ProductLeaf,
+		parent:      server.ProductPaper,
+		pluginAPI:   paperAPIPaper,
+		coordinates: []string{"cn.dreeam.leaf:leaf-api"},
+		titles:      []string{"Leaf"},
+	},
+	{
+		product:     server.ProductLeaves,
+		parent:      server.ProductPaper,
+		pluginAPI:   paperAPIPaper,
+		coordinates: []string{"org.leavesmc.leaves:leaves-api"},
+		titles:      []string{"Leaves"},
+	},
+	{
+		product:     server.ProductDivine,
+		parent:      server.ProductPaper,
+		pluginAPI:   paperAPIPaper,
+		coordinates: []string{"org.bxteam.divinemc:divinemc-api"},
+		titles:      []string{"Divine", "DivineMC"},
+	},
+	{
+		product:   server.ProductReaper,
+		parent:    server.ProductPaper,
+		pluginAPI: paperAPIPaper,
+		titles:    []string{"Reaper"},
+		patches:   []string{paperPatchReaperToken},
+		evidence:  paperEvidencePatch,
+	},
+	{
+		product:     server.ProductYouer,
+		parent:      server.ProductPaper,
+		pluginAPI:   paperAPIPaper,
+		titles:      []string{"Youer"},
+		mainClasses: []string{"youer"},
+		evidence:    paperEvidenceIdentity,
+	},
+}
+
+// paperCompatibility is the observed plugin contract and, when the table
+// names it, the server brand.
+type paperCompatibility struct {
+	product server.Product
+	plugin  paperPluginAPI
+}
+
+// fork falls back to the plugin contract when no brand row matched.
+func (c paperCompatibility) fork() string {
+	switch {
+	case c.product != server.ProductUnknown:
+		return c.product.String()
+	case c.plugin == paperAPIFolia:
+		return server.ProductFolia.String()
+	case c.plugin == paperAPIPaper:
+		return server.ProductPaper.String()
+	default:
+		return bukkitFork
+	}
 }
 
 // discoverBukkit recognizes CraftBukkit-derived server layouts. A single
-// confirmed artifact is one installation; contradictory paper-lineage claims
-// are returned as separate installations so the engine can report typed
+// confirmed artifact is one installation; contradictory brand claims are
+// returned as separate installations so the engine can report typed
 // ambiguity instead of inventing a runtime.
 func discoverBukkit(s *scan) ([]Installation, []Finding) {
-	var installations []Installation
-	var findings []Finding
-	for _, primary := range s.RootFiles() {
-		if !productCandidate(s, primary) {
-			continue
-		}
-		detected, err := inspectBukkitInstallation(s, primary)
-		if err != nil {
-			findings = append(findings, Finding{
-				Kind:  FindingUnreadableFile,
-				Path:  primary.Path(),
-				Cause: err,
-			})
-			continue
-		}
-		installations = append(installations, detected...)
-	}
-	return installations, findings
+	return discoverProductCandidates(s, inspectBukkitInstallation)
 }
 
 func inspectBukkitInstallation(
 	s *scan,
 	primary *artifact,
 ) ([]Installation, error) {
-	var judgment paperJudgment
-
-	manifest, ok, err := readBukkitManifest(s, primary)
-	if err != nil {
+	manifest, ok, err := readProductManifest(s, primary)
+	if err != nil || !ok {
 		return nil, err
 	}
-	if !ok {
-		return nil, nil
-	}
-
-	signals := parseBukkitManifest(manifest)
-	metaMainClass, err := readBukkitSidecarString(
+	metaMainClass, err := readProductText(
 		s,
 		primary,
 		paperMetaMainClassPath,
@@ -79,352 +174,323 @@ func inspectBukkitInstallation(
 	if err != nil {
 		return nil, err
 	}
-	reaperPatchProperties, err := readBukkitPatchProperties(s, primary)
+	properties, err := readProductProperties(
+		s,
+		primary,
+		paperPatchPropertiesPath,
+	)
+	if err != nil {
+		return nil, err
+	}
+	libraries, err := readProductLines(s, primary, paperLibrariesListPath)
 	if err != nil {
 		return nil, err
 	}
 
-	// Stage 1: Bukkit Confirmation
-	// CraftBukkit-derived servers consistently launch through
-	// org.bukkit.craftbukkit.Main, while Implementation-Title: CraftBukkit is the
-	// fallback family marker seen in repackaged jars that keep the canonical
-	// implementation title. Extracted modern Paper fixtures keep the decisive
-	// Bukkit entrypoint in META-INF/main-class, while strict launcher-heavy Reaper
-	// and Youer fixtures only expose definitive Paper-fork proof via patch or
-	// manifest identity. Without one of these strict signals, we should not claim
-	// a Bukkit-lineage server executable.
-	judgment.bukkitConfirmed = signals.mainClass == bukkitManifestMainClass ||
-		strings.EqualFold(
-			signals.implementationTitle,
-			bukkitImplementationCraftBukkit,
-		) ||
-		metaMainClass == bukkitManifestMainClass ||
-		hasStrictReaperBukkitConfirmation(reaperPatchProperties) ||
-		hasStrictYouerBukkitConfirmation(signals)
-	if !judgment.bukkitConfirmed {
+	legacyProducts, legacyConfirmed := paperLegacyProducts(
+		manifest,
+		metaMainClass,
+		properties,
+	)
+	if !paperBukkitConfirmed(manifest, metaMainClass) && !legacyConfirmed {
 		return nil, nil
 	}
-
-	// Stage 2: Observation Extraction
-	judgment.observations, err = extractPaperObservations(s, primary)
+	products, err := paperProbedProducts(s, primary)
 	if err != nil {
 		return nil, err
 	}
-
-	// Stage 3: Family Reasoning
-	reasonPaperFamily(&judgment)
-
-	// Stage 4: Lineage Attribution
-	attributePaperLineage(&judgment)
-
-	// Stage 5: Contradiction Resolution
-	resolvePaperContradictions(&judgment)
-
-	// Stage 6: Runtime Projection
-	gameVersion := judgment.observations.gameVersion
-	if !hasConcreteVersion(gameVersion) {
-		gameVersion = version.Unknown
+	products = append(products, paperCoordinateProducts(libraries)...)
+	products = append(products, legacyProducts...)
+	products = mostDerivedPaperProducts(products)
+	compatibilities := make([]paperCompatibility, 0, len(products))
+	for _, product := range products {
+		compatibilities = append(compatibilities, paperCompatibility{
+			product: product,
+			plugin:  paperPluginAPIProduct(product),
+		})
 	}
-	return projectPaperInstallations(primary.Path(), gameVersion, judgment), nil
-}
-
-func reasonPaperFamily(judgment *paperJudgment) {
-	if judgment == nil {
-		return
+	if len(compatibilities) == 0 {
+		compatibilities = []paperCompatibility{{plugin: paperAPIBukkit}}
 	}
 
-	switch {
-	case judgment.observations.hasPaperClasses:
-		judgment.familyResult = familyStrong
-	case hasModernPaperclipMetadataCluster(judgment.observations):
-		judgment.familyResult = familyStrong
-	case hasConcreteVersion(judgment.observations.versionJSONID):
-		judgment.familyResult = familyWeak
-	case len(judgment.observations.patchProperties) > 0 || judgment.observations.hasPaperMCPatch:
-		judgment.familyResult = familyWeak
-	case judgment.observations.hasPaperclipNamespace || judgment.observations.hasLegacyPaperclipNamespace:
-		judgment.familyResult = familyWeak
-	default:
-		judgment.familyResult = familyMiss
-	}
-}
-
-func hasModernPaperclipMetadataCluster(obs paperObservations) bool {
-	return strings.TrimSpace(obs.downloadContext) != "" &&
-		len(obs.librariesListEntries) > 0 &&
-		strings.TrimSpace(obs.metaMainClass) != ""
-}
-
-func attributePaperLineage(judgment *paperJudgment) {
-	if judgment == nil {
-		return
-	}
-
-	lineages := inferPaperObservationLineages(judgment.observations)
-	judgment.lineages = lineages
-
-	switch {
-	case len(lineages) > 1:
-		judgment.lineageResult = lineageContradiction
-		judgment.lineageName = strings.Join(lineages, ",")
-	case len(lineages) == 1 && lineages[0] == "paper":
-		judgment.lineageResult = lineagePaper
-		judgment.lineageName = "paper"
-	case len(lineages) == 1:
-		judgment.lineageResult = lineageFork
-		judgment.lineageName = lineages[0]
-	default:
-		judgment.lineageResult = lineageUnknown
-	}
-}
-
-func inferPaperObservationLineages(obs paperObservations) []string {
-	lineages := make([]string, 0, 8)
-	seen := make(map[string]struct{}, 8)
-	add := func(name string) {
-		normalized := normalizePaperLineageName(name)
-		if normalized == "" {
-			return
-		}
-		if _, ok := seen[normalized]; ok {
-			return
-		}
-		seen[normalized] = struct{}{}
-		lineages = append(lineages, normalized)
-	}
-
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_paper/paper/META-INF/libraries.list
-	if observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryPaperToken,
-	) || observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryMojangAPIToken,
-	) {
-		add("paper")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_folia/folia/META-INF/libraries.list
-	if observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryFoliaToken,
-	) {
-		add("folia")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_divine/divine/META-INF/libraries.list
-	if observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryDivineToken,
-	) {
-		add("divine")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_purpur/purpur/META-INF/libraries.list
-	if observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryPurpurToken,
-	) {
-		add("purpur")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_leaf/leaf/META-INF/libraries.list and cn/dreeam/leaper/*
-	if observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryLeafToken,
-	) || obs.hasLeaperNamespace {
-		add("leaf")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_leaves/leaves/META-INF/libraries.list, META-INF/build-info, META-INF/leavesclip-version
-	if observationLinesContain(
-		obs.librariesListEntries,
-		paperLibraryLeavesToken,
-	) || obs.hasLeavesclipNamespace || obs.leavesclipVersion != "" || strings.HasPrefix(
-		obs.buildInfo,
-		"Leaves\t",
-	) {
-		add("leaves")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_reaper/reaper/patch.properties
-	if hasStrictReaperObservationLineage(obs) {
-		add("reaper")
-	}
-	// Fixture citation: workspace/discovery/testdata/paper_family/test_youer/youer/META-INF/MANIFEST.MF
-	if obs.hasYouerNamespace ||
-		strings.EqualFold(
-			obs.manifestSpecificationTitle,
-			paperManifestYouerToken,
-		) ||
-		strings.EqualFold(
-			obs.manifestImplementationTitle,
-			paperManifestYouerToken,
-		) ||
-		strings.Contains(
-			strings.ToLower(obs.manifestMainClass),
-			paperMainClassYouerToken,
-		) {
-		add("youer")
-	}
-
-	slices.Sort(lineages)
-	return lineages
-}
-
-func readBukkitManifest(s *scan, primary *artifact) ([]byte, bool, error) {
-	return readProductEntry(s, primary, bukkitManifestPath)
-}
-
-func readBukkitSidecarString(
-	s *scan,
-	primary *artifact,
-	entryPath string,
-) (string, error) {
-	data, ok, err := readProductEntry(s, primary, entryPath)
-	if err != nil || !ok {
-		return "", err
-	}
-	return strings.TrimSpace(string(data)), nil
-}
-
-func readBukkitPatchProperties(
-	s *scan,
-	primary *artifact,
-) (map[string]string, error) {
-	data, ok, err := readProductEntry(s, primary, paperPatchPropertiesPath)
-	if err != nil || !ok {
+	gameVersion, err := paperGameVersion(s, primary, manifest, properties)
+	if err != nil {
 		return nil, err
 	}
-	return parsePaperPatchProperties(data), nil
-}
-
-func hasStrictReaperBukkitConfirmation(properties map[string]string) bool {
-	return strings.Contains(properties["patch"], paperPatchReaperToken)
-}
-
-func hasStrictYouerBukkitConfirmation(signals bukkitManifestSignals) bool {
-	return strings.EqualFold(
-		signals.specificationTitle,
-		paperManifestYouerToken,
-	) ||
-		strings.EqualFold(signals.implementationTitle, paperManifestYouerToken) ||
-		strings.Contains(
-			strings.ToLower(signals.mainClass),
-			paperMainClassYouerToken,
+	installations := make([]Installation, 0, len(compatibilities))
+	for _, compatibility := range compatibilities {
+		fork := compatibility.fork()
+		identity := NewPaperIdentity(
+			fork,
+			gameVersion,
+			paperBuildFromFilename(primary.Path(), fork, gameVersion),
 		)
+		installation := NewInstallation(identity, primary.Path())
+		installation.SetCore(primary.Path())
+		installations = append(installations, installation)
+	}
+	return installations, nil
 }
 
-func hasStrictReaperObservationLineage(obs paperObservations) bool {
-	return strings.Contains(obs.patchProperties["patch"], paperPatchReaperToken)
-}
-
-func observationLinesContain(lines []string, want string) bool {
-	for _, line := range lines {
-		if strings.Contains(line, want) {
-			return true
+// paperProbedProducts returns the forks a jar proves by markers that predate
+// the API library list. Legacy Paperclip jars carry these sidecars and
+// launcher classes.
+func paperProbedProducts(
+	s *scan,
+	primary *artifact,
+) ([]server.Product, error) {
+	var products []server.Product
+	for _, probe := range paperForkProbes {
+		var (
+			found bool
+			err   error
+		)
+		if probe.prefix {
+			found, err = productEntryPrefixExists(s, primary, probe.entry)
+		} else {
+			found, err = productEntryExists(s, primary, probe.entry)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			products = append(products, probe.product)
 		}
 	}
-	return false
-}
-
-func resolvePaperContradictions(judgment *paperJudgment) {
-	if judgment == nil {
-		return
+	// The sidecars carry the Leaves build identity rather than a launchable
+	// class, so only their content is evidence.
+	buildInfo, err := readProductText(s, primary, paperBuildInfoPath)
+	if err != nil {
+		return nil, err
 	}
-
-	if judgment.lineageResult == lineageContradiction {
-		judgment.familyResult = familyContradiction
+	if strings.HasPrefix(buildInfo, paperBuildInfoLeavesPrefix) {
+		products = append(products, server.ProductLeaves)
 	}
-	judgment.contradicted = judgment.familyResult == familyContradiction
-}
-
-// projectPaperInstallations emits one installation per attributable lineage.
-// Contradictory claims are never merged into one fabricated identity; the
-// engine reports the ambiguity and strict selection refuses it.
-func projectPaperInstallations(
-	filePath string,
-	gameVersion version.Version,
-	judgment paperJudgment,
-) []Installation {
-	if !judgment.bukkitConfirmed {
-		return nil
-	}
-
-	components := []catalog.VersionedRef{
-		{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      input.ToProjectName("minecraft"),
-			Version:   gameVersion,
-		},
-	}
-
-	if judgment.contradicted {
-		installations := make([]Installation, 0, len(judgment.lineages))
-		for _, lineage := range judgment.lineages {
-			name := normalizePaperLineageName(lineage)
-			if name == "" {
-				continue
-			}
-			installations = append(
-				installations,
-				newPaperInstallation(name, components, filePath),
-			)
-		}
-		if len(installations) > 0 {
-			return installations
-		}
-	}
-
-	lineage := "bukkit"
-	switch judgment.lineageResult {
-	case lineagePaper:
-		lineage = "paper"
-	case lineageFork:
-		if detected := normalizePaperLineageName(judgment.lineageName); detected != "" {
-			lineage = detected
-		}
-	case lineageUnknown, lineageContradiction:
-		// No attributable lineage retains the confirmed bukkit baseline.
-	}
-
-	return []Installation{newPaperInstallation(lineage, components, filePath)}
-}
-
-func newPaperInstallation(
-	lineage string,
-	components []catalog.VersionedRef,
-	filePath string,
-) Installation {
-	installation := NewInstallation(
-		Identity{
-			Primary: catalog.VersionedRef{
-				Ecosystem: paperLineageEcosystem(lineage),
-				Name:      input.ToProjectName(lineage),
-				Version:   paperBuildFromFilename(filePath, lineage, components),
-			},
-			Components: cloneComponents(components),
-		},
-		filePath,
+	leavesclipVersion, err := readProductText(
+		s,
+		primary,
+		paperLeavesclipVersionPath,
 	)
-	installation.SetCore(filePath)
-	return installation
+	if err != nil {
+		return nil, err
+	}
+	if leavesclipVersion != "" {
+		products = append(products, server.ProductLeaves)
+	}
+	return products, nil
+}
+
+var paperForkProbes = [...]struct {
+	product server.Product
+	entry   string
+	// prefix matches any entry below entry instead of the exact entry.
+	prefix bool
+}{
+	{product: server.ProductLeaf, entry: paperLeaperNamespace, prefix: true},
+	{
+		product: server.ProductLeaves,
+		entry:   paperLeavesclipNamespace,
+		prefix:  true,
+	},
+	{
+		product: server.ProductYouer,
+		entry:   paperYouerNamespace,
+		prefix:  true,
+	},
+}
+
+func paperCoordinateProducts(libraries []string) []server.Product {
+	products := make([]server.Product, 0, len(paperBrandRows))
+	for _, row := range paperBrandRows {
+		for _, coordinate := range row.coordinates {
+			if linesContain(libraries, coordinate+":") {
+				products = append(products, row.product)
+				break
+			}
+		}
+	}
+	return mostDerivedPaperProducts(products)
+}
+
+func paperLegacyProducts(
+	manifest []map[string]string,
+	metaMainClass string,
+	properties map[string]string,
+) ([]server.Product, bool) {
+	titles := []string{
+		manifestMainValue(manifest, "implementation-title"),
+		manifestMainValue(manifest, "specification-title"),
+	}
+	mainClasses := []string{
+		manifestMainValue(manifest, "main-class"),
+		metaMainClass,
+	}
+	products := make([]server.Product, 0, len(paperBrandRows))
+	confirmed := false
+	for _, row := range paperBrandRows {
+		titleMatch := matchesAnyTitle(titles, row.titles)
+		mainClassMatch := matchesAnyMainClass(mainClasses, row.mainClasses)
+		patchMatch := matchesAnyPatch(properties, row.patches)
+		if !titleMatch && !mainClassMatch && !patchMatch {
+			continue
+		}
+		products = append(products, row.product)
+		switch row.evidence {
+		case paperEvidencePatch:
+			confirmed = confirmed || patchMatch
+		case paperEvidenceIdentity:
+			confirmed = confirmed || titleMatch || mainClassMatch
+		case paperEvidenceHint:
+		}
+	}
+	return mostDerivedPaperProducts(products), confirmed
+}
+
+// mostDerivedPaperProducts drops every confirmed product that another
+// confirmed product derives from. Siblings stay separate claims.
+func mostDerivedPaperProducts(
+	products []server.Product,
+) []server.Product {
+	seen := make(map[server.Product]bool, len(products))
+	unique := make([]server.Product, 0, len(products))
+	for _, product := range products {
+		if product == server.ProductUnknown || seen[product] {
+			continue
+		}
+		seen[product] = true
+		unique = append(unique, product)
+	}
+
+	ancestors := make(map[server.Product]bool, len(unique))
+	for _, product := range unique {
+		for parent := paperProductParent(product); parent !=
+			server.ProductUnknown; parent = paperProductParent(parent) {
+			ancestors[parent] = true
+		}
+	}
+
+	derived := make([]server.Product, 0, len(unique))
+	for _, product := range unique {
+		if ancestors[product] {
+			continue
+		}
+		derived = append(derived, product)
+	}
+	slices.SortFunc(derived, func(left, right server.Product) int {
+		return strings.Compare(left.String(), right.String())
+	})
+	return derived
+}
+
+func paperProductParent(product server.Product) server.Product {
+	for _, row := range paperBrandRows {
+		if row.product == product {
+			return row.parent
+		}
+	}
+	return server.ProductUnknown
+}
+
+func paperPluginAPIProduct(product server.Product) paperPluginAPI {
+	for _, row := range paperBrandRows {
+		if row.product == product {
+			return row.pluginAPI
+		}
+	}
+	return paperAPIPaper
+}
+
+func paperBukkitConfirmed(
+	manifest []map[string]string,
+	metaMainClass string,
+) bool {
+	mainClass := manifestMainValue(manifest, "main-class")
+	implementationTitle := manifestMainValue(
+		manifest,
+		"implementation-title",
+	)
+	return mainClass == bukkitManifestMainClass ||
+		strings.EqualFold(
+			implementationTitle,
+			bukkitImplementationCraftBukkit,
+		) ||
+		metaMainClass == bukkitManifestMainClass
+}
+
+// paperGameVersion reads the Minecraft release from version.json, then the
+// manifest implementation version, then the legacy patch properties.
+func paperGameVersion(
+	s *scan,
+	primary *artifact,
+	manifest []map[string]string,
+	properties map[string]string,
+) (version.Version, error) {
+	data, ok, err := readProductEntry(s, primary, mojangVersionJSONEntry)
+	if err != nil {
+		return version.Unknown, err
+	}
+	if ok {
+		if spec, err := readVersionJSON(data); err == nil {
+			if gameVersion := spec.gameVersion(); hasConcreteVersion(
+				gameVersion,
+			) {
+				return gameVersion, nil
+			}
+		}
+	}
+	if gameVersion := minecraftVersionPrefix(
+		manifestMainValue(manifest, "implementation-version"),
+	); hasConcreteVersion(gameVersion) {
+		return gameVersion, nil
+	}
+	if gameVersion, err := paperVersionsListVersion(s, primary); err != nil {
+		return version.Unknown, err
+	} else if hasConcreteVersion(gameVersion) {
+		return gameVersion, nil
+	}
+	patchVersion := strings.TrimSpace(properties["version"])
+	if isMinecraftReleaseVersion(patchVersion) {
+		return version.Version(patchVersion), nil
+	}
+	return version.Unknown, nil
+}
+
+// paperVersionsListVersion returns the Minecraft release named by one
+// META-INF/versions.list line, or Unknown.
+func paperVersionsListVersion(
+	s *scan,
+	primary *artifact,
+) (version.Version, error) {
+	lines, err := readProductLines(s, primary, paperVersionsListPath)
+	if err != nil {
+		return version.Unknown, err
+	}
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		candidate := strings.TrimSpace(fields[1])
+		if isMinecraftReleaseVersion(candidate) {
+			return version.Version(candidate), nil
+		}
+	}
+	return version.Unknown, nil
 }
 
 // paperBuildFromFilename recovers the build number that the paperclip jar
-// itself does not carry. The convention is <lineage>-<minecraft>-<build>.jar;
+// itself does not carry. The convention is <fork>-<minecraft>-<build>.jar;
 // a renamed jar falls back to the published-build digest in init.
 func paperBuildFromFilename(
 	filePath string,
-	lineage string,
-	components []catalog.VersionedRef,
+	fork string,
+	gameVersion version.Version,
 ) version.Version {
-	gameVersion := version.Unknown
-	for _, component := range components {
-		if component.Ecosystem == catalog.EcosystemMinecraft {
-			gameVersion = component.Version
-			break
-		}
-	}
-	if gameVersion == version.Unknown {
+	if !hasConcreteVersion(gameVersion) {
 		return version.Unknown
 	}
 	pattern := regexp.MustCompile(
-		`^` + regexp.QuoteMeta(lineage) +
+		`^` + regexp.QuoteMeta(fork) +
 			`-(\d+(?:\.\d+)*)-(\d+)(?:[-+].*)?\.jar$`,
 	)
 	match := pattern.FindStringSubmatch(filepath.Base(filePath))
@@ -434,203 +500,53 @@ func paperBuildFromFilename(
 	return version.Version(match[2])
 }
 
-func paperLineageEcosystem(lineage string) catalog.Ecosystem {
-	switch lineage {
-	case "bukkit":
-		return catalog.EcosystemBukkit
-	case "youer":
-		// Youer is a NeoForge hybrid; its primary product is not a Paper
-		// ecosystem, and served-package policy handles it by name.
-		return catalog.EcosystemUnspecified
-	default:
-		return catalog.EcosystemPaper
-	}
-}
-
-func cloneComponents(
-	components []catalog.VersionedRef,
-) []catalog.VersionedRef {
-	if len(components) == 0 {
-		return nil
-	}
-	return append([]catalog.VersionedRef(nil), components...)
-}
-
-// observedVersion keeps an unparseable or absent artifact version observable
-// as version.Unknown instead of producing an invalid identity.
-func observedVersion(value version.Version) version.Version {
-	if !hasConcreteVersion(value) {
-		return version.Unknown
-	}
-	return value
-}
-
-func normalizePaperLineageName(name string) string {
-	normalized := strings.ToLower(strings.TrimSpace(name))
-	if normalized == "" {
-		return ""
-	}
-
-	switch normalized {
-	case "craftbukkit", "bukkit":
-		return ""
-	default:
-		return normalized
-	}
-}
-
-func parseBukkitManifest(data []byte) bukkitManifestSignals {
-	var signals bukkitManifestSignals
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "Main-Class: "):
-			signals.mainClass = strings.TrimSpace(
-				strings.TrimPrefix(
-					line,
-					"Main-Class: ",
-				),
-			)
-		case strings.HasPrefix(line, "Implementation-Title: "):
-			signals.implementationTitle = strings.TrimSpace(
-				strings.TrimPrefix(
-					line,
-					"Implementation-Title: ",
-				),
-			)
-		case strings.HasPrefix(line, "Specification-Title: "):
-			signals.specificationTitle = strings.TrimSpace(
-				strings.TrimPrefix(
-					line,
-					"Specification-Title: ",
-				),
-			)
-		case strings.HasPrefix(line, "Specification-Vendor: "):
-			signals.specificationVendor = strings.TrimSpace(
-				strings.TrimPrefix(
-					line,
-					"Specification-Vendor: ",
-				),
-			)
-		case strings.HasPrefix(line, "Implementation-Version: "):
-			signals.implementationVer = strings.TrimSpace(
-				strings.TrimPrefix(
-					line,
-					"Implementation-Version: ",
-				),
-			)
-		case strings.HasPrefix(line, "Implementation-Vendor: "):
-			signals.implementationVendor = strings.TrimSpace(
-				strings.TrimPrefix(
-					line,
-					"Implementation-Vendor: ",
-				),
-			)
+func matchesAnyTitle(actual []string, wanted []string) bool {
+	for _, title := range actual {
+		if title == "" {
+			continue
+		}
+		for _, candidate := range wanted {
+			if strings.EqualFold(title, candidate) {
+				return true
+			}
 		}
 	}
-	return signals
+	return false
 }
 
-func parseBukkitGameVersion(implementationVersion string) version.Version {
-	match := bukkitVersionPrefixPattern.FindStringSubmatch(strings.TrimSpace(implementationVersion))
-	if len(match) < 2 || !isMinecraftReleaseVersion(match[1]) {
-		return version.Unknown
-	}
-	return version.Version(match[1])
-}
-
-// productCandidate reports whether a root artifact can carry an executable
-// server layout. Directory layouts are only considered when they expose the
-// manifest every recognized server product ships.
-func productCandidate(s *scan, primary *artifact) bool {
-	if primary == nil {
-		return false
-	}
-	if !primary.IsDirectory() {
-		return strings.HasSuffix(
-			strings.ToLower(primary.Path()),
-			".jar",
-		)
-	}
-	manifest, ok := s.File(
-		filepath.Join(
-			primary.Path(),
-			filepath.FromSlash(bukkitManifestPath),
-		),
-	)
-	return ok && !manifest.IsDirectory()
-}
-
-// readProductEntry reads one entry from a jar artifact or from an unpacked
-// directory layout artifact. Directory reads stay root-confined through the
-// scan; archives use the scan-owned ReaderAt handle.
-func readProductEntry(
-	s *scan,
-	primary *artifact,
-	entryPath string,
-) ([]byte, bool, error) {
-	if primary == nil {
-		return nil, false, nil
-	}
-	if primary.IsDirectory() {
-		nested, ok := s.File(
-			filepath.Join(
-				primary.Path(),
-				filepath.FromSlash(entryPath),
-			),
-		)
-		if !ok || nested.IsDirectory() {
-			return nil, false, nil
+func matchesAnyMainClass(mainClasses []string, tokens []string) bool {
+	for _, mainClass := range mainClasses {
+		if mainClass == "" {
+			continue
 		}
-		data, err := nested.Read()
-		if err != nil {
-			return nil, false, err
-		}
-		return data, true, nil
-	}
-
-	archive, err := primary.Archive()
-	if err != nil {
-		return nil, false, err
-	}
-	if archive == nil {
-		return nil, false, nil
-	}
-	return readArchiveEntry(archive, entryPath)
-}
-
-// productEntryExists reports whether one entry is present without loading its
-// bytes. Large payload jars are never read just to test for a marker.
-func productEntryExists(
-	s *scan,
-	primary *artifact,
-	entryPath string,
-) (bool, error) {
-	if primary == nil {
-		return false, nil
-	}
-	if primary.IsDirectory() {
-		nested, ok := s.File(
-			filepath.Join(
-				primary.Path(),
-				filepath.FromSlash(entryPath),
-			),
-		)
-		return ok && !nested.IsDirectory(), nil
-	}
-
-	archive, err := primary.Archive()
-	if err != nil {
-		return false, err
-	}
-	if archive == nil {
-		return false, nil
-	}
-	for _, file := range archive.File {
-		if file.Name == entryPath {
-			return true, nil
+		lowered := strings.ToLower(mainClass)
+		for _, token := range tokens {
+			if strings.Contains(lowered, token) {
+				return true
+			}
 		}
 	}
-	return false, nil
+	return false
+}
+
+func matchesAnyPatch(
+	properties map[string]string,
+	patches []string,
+) bool {
+	value := properties["patch"]
+	for _, token := range patches {
+		if strings.Contains(value, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func linesContain(lines []string, want string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, want) {
+			return true
+		}
+	}
+	return false
 }

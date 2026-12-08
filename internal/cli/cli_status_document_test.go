@@ -22,8 +22,7 @@ func selectedWorkspace(
 	observed.Discovery.Installations = []discovery.Installation{
 		cliTestInstallation(identity, entryPoint),
 	}
-	observed.Discovery.Selection = discovery.Selection{
-		State:        discovery.SelectionSelected,
+	observed.Discovery.Selection = discovery.Selected{
 		Source:       discovery.SourceDeclared,
 		Installation: &observed.Discovery.Installations[0],
 	}
@@ -140,7 +139,7 @@ func TestNewLiveStatusDocumentWithoutSelectedRuntime(t *testing.T) {
 			filepath.Join(root, "server.jar"),
 		),
 	}
-	if err := observed.Select(discovery.Request{Policy: discovery.PolicyStrict}); err == nil {
+	if err := observed.Select(discovery.InferredRequest{Policy: discovery.PolicyStrict}); err == nil {
 		t.Fatalf("strict selection accepted competing runtimes")
 	}
 
@@ -155,7 +154,7 @@ func TestNewLiveStatusDocumentWithoutSelectedRuntime(t *testing.T) {
 		t.Fatalf("ambiguous layout failed the command: %v", failure)
 	}
 
-	if err := observed.Select(discovery.Request{Expectation: &discovery.Expectation{
+	if err := observed.Select(discovery.ExpectationRequest{Expectation: discovery.Expectation{
 		Product: "paper",
 	}}); err == nil {
 		t.Fatalf("unmatched expectation selected a runtime")

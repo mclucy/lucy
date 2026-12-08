@@ -18,7 +18,7 @@ Import accepts two kinds of source:
 - A Modrinth modpack in `.mrpack` format. Import reads the declared Minecraft version and loader, installs that loader into the workspace, and records the modpack's server-side files.
 - A server directory packed as a `.zip` or `.tar.gz` archive. Import detects the server software the same way `lucy init` does.
 
-A server archive may contain a Forge or NeoForge installer. Import runs that installer to provision the server. Fabric and Quilt installers are recognized but not run yet. Import identifies the loader from the archive contents rather than from a filename.
+A server archive may contain a Forge or NeoForge installer. Import runs that installer to provision the server. A Fabric or Quilt installer declares no install profile, so import extracts it without running it and reports that no server was detected; run it yourself before `lucy init`. Import identifies the loader from the archive contents rather than from a filename.
 
 Sources are a local path, a direct link to the archive, or a remote modpack reference described below. Relative local paths resolve against the current directory.
 

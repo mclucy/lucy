@@ -9,16 +9,29 @@ import (
 	"github.com/mclucy/lucy/server"
 )
 
+// recognizers is the one deterministic directory-recognition order.
+var recognizers = []func(*scan) ([]Installation, []Finding){
+	discoverFabric,
+	discoverQuilt,
+	discoverForge,
+	discoverNeoForge,
+	discoverBukkit,
+	discoverArclight,
+	discoverCatServer,
+	discoverSponge,
+	discoverGeyser,
+	discoverVanilla,
+}
+
 // Discover scans one server directory through the static directory recognizer
 // registry and reconciles every recognizer output into a single observation.
 // It does not read workspace declarations and does not choose a runtime; call
 // Select afterwards.
 func Discover(serverDir string) (result Result) {
-	result.Selection = Selection{State: SelectionNone}
+	result.Selection = NoSelection{}
 	scan, err := newScan(serverDir)
 	if err != nil {
-		result.Diagnostics = append(result.Diagnostics, Finding{
-			Kind:  FindingUnreadableFile,
+		result.Diagnostics = append(result.Diagnostics, UnreadableFile{
 			Path:  serverDir,
 			Cause: err,
 		})
@@ -26,17 +39,16 @@ func Discover(serverDir string) (result Result) {
 	}
 	defer func() {
 		if closeErr := scan.Close(); closeErr != nil {
-			result.Diagnostics = append(result.Diagnostics, Finding{
-				Kind:  FindingUnreadableFile,
+			result.Diagnostics = append(result.Diagnostics, UnreadableFile{
 				Path:  scan.root,
 				Cause: closeErr,
 			})
 		}
 	}()
 
-	raw := make([]Installation, 0, len(recognizerRegistry))
-	for _, entry := range recognizerRegistry {
-		installations, findings := entry.discover(scan)
+	raw := make([]Installation, 0, len(recognizers))
+	for _, recognizer := range recognizers {
+		installations, findings := recognizer(scan)
 		raw = append(raw, installations...)
 		result.Diagnostics = append(result.Diagnostics, findings...)
 	}
@@ -57,16 +69,14 @@ func reconcileInstallations(
 		if len(installation.Files) == 0 {
 			continue
 		}
-		if err := installation.Identity.Normalize(); err != nil {
+		if !installation.Identity.IsValid() {
 			path := firstEntryPointPath(&installation)
 			if path == "" {
 				path = firstFilePath(installation)
 			}
-			findings = append(findings, Finding{
-				Kind:     FindingInvalidIdentity,
+			findings = append(findings, InvalidIdentity{
 				Path:     path,
 				Identity: installation.Identity,
-				Cause:    err,
 			})
 		}
 		installations = append(installations, installation)
@@ -288,8 +298,7 @@ func conflictingClaims(installations []Installation) []Finding {
 				entryPoints = append(entryPoints, file.Path)
 			}
 		}
-		findings = append(findings, Finding{
-			Kind:       FindingConflictingIdentities,
+		findings = append(findings, ConflictingIdentities{
 			Path:       path,
 			Paths:      sortedUnique(entryPoints),
 			Identities: uniqueIdentities(identities),
@@ -332,10 +341,7 @@ func unknownArtifacts(installations []Installation, scan *scan) []Finding {
 			claimed[filepath.Clean(artifact.Path())] {
 			continue
 		}
-		findings = append(findings, Finding{
-			Kind: FindingUnknownArtifact,
-			Path: artifact.Path(),
-		})
+		findings = append(findings, UnknownArtifact{Path: artifact.Path()})
 	}
 	return findings
 }

@@ -100,6 +100,9 @@ func (t Target) PackageRuntime() (catalog.Ecosystem, bool) {
 		return ecosystem, true
 	case catalog.EcosystemPaper, catalog.EcosystemBukkit:
 		return catalog.EcosystemPaper, true
+	case catalog.EcosystemUnspecified:
+		// Registered forks without a native ecosystem are Paperclip servers.
+		return catalog.EcosystemPaper, true
 	}
 	return catalog.EcosystemUnspecified, false
 }

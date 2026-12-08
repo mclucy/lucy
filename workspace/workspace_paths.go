@@ -22,7 +22,7 @@ func (ws *Workspace) PackageDirs() []string {
 // packageSearchPaths maps full-support ecosystem offers onto conventional
 // directory names. Duplicate names appear once, in offer order.
 func packageSearchPaths(
-	selection *discovery.Selection,
+	selection *discovery.Selected,
 	root string,
 ) []string {
 	if selection == nil || !selection.IsValid() {

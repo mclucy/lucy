@@ -44,15 +44,6 @@ func (b *RequirementBinding) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// PackageDependency is a relationship the selected release declares to
-// another project.
-type PackageDependency struct {
-	Provider  catalog.Provider       `yaml:"provider" json:"provider"`
-	ProjectID string                 `yaml:"project_id" json:"project_id"`
-	ReleaseID string                 `yaml:"release_id,omitempty" json:"release_id,omitempty"`
-	Role      catalog.DependencyRole `yaml:"role" json:"role"`
-}
-
 // Package records an artifact pin and its requirement bindings, not installed state.
 type Package struct {
 	Environment      server.Environment `yaml:"environment" json:"environment"`
@@ -61,7 +52,7 @@ type Package struct {
 	Binding          Binding `yaml:"binding,omitempty" json:"binding,omitzero"`
 	// Dependencies retains the release's declared project relationships, so a
 	// candidate restored from the lock keeps its demands and incompatibilities.
-	Dependencies []PackageDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
+	Dependencies []upstream.ProjectDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 	// Knowledge records which release claims the provider could not verify.
 	Knowledge upstream.Knowledge `yaml:"knowledge,omitempty" json:"knowledge,omitzero"`
 	// Channel records the selected release's stability channel, which the

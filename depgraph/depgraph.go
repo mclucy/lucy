@@ -9,6 +9,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/server"
+	"github.com/mclucy/lucy/upstream"
 )
 
 // Node is one node of a resolved package graph: an upstream artifact or a
@@ -120,7 +121,7 @@ type normalizedPackage struct {
 	version      string
 	filename     string
 	modules      []catalog.DescriptorModule
-	dependencies []document.PackageDependency
+	dependencies []upstream.ProjectDependency
 	requirements []string
 	root         bool
 }
@@ -173,7 +174,7 @@ func buildGraph(packages []normalizedPackage) *Graph {
 	// build.
 	artifacts := make([]*ArtifactNode, 0, len(packages))
 	moduleDependencies := make(map[string][]catalog.DescriptorDependency)
-	projectDependencies := make(map[string][]document.PackageDependency)
+	projectDependencies := make(map[string][]upstream.ProjectDependency)
 	// shipped maps an artifact key to the module nodes it introduced.
 	shipped := make(map[string][]*ModuleNode)
 
@@ -284,7 +285,7 @@ func buildGraph(packages []normalizedPackage) *Graph {
 func resolveProjectDependency(
 	graph *Graph,
 	artifact *ArtifactNode,
-	dep document.PackageDependency,
+	dep upstream.ProjectDependency,
 ) *ArtifactNode {
 	if dep.Provider == catalog.ProviderUnspecified || dep.ProjectID == "" {
 		return nil

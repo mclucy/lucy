@@ -138,17 +138,21 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 		if len(entry.rejections) >= maxFactRejections {
 			break
 		}
-		entry.rejections = append(entry.rejections, rejectionFacts{
-			kind:         string(group.Kind),
-			detail:       factText(group.Detail),
+		facts := rejectionFacts{
+			kind:         group.Rejection.Kind(),
+			detail:       factText(group.Rejection.Describe()),
 			count:        group.Count,
 			firstVersion: factText(group.FirstVersion),
 			lastVersion:  factText(group.LastVersion),
-			requiredBy:   factText(group.RequiredBy),
-			dependency:   factText(group.Dependency),
-			constraint:   factText(group.Constraint),
-			selected:     factText(group.Selected),
-		})
+		}
+		if module, ok := group.Rejection.(resolve.ModuleRejection); ok {
+			problem := module.ModuleProblem()
+			facts.requiredBy = factText(problem.RequiredBy)
+			facts.dependency = factText(problem.Dependency)
+			facts.constraint = factText(problem.Constraint)
+			facts.selected = factText(problem.Selected)
+		}
+		entry.rejections = append(entry.rejections, facts)
 	}
 	c.failures = append(c.failures, entry)
 }
@@ -160,7 +164,7 @@ func failureKey(failure *resolve.Failure) string {
 		fmt.Sprint(failure.Aborted),
 	}
 	for _, group := range failure.Groups {
-		parts = append(parts, string(group.Kind), group.Detail)
+		parts = append(parts, group.Rejection.Kind(), group.Rejection.Describe())
 	}
 	return strings.Join(parts, "\x00")
 }

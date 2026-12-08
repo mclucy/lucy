@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mclucy/lucy/catalog"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -102,13 +101,12 @@ func TestNeoForgeVersionRegexAllowsBetaSuffix(t *testing.T) {
 			tt.input, func(t *testing.T) {
 				t.Parallel()
 
-				gameVersion, _, ok := parseModLoaderVersionTuple(
+				gameVersion, _, ok := neoforgeVersionTuple(
 					filepath.Join("fake", "neoforge", tt.input),
-					catalog.EcosystemNeoForge,
 				)
 				if ok != tt.want {
 					t.Fatalf(
-						"parseModLoaderVersionTuple(%q) ok = %v, want %v (gameVersion=%q)",
+						"neoforgeVersionTuple(%q) ok = %v, want %v (gameVersion=%q)",
 						tt.input,
 						ok,
 						tt.want,
@@ -132,11 +130,7 @@ Built-By: NeoForge
 	}
 	jarPath := writeRootJar(t, "neoforge-universal.jar", files)
 	reader := openZipForTest(t, jarPath)
-	ok, err := verifyNeoForgeUniversalManifest(reader, "21.1.77")
-	if err != nil {
-		t.Fatalf("verify neoforge manifest: %v", err)
-	}
-	if !ok {
+	if !verifyNeoForgeUniversalManifest(reader, "21.1.77") {
 		t.Fatalf("expected FML-System-Mods check to succeed")
 	}
 }

@@ -147,11 +147,11 @@ func assertNeoForgeInstallation(
 	); got != gameVersion {
 		t.Fatalf("game version mismatch: got %q want %q", got, gameVersion)
 	}
-	if installation.Identity.Primary.Ecosystem != catalog.EcosystemNeoForge ||
-		installation.Identity.Primary.Name != "neoforge" {
+	if installation.Identity.PrimaryRef().Ecosystem != catalog.EcosystemNeoForge ||
+		installation.Identity.PrimaryRef().Name != "neoforge" {
 		t.Fatalf(
 			"expected primary neoforge identity, got %+v",
-			installation.Identity.Primary,
+			installation.Identity.PrimaryRef(),
 		)
 	}
 	if got := identityComponentVersion(

@@ -1,47 +1,99 @@
 package discovery
 
 import (
-	"iter"
-	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 )
 
-// FindingKind is a typed observation condition. Presentation severity and CLI
-// suggestions belong to the presentation boundary.
-type FindingKind string
+// Finding is one typed observation condition.
+//
+//sumtype:decl
+type Finding interface{ isFinding() }
 
-const (
-	FindingUnknown FindingKind = ""
+// UnreadableFile reports an artifact whose bytes could not be read.
+type UnreadableFile struct {
+	Path  string
+	Cause error
+}
 
-	FindingUnknownArtifact             FindingKind = "unknown_artifact"
-	FindingConflictingIdentities       FindingKind = "conflicting_identities"
-	FindingInvalidIdentity             FindingKind = "invalid_identity"
-	FindingUnreadableFile              FindingKind = "unreadable_file"
-	FindingReceiptError                FindingKind = "receipt_error"
-	FindingOwnershipError              FindingKind = "ownership_error"
-	FindingModifiedFile                FindingKind = "modified_file"
-	FindingUnmanagedInstallation       FindingKind = "unmanaged_installation"
-	FindingMissingDeclaredInstallation FindingKind = "missing_declared_installation"
-	FindingUnmatchedInstallations      FindingKind = "unmatched_installations"
-	FindingAmbiguousInstallations      FindingKind = "ambiguous_installations"
-	FindingAutomaticSelection          FindingKind = "automatic_selection"
-)
-
-// Finding is one typed observation condition. Path is the primary affected
-// path; Paths carries related evidence when a condition spans several files.
-// Installation conditions carry Identity or Identities instead of entry-point
-// paths.
-type Finding struct {
-	Kind       FindingKind
+// ConflictingIdentities reports several runtimes claiming one entry point.
+type ConflictingIdentities struct {
 	Path       string
 	Paths      []string
-	Identity   Identity
 	Identities []Identity
-	Ownership  Ownership
-	Cause      error
 }
+
+// InvalidIdentity reports an installation whose observed identity is not
+// canonical.
+type InvalidIdentity struct {
+	Path     string
+	Identity Identity
+}
+
+// UnknownArtifact reports a root-level artifact that no recognizer claimed.
+type UnknownArtifact struct {
+	Path string
+}
+
+// ReceiptError reports that the local installation receipt could not be read
+// or verified.
+type ReceiptError struct {
+	Path  string
+	Cause error
+}
+
+// OwnershipError reports a recorded file whose content could not be checked.
+type OwnershipError struct {
+	Path     string
+	Identity Identity
+	Cause    error
+}
+
+// ModifiedFile reports a recorded file whose content changed after install.
+type ModifiedFile struct {
+	Path     string
+	Identity Identity
+}
+
+// UnmanagedInstallation reports a launchable runtime that the selected layout
+// did not use.
+type UnmanagedInstallation struct {
+	Identity  Identity
+	Ownership Ownership
+}
+
+// AutomaticSelection reports a runtime chosen without an explicit request.
+type AutomaticSelection struct {
+	Identity    Identity
+	Competitors []Identity
+}
+
+// AmbiguousInstallations reports several equally valid runtime candidates.
+type AmbiguousInstallations struct {
+	Identities []Identity
+}
+
+// UnmatchedInstallations reports that no runtime matched the request.
+type UnmatchedInstallations struct {
+	Identities []Identity
+}
+
+// MissingDeclaredInstallation reports that the persisted declaration names no
+// installed runtime.
+type MissingDeclaredInstallation struct{}
+
+func (UnreadableFile) isFinding()              {}
+func (ConflictingIdentities) isFinding()       {}
+func (InvalidIdentity) isFinding()             {}
+func (UnknownArtifact) isFinding()             {}
+func (ReceiptError) isFinding()                {}
+func (OwnershipError) isFinding()              {}
+func (ModifiedFile) isFinding()                {}
+func (UnmanagedInstallation) isFinding()       {}
+func (AutomaticSelection) isFinding()          {}
+func (AmbiguousInstallations) isFinding()      {}
+func (UnmatchedInstallations) isFinding()      {}
+func (MissingDeclaredInstallation) isFinding() {}
 
 // Result is one discovery observation. Installations are immutable after
 // Discover except for ownership labels applied by ObserveOwnership. Selection
@@ -49,16 +101,20 @@ type Finding struct {
 type Result struct {
 	Installations []Installation
 	Diagnostics   []Finding
-	Selection     Selection
+	Selection     SelectionOutcome
 }
 
 // Selected returns the current selection only when it names a launchable
 // installation.
-func (r *Result) Selected() *Selection {
-	if r == nil || !r.Selection.IsValid() {
+func (r *Result) Selected() *Selected {
+	if r == nil {
 		return nil
 	}
-	return &r.Selection
+	selected, ok := r.Selection.(Selected)
+	if !ok || !selected.IsValid() {
+		return nil
+	}
+	return &selected
 }
 
 // FindInstallation returns the installation whose member paths and roles
@@ -77,82 +133,6 @@ func (r *Result) FindInstallation(members map[string]FileRole) *Installation {
 	return nil
 }
 
-// RebasePaths returns the observation with every absolute path under from
-// repointed to to. A caller that observes a staged tree and then publishes it
-// at another path reports the published paths instead of the staging paths.
-func (r Result) RebasePaths(from, to string) Result {
-	from, to = filepath.Clean(from), filepath.Clean(to)
-	if from == to || from == "." || !filepath.IsAbs(from) {
-		return r
-	}
-	rebase := func(path string) string {
-		if path == "" {
-			return ""
-		}
-		relative, err := filepath.Rel(from, path)
-		if err != nil || relative == ".." ||
-			strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			return path
-		}
-		return filepath.Join(to, relative)
-	}
-	selected := -1
-	if r.Selection.Installation != nil {
-		for index := range r.Installations {
-			if &r.Installations[index] == r.Selection.Installation {
-				selected = index
-				break
-			}
-		}
-	}
-
-	installations := make([]Installation, len(r.Installations))
-	for index := range r.Installations {
-		installations[index] = r.Installations[index].rebasePaths(rebase)
-	}
-	r.Installations = installations
-	diagnostics := make([]Finding, len(r.Diagnostics))
-	for index := range r.Diagnostics {
-		diagnostics[index] = r.Diagnostics[index].rebasePaths(rebase)
-	}
-	r.Diagnostics = diagnostics
-	switch {
-	case selected >= 0:
-		r.Selection.Installation = &r.Installations[selected]
-	case r.Selection.Installation != nil:
-		installation := r.Selection.Installation.rebasePaths(rebase)
-		r.Selection.Installation = &installation
-	}
-	return r
-}
-
-func (i Installation) rebasePaths(rebase func(string) string) Installation {
-	i.CorePath = rebase(i.CorePath)
-	if i.Files == nil {
-		return i
-	}
-	files := make([]File, len(i.Files))
-	for index := range i.Files {
-		files[index] = i.Files[index]
-		files[index].Path = rebase(files[index].Path)
-	}
-	i.Files = files
-	return i
-}
-
-func (f Finding) rebasePaths(rebase func(string) string) Finding {
-	f.Path = rebase(f.Path)
-	if f.Paths == nil {
-		return f
-	}
-	paths := make([]string, len(f.Paths))
-	for index := range f.Paths {
-		paths[index] = rebase(f.Paths[index])
-	}
-	f.Paths = paths
-	return f
-}
-
 func installationMatchesMembers(
 	installation *Installation,
 	members map[string]FileRole,
@@ -169,59 +149,43 @@ func installationMatchesMembers(
 	return true
 }
 
-// Findings yields the immutable diagnostics followed by selection conditions
-// derived from the current selection. Nothing is cached between calls, so a
-// changed selection never leaves stale finding arrays behind.
-func (r *Result) Findings() iter.Seq[Finding] {
-	return func(yield func(Finding) bool) {
-		if r == nil {
-			return
-		}
-		for _, finding := range r.Diagnostics {
-			if !yield(finding) {
-				return
-			}
-		}
-		r.yieldSelectionFindings(yield)
+// SelectionFindings derives the conditions of the current selection outcome.
+// Nothing is cached, so a changed selection never leaves stale findings behind.
+func (r *Result) SelectionFindings() []Finding {
+	if r == nil || r.Selection == nil {
+		return nil
 	}
-}
-
-func (r *Result) yieldSelectionFindings(yield func(Finding) bool) bool {
-	switch r.Selection.State {
-	case SelectionSelected:
-		return r.yieldSelectedFindings(yield)
-	case SelectionAmbiguous:
-		return yield(Finding{
-			Kind:       FindingAmbiguousInstallations,
-			Identities: r.candidateIdentities(),
-		})
-	case SelectionUnmatched:
-		return yield(Finding{
-			Kind:       FindingUnmatchedInstallations,
+	switch selection := r.Selection.(type) {
+	case NoSelection, UnsupportedSelection:
+		return nil
+	case Selected:
+		return r.selectedFindings(selection)
+	case AmbiguousSelection:
+		return []Finding{AmbiguousInstallations{
+			Identities: installationIdentities(selection.Matches),
+		}}
+	case UnmatchedSelection:
+		return []Finding{UnmatchedInstallations{
 			Identities: r.observedIdentities(),
-		})
-	case SelectionMissingDeclared:
-		return yield(Finding{
-			Kind: FindingMissingDeclaredInstallation,
-		})
-	default:
-		return true
+		}}
+	case MissingDeclaredSelection:
+		return []Finding{MissingDeclaredInstallation{}}
+	case InvalidSelection:
+		return nil
 	}
+	return nil
 }
 
-func (r *Result) yieldSelectedFindings(yield func(Finding) bool) bool {
-	selected := r.Selection
+func (r *Result) selectedFindings(selected Selected) []Finding {
 	if !selected.IsValid() {
-		return true
+		return nil
 	}
+	findings := make([]Finding, 0, 4)
 	if selected.Source == SourcePreferred || selected.Source == SourceCoverage {
-		if !yield(Finding{
-			Kind:       FindingAutomaticSelection,
-			Identity:   selected.Installation.Identity,
-			Identities: r.competingIdentities(),
-		}) {
-			return false
-		}
+		findings = append(findings, AutomaticSelection{
+			Identity:    selected.Installation.Identity,
+			Competitors: r.competingIdentities(),
+		})
 	}
 	for index := range r.Installations {
 		installation := &r.Installations[index]
@@ -233,15 +197,12 @@ func (r *Result) yieldSelectedFindings(yield func(Finding) bool) bool {
 		if entry == nil || entry.Ownership == OwnershipManaged {
 			continue
 		}
-		if !yield(Finding{
-			Kind:      FindingUnmanagedInstallation,
+		findings = append(findings, UnmanagedInstallation{
 			Identity:  installation.Identity,
 			Ownership: entry.Ownership,
-		}) {
-			return false
-		}
+		})
 	}
-	return true
+	return findings
 }
 
 // observedIdentities lists every valid identity a filter could have matched.
@@ -257,11 +218,13 @@ func (r *Result) observedIdentities() []Identity {
 	return uniqueIdentities(identities)
 }
 
-func (r *Result) candidateIdentities() []Identity {
-	identities := make([]Identity, 0, len(r.Installations))
-	for index := range r.Installations {
-		installation := &r.Installations[index]
-		if !launchableInstallation(installation) {
+// installationIdentities returns the valid identities of installations,
+// without duplicates.
+func installationIdentities(installations []Installation) []Identity {
+	identities := make([]Identity, 0, len(installations))
+	for index := range installations {
+		installation := &installations[index]
+		if !installation.Identity.IsValid() {
 			continue
 		}
 		identities = append(identities, installation.Identity)
@@ -270,13 +233,17 @@ func (r *Result) candidateIdentities() []Identity {
 }
 
 func (r *Result) competingIdentities() []Identity {
-	if r == nil || r.Selection.Installation == nil {
+	if r == nil {
+		return nil
+	}
+	selected := r.Selected()
+	if selected == nil {
 		return nil
 	}
 	identities := make([]Identity, 0, len(r.Installations))
 	for index := range r.Installations {
 		installation := &r.Installations[index]
-		if installation == r.Selection.Installation ||
+		if installation == selected.Installation ||
 			!launchableInstallation(installation) {
 			continue
 		}

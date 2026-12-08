@@ -63,7 +63,7 @@ func TestDecideCandidate(t *testing.T) {
 		candidate  upstream.Candidate
 		request    projectRequest
 		want       bool
-		wantKind   RejectionKind
+		wantKind   string
 		wantDetail string
 		wantErr    bool
 	}{
@@ -77,7 +77,7 @@ func TestDecideCandidate(t *testing.T) {
 			name:      "stable rejects a prerelease",
 			candidate: beta,
 			request:   testRequest(versionpkg.Stable, ""),
-			wantKind:  RejectionChannel,
+			wantKind:  "not-a-release",
 		},
 		{
 			name:      "any accepts a prerelease",
@@ -101,7 +101,7 @@ func TestDecideCandidate(t *testing.T) {
 			name:       "exact version rejects another version",
 			candidate:  beta,
 			request:    testRequest("1.0.0", ""),
-			wantKind:   RejectionVersionMismatch,
+			wantKind:   "version-mismatch",
 			wantDetail: "1.0.0",
 		},
 		{
@@ -132,22 +132,20 @@ func TestDecideCandidate(t *testing.T) {
 			name:       "file pattern rejects",
 			candidate:  release,
 			request:    testRequest(versionpkg.Any, "demo-*.jar"),
-			wantKind:   RejectionFilePattern,
+			wantKind:   "file-pattern",
 			wantDetail: "demo-*.jar",
 		},
 		{
-			name:       "constrained request rejects a non-primary file",
-			candidate:  unprimary,
-			request:    testRequest(versionpkg.Any, ""),
-			wantKind:   RejectionPrimaryFile,
-			wantDetail: "",
+			name:      "constrained request rejects a non-primary file",
+			candidate: unprimary,
+			request:   testRequest(versionpkg.Any, ""),
+			wantKind:  "not-primary-file",
 		},
 		{
-			name:       "dependency request rejects a non-primary file",
-			candidate:  unprimary,
-			request:    projectRequest{origin: originDependency},
-			wantKind:   RejectionPrimaryFile,
-			wantDetail: "",
+			name:      "dependency request rejects a non-primary file",
+			candidate: unprimary,
+			request:   projectRequest{origin: originDependency},
+			wantKind:  "not-primary-file",
 		},
 		{
 			name:      "release hint does not reject",
@@ -174,7 +172,7 @@ func TestDecideCandidate(t *testing.T) {
 			name:      "first rejection wins",
 			candidate: betaUnprimary,
 			request:   testRequest(versionpkg.Stable, ""),
-			wantKind:  RejectionChannel,
+			wantKind:  "not-a-release",
 		},
 		{
 			name:      "invalid file pattern is an error",
@@ -198,11 +196,14 @@ func TestDecideCandidate(t *testing.T) {
 			if got.eligible != tt.want {
 				t.Fatalf("decideCandidate() eligible = %v, want %v", got.eligible, tt.want)
 			}
-			if got.kind != tt.wantKind {
-				t.Errorf("decideCandidate() kind = %q, want %q", got.kind, tt.wantKind)
+			if tt.wantKind != "" && got.rejection == nil {
+				t.Fatalf("decideCandidate() rejection = nil, want %q", tt.wantKind)
 			}
-			if tt.wantDetail != "" && got.detail != tt.wantDetail {
-				t.Errorf("decideCandidate() detail = %q, want %q", got.detail, tt.wantDetail)
+			if tt.wantKind != "" && got.rejection.Kind() != tt.wantKind {
+				t.Errorf("decideCandidate() kind = %q, want %q", got.rejection.Kind(), tt.wantKind)
+			}
+			if tt.wantDetail != "" && got.rejection.Describe() != tt.wantDetail {
+				t.Errorf("decideCandidate() detail = %q, want %q", got.rejection.Describe(), tt.wantDetail)
 			}
 		})
 	}

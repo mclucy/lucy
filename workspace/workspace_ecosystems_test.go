@@ -16,12 +16,11 @@ func compatWorkspace(
 ) *Workspace {
 	installations := []discovery.Installation{
 		discovery.NewInstallation(
-			discovery.Identity{Primary: primary, Components: components},
+			compatIdentity(primary, components),
 			"/server.jar",
 		),
 	}
-	selection := discovery.Selection{
-		State:        discovery.SelectionSelected,
+	selection := discovery.Selected{
 		Source:       discovery.SourceInferred,
 		Installation: &installations[0],
 	}
@@ -30,6 +29,41 @@ func compatWorkspace(
 			Installations: installations,
 			Selection:     selection,
 		},
+	}
+}
+
+func compatIdentity(
+	primary catalog.VersionedRef,
+	components []catalog.VersionedRef,
+) discovery.Identity {
+	minecraft := versionpkg.Unknown
+	loaders := make([]catalog.VersionedRef, 0, len(components))
+	for _, component := range components {
+		if component.Ecosystem == catalog.EcosystemMinecraft &&
+			component.Name == "minecraft" {
+			minecraft = component.Version
+			continue
+		}
+		loaders = append(loaders, component)
+	}
+	switch primary.Name.String() {
+	case "minecraft":
+		return discovery.NewVanillaIdentity(primary.Version)
+	case "fabric":
+		return discovery.NewFabricIdentity(primary.Version, minecraft)
+	case "quilt":
+		return discovery.NewQuiltIdentity(primary.Version, minecraft)
+	case "forge":
+		return discovery.NewForgeIdentity(primary.Version, minecraft)
+	case "neoforge":
+		return discovery.NewNeoForgeIdentity(primary.Version, minecraft)
+	default:
+		return discovery.NewHybridIdentity(
+			primary.Name.String(),
+			primary.Version,
+			minecraft,
+			loaders...,
+		)
 	}
 }
 

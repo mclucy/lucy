@@ -2,10 +2,8 @@ package discovery
 
 import (
 	"archive/zip"
-	"bufio"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	versionpkg "github.com/mclucy/lucy/version"
@@ -19,125 +17,128 @@ var forgeJarNameVersionPattern = regexp.MustCompile(
 	`^forge-(\d+\.\d+(?:\.\d+)?)-(\d+(?:\.\d+)+)(?:-[a-z]+)?\.jar$`,
 )
 
+// LaunchLayout is the proven way an installed Forge-family server starts.
+//
+//sumtype:decl
+type LaunchLayout interface{ isLaunchLayout() }
+
+// shimLaunch boots through a bootstrap shim jar and optional validated
+// generated arguments.
+type shimLaunch struct {
+	shim *artifact
+	args []*artifact
+}
+
+// generatedArgsLaunch boots through validated generated argument sidecars.
+type generatedArgsLaunch struct{ args []*artifact }
+
+// runnableServerLaunch boots a server jar directly.
+type runnableServerLaunch struct{ server *artifact }
+
+// universalLegacyLaunch boots a legacy universal jar directly.
+type universalLegacyLaunch struct{ universal *artifact }
+
+// noLaunch is a layout with no launch target.
+type noLaunch struct{}
+
+func (shimLaunch) isLaunchLayout()            {}
+func (generatedArgsLaunch) isLaunchLayout()   {}
+func (runnableServerLaunch) isLaunchLayout()  {}
+func (universalLegacyLaunch) isLaunchLayout() {}
+func (noLaunch) isLaunchLayout()              {}
+
+// launchEntryPoints lists the entry-point artifacts of a layout in launch
+// order.
+func launchEntryPoints(layout LaunchLayout) []*artifact {
+	switch typed := layout.(type) {
+	case shimLaunch:
+		return append([]*artifact{typed.shim}, typed.args...)
+	case generatedArgsLaunch:
+		return typed.args
+	case runnableServerLaunch:
+		return []*artifact{typed.server}
+	case universalLegacyLaunch:
+		return []*artifact{typed.universal}
+	case noLaunch:
+		return nil
+	}
+	return nil
+}
+
+// forgeLaunchArgs keeps the generated argument sidecars that validate as
+// launch targets.
+func forgeLaunchArgs(
+	unixArgs *artifact,
+	winArgs *artifact,
+	unixValid bool,
+	winValid bool,
+) []*artifact {
+	args := make([]*artifact, 0, 2)
+	if unixValid {
+		args = append(args, unixArgs)
+	}
+	if winValid {
+		args = append(args, winArgs)
+	}
+	return args
+}
+
 // parseForgeManifest reads the Forge and Minecraft versions from the
-// per-section attributes of a Forge universal jar manifest. The manifest may
-// list the implementation version before the implementation title, so the
-// parser keeps one pending version and adopts it when the Forge section
-// starts.
+// per-section attributes of a Forge universal jar manifest.
 func parseForgeManifest(
 	zipReader *zip.Reader,
 ) (forgeVersion versionpkg.Version, gameVersion versionpkg.Version) {
-	for _, f := range zipReader.File {
-		if f.Name != "META-INF/MANIFEST.MF" {
-			continue
-		}
-
-		r, err := f.Open()
-		if err != nil {
-			continue
-		}
-
-		var inForgeSection bool
-		var pendingImplVersion string
-		var specTitle string
-		minecraftGameVersion := versionpkg.Unknown
-		var gameVersionCandidates []versionpkg.Version
-		s := bufio.NewScanner(r)
-		for s.Scan() {
-			line := s.Text()
-			switch {
-			case strings.HasPrefix(line, "Name: "):
-				inForgeSection = false
-				specTitle = ""
-			case strings.HasPrefix(line, "Specification-Title: "):
-				if after, found := strings.CutPrefix(
-					line,
-					"Specification-Title: ",
-				); found {
-					specTitle = strings.TrimSpace(after)
-				}
-			case line == "Implementation-Title: net.minecraftforge":
-				inForgeSection = true
-				if pendingImplVersion != "" {
-					forgeVersion = versionpkg.Version(pendingImplVersion)
-					pendingImplVersion = ""
-				}
-			case strings.HasPrefix(line, "Implementation-Version: "):
-				if after, found := strings.CutPrefix(
-					line,
-					"Implementation-Version: ",
-				); found {
-					switch {
-					case inForgeSection:
-						forgeVersion = versionpkg.Version(after)
-					case !inForgeSection && forgeVersion == "" && pendingImplVersion == "":
-						pendingImplVersion = after
-					}
-				}
-			case strings.HasPrefix(line, "Specification-Version: "):
-				if after, found := strings.CutPrefix(
-					line,
-					"Specification-Version: ",
-				); found && isMinecraftReleaseVersion(after) {
-					candidate := versionpkg.Version(after)
-					gameVersionCandidates = append(
-						gameVersionCandidates,
-						candidate,
-					)
-					if specTitle == "Minecraft" {
-						minecraftGameVersion = candidate
-					}
-				}
-			}
-		}
-		_ = r.Close()
-		switch {
-		case minecraftGameVersion != versionpkg.Unknown:
-			gameVersion = minecraftGameVersion
-		default:
-			// Without a Minecraft specification section, a manifest may
-			// still repeat the game version. Skip the loader's own
-			// specification, which shares the Forge version prefix.
-			for index := len(gameVersionCandidates) - 1; index >= 0; index-- {
-				candidate := gameVersionCandidates[index]
-				if versionSharesPrefix(candidate, forgeVersion) {
-					continue
-				}
-				gameVersion = candidate
-				break
-			}
-		}
-
-		break
+	forgeVersion = versionpkg.Unknown
+	gameVersion = versionpkg.Unknown
+	manifest, ok := readArchiveManifest(zipReader)
+	if !ok {
+		return versionpkg.Unknown, versionpkg.Unknown
 	}
 
+	mainVersion := versionpkg.Version(
+		manifestMainValue(manifest, "implementation-version"),
+	)
+	hasForgeSection := false
+	for _, section := range manifest {
+		if strings.EqualFold(
+			section["implementation-title"],
+			"net.minecraftforge",
+		) {
+			hasForgeSection = true
+			if value := section["implementation-version"]; value != "" {
+				forgeVersion = versionpkg.Version(value)
+			}
+		}
+		if strings.EqualFold(section["specification-title"], "Minecraft") {
+			if value := section["specification-version"]; isMinecraftReleaseVersion(
+				value,
+			) {
+				gameVersion = versionpkg.Version(value)
+			}
+		}
+	}
+	if hasForgeSection && forgeVersion == versionpkg.Unknown &&
+		mainVersion != versionpkg.Unknown {
+		forgeVersion = mainVersion
+	}
+	if gameVersion != versionpkg.Unknown {
+		return forgeVersion, gameVersion
+	}
+
+	// Without a Minecraft specification section, a manifest may still repeat
+	// the game version. Skip the loader's own specification, which shares the
+	// Forge version prefix.
+	for _, section := range manifest {
+		value := section["specification-version"]
+		if !isMinecraftReleaseVersion(value) {
+			continue
+		}
+		candidate := versionpkg.Version(value)
+		if !versionSharesPrefix(candidate, forgeVersion) {
+			gameVersion = candidate
+		}
+	}
 	return forgeVersion, gameVersion
-}
-
-// isMinecraftReleaseVersion reports whether value is a positively identified
-// Minecraft release id. Minecraft uses dotted numeric ids: the classic 1.x
-// line and the year-based 26.x line. Arbitrary plugin versions such as 2.5.0
-// are not release ids.
-func isMinecraftReleaseVersion(value string) bool {
-	parts := strings.Split(value, ".")
-	if len(parts) < 2 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		for _, r := range part {
-			if r < '0' || r > '9' {
-				return false
-			}
-		}
-	}
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
-		return false
-	}
-	return major == 1 || major >= 26
 }
 
 func parseForgeVersionTupleFromPath(
@@ -169,10 +170,6 @@ func versionSharesPrefix(candidate versionpkg.Version, loader versionpkg.Version
 	}
 	return candidate == loader ||
 		strings.HasPrefix(string(loader), string(candidate)+".")
-}
-
-func hasConcreteVersion(version versionpkg.Version) bool {
-	return version != "" && !version.IsInvalid() && !version.CanInfer()
 }
 
 // parseLoaderArgs extracts the loader and Minecraft versions from the

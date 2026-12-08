@@ -71,7 +71,13 @@ func (s *Service) initialize(ctx context.Context, root string, opts InitOptions,
 	// trace keeps the phase active instead of inventing an elapsed time.
 	opts.Trace.ReportPhaseStarted("identification")
 	identificationStarted := time.Now()
-	observed := workspace.ObserveWithAnalyses(root, discovery.Request{Expectation: opts.Expectation}, analyses)
+	var observationRequest discovery.Request = discovery.InferredRequest{}
+	if opts.Expectation != nil {
+		observationRequest = discovery.ExpectationRequest{
+			Expectation: *opts.Expectation,
+		}
+	}
+	observed := workspace.Observe(ctx, root, observationRequest, analyses)
 	if err := promptRuntime(opts, observed); err != nil {
 		return initResult(observed), err
 	}
@@ -240,8 +246,10 @@ func promptRuntime(opts InitOptions, observed *workspace.Workspace) error {
 		return nil
 	}
 	var selectionErr *discovery.SelectionError
-	if !errors.As(observed.SelectionError(), &selectionErr) ||
-		selectionErr.State != discovery.SelectionAmbiguous {
+	if !errors.As(observed.SelectionError(), &selectionErr) {
+		return nil
+	}
+	if _, ambiguous := selectionErr.Outcome.(discovery.AmbiguousSelection); !ambiguous {
 		return nil
 	}
 	installation, err := opts.PromptRuntime(observed.Discovery)
@@ -251,7 +259,9 @@ func promptRuntime(opts InitOptions, observed *workspace.Workspace) error {
 	if installation == nil {
 		return nil
 	}
-	return observed.Select(discovery.Request{Installation: installation})
+	return observed.Select(discovery.InstallationRequest{
+		Installation: installation,
+	})
 }
 
 // errNoServerDetected reports an adopted tree that holds no runtime. Import
@@ -270,8 +280,10 @@ func (s *Service) applyRuntimeIdentity(
 	if selection == nil {
 		if selectionErr := observed.SelectionError(); selectionErr != nil {
 			var typed *discovery.SelectionError
-			noServer := errors.As(selectionErr, &typed) &&
-				typed.State == discovery.SelectionNone
+			noServer := errors.As(selectionErr, &typed)
+			if noServer {
+				_, noServer = typed.Outcome.(discovery.NoSelection)
+			}
 			if !noServer {
 				return selectionErr
 			}
@@ -283,18 +295,19 @@ func (s *Service) applyRuntimeIdentity(
 	}
 
 	identity := selection.Installation.Identity
+	primary := identity.PrimaryRef()
 	manifest.Server.Minecraft = selection.MinecraftVersion()
 	if detected := selection.Product(); detected != serverpkg.ProductUnknown {
 		manifest.Server.Core.Product = detected
 	} else {
 		manifest.Server.Core.Product = serverpkg.Product(
-			identity.Primary.Name.String(),
+			primary.Name.String(),
 		)
 	}
-	if identity.Primary.Version != "" &&
-		!identity.Primary.Version.IsInvalid() &&
-		!identity.Primary.Version.CanInfer() {
-		manifest.Server.Core.ProductVersion = identity.Primary.Version
+	if primary.Version != "" &&
+		!primary.Version.IsInvalid() &&
+		!primary.Version.CanInfer() {
+		manifest.Server.Core.ProductVersion = primary.Version
 	}
 	if paperLineageProduct(manifest.Server.Core.Product) &&
 		!concreteVersion(manifest.Server.Core.ProductVersion) {
@@ -374,9 +387,9 @@ func (s *Service) applyDetectedVersions(
 		)
 	}
 	mcdrVersion := version.Version(opts.MCDRVersion)
-	detectedMCDR := observed != nil && observed.Wrappers.MCDR != nil
+	detectedMCDR := observed != nil && observed.Wrappers != nil
 	if mcdrVersion == "" && detectedMCDR {
-		observedVersion := observed.Wrappers.MCDR.Version
+		observedVersion := observed.Wrappers.Version
 		if observedVersion.IsInvalid() || observedVersion.CanInfer() {
 			// The lock needs a concrete version, so resolution records the
 			// latest published release. The warning keeps this substitution
@@ -527,7 +540,12 @@ func (s *Service) publishInitialization(
 		// that may predate the ambiguity prompt or network identification.
 		// Installation membership binds the same observed runtime without
 		// turning a member path into a selection key.
-		fresh := workspace.ObserveRuntime(root, discovery.Request{})
+		fresh := workspace.Observe(
+			ctx,
+			root,
+			discovery.InferredRequest{},
+			nil,
+		)
 		freshInstallation := fresh.Discovery.FindInstallation(runtimeObserved.members)
 		if err := runtimeObserved.verify(freshInstallation); err != nil {
 			return initResult(observed), err

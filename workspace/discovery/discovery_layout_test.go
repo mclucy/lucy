@@ -54,14 +54,14 @@ func TestDiscoverMergesDuplicateVanillaJars(t *testing.T) {
 		t.Fatalf("Minecraft version = %q, want 1.20.1", got)
 	}
 
-	if err := result.Select(Request{}); err != nil {
+	if err := result.Select(InferredRequest{}); err != nil {
 		t.Fatalf("Select inferred installation: %v", err)
 	}
-	if result.Selection.Installation == nil ||
-		!result.Selection.Installation.Identity.Equal(installation.Identity) {
+	if result.Selected().Installation == nil ||
+		!result.Selected().Installation.Identity.Equal(installation.Identity) {
 		t.Fatalf(
 			"selected installation = %+v, want the merged runtime",
-			result.Selection.Installation,
+			result.Selected().Installation,
 		)
 	}
 	if entry := chooseEntryPoint(&result.Installations[0]); entry == nil || entry.Path != backup {
@@ -105,7 +105,7 @@ func TestDiscoverResolvesPaperSymlinkAlias(t *testing.T) {
 		)
 	}
 	identity := result.Installations[0].Identity
-	if got := identity.Primary.Name.String(); got != "paper" {
+	if got := identity.PrimaryRef().Name.String(); got != "paper" {
 		t.Fatalf("primary runtime = %q, want paper", got)
 	}
 	if got := identity.MinecraftVersion().String(); got != "1.21.11" {
@@ -118,14 +118,14 @@ func TestDiscoverResolvesPaperSymlinkAlias(t *testing.T) {
 	if got := result.Installations[0].CorePath; got != paperPath {
 		t.Fatalf("core artifact = %q, want the canonical %s", got, paperPath)
 	}
-	if err := result.Select(Request{}); err != nil {
+	if err := result.Select(InferredRequest{}); err != nil {
 		t.Fatalf("Select inferred installation: %v", err)
 	}
-	if result.Selection.Installation == nil ||
-		result.Selection.Installation.CorePath != paperPath {
+	if result.Selected().Installation == nil ||
+		result.Selected().Installation.CorePath != paperPath {
 		t.Fatalf(
 			"selected installation = %+v, want the canonical paper jar",
-			result.Selection.Installation,
+			result.Selected().Installation,
 		)
 	}
 }
@@ -165,20 +165,20 @@ func TestDiscoverKeepsVanillaIdentityUnderLoaderServerPaths(t *testing.T) {
 		)
 	}
 	installation := result.Installations[0]
-	if got := installation.Identity.Primary.Name.String(); got != "minecraft" {
+	if got := installation.Identity.PrimaryRef().Name.String(); got != "minecraft" {
 		t.Fatalf("primary runtime = %q, want minecraft", got)
 	}
 	if got := installation.Identity.Ecosystem(); got != catalog.EcosystemMinecraft {
 		t.Fatalf("ecosystem = %q, want minecraft", got)
 	}
-	if err := result.Select(Request{}); err != nil {
+	if err := result.Select(InferredRequest{}); err != nil {
 		t.Fatalf("Select inferred installation: %v", err)
 	}
-	if result.Selection.Installation == nil ||
-		!slices.Contains(entryPointPaths(*result.Selection.Installation), serverPath) {
+	if result.Selected().Installation == nil ||
+		!slices.Contains(entryPointPaths(*result.Selected().Installation), serverPath) {
 		t.Fatalf(
 			"selected installation = %+v, want the root jar %s",
-			result.Selection.Installation,
+			result.Selected().Installation,
 			serverPath,
 		)
 	}
@@ -202,23 +202,23 @@ func TestDiscoverFabricMetaLauncherIdentity(t *testing.T) {
 		t.Fatalf("installations = %d, want one Fabric installation", len(result.Installations))
 	}
 	installation := result.Installations[0]
-	if got := installation.Identity.Primary.Name.String(); got != "fabric" {
+	if got := installation.Identity.PrimaryRef().Name.String(); got != "fabric" {
 		t.Fatalf("primary runtime = %q, want fabric", got)
 	}
-	if got := installation.Identity.Primary.Version.String(); got != "0.19.5" {
+	if got := installation.Identity.PrimaryRef().Version.String(); got != "0.19.5" {
 		t.Fatalf("loader version = %q, want 0.19.5", got)
 	}
 	if got := installation.Identity.MinecraftVersion().String(); got != "1.21.1" {
 		t.Fatalf("Minecraft version = %q, want 1.21.1", got)
 	}
-	if err := result.Select(Request{}); err != nil {
+	if err := result.Select(InferredRequest{}); err != nil {
 		t.Fatalf("Select inferred installation: %v", err)
 	}
-	if result.Selection.Installation == nil ||
-		!slices.Contains(entryPointPaths(*result.Selection.Installation), launcherPath) {
+	if result.Selected().Installation == nil ||
+		!slices.Contains(entryPointPaths(*result.Selected().Installation), launcherPath) {
 		t.Fatalf(
 			"selected installation = %+v, want the launcher %s",
-			result.Selection.Installation,
+			result.Selected().Installation,
 			launcherPath,
 		)
 	}

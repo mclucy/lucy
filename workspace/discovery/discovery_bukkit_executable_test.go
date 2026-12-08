@@ -25,10 +25,10 @@ func TestBukkitDetectorClassifiesPaperclip(t *testing.T) {
 
 	installations, _ := discoverBukkit(productFixtureScan(t, root))
 	installation := singleProductInstallation(t, installations)
-	if installation.Identity.Primary.Name.String() != "paper" {
+	if installation.Identity.PrimaryRef().Name.String() != "paper" {
 		t.Fatalf(
 			"expected primary runtime paper, got %+v",
-			installation.Identity.Primary,
+			installation.Identity.PrimaryRef(),
 		)
 	}
 }
@@ -61,11 +61,11 @@ func TestBukkitDetectorRecognizesForkLineages(t *testing.T) {
 				),
 			)
 			installation := singleProductInstallation(t, installations)
-			if installation.Identity.Primary.Name.String() != lineage {
+			if installation.Identity.PrimaryRef().Name.String() != lineage {
 				t.Fatalf(
 					"expected primary runtime %q, got %+v",
 					lineage,
-					installation.Identity.Primary,
+					installation.Identity.PrimaryRef(),
 				)
 			}
 		})
@@ -127,32 +127,63 @@ func TestBukkitDetectorRejectsLauncherOnly(t *testing.T) {
 	}
 }
 
-// Conflicting fork claims stay visible as separate installations instead of
-// collapsing into one guessed lineage.
-func TestBukkitDetectorFailsClosed(t *testing.T) {
+// A confirmed child brand subsumes its parent; unrelated sibling brands stay
+// visible as separate installations.
+func TestBukkitDetectorResolvesBrandClaims(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	writeBukkitExecutableFixtureFile(
-		t,
-		filepath.Join(dir, "META-INF", "MANIFEST.MF"),
-		[]byte("Manifest-Version: 1.0\nMain-Class: org.bukkit.craftbukkit.Main\n\n"),
-	)
-	writeBukkitExecutableFixtureFile(
-		t,
-		filepath.Join(dir, "META-INF", "libraries.list"),
-		[]byte("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT\norg.purpurmc.purpur:purpur-api:1.21.11-R0.1-SNAPSHOT\n"),
-	)
+	tests := []struct {
+		name      string
+		libraries string
+		want      []string
+	}{
+		{
+			name: "child subsumes parent",
+			libraries: "io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT\n" +
+				"org.purpurmc.purpur:purpur-api:1.21.11-R0.1-SNAPSHOT\n",
+			want: []string{"purpur"},
+		},
+		{
+			name: "unrelated siblings stay separate",
+			libraries: "org.purpurmc.purpur:purpur-api:1.21.11-R0.1-SNAPSHOT\n" +
+				"dev.folia:folia-api:1.21.11-R0.1-SNAPSHOT\n",
+			want: []string{"folia", "purpur"},
+		},
+	}
 
-	installations, _ := discoverBukkit(productFixtureScan(t, filepath.Dir(dir)))
-	if got := productInstallationNames(installations); !slices.Equal(
-		got,
-		[]string{"paper", "purpur"},
-	) {
-		t.Fatalf(
-			"expected both contradictory claims preserved, got %v",
-			got,
-		)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			writeBukkitExecutableFixtureFile(
+				t,
+				filepath.Join(dir, "META-INF", "MANIFEST.MF"),
+				[]byte(
+					"Manifest-Version: 1.0\n"+
+						"Main-Class: org.bukkit.craftbukkit.Main\n\n",
+				),
+			)
+			writeBukkitExecutableFixtureFile(
+				t,
+				filepath.Join(dir, "META-INF", "libraries.list"),
+				[]byte(tt.libraries),
+			)
+
+			installations, _ := discoverBukkit(
+				productFixtureScan(t, filepath.Dir(dir)),
+			)
+			if got := productInstallationNames(installations); !slices.Equal(
+				got,
+				tt.want,
+			) {
+				t.Fatalf(
+					"expected brands %v, got %v",
+					tt.want,
+					got,
+				)
+			}
+		})
 	}
 }
 
@@ -172,7 +203,7 @@ func productInstallationNames(installations []Installation) []string {
 	for _, installation := range installations {
 		names = append(
 			names,
-			installation.Identity.Primary.Name.String(),
+			installation.Identity.PrimaryRef().Name.String(),
 		)
 	}
 	slices.Sort(names)

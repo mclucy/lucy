@@ -6,8 +6,8 @@ import (
 )
 
 func fmlLoader(target Target) bool {
-	return target.Product == serverpkg.ProductForge ||
-		target.Product == serverpkg.ProductNeoForge
+	runtime, ok := loaderRuntimes[target.Product]
+	return ok && runtime.fml
 }
 
 func matchesLoaderCompatibility(
@@ -28,7 +28,15 @@ func matchesLoaderCompatibility(
 	return false, nil
 }
 
-// loaderCompatibilityVersions mirrors the built-in version support matrices of
+// loaderCompatibilityKey names one entry of a loader's built-in support
+// matrix.
+type loaderCompatibilityKey struct {
+	product   serverpkg.Product
+	minecraft versionpkg.Version
+	module    string
+}
+
+// loaderCompatibilityMatrix mirrors the built-in version support matrices of
 // Forge and NeoForge. A loader accepts a dependency when either the selected
 // version or one of the module's compatibility versions satisfies the range.
 // The entries and their exact Minecraft gates come from the FMLLoader classes
@@ -47,62 +55,30 @@ func matchesLoaderCompatibility(
 // A compatibility entry can satisfy a dependency even when no selected package
 // provides the module, because the loader's matrix substitutes a version for
 // modules such as languageloader.javafml.
+var loaderCompatibilityMatrix = map[loaderCompatibilityKey][]versionpkg.Version{
+	{serverpkg.ProductNeoForge, "1.19.2", "languageloader.javafml"}: {"42"},
+	{serverpkg.ProductNeoForge, "1.19.2", "minecraft"}:              {"1.19.1"},
+	{serverpkg.ProductNeoForge, "1.19.2", "forge"}:                  {"42.0.9"},
+	{serverpkg.ProductNeoForge, "1.21.1", "minecraft"}:              {"1.21"},
+	{serverpkg.ProductNeoForge, "1.21.1", "neoforge"}:               {"21.0.166"},
+	{serverpkg.ProductNeoForge, "1.21.8", "minecraft"}:              {"1.21.7"},
+	{serverpkg.ProductNeoForge, "1.21.8", "neoforge"}:               {"21.7.26-beta"},
+	{serverpkg.ProductForge, "1.19.2", "languageloader.javafml"}:    {"42"},
+	{serverpkg.ProductForge, "1.19.2", "minecraft"}:                 {"1.19.1"},
+	{serverpkg.ProductForge, "1.19.2", "forge"}:                     {"42.0.9"},
+	{serverpkg.ProductForge, "1.20.1", "forge"}:                     {"47.1.79"},
+	{serverpkg.ProductForge, "1.21.1", "languageloader.javafml"}:    {"51"},
+	{serverpkg.ProductForge, "1.21.1", "minecraft"}:                 {"1.21"},
+	{serverpkg.ProductForge, "1.21.1", "forge"}:                     {"51.0.33"},
+}
+
 func loaderCompatibilityVersions(
 	module string,
 	target Target,
 ) []versionpkg.Version {
-	switch target.Product {
-	case serverpkg.ProductNeoForge:
-		switch target.Minecraft {
-		case "1.19.2":
-			switch module {
-			case "languageloader.javafml":
-				return []versionpkg.Version{"42"}
-			case "minecraft":
-				return []versionpkg.Version{"1.19.1"}
-			case "forge":
-				return []versionpkg.Version{"42.0.9"}
-			}
-		case "1.21.1":
-			switch module {
-			case "minecraft":
-				return []versionpkg.Version{"1.21"}
-			case "neoforge":
-				return []versionpkg.Version{"21.0.166"}
-			}
-		case "1.21.8":
-			switch module {
-			case "minecraft":
-				return []versionpkg.Version{"1.21.7"}
-			case "neoforge":
-				return []versionpkg.Version{"21.7.26-beta"}
-			}
-		}
-	case serverpkg.ProductForge:
-		switch target.Minecraft {
-		case "1.19.2":
-			switch module {
-			case "languageloader.javafml":
-				return []versionpkg.Version{"42"}
-			case "minecraft":
-				return []versionpkg.Version{"1.19.1"}
-			case "forge":
-				return []versionpkg.Version{"42.0.9"}
-			}
-		case "1.20.1":
-			if module == "forge" {
-				return []versionpkg.Version{"47.1.79"}
-			}
-		case "1.21.1":
-			switch module {
-			case "languageloader.javafml":
-				return []versionpkg.Version{"51"}
-			case "minecraft":
-				return []versionpkg.Version{"1.21"}
-			case "forge":
-				return []versionpkg.Version{"51.0.33"}
-			}
-		}
-	}
-	return nil
+	return loaderCompatibilityMatrix[loaderCompatibilityKey{
+		target.Product,
+		target.Minecraft,
+		module,
+	}]
 }

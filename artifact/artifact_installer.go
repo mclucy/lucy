@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
@@ -19,13 +18,11 @@ type InstallerKind string
 const (
 	InstallerForge    InstallerKind = "forge-installer"
 	InstallerNeoForge InstallerKind = "neoforge-installer"
-	InstallerFabric   InstallerKind = "fabric-installer"
-	InstallerQuilt    InstallerKind = "quilt-installer"
 )
 
 // Installer is the declaration an installer archive carries about itself.
-// LoaderVersion and Minecraft are empty for generic installers that do not
-// declare a target.
+// LoaderVersion and Minecraft are empty when the installer does not declare a
+// target.
 type Installer struct {
 	Kind          InstallerKind
 	Product       server.Product
@@ -37,11 +34,6 @@ type Installer struct {
 const (
 	installerProfilePath = "install_profile.json"
 	installerVersionPath = "version.json"
-
-	fabricInstallerMainClass = "net.fabricmc.installer.Main"
-	quiltInstallerMainClass  = "org.quiltmc.installer.Main"
-	fabricInstallerMainEntry = "net/fabricmc/installer/Main.class"
-	quiltInstallerMainEntry  = "org/quiltmc/installer/Main.class"
 )
 
 // ReadInstaller identifies a supported installer archive from its contents.
@@ -63,25 +55,10 @@ func ReadInstaller(filePath string) (inst Installer, found bool, err error) {
 	if err != nil {
 		return Installer{}, false, fmt.Errorf("read installer profile: %w", err)
 	}
-	if raw != nil {
-		return readInstallerProfile(&archive.Reader, raw, filePath)
-	}
-
-	attributes, err := readManifestAttributes(
-		&archive.Reader,
-		fsutil.MaxZipEntryBytes,
-	)
-	if err != nil {
-		return Installer{}, false, fmt.Errorf("read installer manifest: %w", err)
-	}
-	kind, product, identified := installerManifestKind(
-		&archive.Reader,
-		attributes,
-	)
-	if !identified {
+	if raw == nil {
 		return Installer{}, false, nil
 	}
-	return Installer{Kind: kind, Product: product, FilePath: filePath}, true, nil
+	return readInstallerProfile(&archive.Reader, raw, filePath)
 }
 
 // installerProfile is an install_profile.json declaration. Spec 0 and spec 1
@@ -328,33 +305,4 @@ func concreteInstallerVersion(raw string) version.Version {
 		return ""
 	}
 	return concrete
-}
-
-// installerManifestKind identifies a generic Fabric or Quilt installer. Both
-// the main class and its class file must match, so a mod that only copies the
-// manifest attribute does not qualify.
-func installerManifestKind(
-	zipRdr *zip.Reader,
-	attributes map[string]string,
-) (InstallerKind, server.Product, bool) {
-	switch mainClass := manifestAttribute(attributes, "Main-Class"); mainClass {
-	case fabricInstallerMainClass:
-		if archiveContainsEntry(zipRdr, fabricInstallerMainEntry) {
-			return InstallerFabric, server.ProductFabric, true
-		}
-	case quiltInstallerMainClass:
-		if archiveContainsEntry(zipRdr, quiltInstallerMainEntry) {
-			return InstallerQuilt, server.ProductQuilt, true
-		}
-	}
-	return "", server.ProductUnknown, false
-}
-
-func archiveContainsEntry(zipRdr *zip.Reader, name string) bool {
-	for _, file := range zipRdr.File {
-		if file.Name == name {
-			return true
-		}
-	}
-	return false
 }

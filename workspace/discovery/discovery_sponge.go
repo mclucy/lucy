@@ -1,13 +1,11 @@
 package discovery
 
 import (
-	"bufio"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -36,44 +34,22 @@ const (
 // jars. The specification title decides the flavor; the implementation title
 // only fills in when no specification title is present.
 func discoverSponge(s *scan) ([]Installation, []Finding) {
-	var installations []Installation
-	var findings []Finding
-	for _, primary := range s.RootFiles() {
-		if !productCandidate(s, primary) {
-			continue
-		}
-		installation, err := inspectSpongeInstallation(s, primary)
-		if err != nil {
-			findings = append(findings, Finding{
-				Kind:  FindingUnreadableFile,
-				Path:  primary.Path(),
-				Cause: err,
-			})
-			continue
-		}
-		if installation != nil {
-			installations = append(installations, *installation)
-		}
-	}
-	return installations, findings
+	return discoverProductCandidates(s, inspectSpongeInstallation)
 }
 
 func inspectSpongeInstallation(
 	s *scan,
 	primary *artifact,
-) (*Installation, error) {
+) ([]Installation, error) {
 	if !spongeUniversalJarPattern.MatchString(
 		strings.ToLower(filepath.Base(primary.Path())),
 	) {
 		return nil, nil
 	}
 
-	manifest, ok, err := readProductEntry(s, primary, bukkitManifestPath)
-	if err != nil {
+	manifest, ok, err := readProductManifest(s, primary)
+	if err != nil || !ok {
 		return nil, err
-	}
-	if !ok {
-		return nil, nil
 	}
 
 	signals := parseSpongeManifest(manifest)
@@ -83,7 +59,7 @@ func inspectSpongeInstallation(
 
 	identity := buildSpongeIdentity(signals)
 	installation := NewInstallation(identity, primary.Path())
-	return &installation, nil
+	return []Installation{installation}, nil
 }
 
 type spongeManifestSignals struct {
@@ -116,55 +92,20 @@ func (s spongeManifestSignals) valid() bool {
 	return true
 }
 
-func parseSpongeManifest(data []byte) spongeManifestSignals {
-	var signals spongeManifestSignals
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	inNamedSection := false
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "Name: ") {
-			inNamedSection = true
-			continue
-		}
-		if strings.TrimSpace(line) == "" {
-			inNamedSection = false
-			continue
-		}
-		if inNamedSection {
-			continue
-		}
-
-		switch {
-		case strings.HasPrefix(line, "Specification-Title: "):
-			signals.title = strings.TrimSpace(
-				strings.TrimPrefix(line, "Specification-Title: "),
-			)
-		case strings.HasPrefix(line, "Specification-Vendor: "):
-			if signals.vendor == "" {
-				signals.vendor = strings.TrimSpace(
-					strings.TrimPrefix(line, "Specification-Vendor: "),
-				)
-			}
-		case strings.HasPrefix(line, "Implementation-Title: "):
-			if signals.title == "" {
-				signals.title = strings.TrimSpace(
-					strings.TrimPrefix(line, "Implementation-Title: "),
-				)
-			}
-		case strings.HasPrefix(line, "Implementation-Vendor: "):
-			if signals.vendor == "" {
-				signals.vendor = strings.TrimSpace(
-					strings.TrimPrefix(line, "Implementation-Vendor: "),
-				)
-			}
-		case strings.HasPrefix(line, "Implementation-Version: "):
-			if signals.version == "" {
-				signals.version = strings.TrimSpace(
-					strings.TrimPrefix(line, "Implementation-Version: "),
-				)
-			}
-		}
+func parseSpongeManifest(
+	manifest []map[string]string,
+) spongeManifestSignals {
+	signals := spongeManifestSignals{
+		title:  manifestMainValue(manifest, "specification-title"),
+		vendor: manifestMainValue(manifest, "specification-vendor"),
 	}
+	if signals.title == "" {
+		signals.title = manifestMainValue(manifest, "implementation-title")
+	}
+	if signals.vendor == "" {
+		signals.vendor = manifestMainValue(manifest, "implementation-vendor")
+	}
+	signals.version = manifestMainValue(manifest, "implementation-version")
 
 	signals.flavor, signals.gameVersion, signals.loaderVersion, signals.spongeVersion = parseSpongeImplementationVersion(
 		signals.title,
@@ -219,46 +160,27 @@ func parseSpongeImplementationVersion(
 
 func buildSpongeIdentity(signals spongeManifestSignals) Identity {
 	primaryName := "spongevanilla"
+	loaders := make([]catalog.VersionedRef, 0, 1)
 	switch signals.flavor {
 	case spongeFlavorForge:
 		primaryName = "spongeforge"
+		loaders = append(loaders, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemForge,
+			Name:      "forge",
+			Version:   signals.loaderVersion,
+		})
 	case spongeFlavorNeo:
 		primaryName = "spongeneo"
+		loaders = append(loaders, catalog.VersionedRef{
+			Ecosystem: catalog.EcosystemNeoForge,
+			Name:      "neoforge",
+			Version:   signals.loaderVersion,
+		})
 	}
-
-	components := []catalog.VersionedRef{
-		{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      input.ToProjectName("minecraft"),
-			Version:   signals.gameVersion,
-		},
-	}
-
-	switch signals.flavor {
-	case spongeFlavorForge:
-		components = append(
-			components, catalog.VersionedRef{
-				Ecosystem: catalog.EcosystemForge,
-				Name:      input.ToProjectName("forge"),
-				Version:   signals.loaderVersion,
-			},
-		)
-	case spongeFlavorNeo:
-		components = append(
-			components, catalog.VersionedRef{
-				Ecosystem: catalog.EcosystemNeoForge,
-				Name:      input.ToProjectName("neoforge"),
-				Version:   signals.loaderVersion,
-			},
-		)
-	}
-
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemSponge,
-			Name:      input.ToProjectName(primaryName),
-			Version:   signals.spongeVersion,
-		},
-		Components: components,
-	}
+	return NewHybridIdentity(
+		primaryName,
+		signals.spongeVersion,
+		signals.gameVersion,
+		loaders...,
+	)
 }

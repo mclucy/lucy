@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/zip"
+	"cmp"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -12,27 +13,6 @@ import (
 )
 
 const forgeModsTomlPath = "META-INF/mods.toml"
-
-type forgeReader struct{}
-
-var _ Reader = (*forgeReader)(nil)
-
-func newForgeReader() Reader { return &forgeReader{} }
-
-func (r *forgeReader) Read(
-	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
-	return r.readWithInputs(zipRdr, filePath, nil)
-}
-
-func (r *forgeReader) readWithInputs(zipRdr *zip.Reader, filePath string, inputs *descriptorInputs) ([]PackageInfo, error) {
-	decoded, err := decodeForgeDescriptor(zipRdr, "", true, inputs)
-	if err != nil {
-		return nil, err
-	}
-	return packageInfosFromDecoded(filePath, decoded)
-}
 
 // decodedModsToml is the parsed shared Forge and NeoForge descriptor.
 type decodedModsToml struct {
@@ -72,11 +52,9 @@ func parseModsToml(zipRdr *zip.Reader, name string) (*decodedModsToml, error) {
 // locator does.
 func decodeForgeDescriptor(
 	zipRdr *zip.Reader,
-	member string,
-	packageView bool,
-	inputs *descriptorInputs,
+	request descriptorRead,
 ) (*decodedDescriptor, error) {
-	descriptor, err := readModsToml(zipRdr, forgeModsTomlPath, inputs)
+	descriptor, err := readModsToml(zipRdr, forgeModsTomlPath, request.inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +90,7 @@ func decodeForgeDescriptor(
 
 	var embeddedModIDs map[string]bool
 	var embeddedDependencies []catalog.Dependency
-	if packageView {
+	if request.view == packageDescriptors {
 		embeddedModIDs = jarjarEmbeddedModIDs(
 			zipRdr,
 			jarjarMeta,
@@ -127,11 +105,11 @@ func decodeForgeDescriptor(
 	}
 
 	decoded, err := forgeDecodedDescriptor(
-		zipRdr,
 		descriptor,
-		member,
+		attributes,
+		request.member,
 		catalog.EcosystemForge,
-		packageView,
+		request.view,
 		embeddedModIDs,
 		embeddedDependencies,
 	)
@@ -170,14 +148,14 @@ func forgeServiceProvider(zipRdr *zip.Reader) bool {
 	return false
 }
 
-// extras lists reader-only dependencies added beyond the descriptor, such as
-// JarJar containers.
+// forgeDecodedDescriptor converts the shared Forge-family declaration. A
+// package read adds metadata and reader-only dependencies.
 func forgeDecodedDescriptor(
-	zipRdr *zip.Reader,
 	descriptor *decodedModsToml,
+	attributes map[string]string,
 	member string,
 	ecosystem catalog.Ecosystem,
-	packageView bool,
+	view descriptorView,
 	embeddedModIDs map[string]bool,
 	extras []catalog.Dependency,
 ) (*decodedDescriptor, error) {
@@ -185,14 +163,10 @@ func forgeDecodedDescriptor(
 	for _, mod := range descriptor.Identifier.Mods {
 		value := version.Version(mod.Version)
 		if value == "${file.jarVersion}" {
-			manifestVersion, err := readManifestImplementationVersion(
-				zipRdr,
-				fsutil.MaxNestedZipEntryBytes,
+			value = cmp.Or(
+				version.Version(manifestAttribute(attributes, "Implementation-Version")),
+				version.Unknown,
 			)
-			if err != nil {
-				return nil, err
-			}
-			value = manifestVersion
 		}
 
 		module := catalog.DescriptorModule{
@@ -205,48 +179,42 @@ func forgeDecodedDescriptor(
 			ClientSideOnly: descriptor.Identifier.ClientSideOnly || mod.ClientSideOnly,
 			Dependencies:   []catalog.DescriptorDependency{},
 		}
-		var metadata catalog.Metadata
-		if packageView {
-			metadata = catalog.Metadata{
-				Title:       mod.DisplayName,
-				Description: mod.Description,
-				Authors:     forgeAuthors(mod.Authors),
-				License:     descriptor.Identifier.License,
-				URLs: []catalog.URL{
-					{
-						Name: "URL",
-						Type: catalog.URLHome,
-						URL:  mod.DisplayURL,
-					},
-					{
-						Name: "Issue Tracker",
-						Type: catalog.URLIssues,
-						URL:  descriptor.Identifier.IssueTrackerURL,
-					},
-				},
-			}
-		}
 		dependencies, packageDependencies, err := forgeDependencies(
 			descriptor.Identifier,
 			mod.ModID,
 			ecosystem,
-			packageView,
+			view,
 			embeddedModIDs,
 		)
 		if err != nil {
 			return nil, err
 		}
 		module.Dependencies = dependencies
-		decoded := decodedModule{
-			Module:      module,
-			SkipPackage: forgeLoaderModID(ecosystem) == mod.ModID,
-		}
-		if packageView {
-			decoded.Metadata = metadata
-			decoded.PackageDependencies = append(
-				packageDependencies,
-				extras...,
-			)
+		var decoded decodedModule = moduleOnly{Module: module}
+		if view == packageDescriptors {
+			decoded = packageView{
+				Module: module,
+				Metadata: catalog.Metadata{
+					Title:       mod.DisplayName,
+					Description: mod.Description,
+					Authors:     forgeAuthors(mod.Authors),
+					License:     descriptor.Identifier.License,
+					URLs: []catalog.URL{
+						{
+							Name: "URL",
+							Type: catalog.URLHome,
+							URL:  mod.DisplayURL,
+						},
+						{
+							Name: "Issue Tracker",
+							Type: catalog.URLIssues,
+							URL:  descriptor.Identifier.IssueTrackerURL,
+						},
+					},
+				},
+				Dependencies: append(packageDependencies, extras...),
+				Skip:         forgeLoaderModID(ecosystem) == mod.ModID,
+			}
 		}
 		modules = append(modules, decoded)
 	}
@@ -276,7 +244,7 @@ func forgeDependencies(
 	identifier fileschema.FileModLoaderIdentifier,
 	modID string,
 	ecosystem catalog.Ecosystem,
-	packageView bool,
+	view descriptorView,
 	embeddedModIDs map[string]bool,
 ) ([]catalog.DescriptorDependency, []catalog.Dependency, error) {
 	deps := identifier.Dependencies[modID]
@@ -303,7 +271,7 @@ func forgeDependencies(
 			)
 		}
 
-		if !packageView {
+		if view != packageDescriptors {
 			continue
 		}
 		mandatory := dep.Mandatory

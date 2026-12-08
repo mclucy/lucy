@@ -371,11 +371,11 @@ func assertForgeInstallation(
 	); got != gameVersion {
 		t.Fatalf("game version mismatch: got %q want %q", got, gameVersion)
 	}
-	if installation.Identity.Primary.Ecosystem != catalog.EcosystemForge ||
-		installation.Identity.Primary.Name != "forge" {
+	if installation.Identity.PrimaryRef().Ecosystem != catalog.EcosystemForge ||
+		installation.Identity.PrimaryRef().Name != "forge" {
 		t.Fatalf(
 			"expected primary forge identity, got %+v",
-			installation.Identity.Primary,
+			installation.Identity.PrimaryRef(),
 		)
 	}
 	if got := identityComponentVersion(
@@ -392,7 +392,7 @@ func identityComponentVersion(
 	ecosystem catalog.Ecosystem,
 	name catalog.Name,
 ) string {
-	for _, component := range identity.Components {
+	for _, component := range identity.Components() {
 		if component.Ecosystem == ecosystem && component.Name == name {
 			return component.Version.String()
 		}
@@ -481,8 +481,8 @@ func TestPropertiesParsingSupportsSeparatorsAndLastAssignment(t *testing.T) {
 	t.Parallel()
 
 	data := []byte("serverJar: first.jar\nserverJar second.jar\nserverJar=custom.jar\n")
-	if got := propertiesValue(data, fabricServerJarProperty); got != "custom.jar" {
-		t.Fatalf("propertiesValue() = %q, want %q", got, "custom.jar")
+	if got := parseProperties(data)[fabricServerJarProperty]; got != "custom.jar" {
+		t.Fatalf("parseProperties() = %q, want %q", got, "custom.jar")
 	}
 }
 
@@ -497,7 +497,7 @@ func TestFabricLauncherKeepsAbsolutePath(t *testing.T) {
 	want := filepath.Join(string(filepath.Separator), "other", "server.jar")
 	if got := fabricLauncherServerJarPath(
 		primary,
-		[]byte("serverJar="+want),
+		parseProperties([]byte("serverJar="+want)),
 	); got != want {
 		t.Fatalf("fabricLauncherServerJarPath() = %q, want %q", got, want)
 	}

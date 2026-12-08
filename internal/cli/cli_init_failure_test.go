@@ -23,19 +23,14 @@ func cliTestRef(ecosystem catalog.Ecosystem, name, version string) catalog.Versi
 }
 
 func cliTestFabricIdentity(loader, minecraft string) discovery.Identity {
-	return discovery.Identity{
-		Primary: cliTestRef(catalog.EcosystemFabric, "fabric", loader),
-		Components: []catalog.VersionedRef{
-			cliTestRef(catalog.EcosystemFabric, "fabric-loader", loader),
-			cliTestRef(catalog.EcosystemMinecraft, "minecraft", minecraft),
-		},
-	}
+	return discovery.NewFabricIdentity(
+		versionpkg.Version(loader),
+		versionpkg.Version(minecraft),
+	)
 }
 
 func cliTestVanillaIdentity(minecraft string) discovery.Identity {
-	return discovery.Identity{
-		Primary: cliTestRef(catalog.EcosystemMinecraft, "minecraft", minecraft),
-	}
+	return discovery.NewVanillaIdentity(versionpkg.Version(minecraft))
 }
 
 func cliTestInstallation(
@@ -70,8 +65,7 @@ func TestInitializationFailureNamesSelectionCommands(t *testing.T) {
 		{
 			name: "ambiguous runtimes",
 			err: &discovery.SelectionError{
-				State:         discovery.SelectionAmbiguous,
-				Installations: candidates,
+				Outcome: discovery.AmbiguousSelection{Matches: candidates},
 			},
 			title: "several server runtimes share this directory",
 			want: []string{
@@ -82,16 +76,14 @@ func TestInitializationFailureNamesSelectionCommands(t *testing.T) {
 		{
 			name: "missing declared installation",
 			err: &discovery.SelectionError{
-				State:         discovery.SelectionMissingDeclared,
-				Installations: candidates,
+				Outcome: discovery.MissingDeclaredSelection{Installed: candidates},
 			},
 			title: "the declared server installation is missing",
 		},
 		{
 			name: "no launchable installation",
 			err: &discovery.SelectionError{
-				State:         discovery.SelectionInvalid,
-				Installations: candidates,
+				Outcome: discovery.InvalidSelection{Candidates: candidates},
 			},
 			title: "no launchable server installation was found",
 		},
@@ -126,9 +118,7 @@ func TestInitializationFailureNamesSelectionCommands(t *testing.T) {
 func TestIdentitySelectionCommandQuotesShellWords(t *testing.T) {
 	t.Parallel()
 
-	command := identitySelectionCommand(discovery.Identity{
-		Primary: catalog.VersionedRef{Name: catalog.Name("it's server")},
-	})
+	command := identitySelectionCommand(discovery.NewCoreIdentity("it's server", ""))
 	want := "lucy init --core 'it'\\''s server'"
 	if command != want {
 		t.Fatalf("command = %q, want %q", command, want)
@@ -143,11 +133,12 @@ func TestInitializationFailureKeepsUnreadableEvidence(t *testing.T) {
 	cause := errors.New("zip: not a valid archive")
 	result := &operation.InitResult{
 		Discovery: discovery.Result{
-			Diagnostics: []discovery.Finding{{
-				Kind:  discovery.FindingUnreadableFile,
-				Path:  "/srv/server.jar",
-				Cause: cause,
-			}},
+			Diagnostics: []discovery.Finding{
+				discovery.UnreadableFile{
+					Path:  "/srv/server.jar",
+					Cause: cause,
+				},
+			},
 		},
 	}
 	baseErr := errors.New("no server detected; use `lucy create` to generate a new server")
@@ -187,7 +178,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			cliTestInstallation(cliTestFabricIdentity("0.19.5", "1.21.1"), fabricPath),
 			cliTestInstallation(cliTestVanillaIdentity("1.21.1"), vanillaPath),
 		}}
-		if err := result.Select(discovery.Request{Policy: discovery.PolicyPreferModified}); err != nil {
+		if err := result.Select(discovery.InferredRequest{Policy: discovery.PolicyPreferModified}); err != nil {
 			t.Fatalf("select preferred runtime: %v", err)
 		}
 		cmd, _, stderr := newStreamCommand()
@@ -222,7 +213,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			fabricPath,
 		)
 		result := discovery.Result{Installations: []discovery.Installation{fabric}}
-		if err := result.Select(discovery.Request{}); err != nil {
+		if err := result.Select(discovery.InferredRequest{}); err != nil {
 			t.Fatalf("select inferred runtime: %v", err)
 		}
 		cmd, _, stderr := newStreamCommand()
@@ -240,7 +231,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 		result := discovery.Result{Installations: []discovery.Installation{
 			cliTestInstallation(cliTestVanillaIdentity("1.21.1"), vanillaPath),
 		}}
-		err := result.Select(discovery.Request{Declared: &discovery.Declaration{
+		err := result.Select(discovery.DeclarationRequest{Expectation: discovery.Expectation{
 			Product:     "fabric",
 			Minecraft:   "1.21.1",
 			CoreVersion: "0.19.5",
@@ -269,7 +260,7 @@ func TestReportDiscoveryFindingsPresentsSelectionOutcomes(t *testing.T) {
 			cliTestInstallation(cliTestFabricIdentity("0.19.5", "1.21.1"), fabricPath),
 			cliTestInstallation(cliTestVanillaIdentity("1.21.1"), vanillaPath),
 		}}
-		if err := result.Select(discovery.Request{Policy: discovery.PolicyStrict}); err == nil {
+		if err := result.Select(discovery.InferredRequest{Policy: discovery.PolicyStrict}); err == nil {
 			t.Fatalf("strict selection accepted competing runtimes")
 		}
 		cmd, _, stderr := newStreamCommand()

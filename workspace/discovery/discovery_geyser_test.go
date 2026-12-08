@@ -18,10 +18,10 @@ func TestGeyserDetectorFindsStandaloneJar(t *testing.T) {
 	)
 
 	installation := detectGeyserStandaloneRuntimeWith(t, jarPath)
-	if installation.Identity.Primary.Name.String() != "geyser" {
+	if installation.Identity.PrimaryRef().Name.String() != "geyser" {
 		t.Fatalf(
 			"expected primary geyser runtime, got %+v",
-			installation.Identity.Primary,
+			installation.Identity.PrimaryRef(),
 		)
 	}
 }

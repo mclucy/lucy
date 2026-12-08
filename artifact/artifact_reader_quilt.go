@@ -2,72 +2,53 @@ package artifact
 
 import (
 	"archive/zip"
-	"bytes"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/fileschema"
+	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/version"
 )
 
-// quiltReader reads schema_version 1 quilt.mod.json descriptors.
-type quiltReader struct{}
-
-var _ Reader = (*quiltReader)(nil)
-
-func newQuiltReader() Reader { return &quiltReader{} }
-
-func (r *quiltReader) Read(
-	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
-	return r.readWithInputs(zipRdr, filePath, nil)
-}
-
-func (r *quiltReader) readWithInputs(zipRdr *zip.Reader, filePath string, inputs *descriptorInputs) ([]PackageInfo, error) {
-	decoded, err := decodeQuiltDescriptor(zipRdr, "", true, inputs)
-	if err != nil {
-		return nil, err
-	}
-	return packageInfosFromDecoded(filePath, decoded)
-}
-
 // decodeQuiltDescriptor reads quilt.mod.json and returns nil when the archive
-// does not carry it. packageView adds the metadata ReadInfo reports.
+// does not carry it.
 func decodeQuiltDescriptor(
 	zipRdr *zip.Reader,
-	member string,
-	packageView bool,
-	inputs *descriptorInputs,
+	request descriptorRead,
 ) (*decodedDescriptor, error) {
-	descriptor, err := descriptorInput(inputs, quiltModPath, func() (*quiltModFile, error) {
+	descriptor, err := descriptorInput(request.inputs, quiltModPath, func() (*quiltModFile, error) {
 		return readQuiltDescriptor(zipRdr)
 	})
 	if err != nil || descriptor == nil {
 		return nil, err
 	}
 	loader := &descriptor.Loader
-	module, err := quiltModule(descriptor, member)
+	module, err := quiltModule(descriptor, request.member)
 	if err != nil {
 		return nil, err
 	}
-	decoded := decodedModule{Module: *module}
-	if packageView {
+	var decoded decodedModule = moduleOnly{Module: *module}
+	if request.view == packageDescriptors {
 		embeddedNames, err := quiltEmbeddedNames(zipRdr, loader)
 		if err != nil {
 			return nil, err
 		}
-		decoded.Metadata = quiltArtifactMetadata(loader.Metadata)
-		decoded.PackageRoles = quiltPackageRoles(
-			module.Dependencies,
-			embeddedNames,
+		dependencies, err := packageDependenciesFromModule(
+			*module,
+			catalog.EcosystemQuilt,
+			quiltPackageRoles(module.Dependencies, embeddedNames),
+			quiltDependencyPackageNames(module.Dependencies),
 		)
-		decoded.PackageNames = quiltDependencyPackageNames(
-			module.Dependencies,
-		)
-		decoded.PackageEcosystem = catalog.EcosystemQuilt
+		if err != nil {
+			return nil, err
+		}
+		decoded = packageView{
+			Module:       *module,
+			Metadata:     quiltArtifactMetadata(loader.Metadata),
+			Dependencies: dependencies,
+		}
 	}
 	return &decodedDescriptor{
 		Modules:    []decodedModule{decoded},
@@ -361,39 +342,31 @@ func quiltEmbeddedNames(
 	}
 
 	names := make(map[string]struct{}, len(loader.Jars))
-	for _, jar := range loader.Jars {
-		raw, err := readZipEntryBytes(zipRdr, jar)
-		if err != nil {
-			return nil, err
-		}
-		if raw == nil {
-			return nil, fmt.Errorf("missing nested Quilt JAR %s", jar)
-		}
-		nested, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-		if err != nil {
-			return nil, err
-		}
-		recorded, err := quiltRecordNestedNames(nested, names)
-		if err != nil {
-			return nil, err
-		}
-		if recorded {
-			continue
-		}
-
-		base := jar
-		if _, tail, ok := strings.CutLast(base, "/"); ok {
-			base = tail
-		}
-		base = strings.TrimSuffix(base, ".jar")
-		for _, name := range dependencyNames {
-			if base == name || strings.HasPrefix(base, name+"-") {
-				names[name] = struct{}{}
-				break
+	err := nestedArchives(
+		zipRdr,
+		loader.Jars,
+		fsutil.MaxZipEntryBytes,
+		func(jar string, nested *zip.Reader, err error) error {
+			if err != nil {
+				return err
 			}
-		}
-	}
-	return names, nil
+			if nested == nil {
+				return fmt.Errorf("missing nested Quilt JAR %s", jar)
+			}
+			recorded, err := quiltRecordNestedNames(nested, names)
+			if err != nil {
+				return err
+			}
+			if recorded {
+				return nil
+			}
+			if name := nestedFilenameName(jar, dependencyNames); name != "" {
+				names[name] = struct{}{}
+			}
+			return nil
+		},
+	)
+	return names, err
 }
 
 func quiltRecordNestedNames(

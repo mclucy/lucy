@@ -287,13 +287,13 @@ func TestDiscoverQuiltServerRecognizesInstalledLayout(t *testing.T) {
 
 	result := Discover(fixture.root)
 	installation := quiltTestInstallation(t, result)
-	if got := installation.Identity.Primary.Ecosystem; got != catalog.EcosystemQuilt {
+	if got := installation.Identity.PrimaryRef().Ecosystem; got != catalog.EcosystemQuilt {
 		t.Fatalf("primary ecosystem = %q, want %q", got, catalog.EcosystemQuilt)
 	}
 	if got := installation.Identity.Ecosystem(); got != catalog.EcosystemQuilt {
 		t.Fatalf("identity ecosystem = %q, want %q", got, catalog.EcosystemQuilt)
 	}
-	if got := installation.Identity.Primary.Version.String(); got != quiltTestLoaderVersion {
+	if got := installation.Identity.PrimaryRef().Version.String(); got != quiltTestLoaderVersion {
 		t.Fatalf("loader version = %q, want %q", got, quiltTestLoaderVersion)
 	}
 	if got := installation.Identity.MinecraftVersion().String(); got != quiltTestMinecraftVersion {
@@ -346,7 +346,7 @@ func TestDiscoverQuiltRecognizesInstallerLauncher(t *testing.T) {
 	)
 
 	installation := quiltTestInstallation(t, Discover(fixture.root))
-	if got := installation.Identity.Primary.Version.String(); got != quiltTestLoaderVersion {
+	if got := installation.Identity.PrimaryRef().Version.String(); got != quiltTestLoaderVersion {
 		t.Fatalf("loader version = %q, want %q", got, quiltTestLoaderVersion)
 	}
 	if got := installation.Identity.MinecraftVersion().String(); got != quiltTestMinecraftVersion {
@@ -673,7 +673,7 @@ func TestObserveOwnershipQuiltFirstRunClaimsAreIdentityBound(t *testing.T) {
 				t.Fatalf(
 					"receipt-owned unrelated file %s claimed by %s",
 					unrelated,
-					observed.Identity.Primary.StringQualified(),
+					observed.Identity.PrimaryRef().StringQualified(),
 				)
 			}
 		}

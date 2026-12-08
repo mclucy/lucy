@@ -185,48 +185,9 @@ func LockedCandidate(p *document.Package) (upstream.Candidate, bool) {
 		Artifact:     p.Artifact,
 		FileRole:     upstream.FilePrimary,
 		Channel:      p.Channel,
-		Dependencies: candidateDependencies(p.Dependencies),
+		Dependencies: p.Dependencies,
 		Knowledge:    p.Knowledge,
 	}, true
-}
-
-// releaseDependencies records a candidate's declared project relationships in
-// the lock.
-func releaseDependencies(
-	deps []upstream.ProjectDependency,
-) []document.PackageDependency {
-	if len(deps) == 0 {
-		return nil
-	}
-	out := make([]document.PackageDependency, len(deps))
-	for i, dep := range deps {
-		out[i] = document.PackageDependency{
-			Provider:  dep.Provider,
-			ProjectID: dep.ProjectID,
-			ReleaseID: dep.ReleaseID,
-			Role:      dep.Role,
-		}
-	}
-	return out
-}
-
-// candidateDependencies restores the relationships a lock recorded.
-func candidateDependencies(
-	deps []document.PackageDependency,
-) []upstream.ProjectDependency {
-	if len(deps) == 0 {
-		return nil
-	}
-	out := make([]upstream.ProjectDependency, len(deps))
-	for i, dep := range deps {
-		out[i] = upstream.ProjectDependency{
-			Provider:  dep.Provider,
-			ProjectID: dep.ProjectID,
-			ReleaseID: dep.ReleaseID,
-			Role:      dep.Role,
-		}
-	}
-	return out
 }
 
 func appendLockedCandidate(
@@ -572,8 +533,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					return hardFail(err)
 				}
 				if !decision.eligible {
-					ledger.record(r.key, r.display, string(previous.Version), decision.detail, decision.kind)
-					trace.rejected(r.display, string(previous.Version), decision.reason)
+					ledger.record(r.key, r.display, string(previous.Version), decision.rejection)
+					trace.rejected(r.display, string(previous.Version), decision.reason())
 					giveUp()
 					return branchFailed
 				}
@@ -682,7 +643,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 						return hardFail(err)
 					}
 					if len(list) == 0 {
-						ledger.record(r.key, r.display, "", "no published builds match this server", RejectionEmpty)
+						ledger.record(r.key, r.display, "", RejectedEmpty{})
 						break
 					}
 					// A slug and its catalogue ID must use the same selection key.
@@ -719,8 +680,8 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				return hardFail(err)
 			}
 			if !decision.eligible {
-				ledger.record(r.key, r.display, string(candidate.Version), decision.detail, decision.kind)
-				trace.rejected(r.display, string(candidate.Version), decision.reason)
+				ledger.record(r.key, r.display, string(candidate.Version), decision.rejection)
+				trace.rejected(r.display, string(candidate.Version), decision.reason())
 				logger.Debug(
 					"resolve: candidate rejected",
 					"provider", r.key.provider,
@@ -728,7 +689,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					"origin", r.origin.String(),
 					"candidate", candidate.Version,
 					"file", candidate.Filename,
-					"reason", decision.reason,
+					"reason", decision.reason(),
 				)
 				continue
 			}
@@ -736,8 +697,9 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			if detail, conflicting := metadataConflict(candidate, r, state.chosen, state.conflicts); conflicting {
 				if !acceptPackageConflicts {
 					explained = false
-					reason := describeRejection(RejectionMetadataConflict, detail)
-					ledger.record(r.key, r.display, string(candidate.Version), detail, RejectionMetadataConflict)
+					rejection := RejectedMetadataConflict{Conflict: detail}
+					reason := rejection.Reason()
+					ledger.record(r.key, r.display, string(candidate.Version), rejection)
 					trace.rejected(r.display, string(candidate.Version), reason)
 					logger.Debug(
 						"resolve: candidate rejected",
@@ -788,14 +750,24 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					analysis.descriptor,
 				)
 				lastErr = analysis.descriptor
-				ledger.record(r.key, r.display, string(candidate.Version), message, RejectionModules)
+				ledger.record(
+					r.key,
+					r.display,
+					string(candidate.Version),
+					RejectedModules{Problem: ModuleProblem{Message: message}},
+				)
 				trace.rejected(r.display, string(candidate.Version), message)
 				continue
 			}
 			if len(modules) == 0 {
 				message := fmt.Sprintf("artifact %s has no server-visible %s modules", a.Filename, descriptorLoader)
 				lastErr = errors.New(message)
-				ledger.record(r.key, r.display, string(candidate.Version), message, RejectionModules)
+				ledger.record(
+					r.key,
+					r.display,
+					string(candidate.Version),
+					RejectedModules{Problem: ModuleProblem{Message: message}},
+				)
 				trace.rejected(r.display, string(candidate.Version), message)
 				continue
 			}
@@ -813,7 +785,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				Ecosystem:    r.key.ecosystem,
 				Artifact:     a,
 				Binding:      document.BindPackage(requirements, dependencyOf, document.DependencyRequired),
-				Dependencies: releaseDependencies(candidate.Dependencies),
+				Dependencies: candidate.Dependencies,
 				Knowledge:    candidate.Knowledge,
 				Channel:      candidate.Channel,
 			}
@@ -830,7 +802,12 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					}
 					causes[other] = true
 					lastErr = duplicate
-					ledger.record(r.key, r.display, string(candidate.Version), duplicate.Error(), RejectionModules)
+					ledger.record(
+						r.key,
+						r.display,
+						string(candidate.Version),
+						RejectedModules{Problem: ModuleProblem{Message: duplicate.Error()}},
+					)
 					trace.rejected(r.display, string(candidate.Version), duplicate.Error())
 					logger.Debug("resolve: duplicate native module", "reason", duplicate)
 					continue
@@ -982,8 +959,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				r.key,
 				r.display,
 				string(candidate.Version),
-				"a required dependency could not be resolved",
-				RejectionNested,
+				RejectedNested{},
 			)
 		}
 		giveUp()

@@ -4,11 +4,34 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
 const forgeLibraryRoot = "libraries/net/minecraftforge/forge"
+
+// forgeArtifactKind is the Maven-style role a Forge artifact filename names.
+type forgeArtifactKind uint8
+
+const (
+	forgeKindNone forgeArtifactKind = iota
+	forgeKindServer
+	forgeKindUniversal
+	forgeKindShim
+)
+
+func (k forgeArtifactKind) suffix() string {
+	switch k {
+	case forgeKindServer:
+		return "-server.jar"
+	case forgeKindUniversal:
+		return "-universal.jar"
+	case forgeKindShim:
+		return "-shim.jar"
+	case forgeKindNone:
+		return ""
+	}
+	return ""
+}
 
 // discoverForge recognizes installed Forge servers under the Forge Maven
 // library directory. One directory holds at most one Forge installation:
@@ -74,10 +97,7 @@ func rootForgeInstallation(
 	if err != nil {
 		return Installation{}, false
 	}
-	if verifyForgeShimArtifact(file) {
-		return Installation{}, false
-	}
-	if installerArtifact(archive) {
+	if verifyForgeShimArtifact(file) || installerArtifact(archive) {
 		return Installation{}, false
 	}
 
@@ -110,12 +130,22 @@ func rootForgeInstallation(
 		loaderArgsLaunchValid(winArgs, forgeVersion, gameVersion)
 
 	base := filepath.Base(file.Path())
-	kind := forgeArtifactKindFromName(base)
-	universalSibling, hasUniversalSibling := forgeRootSibling(s, file, base, "universal")
-	serverSibling, hasServerSibling := forgeRootSibling(s, file, base, "server")
-	shim, hasShim := forgeRootSibling(s, file, base, "shim")
+	kind := forgeKindFromName(base)
+	universalSibling, hasUniversalSibling := forgeRootSibling(
+		s,
+		file,
+		base,
+		forgeKindUniversal,
+	)
+	serverSibling, hasServerSibling := forgeRootSibling(
+		s,
+		file,
+		base,
+		forgeKindServer,
+	)
+	shim, hasShim := forgeRootSibling(s, file, base, forgeKindShim)
 
-	universalValid := kind == "universal" &&
+	universalValid := kind == forgeKindUniversal &&
 		verifyForgeUniversalArtifact(file, forgeVersion, gameVersion)
 	if !universalValid && hasUniversalSibling {
 		universalValid = verifyForgeUniversalArtifact(
@@ -124,7 +154,7 @@ func rootForgeInstallation(
 			gameVersion,
 		)
 	}
-	serverReadable := (kind == "server" && forgeArtifactReadable(file)) ||
+	serverReadable := (kind == forgeKindServer && forgeArtifactReadable(file)) ||
 		(hasServerSibling && forgeArtifactReadable(serverSibling))
 	fileReadable := forgeArtifactReadable(file)
 	shimValid := hasShim && verifyForgeShimArtifact(shim)
@@ -133,33 +163,42 @@ func rootForgeInstallation(
 		manifestForge == forgeVersion &&
 		(!hasConcreteVersion(manifestGame) || manifestGame == gameVersion)
 	productContent := manifestMatches || forgeProductContent(archive)
-	runtimePresent := universalValid || serverReadable || fileReadable
 
-	entries := make([]*artifact, 0, 3)
+	var layout LaunchLayout = noLaunch{}
 	switch {
-	case shimValid && runtimePresent:
-		entries = append(entries, shim)
-		if unixArgsValid {
-			entries = append(entries, unixArgs)
+	case shimValid && (universalValid || serverReadable || fileReadable):
+		layout = shimLaunch{
+			shim: shim,
+			args: forgeLaunchArgs(
+				unixArgs,
+				winArgs,
+				unixArgsValid,
+				winArgsValid,
+			),
 		}
-		if winArgsValid {
-			entries = append(entries, winArgs)
-		}
-	case (unixArgsValid || winArgsValid) && runtimePresent:
-		if unixArgsValid {
-			entries = append(entries, unixArgs)
-		}
-		if winArgsValid {
-			entries = append(entries, winArgs)
-		}
+	case (unixArgsValid || winArgsValid) &&
+		(universalValid || serverReadable || fileReadable):
+		layout = generatedArgsLaunch{args: forgeLaunchArgs(
+			unixArgs,
+			winArgs,
+			unixArgsValid,
+			winArgsValid,
+		)}
 	case runnable && productContent:
-		entries = append(entries, file)
-	default:
+		if kind == forgeKindUniversal {
+			layout = universalLegacyLaunch{universal: file}
+		} else {
+			layout = runnableServerLaunch{server: file}
+		}
+	}
+
+	entries := launchEntryPoints(layout)
+	if len(entries) == 0 {
 		return Installation{}, false
 	}
 
 	installation := NewInstallation(
-		forgeIdentity(gameVersion, forgeVersion),
+		NewForgeIdentity(forgeVersion, gameVersion),
 		entries[0].Path(),
 	)
 	for _, entry := range entries[1:] {
@@ -167,11 +206,11 @@ func rootForgeInstallation(
 	}
 
 	universalArtifact := universalSibling
-	if kind == "universal" {
+	if kind == forgeKindUniversal {
 		universalArtifact = file
 	}
 	serverArtifact := serverSibling
-	if kind == "server" {
+	if kind == forgeKindServer {
 		serverArtifact = file
 	}
 	if universalValid && universalArtifact != nil &&
@@ -182,7 +221,7 @@ func rootForgeInstallation(
 		!containsArtifact(entries, serverArtifact) {
 		installation.AddFile(serverArtifact.Path(), RolePayload)
 	}
-	if !containsArtifact(entries, file) && kind == "" && fileReadable {
+	if !containsArtifact(entries, file) && kind == forgeKindNone && fileReadable {
 		installation.AddFile(file.Path(), RolePayload)
 	}
 	if hasUnixArgs && !unixArgsValid {
@@ -250,13 +289,13 @@ func forgeRootSibling(
 	s *scan,
 	file *artifact,
 	base string,
-	kind string,
+	kind forgeArtifactKind,
 ) (*artifact, bool) {
 	prefix := forgeArtifactNamePrefix(base)
 	if prefix == "" {
 		return nil, false
 	}
-	sibling, ok := s.Sibling(file, prefix+"-"+kind+".jar")
+	sibling, ok := s.Sibling(file, prefix+kind.suffix())
 	if !ok || sibling.IsDirectory() {
 		return nil, false
 	}
@@ -264,22 +303,29 @@ func forgeRootSibling(
 }
 
 func forgeArtifactNamePrefix(base string) string {
-	for _, kind := range []string{"server", "universal", "shim"} {
-		suffix := "-" + kind + ".jar"
-		if strings.HasSuffix(base, suffix) {
-			return strings.TrimSuffix(base, suffix)
+	for _, kind := range [...]forgeArtifactKind{
+		forgeKindServer,
+		forgeKindUniversal,
+		forgeKindShim,
+	} {
+		if strings.HasSuffix(base, kind.suffix()) {
+			return strings.TrimSuffix(base, kind.suffix())
 		}
 	}
 	return ""
 }
 
-func forgeArtifactKindFromName(base string) string {
-	for _, kind := range []string{"server", "universal", "shim"} {
-		if strings.HasSuffix(base, "-"+kind+".jar") {
+func forgeKindFromName(base string) forgeArtifactKind {
+	for _, kind := range [...]forgeArtifactKind{
+		forgeKindServer,
+		forgeKindUniversal,
+		forgeKindShim,
+	} {
+		if strings.HasSuffix(base, kind.suffix()) {
 			return kind
 		}
 	}
-	return ""
+	return forgeKindNone
 }
 
 func firstConcreteVersion(values ...versionpkg.Version) versionpkg.Version {
@@ -335,40 +381,45 @@ func forgeInstallation(s *scan, versionDir string) (Installation, bool) {
 		verifyForgeServerArtifact(server, forgeVersion, gameVersion)
 	universalRunnable := universalValid && artifactHasLaunchMainClass(universal)
 
-	entries := make([]*artifact, 0, 3)
+	var layout LaunchLayout = noLaunch{}
 	switch {
 	case shimValid && (universalValid || serverReadable):
 		// The shim is the direct java -jar launch target, but it only
 		// bootstraps a complete layout. Generated arguments remain launch
 		// targets as well when they validate.
-		entries = append(entries, shim)
-		if unixArgsValid {
-			entries = append(entries, unixArgs)
-		}
-		if winArgsValid {
-			entries = append(entries, winArgs)
+		layout = shimLaunch{
+			shim: shim,
+			args: forgeLaunchArgs(
+				unixArgs,
+				winArgs,
+				unixArgsValid,
+				winArgsValid,
+			),
 		}
 	case (unixArgsValid || winArgsValid) && (universalValid || serverReadable):
-		if unixArgsValid {
-			entries = append(entries, unixArgs)
-		}
-		if winArgsValid {
-			entries = append(entries, winArgs)
-		}
+		layout = generatedArgsLaunch{args: forgeLaunchArgs(
+			unixArgs,
+			winArgs,
+			unixArgsValid,
+			winArgsValid,
+		)}
 	case serverRunnable:
-		entries = append(entries, server)
+		layout = runnableServerLaunch{server: server}
 	case universalRunnable:
 		// Only genuine legacy universal jars with their own launch entry
 		// class are bootable; otherwise the universal is a runtime library.
-		entries = append(entries, universal)
-	default:
+		layout = universalLegacyLaunch{universal: universal}
+	}
+
+	entries := launchEntryPoints(layout)
+	if len(entries) == 0 {
 		// An installer, a library-only universal, or a bare argument file
 		// is not a runnable layout.
 		return Installation{}, false
 	}
 
 	installation := NewInstallation(
-		forgeIdentity(gameVersion, forgeVersion),
+		NewForgeIdentity(forgeVersion, gameVersion),
 		entries[0].Path(),
 	)
 	for _, entry := range entries[1:] {
@@ -461,30 +512,5 @@ func parseArchiveClassPathFromArtifact(file *artifact) []string {
 	if err != nil {
 		return nil
 	}
-	return parseArchiveClassPath(archive)
-}
-
-func forgeIdentity(
-	gameVersion versionpkg.Version,
-	forgeVersion versionpkg.Version,
-) Identity {
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemForge,
-			Name:      "forge",
-			Version:   forgeVersion,
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemForge,
-				Name:      "forge",
-				Version:   forgeVersion,
-			},
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      "minecraft",
-				Version:   gameVersion,
-			},
-		},
-	}
+	return archiveClassPath(archive)
 }

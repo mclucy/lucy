@@ -1,6 +1,7 @@
 package info
 
 import (
+	"context"
 	"path/filepath"
 
 	"github.com/mclucy/lucy/catalog"
@@ -14,13 +15,15 @@ import (
 // infoObserveWorkspace is a read-only observation used for installed facts.
 // Failure to observe is not an info failure: the project document still
 // renders without local facts.
-func infoObserveWorkspace(root string) *workspace.Workspace {
+func infoObserveWorkspace(ctx context.Context, root string) *workspace.Workspace {
 	if root == "" {
 		return nil
 	}
 	return workspace.Observe(
+		ctx,
 		root,
-		discovery.Request{Policy: discovery.PolicyPreferModified},
+		discovery.InferredRequest{Policy: discovery.PolicyPreferModified},
+		nil,
 	)
 }
 

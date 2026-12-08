@@ -18,10 +18,15 @@ import (
 // candidateDecision records the first reason a candidate cannot answer a
 // request. A later rule may also fail; the first failure is the one reported.
 type candidateDecision struct {
-	eligible bool
-	kind     RejectionKind
-	detail   string
-	reason   string
+	eligible  bool
+	rejection Rejection
+}
+
+func (d candidateDecision) reason() string {
+	if d.rejection == nil {
+		return ""
+	}
+	return d.rejection.Reason()
 }
 
 // decideCandidate applies the request's hard filters to one candidate.
@@ -30,12 +35,10 @@ func decideCandidate(
 	request projectRequest,
 ) (candidateDecision, error) {
 	decision := candidateDecision{eligible: true}
-	reject := func(kind RejectionKind, detail string) {
+	reject := func(rejection Rejection) {
 		decision.eligible = false
-		if decision.reason == "" {
-			decision.reason = describeRejection(kind, detail)
-			decision.kind = kind
-			decision.detail = detail
+		if decision.rejection == nil {
+			decision.rejection = rejection
 		}
 	}
 	// Remote release hints are advisory. They order candidates, but a build
@@ -49,7 +52,7 @@ func decideCandidate(
 		switch requirement.Selector {
 		case versionpkg.Stable:
 			if candidate.Channel != upstream.ReleaseChannelRelease {
-				reject(RejectionChannel, "requested a release build")
+				reject(RejectedChannel{})
 			}
 		case versionpkg.Any, versionpkg.Beta, "":
 		default:
@@ -57,7 +60,7 @@ func decideCandidate(
 				candidate.ReleaseID != string(requirement.Selector) &&
 				candidate.FileID != string(requirement.Selector) &&
 				candidate.Filename != string(requirement.Selector) {
-				reject(RejectionVersionMismatch, string(requirement.Selector))
+				reject(RejectedVersionMismatch{Selector: string(requirement.Selector)})
 			}
 		}
 		if requirement.FilePattern != "" {
@@ -66,14 +69,14 @@ func decideCandidate(
 				return decision, err
 			}
 			if !match {
-				reject(RejectionFilePattern, requirement.FilePattern)
+				reject(RejectedFilePattern{Pattern: requirement.FilePattern})
 			}
 		} else if candidate.FileRole != upstream.FilePrimary && !keepsLockedFile(request, candidate) {
 			// Only the primary file answers an unconstrained requirement. The
 			// lock records the file an earlier resolution or adoption chose,
 			// and that variant must stay eligible so a later resolution does
 			// not silently swap in the release's primary file.
-			reject(RejectionPrimaryFile, "")
+			reject(RejectedPrimaryFile{})
 		}
 	}
 	// A dependency request carries no requirement of its own, so no enabled
@@ -81,7 +84,7 @@ func decideCandidate(
 	// jars carry a readable descriptor and would otherwise win the version race
 	// on publication date alone.
 	if !constrained && candidate.FileRole != upstream.FilePrimary {
-		reject(RejectionPrimaryFile, "")
+		reject(RejectedPrimaryFile{})
 	}
 	return decision, nil
 }

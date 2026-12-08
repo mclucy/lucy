@@ -14,13 +14,14 @@ import (
 // vanillaIdentity names a plain Mojang runtime exactly as the vanilla
 // detector projects it.
 func vanillaIdentity(minecraft string) Identity {
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      catalog.Name("minecraft"),
-			Version:   versionpkg.Version(minecraft),
-		},
-	}
+	return NewVanillaIdentity(versionpkg.Version(minecraft))
+}
+
+func fabricIdentity(loader, minecraft string) Identity {
+	return NewFabricIdentity(
+		versionpkg.Version(loader),
+		versionpkg.Version(minecraft),
+	)
 }
 
 // hybridIdentity names a hybrid platform that bundles a mod loader, which is
@@ -30,25 +31,16 @@ func hybridIdentity(
 	loaderEcosystem catalog.Ecosystem,
 	loaderVersion string,
 ) Identity {
-	return Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemUnspecified,
-			Name:      catalog.Name(name),
-			Version:   versionpkg.Version("1.0.1"),
+	return NewHybridIdentity(
+		name,
+		versionpkg.Version("1.0.1"),
+		versionpkg.Version(minecraft),
+		catalog.VersionedRef{
+			Ecosystem: loaderEcosystem,
+			Name:      catalog.Name(loader),
+			Version:   versionpkg.Version(loaderVersion),
 		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: loaderEcosystem,
-				Name:      catalog.Name(loader),
-				Version:   versionpkg.Version(loaderVersion),
-			},
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      catalog.Name("minecraft"),
-				Version:   versionpkg.Version(minecraft),
-			},
-		},
-	}
+	)
 }
 
 func managedInstallation(t *testing.T, identity Identity, entryPoints ...string) Installation {
@@ -71,14 +63,14 @@ func markManaged(installation *Installation, path string) {
 	}
 }
 
-func requireSelectionError(t *testing.T, err error, state SelectionState) *SelectionError {
+func requireSelectionError(t *testing.T, err error) *SelectionError {
 	t.Helper()
 	var selectionErr *SelectionError
 	if !errors.As(err, &selectionErr) {
 		t.Fatalf("selection error = %v, want *SelectionError", err)
 	}
-	if selectionErr.State != state {
-		t.Fatalf("selection state = %q, want %q", selectionErr.State, state)
+	if selectionErr == nil || selectionErr.Outcome == nil {
+		t.Fatalf("selection error = %v, want a typed outcome", err)
 	}
 	return selectionErr
 }
@@ -105,16 +97,12 @@ func TestSelectDirectChoosesRequestedRuntime(t *testing.T) {
 	}}
 
 	chosen := &result.Installations[1]
-	if err := result.Select(Request{Installation: chosen}); err != nil {
+	if err := result.Select(InstallationRequest{Installation: chosen}); err != nil {
 		t.Fatalf("Select installation: %v", err)
 	}
-	selection := result.Selection
-	if selection.State != SelectionSelected || selection.Source != SourceExplicit {
-		t.Fatalf(
-			"selection = %q/%q, want selected/explicit",
-			selection.State,
-			selection.Source,
-		)
+	selection, ok := result.Selection.(Selected)
+	if !ok || selection.Source != SourceExplicit {
+		t.Fatalf("selection = %+v, want selected/explicit", result.Selection)
 	}
 	if selection.Installation != chosen {
 		t.Fatalf("selected installation = %p, want %p", selection.Installation, chosen)
@@ -141,18 +129,22 @@ func TestSelectDirectRejectsForeignInstallation(t *testing.T) {
 	}}
 	foreign := NewInstallation(vanillaIdentity("26.2"), filepath.Join(root, "other.jar"))
 
-	err := result.Select(Request{Installation: &foreign})
-	selectionErr := requireSelectionError(t, err, SelectionInvalid)
-	if result.Selection.State != SelectionInvalid {
-		t.Fatalf("selection state = %q, want invalid", result.Selection.State)
+	err := result.Select(InstallationRequest{Installation: &foreign})
+	selectionErr := requireSelectionError(t, err)
+	outcome, ok := selectionErr.Outcome.(InvalidSelection)
+	if !ok {
+		t.Fatalf("selection outcome = %T, want InvalidSelection", selectionErr.Outcome)
+	}
+	if _, ok := result.Selection.(InvalidSelection); !ok {
+		t.Fatalf("selection = %T, want InvalidSelection", result.Selection)
 	}
 	if result.Selected() != nil {
 		t.Fatalf("invalid selection must not report a selected runtime")
 	}
-	if len(selectionErr.Installations) != len(result.Installations) {
+	if len(outcome.Candidates) != len(result.Installations) {
 		t.Fatalf(
 			"guidance installations = %d, want %d",
-			len(selectionErr.Installations),
+			len(outcome.Candidates),
 			len(result.Installations),
 		)
 	}
@@ -172,22 +164,18 @@ func TestSelectDeclaredMatchesObservedIdentity(t *testing.T) {
 		fabric,
 		NewInstallation(vanillaIdentity("1.21.1"), filepath.Join(root, "server.jar")),
 	}}
-	declaration := &Declaration{
+	declaration := Expectation{
 		Product:     server.ProductFabric,
 		Minecraft:   versionpkg.Version("1.21.1"),
 		CoreVersion: versionpkg.Version("0.19.5"),
 	}
 
-	if err := result.Select(Request{Declared: declaration}); err != nil {
+	if err := result.Select(DeclarationRequest{Expectation: declaration}); err != nil {
 		t.Fatalf("Select declared installation: %v", err)
 	}
-	selection := result.Selection
-	if selection.State != SelectionSelected || selection.Source != SourceDeclared {
-		t.Fatalf(
-			"selection = %q/%q, want selected/declared",
-			selection.State,
-			selection.Source,
-		)
+	selection, ok := result.Selection.(Selected)
+	if !ok || selection.Source != SourceDeclared {
+		t.Fatalf("selection = %+v, want selected/declared", result.Selection)
 	}
 	if selection.Installation == nil || !selection.Installation.Identity.Equal(fabric.Identity) {
 		t.Fatalf("selected installation = %+v, want the Fabric runtime", selection.Installation)
@@ -208,24 +196,25 @@ func TestSelectDeclaredIgnoresOwnershipLabels(t *testing.T) {
 	fabric := NewInstallation(fabricIdentity("0.19.3", "26.2"), shimPath)
 	fabric.Files[0].Ownership = OwnershipModified
 	result := Result{Installations: []Installation{fabric}}
-	declaration := &Declaration{
+	declaration := Expectation{
 		Product:     server.ProductFabric,
 		Minecraft:   versionpkg.Version("26.2"),
 		CoreVersion: versionpkg.Version("0.19.3"),
 	}
 
-	if err := result.Select(Request{Declared: declaration}); err != nil {
+	if err := result.Select(DeclarationRequest{Expectation: declaration}); err != nil {
 		t.Fatalf("Select declared installation: %v", err)
 	}
-	if result.Selection.Source != SourceDeclared {
-		t.Fatalf("selection source = %q, want declared", result.Selection.Source)
+	selection, ok := result.Selection.(Selected)
+	if !ok || selection.Source != SourceDeclared {
+		t.Fatalf("selection = %+v, want declared", result.Selection)
 	}
-	if result.Selection.Installation == nil ||
-		len(result.Selection.Installation.Files) != 1 ||
-		result.Selection.Installation.Files[0].Ownership != OwnershipModified {
+	if selection.Installation == nil ||
+		len(selection.Installation.Files) != 1 ||
+		selection.Installation.Files[0].Ownership != OwnershipModified {
 		t.Fatalf(
 			"selected installation = %+v, want the modified shim unchanged",
-			result.Selection.Installation,
+			selection.Installation,
 		)
 	}
 }
@@ -237,35 +226,28 @@ func TestSelectDeclaredMatchesUnknownObservedVersion(t *testing.T) {
 
 	root := t.TempDir()
 	shimPath := filepath.Join(root, "fabric-server-launch.jar")
-	identity := Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemFabric,
-			Name:      catalog.Name("fabric"),
-			Version:   versionpkg.Unknown,
-		},
-		Components: []catalog.VersionedRef{{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      catalog.Name("minecraft"),
-			Version:   versionpkg.Version("26.2"),
-		}},
-	}
+	identity := NewFabricIdentity(
+		versionpkg.Unknown,
+		versionpkg.Version("26.2"),
+	)
 	result := Result{Installations: []Installation{
 		NewInstallation(identity, shimPath),
 	}}
-	declaration := &Declaration{
+	declaration := Expectation{
 		Product:     server.ProductFabric,
 		Minecraft:   versionpkg.Version("26.2"),
 		CoreVersion: versionpkg.Version("0.19.3"),
 	}
 
-	if err := result.Select(Request{Declared: declaration}); err != nil {
+	if err := result.Select(DeclarationRequest{Expectation: declaration}); err != nil {
 		t.Fatalf("Select declared installation: %v", err)
 	}
-	if result.Selection.Installation == nil ||
-		!result.Selection.Installation.Identity.Equal(identity) {
+	selection, ok := result.Selection.(Selected)
+	if !ok || selection.Installation == nil ||
+		!selection.Installation.Identity.Equal(identity) {
 		t.Fatalf(
 			"selected installation = %+v, want the observed identity",
-			result.Selection.Installation,
+			result.Selection,
 		)
 	}
 }
@@ -280,12 +262,12 @@ func TestSelectDeclaredReportsMissingInstallation(t *testing.T) {
 	tests := []struct {
 		name        string
 		observed    Identity
-		declaration Declaration
+		declaration Expectation
 	}{
 		{
 			name:     "different product remains",
 			observed: vanillaIdentity("26.2"),
-			declaration: Declaration{
+			declaration: Expectation{
 				Product:     server.ProductFabric,
 				Minecraft:   versionpkg.Version("26.2"),
 				CoreVersion: versionpkg.Version("0.19.3"),
@@ -294,7 +276,7 @@ func TestSelectDeclaredReportsMissingInstallation(t *testing.T) {
 		{
 			name:     "different loader version remains",
 			observed: fabricIdentity("0.16.9", "1.21.4"),
-			declaration: Declaration{
+			declaration: Expectation{
 				Product:     server.ProductFabric,
 				Minecraft:   versionpkg.Version("26.2"),
 				CoreVersion: versionpkg.Version("0.19.3"),
@@ -310,17 +292,23 @@ func TestSelectDeclaredReportsMissingInstallation(t *testing.T) {
 			result := Result{Installations: []Installation{
 				NewInstallation(tt.observed, path),
 			}}
-			err := result.Select(Request{Declared: &tt.declaration})
-			requireSelectionError(t, err, SelectionMissingDeclared)
-			if result.Selection.State != SelectionMissingDeclared {
+			err := result.Select(DeclarationRequest{Expectation: tt.declaration})
+			selectionErr := requireSelectionError(t, err)
+			if _, ok := selectionErr.Outcome.(MissingDeclaredSelection); !ok {
 				t.Fatalf(
-					"selection state = %q, want missing_declared",
-					result.Selection.State,
+					"selection outcome = %T, want MissingDeclaredSelection",
+					selectionErr.Outcome,
+				)
+			}
+			if _, ok := result.Selection.(MissingDeclaredSelection); !ok {
+				t.Fatalf(
+					"selection = %T, want MissingDeclaredSelection",
+					result.Selection,
 				)
 			}
 			found := false
-			for finding := range result.Findings() {
-				if finding.Kind == FindingMissingDeclaredInstallation {
+			for _, finding := range result.SelectionFindings() {
+				if _, ok := finding.(MissingDeclaredInstallation); ok {
 					found = true
 				}
 			}
@@ -348,12 +336,12 @@ func TestSelectPreferenceOrderChoosesDeterministically(t *testing.T) {
 		NewInstallation(hybrid, filepath.Join(root, "arclight.jar")),
 	}}
 
-	if err := result.Select(Request{Policy: PolicyPreferModified}); err != nil {
+	if err := result.Select(InferredRequest{Policy: PolicyPreferModified}); err != nil {
 		t.Fatalf("Select preferred installation: %v", err)
 	}
-	selection := result.Selection
-	if selection.Source != SourcePreferred {
-		t.Fatalf("selection source = %q, want preferred", selection.Source)
+	selection, ok := result.Selection.(Selected)
+	if !ok || selection.Source != SourcePreferred {
+		t.Fatalf("selection = %+v, want preferred", result.Selection)
 	}
 	if selection.Installation == nil ||
 		!selection.Installation.Identity.Equal(hybrid) {
@@ -363,13 +351,11 @@ func TestSelectPreferenceOrderChoosesDeterministically(t *testing.T) {
 		)
 	}
 
-	var automatic *Finding
-	for finding := range result.Findings() {
-		if finding.Kind != FindingAutomaticSelection {
-			continue
+	var automatic *AutomaticSelection
+	for _, finding := range result.SelectionFindings() {
+		if typed, ok := finding.(AutomaticSelection); ok {
+			automatic = &typed
 		}
-		copied := finding
-		automatic = &copied
 	}
 	if automatic == nil {
 		t.Fatalf("no automatic-selection finding")
@@ -377,8 +363,8 @@ func TestSelectPreferenceOrderChoosesDeterministically(t *testing.T) {
 	if !automatic.Identity.Equal(hybrid) {
 		t.Fatalf("automatic selection identity = %+v, want the hybrid", automatic.Identity)
 	}
-	if len(automatic.Identities) != 2 {
-		t.Fatalf("competing identities = %d, want 2", len(automatic.Identities))
+	if len(automatic.Competitors) != 2 {
+		t.Fatalf("competing identities = %d, want 2", len(automatic.Competitors))
 	}
 }
 
@@ -400,15 +386,15 @@ func TestSelectPreferenceBreaksLoaderTiesDeterministically(t *testing.T) {
 		{older, newer},
 	} {
 		result := Result{Installations: slices.Clone(installations)}
-		if err := result.Select(Request{Policy: PolicyPreferModified}); err != nil {
+		if err := result.Select(InferredRequest{Policy: PolicyPreferModified}); err != nil {
 			t.Fatalf("Select preferred installation: %v", err)
 		}
-		if result.Selection.Installation == nil ||
-			!result.Selection.Installation.Identity.Equal(olderIdentity) {
+		selection, ok := result.Selection.(Selected)
+		if !ok || selection.Installation == nil ||
+			!selection.Installation.Identity.Equal(olderIdentity) {
 			t.Fatalf(
-				"selected installation = %+v, want the lexical loader identity %s",
-				result.Selection.Installation,
-				olderIdentity,
+				"selected installation = %+v, want the lexical loader identity",
+				result.Selection,
 			)
 		}
 	}
@@ -429,14 +415,15 @@ func TestSelectPrefersManagedLaunchTargetWithinTier(t *testing.T) {
 	markManaged(&managed, managedPath)
 	result := Result{Installations: []Installation{unmanaged, managed}}
 
-	if err := result.Select(Request{Policy: PolicyPreferModified}); err != nil {
+	if err := result.Select(InferredRequest{Policy: PolicyPreferModified}); err != nil {
 		t.Fatalf("Select preferred installation: %v", err)
 	}
-	if result.Selection.Installation == nil ||
-		!result.Selection.Installation.Identity.Equal(managedIdentity) {
+	selection, ok := result.Selection.(Selected)
+	if !ok || selection.Installation == nil ||
+		!selection.Installation.Identity.Equal(managedIdentity) {
 		t.Fatalf(
 			"selected installation = %+v, want the managed identity",
-			result.Selection.Installation,
+			result.Selection,
 		)
 	}
 }
@@ -450,38 +437,29 @@ func TestSelectStrictReportsAmbiguity(t *testing.T) {
 	fabricPath := filepath.Join(root, "fabric-server-launch.jar")
 	vanillaPath := filepath.Join(root, "server.jar")
 	unreadablePath := filepath.Join(root, "corrupt.jar")
-	invalid := NewInstallation(Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      catalog.Name("minecraft"),
-			Version:   versionpkg.Version("1.21.1"),
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      catalog.Name("minecraft"),
-				Version:   versionpkg.Version("1.21.4"),
-			},
-		},
-	}, unreadablePath)
+	invalid := NewInstallation(Identity{}, unreadablePath)
 	result := Result{Installations: []Installation{
 		NewInstallation(fabricIdentity("0.19.5", "1.21.1"), fabricPath),
 		NewInstallation(vanillaIdentity("1.21.1"), vanillaPath),
 		invalid,
 	}}
 
-	err := result.Select(Request{Policy: PolicyStrict})
-	selectionErr := requireSelectionError(t, err, SelectionAmbiguous)
-	if len(selectionErr.Installations) != 2 {
+	err := result.Select(InferredRequest{Policy: PolicyStrict})
+	selectionErr := requireSelectionError(t, err)
+	outcome, ok := selectionErr.Outcome.(AmbiguousSelection)
+	if !ok {
+		t.Fatalf("selection outcome = %T, want AmbiguousSelection", selectionErr.Outcome)
+	}
+	if len(outcome.Matches) != 2 {
 		t.Fatalf(
 			"ambiguous candidates = %d, want the 2 selectable installations",
-			len(selectionErr.Installations),
+			len(outcome.Matches),
 		)
 	}
 	var identities []Identity
-	for finding := range result.Findings() {
-		if finding.Kind == FindingAmbiguousInstallations {
-			identities = finding.Identities
+	for _, finding := range result.SelectionFindings() {
+		if typed, ok := finding.(AmbiguousInstallations); ok {
+			identities = typed.Identities
 		}
 	}
 	if len(identities) != 2 {
@@ -495,36 +473,26 @@ func TestSelectReportsUnresolvedLayouts(t *testing.T) {
 	t.Parallel()
 
 	var empty Result
-	requireSelectionError(t, empty.Select(Request{}), SelectionNone)
-	if empty.Selection.State != SelectionNone {
-		t.Fatalf("empty selection state = %q, want none", empty.Selection.State)
+	requireSelectionError(t, empty.Select(InferredRequest{}))
+	if _, ok := empty.Selection.(NoSelection); !ok {
+		t.Fatalf("empty selection = %T, want NoSelection", empty.Selection)
 	}
 
 	root := t.TempDir()
-	invalid := NewInstallation(Identity{
-		Primary: catalog.VersionedRef{
-			Ecosystem: catalog.EcosystemMinecraft,
-			Name:      catalog.Name("minecraft"),
-			Version:   versionpkg.Version("1.21.1"),
-		},
-		Components: []catalog.VersionedRef{
-			{
-				Ecosystem: catalog.EcosystemMinecraft,
-				Name:      catalog.Name("minecraft"),
-				Version:   versionpkg.Version("1.21.4"),
-			},
-		},
-	}, filepath.Join(root, "server.jar"))
+	invalid := NewInstallation(Identity{}, filepath.Join(root, "server.jar"))
 	layout := Result{Installations: []Installation{invalid}}
 	selectionErr := requireSelectionError(
 		t,
-		layout.Select(Request{}),
-		SelectionInvalid,
+		layout.Select(InferredRequest{}),
 	)
-	if len(selectionErr.Installations) != 1 {
+	outcome, ok := selectionErr.Outcome.(InvalidSelection)
+	if !ok {
+		t.Fatalf("selection outcome = %T, want InvalidSelection", selectionErr.Outcome)
+	}
+	if len(outcome.Candidates) != 1 {
 		t.Fatalf(
 			"unresolved layout candidates = %d, want the observed installation",
-			len(selectionErr.Installations),
+			len(outcome.Candidates),
 		)
 	}
 }

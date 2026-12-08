@@ -31,49 +31,55 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 	if observed == nil {
 		return
 	}
-	selection := observed.Selection
-	resolved := selection.IsValid()
-	automatic := selection.Source == discovery.SourcePreferred ||
-		selection.Source == discovery.SourceCoverage
+	selection := observed.Selected()
+	resolved := selection != nil
+	automatic := selection != nil &&
+		(selection.Source == discovery.SourcePreferred ||
+			selection.Source == discovery.SourceCoverage)
 	unresolvedReported := false
 	unreadableReported := map[string]bool{}
 	modified := make([]string, 0, 4)
 	ownership := newOwnershipFailures()
-	for finding := range observed.Findings() {
-		switch finding.Kind {
-		case discovery.FindingAutomaticSelection:
+
+	findings := append(
+		append([]discovery.Finding(nil), observed.Diagnostics...),
+		observed.SelectionFindings()...,
+	)
+	for _, finding := range findings {
+		switch finding := finding.(type) {
+		case discovery.AutomaticSelection:
 			output.Warn(automaticSelectionMessage(finding))
-		case discovery.FindingUnreadableFile:
+		case discovery.UnreadableFile:
 			key := unreadableFindingKey(finding)
 			if unreadableReported[key] {
 				continue
 			}
 			unreadableReported[key] = true
 			output.Warn(unreadableFindingError(finding))
-		case discovery.FindingUnmanagedInstallation:
+		case discovery.UnmanagedInstallation:
 			message := installationFindingMessage(finding)
 			if output.JSON() {
 				output.Warn(errors.New(message))
 			} else {
 				output.Info(message)
 			}
-		case discovery.FindingMissingDeclaredInstallation:
+		case discovery.MissingDeclaredInstallation:
 			output.Warn(errors.New(
 				"the declared server installation is missing; run lucy install --locked",
 			))
-		case discovery.FindingOwnershipError:
+		case discovery.OwnershipError:
 			if output.JSON() {
 				output.Warn(ownershipFindingError(finding))
 			} else {
 				ownership.add(finding)
 			}
-		case discovery.FindingModifiedFile:
+		case discovery.ModifiedFile:
 			if output.JSON() {
 				output.Warn(modifiedFilesWarning([]string{finding.Path}))
 			} else {
 				modified = append(modified, finding.Path)
 			}
-		case discovery.FindingReceiptError:
+		case discovery.ReceiptError:
 			if finding.Cause != nil {
 				output.Warn(fmt.Errorf(
 					"cannot verify the files Lucy installed: %w",
@@ -82,24 +88,45 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 			} else {
 				output.Warn(errors.New("cannot verify the files Lucy installed"))
 			}
-		case discovery.FindingInvalidIdentity:
+		case discovery.InvalidIdentity:
 			output.Warn(fmt.Errorf(
-				"cannot identify the server in %s: %v",
+				"cannot identify the server in %s",
 				finding.Path,
-				finding.Cause,
 			))
-		case discovery.FindingConflictingIdentities,
-			discovery.FindingAmbiguousInstallations:
+		case discovery.ConflictingIdentities:
 			if resolved || automatic || unresolvedReported {
 				continue
 			}
-			message := unresolvedRuntimeMessage(finding)
+			message := unresolvedRuntimeMessage(finding.Identities)
 			if output.JSON() {
 				output.Warn(message)
 			} else {
 				output.Error(message)
 			}
 			unresolvedReported = true
+		case discovery.AmbiguousInstallations:
+			if resolved || automatic || unresolvedReported {
+				continue
+			}
+			message := unresolvedRuntimeMessage(finding.Identities)
+			if output.JSON() {
+				output.Warn(message)
+			} else {
+				output.Error(message)
+			}
+			unresolvedReported = true
+		case discovery.UnmatchedInstallations:
+			if resolved || automatic || unresolvedReported {
+				continue
+			}
+			message := unresolvedRuntimeMessage(finding.Identities)
+			if output.JSON() {
+				output.Warn(message)
+			} else {
+				output.Error(message)
+			}
+			unresolvedReported = true
+		case discovery.UnknownArtifact:
 		}
 	}
 	ownership.report(output)
@@ -109,7 +136,7 @@ func reportDiscoveryFindings(observed *discovery.Result, output *Output) {
 }
 
 // ownershipFindingError names one file whose recorded digest cannot be checked.
-func ownershipFindingError(finding discovery.Finding) error {
+func ownershipFindingError(finding discovery.OwnershipError) error {
 	if finding.Cause != nil {
 		return fmt.Errorf(
 			"cannot verify the installed file %s: %w",
@@ -137,7 +164,7 @@ func newOwnershipFailures() *ownershipFailures {
 	return &ownershipFailures{groups: map[string]*ownershipFailureGroup{}}
 }
 
-func (f *ownershipFailures) add(finding discovery.Finding) {
+func (f *ownershipFailures) add(finding discovery.OwnershipError) {
 	label := installationIdentityLabel(finding.Identity)
 	if !finding.Identity.IsValid() {
 		label = "the server"
@@ -214,7 +241,7 @@ func summarizePaths(paths []string, limit int) string {
 
 // unreadableFindingKey identifies one underlying read failure. Recognizers
 // can inspect the same artifact, so identical path and cause pairs collapse.
-func unreadableFindingKey(finding discovery.Finding) string {
+func unreadableFindingKey(finding discovery.UnreadableFile) string {
 	cause := ""
 	if finding.Cause != nil {
 		cause = finding.Cause.Error()
@@ -222,7 +249,7 @@ func unreadableFindingKey(finding discovery.Finding) string {
 	return finding.Path + "\x00" + cause
 }
 
-func unreadableFindingError(finding discovery.Finding) error {
+func unreadableFindingError(finding discovery.UnreadableFile) error {
 	if finding.Cause != nil {
 		return fmt.Errorf("cannot read %s: %w", finding.Path, finding.Cause)
 	}
@@ -237,8 +264,9 @@ func unreadableFindingLines(result *discovery.Result) []string {
 	}
 	var lines []string
 	seen := map[string]bool{}
-	for _, finding := range result.Diagnostics {
-		if finding.Kind != discovery.FindingUnreadableFile {
+	for _, diagnostic := range result.Diagnostics {
+		finding, ok := diagnostic.(discovery.UnreadableFile)
+		if !ok {
 			continue
 		}
 		key := unreadableFindingKey(finding)
@@ -258,7 +286,9 @@ func unreadableFindingLines(result *discovery.Result) []string {
 	return lines
 }
 
-func installationFindingMessage(finding discovery.Finding) string {
+func installationFindingMessage(
+	finding discovery.UnmanagedInstallation,
+) string {
 	label := "server Lucy does not manage"
 	switch finding.Ownership {
 	case discovery.OwnershipModified:
@@ -276,15 +306,17 @@ func installationFindingMessage(finding discovery.Finding) string {
 // automaticSelectionMessage names the chosen installation and every competing
 // installation. The choice is read-only; the message suggests an explicit
 // selection command.
-func automaticSelectionMessage(finding discovery.Finding) error {
+func automaticSelectionMessage(
+	finding discovery.AutomaticSelection,
+) error {
 	selected := installationIdentityLabel(finding.Identity)
 	message := fmt.Sprintf(
 		"multiple server runtimes found; using %s automatically",
 		selected,
 	)
-	if len(finding.Identities) > 0 {
-		competitors := make([]string, 0, len(finding.Identities))
-		for _, identity := range finding.Identities {
+	if len(finding.Competitors) > 0 {
+		competitors := make([]string, 0, len(finding.Competitors))
+		for _, identity := range finding.Competitors {
 			competitors = append(competitors, installationIdentityLabel(identity))
 		}
 		message += "; also present: " + strings.Join(competitors, ", ")
@@ -295,11 +327,7 @@ func automaticSelectionMessage(finding discovery.Finding) error {
 	return errors.New(message)
 }
 
-func unresolvedRuntimeMessage(finding discovery.Finding) error {
-	identities := finding.Identities
-	if len(identities) == 0 && finding.Identity.IsValid() {
-		identities = []discovery.Identity{finding.Identity}
-	}
+func unresolvedRuntimeMessage(identities []discovery.Identity) error {
 	if len(identities) == 0 {
 		return errors.New("no unambiguous server runtime was found")
 	}
@@ -325,7 +353,8 @@ func unresolvedRuntimeMessage(finding discovery.Finding) error {
 // installationIdentityLabel renders one installation identity for prompts and
 // diagnostics.
 func installationIdentityLabel(identity discovery.Identity) string {
-	name := identity.Primary.Name.String()
+	primary := identity.PrimaryRef()
+	name := primary.Name.String()
 	if product := identity.Product(); product != serverpkg.ProductUnknown {
 		name = product.Title()
 	}
@@ -333,7 +362,7 @@ func installationIdentityLabel(identity discovery.Identity) string {
 	if name = strings.TrimSpace(name); name != "" {
 		parts = append(parts, name)
 	}
-	if version := identity.Primary.Version.String(); strings.TrimSpace(version) != "" {
+	if version := primary.Version.String(); strings.TrimSpace(version) != "" {
 		parts = append(parts, version)
 	}
 	label := strings.Join(parts, " ")
@@ -350,16 +379,17 @@ func installationIdentityLabel(identity discovery.Identity) string {
 // identitySelectionCommand renders a non-interactive selection for one
 // installation identity.
 func identitySelectionCommand(identity discovery.Identity) string {
+	primary := identity.PrimaryRef()
 	parts := []string{"lucy", "init"}
 	switch product := identity.Product(); {
 	case product != serverpkg.ProductUnknown:
 		parts = append(parts, "--core", shell.Quote(product.String()))
-	case identity.Primary.Name.String() != "":
-		parts = append(parts, "--core", shell.Quote(identity.Primary.Name.String()))
+	case primary.Name.String() != "":
+		parts = append(parts, "--core", shell.Quote(primary.Name.String()))
 	default:
 		return ""
 	}
-	if version := identity.Primary.Version; concreteIdentityVersion(version) {
+	if version := primary.Version; concreteIdentityVersion(version) {
 		parts = append(parts, "--core-version", shell.Quote(version.String()))
 	}
 	if minecraft := identity.MinecraftVersion(); concreteIdentityVersion(minecraft) {

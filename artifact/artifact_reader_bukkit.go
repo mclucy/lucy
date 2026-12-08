@@ -15,10 +15,6 @@ const (
 	paperPluginDescriptorPath  = "paper-plugin.yml"
 )
 
-type bukkitReader struct{}
-
-var _ Reader = (*bukkitReader)(nil)
-
 type bukkitPluginDescriptor struct {
 	Name              string   `yaml:"name"`
 	Version           string   `yaml:"version"`
@@ -43,52 +39,34 @@ type bukkitPluginDescriptor struct {
 	} `yaml:"dependencies"`
 }
 
-func newBukkitReader() Reader { return &bukkitReader{} }
-
-func (r *bukkitReader) Read(
-	zipRdr *zip.Reader,
-	filePath string,
-) ([]PackageInfo, error) {
-	return r.readWithInputs(zipRdr, filePath, nil)
-}
-
-func (r *bukkitReader) readWithInputs(zipRdr *zip.Reader, filePath string, inputs *descriptorInputs) ([]PackageInfo, error) {
-	decoded, err := decodeBukkitPackageDescriptor(zipRdr, "", inputs)
-	if err != nil {
-		return nil, err
-	}
-	return packageInfosFromDecoded(filePath, decoded)
-}
-
-// decodeBukkitPackageDescriptor reads plugin.yml for the metadata reader view.
-func decodeBukkitPackageDescriptor(
-	zipRdr *zip.Reader,
-	member string,
-	inputs *descriptorInputs,
-) (*decodedDescriptor, error) {
-	descriptor, name, err := readBukkitPluginDescriptor(
-		zipRdr,
-		bukkitPluginDescriptorPath,
-		inputs,
-	)
-	if err != nil || descriptor == nil {
-		return nil, err
-	}
-	return bukkitDecodedDescriptor(descriptor, name, member, true)
-}
-
-// decodeBukkitDescriptor reads the modules a Bukkit or Paper runtime loads. A
-// paper-plugin.yml descriptor takes precedence over plugin.yml, and both
-// loaders record the module as Bukkit.
+// decodeBukkitDescriptor reads the descriptor a Bukkit or Paper runtime loads.
+// A paper-plugin.yml descriptor takes precedence over plugin.yml, and both
+// loaders record the module as Bukkit. A package read reports plugin.yml,
+// which carries the published metadata.
 func decodeBukkitDescriptor(
 	zipRdr *zip.Reader,
-	member string,
-	inputs *descriptorInputs,
+	request descriptorRead,
 ) (*decodedDescriptor, error) {
+	if request.view == packageDescriptors {
+		descriptor, name, err := readBukkitPluginDescriptor(
+			zipRdr,
+			bukkitPluginDescriptorPath,
+			request.inputs,
+		)
+		if err != nil || descriptor == nil {
+			return nil, err
+		}
+		return bukkitDecodedDescriptor(
+			descriptor,
+			name,
+			request.member,
+			request.view,
+		)
+	}
 	descriptor, name, err := readBukkitPluginDescriptor(
 		zipRdr,
 		paperPluginDescriptorPath,
-		inputs,
+		request.inputs,
 	)
 	if err != nil {
 		return nil, err
@@ -97,7 +75,7 @@ func decodeBukkitDescriptor(
 		descriptor, name, err = readBukkitPluginDescriptor(
 			zipRdr,
 			bukkitPluginDescriptorPath,
-			inputs,
+			request.inputs,
 		)
 		if err != nil {
 			return nil, err
@@ -106,7 +84,12 @@ func decodeBukkitDescriptor(
 	if descriptor == nil {
 		return nil, nil
 	}
-	return bukkitDecodedDescriptor(descriptor, name, member, false)
+	return bukkitDecodedDescriptor(
+		descriptor,
+		name,
+		request.member,
+		request.view,
+	)
 }
 
 func readBukkitPluginDescriptor(
@@ -136,16 +119,15 @@ func bukkitDecodedDescriptor(
 	descriptor *bukkitPluginDescriptor,
 	descriptorPath string,
 	member string,
-	requireMain bool,
+	view descriptorView,
 ) (*decodedDescriptor, error) {
-	if requireMain &&
+	if view == packageDescriptors &&
 		(strings.TrimSpace(descriptor.Name) == "" ||
 			strings.TrimSpace(descriptor.Version) == "" ||
 			strings.TrimSpace(descriptor.Main) == "") {
 		return nil, nil
 	}
 
-	platform := detectBukkitPluginPlatform(descriptor)
 	module := catalog.DescriptorModule{
 		ID:             descriptor.Name,
 		Version:        version.Version(descriptor.Version),
@@ -158,13 +140,16 @@ func bukkitDecodedDescriptor(
 		Provides:       descriptor.Provides,
 		Dependencies:   bukkitModuleDependencies(descriptor),
 	}
-	packageDependencies := bukkitPackageDependencies(descriptor, platform)
-
-	decoded := decodedModule{
-		Module:              module,
-		PackageEcosystem:    platform,
-		PackageVersion:      version.Version(strings.TrimSpace(descriptor.Version)),
-		PackageDependencies: packageDependencies,
+	if view != packageDescriptors {
+		return &decodedDescriptor{
+			Modules: []decodedModule{moduleOnly{Module: module}},
+		}, nil
+	}
+	platform := detectBukkitPluginPlatform(descriptor)
+	decoded := packageView{
+		Module:    module,
+		Ecosystem: platform,
+		Version:   version.Version(strings.TrimSpace(descriptor.Version)),
 		Metadata: catalog.Metadata{
 			Title:       strings.TrimSpace(descriptor.Name),
 			Description: strings.TrimSpace(descriptor.Description),
@@ -174,9 +159,7 @@ func bukkitDecodedDescriptor(
 			),
 			URLs: bukkitDescriptorURLs(descriptor.Website),
 		},
-		Compatibility: Compatibility{
-			FoliaSupported: descriptor.FoliaSupported,
-		},
+		Dependencies: bukkitPackageDependencies(descriptor, platform),
 	}
 	return &decodedDescriptor{Modules: []decodedModule{decoded}}, nil
 }

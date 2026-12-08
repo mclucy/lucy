@@ -37,8 +37,7 @@ func TestErrorDocumentCodes(t *testing.T) {
 				Project:    "demo",
 				Candidates: 3,
 				Groups: []resolve.RejectionGroup{{
-					Kind:         resolve.RejectionVersionMismatch,
-					Detail:       "1.20",
+					Rejection:    resolve.RejectedVersionMismatch{Selector: "1.20"},
 					Count:        3,
 					FirstVersion: "1.19",
 					LastVersion:  "1.21",
@@ -51,9 +50,8 @@ func TestErrorDocumentCodes(t *testing.T) {
 			err: &resolve.Failure{
 				Project: "demo",
 				Groups: []resolve.RejectionGroup{{
-					Kind:   resolve.RejectionFilePattern,
-					Detail: "*.jar",
-					Count:  2,
+					Rejection: resolve.RejectedFilePattern{Pattern: "*.jar"},
+					Count:     2,
 				}},
 			},
 			want: CodeResolveNoCompatibleBuild,

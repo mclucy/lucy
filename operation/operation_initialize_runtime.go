@@ -48,7 +48,7 @@ func captureRuntimeObservation(
 	return &runtimeObservation{
 		product:     installation.Identity.Product(),
 		minecraft:   installation.Identity.MinecraftVersion(),
-		coreVersion: installation.Identity.Primary.Version,
+		coreVersion: installation.Identity.PrimaryRef().Version,
 		members:     members,
 		files:       files,
 	}, nil
@@ -67,7 +67,7 @@ func (o *runtimeObservation) verify(installation *discovery.Installation) error 
 	}
 	if installation.Identity.Product() != o.product ||
 		installation.Identity.MinecraftVersion() != o.minecraft ||
-		installation.Identity.Primary.Version != o.coreVersion {
+		installation.Identity.PrimaryRef().Version != o.coreVersion {
 		return errors.New("the observed runtime identity changed during initialization")
 	}
 	if !o.sameMembership(installation.Files) {

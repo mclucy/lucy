@@ -97,7 +97,12 @@ func actionStatusLive(
 	ctx, stop := CommandContext(cmd)
 	defer stop()
 	root := inv.Directory
-	observed := workspace.Observe(root, discovery.Request{Policy: discovery.PolicyPreferModified})
+	observed := workspace.Observe(
+		ctx,
+		root,
+		discovery.InferredRequest{Policy: discovery.PolicyPreferModified},
+		nil,
+	)
 	identifyWarnings := identify.Packages(ctx, observed, deps.Router.ResolveArtifactsByHash, nil)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -194,11 +199,15 @@ func statusSelectionFailure(observed *workspace.Workspace) error {
 	}
 	var typed *discovery.SelectionError
 	if errors.As(failure, &typed) {
-		switch typed.State {
-		case discovery.SelectionNone,
-			discovery.SelectionAmbiguous,
-			discovery.SelectionMissingDeclared:
+		switch typed.Outcome.(type) {
+		case discovery.NoSelection,
+			discovery.AmbiguousSelection,
+			discovery.MissingDeclaredSelection,
+			discovery.UnsupportedSelection:
 			return nil
+		case discovery.Selected,
+			discovery.UnmatchedSelection,
+			discovery.InvalidSelection:
 		}
 	}
 	return &report.Detail{

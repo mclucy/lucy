@@ -23,7 +23,7 @@ func TestSpongeDetectorPrefersSpecification(t *testing.T) {
 
 	installations, _ := discoverSponge(productFixtureScan(t, filepath.Dir(jarPath)))
 	installation := singleProductInstallation(t, installations)
-	if installation.Identity.Primary.Name != "spongevanilla" ||
+	if installation.Identity.PrimaryRef().Name != "spongevanilla" ||
 		identityComponentVersion(
 			installation.Identity,
 			catalog.EcosystemMinecraft,

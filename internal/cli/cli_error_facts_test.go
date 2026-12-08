@@ -13,9 +13,8 @@ func cliTestResolveFailure(project string) *resolve.Failure {
 		Project:   project,
 		ProjectID: project,
 		Groups: []resolve.RejectionGroup{{
-			Kind:   resolve.RejectionVersionMismatch,
-			Detail: "1.20.1",
-			Count:  2,
+			Rejection: resolve.RejectedVersionMismatch{Selector: "1.20.1"},
+			Count:     2,
 		}},
 	}
 }
