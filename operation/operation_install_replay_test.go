@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/mclucy/lucy/artifact"
+	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
@@ -35,6 +36,22 @@ func isolateOperationHome(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "appdata"))
+}
+
+// operationTestArtifacts returns one private artifact store for a test
+// service, so no test touches the per-user store.
+func operationTestArtifacts(t *testing.T) func() (*artifactstore.Store, error) {
+	t.Helper()
+	store, err := artifactstore.OpenAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("open test artifact store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close test artifact store: %v", err)
+		}
+	})
+	return func() (*artifactstore.Store, error) { return store, nil }
 }
 
 func operationTestRegistry(t *testing.T) *serverregistry.Registry {
@@ -188,10 +205,11 @@ func testInitializedLockReplaysOffline(t *testing.T, reuseLock bool) {
 	tracker := filetrack.NewService(&http.Client{}, nil)
 	registry := operationTestRegistry(t)
 	installer := install.NewService(install.Dependencies{
-		Source:   source,
-		Tracker:  tracker,
-		Registry: registry,
-		Link:     linkmode.Clone,
+		Source:    source,
+		Tracker:   tracker,
+		Registry:  registry,
+		Link:      linkmode.Clone,
+		Artifacts: operationTestArtifacts(t),
 	})
 	service := NewService(installer, source, registry, nil)
 

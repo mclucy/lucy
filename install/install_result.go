@@ -207,7 +207,7 @@ type FetchSummary struct {
 
 // Phase is one timed stage of the operation.
 type Phase struct {
-	Name    string        `json:"name"`
+	Name    PhaseKind     `json:"name"`
 	Elapsed time.Duration `json:"-"`
 	Seconds float64       `json:"seconds"`
 }
@@ -267,7 +267,7 @@ func (e *CommittedError) Error() string { return e.Err.Error() }
 
 func (e *CommittedError) Unwrap() error { return e.Err }
 
-func (r *Result) addPhase(name string, elapsed time.Duration) {
+func (r *Result) addPhase(name PhaseKind, elapsed time.Duration) {
 	if r == nil {
 		return
 	}

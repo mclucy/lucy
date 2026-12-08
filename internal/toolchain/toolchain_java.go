@@ -40,7 +40,7 @@ func javaCandidates(environment envVars, hints []string) []javaCandidate {
 		}
 	}
 	for _, root := range javaRoots(environment) {
-		for _, home := range javaHomesUnder(root) {
+		for _, home := range JavaHomesUnder(root) {
 			add(filepath.Join(home, "bin", javaExecutableName), root)
 		}
 	}
@@ -77,7 +77,9 @@ func javaRoots(environment envVars) []string {
 	return roots
 }
 
-func javaHomesUnder(root string) []string {
+// JavaHomesUnder lists the Java homes a managed runtime root holds: the root
+// itself when it is a home, and each child directory that holds one.
+func JavaHomesUnder(root string) []string {
 	homes := make([]string, 0)
 	add := func(dir string) bool {
 		for _, suffix := range []string{"", filepath.Join("Contents", "Home")} {
@@ -89,9 +91,7 @@ func javaHomesUnder(root string) []string {
 		}
 		return false
 	}
-	if add(root) {
-		return homes
-	}
+	add(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return homes

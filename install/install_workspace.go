@@ -58,7 +58,7 @@ func (s *Service) syncInstall(
 		return nil, err
 	}
 	root = absolute
-	lease, err := artifactstore.AcquireOperation()
+	lease, err := s.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +232,7 @@ func (s *Service) stageInstall(
 		return s.provisionCommitted(ctx, root, resolved, plan)
 	}
 	s.logger.Debug("staging installation", "root", root, "reason", "installation missing or stale")
-	plan.trace().phaseStarted("install")
+	plan.trace().phaseStarted(PhaseInstall)
 	start := time.Now()
 	installed := false
 	defer func() {
@@ -240,9 +240,9 @@ func (s *Service) stageInstall(
 			return
 		}
 		elapsed := time.Since(start)
-		result.addPhase("install", elapsed)
+		result.addPhase(PhaseInstall, elapsed)
 		plan.trace().phaseDone(PhaseInfo{
-			Name:    "install",
+			Name:    PhaseInstall,
 			Elapsed: elapsed,
 			Count:   result.Files.Created + result.Files.Replaced,
 		})
@@ -364,18 +364,13 @@ func (s *Service) stageServerTree(
 	key, keyErr := snapshot.Key(resolved.Server)
 	pinnedKey := keyErr == nil
 	var snapStore *artifactstore.Store
-	defer func() {
-		if snapStore != nil {
-			snapStore.Close()
-		}
-	}()
 	lookup := func() (map[string]bootstrap.Output, bool, error) {
 		if keyErr != nil {
 			s.logger.Debug("bootstrap snapshot unavailable", "reason", keyErr.Error())
 			return nil, false, nil
 		}
 		if snapStore == nil {
-			opened, err := openSnapshotStore()
+			opened, err := s.ArtifactStore()
 			if err != nil {
 				s.logger.Debug("bootstrap snapshot store unavailable", "reason", err.Error())
 				return nil, false, nil
@@ -503,7 +498,7 @@ func (s *Service) restoreServerSnapshot(
 	if err == nil {
 		s.logger.Info("bootstrap snapshot restored", "key", key.Hex(), "files", len(outputs))
 		trace.phaseDone(PhaseInfo{
-			Name:    "bootstrap snapshot",
+			Name:    PhaseRestoreBootstrap,
 			Count:   len(outputs),
 			Elapsed: time.Since(started),
 		})

@@ -3,10 +3,8 @@ package install
 import (
 	"context"
 
-	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/javaruntime"
-	"github.com/mclucy/lucy/log"
 )
 
 // selectJava selects the Java runtime of the locked server. When the
@@ -19,11 +17,12 @@ func (s *Service) selectJava(
 	provisionJava func(context.Context, javaruntime.Requirement, javaruntime.Check) (string, error),
 ) (javaruntime.Check, error) {
 	requirement := javaruntime.RequirementOf(resolved, s.logger)
-	configured, err := configuredJava(root, s.logger)
+	configured, err := s.configuredJava(root)
 	if err != nil {
 		return nil, err
 	}
-	check, err := javaruntime.Select(ctx, configured, requirement, s.logger)
+	homes := s.javaHomes()
+	check, err := javaruntime.Select(ctx, configured, requirement, s.logger, homes...)
 	if err != nil {
 		return nil, err
 	}
@@ -34,12 +33,28 @@ func (s *Service) selectJava(
 	if err != nil {
 		return nil, err
 	}
-	return javaruntime.Select(ctx, configured, requirement, s.logger, home)
+	return javaruntime.Select(ctx, configured, requirement, s.logger, append(homes, home)...)
+}
+
+// javaHomes expands the managed runtime roots this service was given. Each
+// root holds one home per child directory.
+func (s *Service) javaHomes() []string {
+	if len(s.javaRoots) == 0 {
+		return nil
+	}
+	homes := make([]string, 0, len(s.javaRoots))
+	for _, root := range s.javaRoots {
+		homes = append(homes, javaruntime.HomesUnder(root)...)
+	}
+	return homes
 }
 
 // configuredJava reads the Java selection for root from machine configuration.
-func configuredJava(root string, logger *log.Logger) (javaruntime.Config, error) {
-	settings, err := config.New(root, logger)
+func (s *Service) configuredJava(root string) (javaruntime.Config, error) {
+	if s.settings == nil {
+		return javaruntime.Config{}, nil
+	}
+	settings, err := s.settings(root)
 	if err != nil {
 		return javaruntime.Config{}, err
 	}

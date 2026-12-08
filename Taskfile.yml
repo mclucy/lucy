@@ -229,6 +229,11 @@ tasks:
     cmds:
       - LUCY_HEURISTIC_LAYER=smoke go test -tags e2e -count=1 -timeout 0 -parallel 3 -v ./e2e/heuristic {{.CLI_ARGS}}
 
+  e2e:consumer:
+    desc: Build the public library consumer and verify its dependency surface
+    cmds:
+      - go -C e2e/consumer test -count=1 ./...
+
   ci:test:
     desc: Run the CI verification suite (for GitHub Actions); conditionally generates cipher material
     cmds:

@@ -10,6 +10,7 @@ import (
 	"github.com/mclucy/lucy/artifactstore"
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/config"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/workspacewrite"
@@ -46,6 +47,16 @@ type Dependencies struct {
 	Logger      *log.Logger
 	GitHubProxy string
 	Link        linkmode.Mode
+	// Artifacts returns the shared artifact store. The installer never opens
+	// its own store, so one machine scope shares every object it publishes.
+	Artifacts func() (*artifactstore.Store, error)
+	// Settings opens the workspace configuration layered over the machine
+	// settings. Nil selects automatic Java with no configured home.
+	Settings func(root string) (*config.Service, error)
+	// JavaRoots names directories whose child directories are Java homes,
+	// such as a managed runtime directory outside the platform data
+	// directory. Runtime discovery includes them.
+	JavaRoots []string
 }
 
 // Service owns one installation pipeline: configured routing, the artifact
@@ -60,6 +71,9 @@ type Service struct {
 	logger      *log.Logger
 	githubProxy string
 	link        linkmode.Mode
+	artifacts   func() (*artifactstore.Store, error)
+	settings    func(root string) (*config.Service, error)
+	javaRoots   []string
 }
 
 // NewService constructs the installation service from its explicit
@@ -74,7 +88,29 @@ func NewService(deps Dependencies) *Service {
 		logger:      deps.Logger,
 		githubProxy: deps.GitHubProxy,
 		link:        deps.Link,
+		artifacts:   deps.Artifacts,
+		settings:    deps.Settings,
+		javaRoots:   deps.JavaRoots,
 	}
+}
+
+// ArtifactStore returns the store shared by every operation of this machine
+// scope.
+func (s *Service) ArtifactStore() (*artifactstore.Store, error) {
+	if s.artifacts == nil {
+		return nil, errors.New("artifact store is unavailable")
+	}
+	return s.artifacts()
+}
+
+// AcquireArtifactLease marks one in-flight operation so an artifact collection
+// sweep preserves the bytes it may still use.
+func (s *Service) AcquireArtifactLease() (*artifactstore.Lease, error) {
+	store, err := s.ArtifactStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.AcquireLease()
 }
 
 // Sync runs one installation operation. Converge and Apply acquire the
@@ -150,7 +186,7 @@ func (s *Service) resolveMode(ctx context.Context, root string, m Resolve) (*Res
 		// adopted packages and runtime files whose trusted digest proves the
 		// requested artifact are imported; a missing artifact is not fetched
 		// merely because the lock was reused.
-		if err := replayAdoptedArtifacts(ctx, absolute, m.Adopted); err != nil {
+		if err := replayAdoptedArtifacts(ctx, absolute, m.Adopted, s.ArtifactStore); err != nil {
 			return nil, err
 		}
 		store := s.newDownloadStore(m.Acquisition, absolute, m.LocalRuntime, result)
@@ -251,7 +287,7 @@ func (s *Service) applyMode(ctx context.Context, root string, m Apply) (result *
 		return nil, err
 	}
 	root = absolute
-	lease, err := artifactstore.AcquireOperation()
+	lease, err := s.AcquireArtifactLease()
 	if err != nil {
 		return nil, err
 	}
@@ -353,6 +389,7 @@ func (s *Service) Materializer(acquisition Acquisition) (artifact.Materializer, 
 		logger:      s.logger,
 		githubProxy: s.githubProxy,
 		injected:    acquisition.Materialize,
+		artifacts:   s.artifacts,
 	}
 	return store.materialize, summary
 }
@@ -363,9 +400,15 @@ func (s *Service) CheckJava(
 	root string,
 	locked *document.Lock,
 ) (javaruntime.Check, error) {
-	configured, err := configuredJava(root, s.logger)
+	configured, err := s.configuredJava(root)
 	if err != nil {
 		return nil, err
 	}
-	return javaruntime.Select(ctx, configured, javaruntime.RequirementOf(locked, s.logger), s.logger)
+	return javaruntime.Select(
+		ctx,
+		configured,
+		javaruntime.RequirementOf(locked, s.logger),
+		s.logger,
+		s.javaHomes()...,
+	)
 }

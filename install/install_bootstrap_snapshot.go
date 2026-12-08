@@ -43,7 +43,7 @@ func restoreBootstrapSnapshot(
 	if err := requireEmptyDirectory(root); err != nil {
 		return snapshot.Snapshot{}, false, err
 	}
-	trace.phaseStarted("bootstrap snapshot")
+	trace.phaseStarted(PhaseRestoreBootstrap)
 	if err := store.RestoreSnapshot(ctx, snap, root, link); err != nil {
 		return snapshot.Snapshot{}, false, err
 	}
@@ -102,15 +102,6 @@ func snapshotOutputs(snap snapshot.Snapshot) []bootstrap.Output {
 		return cmp.Compare(a.ServerPath, b.ServerPath)
 	})
 	return outputs
-}
-
-// openSnapshotStore opens the artifact store that owns the snapshot index.
-func openSnapshotStore() (*artifactstore.Store, error) {
-	store, err := artifactstore.Open()
-	if err != nil {
-		return nil, fmt.Errorf("open artifact store snapshots: %w", err)
-	}
-	return store, nil
 }
 
 // serverRootPath validates the locked server directory and returns the

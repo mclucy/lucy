@@ -136,6 +136,8 @@ linters:
             - "**/javainstall/*.go"
             - "**/javainstall/**/*.go"
           deny:
+            - pkg: github.com/mclucy/lucy/app$
+              desc: Backends return facts to the composition layer; only cmd and libraries import app.
             - pkg: github.com/mclucy/lucy/cmd$
               desc: Return facts to the command boundary instead of importing command wiring.
             - pkg: github.com/mclucy/lucy/internal/cli
@@ -240,6 +242,23 @@ linters:
           deny:
             - pkg: github.com/mclucy/lucy/upstream/internal/providers/
               desc: Consume configured capabilities; concrete providers are assembled by upstream/routing.
+
+        app-composition:
+          list-mode: lax
+          files:
+            - "**/app/*.go"
+            - "**/app/**/*.go"
+          deny:
+            - pkg: github.com/mclucy/lucy/cmd$
+              desc: The application layer must not depend on process command wiring.
+            - pkg: github.com/mclucy/lucy/internal/cli
+              desc: The application layer is consumed by the CLI, never the reverse.
+            - pkg: github.com/mclucy/lucy/terminal
+              desc: Presentation stays at the command boundary.
+            - pkg: github.com/spf13/cobra$
+              desc: The application layer exposes services, not commands.
+            - pkg: charm.land/
+              desc: The application layer exposes services, not terminal presentation.
 
         cli-command-wiring:
           list-mode: lax

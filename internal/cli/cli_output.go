@@ -30,7 +30,7 @@ type installOutput struct {
 	note  string
 	noted bool
 
-	phase           string
+	phase           install.PhaseKind
 	phaseCount      int
 	phaseTotal      int
 	resolved        int
@@ -75,7 +75,7 @@ func (o *installOutput) Trace() *install.Trace {
 	return trace
 }
 
-func (o *installOutput) phaseStarted(name string) {
+func (o *installOutput) phaseStarted(name install.PhaseKind) {
 	o.phase = name
 	o.phaseCount = 0
 	o.phaseTotal = 0
@@ -90,7 +90,7 @@ func (o *installOutput) phaseStarted(name string) {
 // phaseProgress reports bounded work inside the active phase. A late update
 // from a phase that already ended is dropped, so a status line can never
 // outlive the completion that replaced it.
-func (o *installOutput) phaseProgress(name string, count, total int) {
+func (o *installOutput) phaseProgress(name install.PhaseKind, count, total int) {
 	if name != o.phase {
 		return
 	}
@@ -100,7 +100,7 @@ func (o *installOutput) phaseProgress(name string, count, total int) {
 }
 
 func (o *installOutput) phaseDone(phase install.PhaseInfo) {
-	o.phase = ""
+	o.phase = install.PhaseNone
 	o.phaseCount = 0
 	o.phaseTotal = 0
 	// An empty text ends the phase without printing: a phase whose outcome
@@ -160,7 +160,7 @@ func (o *installOutput) resolveRejected(project, _, _ string) {
 }
 
 func (o *installOutput) updateStatus() {
-	if o.phase == "" {
+	if o.phase == install.PhaseNone {
 		return
 	}
 	o.renderer.Status(o.statusText())
@@ -180,14 +180,14 @@ func (o *installOutput) activeBytes() int64 {
 
 func (o *installOutput) statusText() string {
 	var parts []string
-	if o.phase == "packages" {
+	if o.phase == install.PhaseResolvePackages {
 		parts = append(
 			parts,
 			fmt.Sprintf("%d resolved", o.resolved),
 			fmt.Sprintf("%d pending", o.pending),
 		)
 	}
-	if o.phase == "files" && o.fetchedFiles > 0 {
+	if o.phase == install.PhaseWriteFiles && o.fetchedFiles > 0 {
 		label := fmt.Sprintf("%d files", o.fetchedFiles)
 		if o.fetchedFiles == 1 {
 			label = "1 file"
@@ -196,11 +196,11 @@ func (o *installOutput) statusText() string {
 	}
 	if o.phaseTotal > 0 {
 		switch o.phase {
-		case "classification":
+		case install.PhaseClassify:
 			parts = append(parts, fmt.Sprintf("%d of %d mod files", o.phaseCount, o.phaseTotal))
-		case "package staging":
+		case install.PhaseStagePackages:
 			parts = append(parts, fmt.Sprintf("%d of %d packages", o.phaseCount, o.phaseTotal))
-		case "processors":
+		case install.PhaseProcessors:
 			parts = append(parts, fmt.Sprintf("%d of %d processors", o.phaseCount, o.phaseTotal))
 		}
 	}
@@ -405,46 +405,47 @@ func warningMessages(warnings []error) []string {
 	return messages
 }
 
-func phaseLabel(name string) string {
+func phaseLabel(name install.PhaseKind) string {
 	switch name {
-	case "server":
+	case install.PhaseResolveServer:
 		return "Resolving server"
-	case "packages":
+	case install.PhaseResolvePackages:
 		return "Resolving packages"
-	case "identification":
+	case install.PhaseIdentify:
 		return "Identifying the installed server"
-	case "adoption":
+	case install.PhaseAdopt:
 		return "Adopting installed packages"
-	case "python environment":
-		return "Preparing Python environment"
-	case "package staging":
+	case install.PhaseStagePackages:
 		return "Staging packages"
-	case "bootstrap snapshot":
+	case install.PhaseRestoreBootstrap:
 		return "Restoring the bootstrap snapshot"
-	case "install":
+	case install.PhaseInstall:
 		return "Installing"
-	case "download pack":
+	case install.PhaseDownloadPack:
 		return "Downloading the modpack"
-	case "download archive":
+	case install.PhaseDownloadArchive:
 		return "Downloading the archive"
-	case "files":
+	case install.PhaseWriteFiles:
 		return "Writing server files"
-	case "classification":
+	case install.PhaseClassify:
 		return "Classifying installed mods"
-	case "loader preparation":
+	case install.PhasePrepareLoader:
 		return "Preparing the loader"
-	case "processors":
+	case install.PhaseProcessors:
 		return "Running installer processors"
-	case "loader installer":
+	case install.PhaseRunLoader:
 		return "Running the loader installer"
-	default:
-		return style.Capitalize(name)
+	case install.PhaseRuntimeImage:
+		return "Runtime image"
+	case install.PhaseNone:
+		return ""
 	}
+	return ""
 }
 
 func phaseText(phase install.PhaseInfo) string {
 	switch phase.Name {
-	case "server":
+	case install.PhaseResolveServer:
 		if phase.Version == "" {
 			return fmt.Sprintf("Resolved %s", phase.Product)
 		}
@@ -454,7 +455,7 @@ func phaseText(phase install.PhaseInfo) string {
 			phase.Version,
 			phase.Minecraft,
 		)
-	case "packages":
+	case install.PhaseResolvePackages:
 		if phase.Count == 0 && phase.Total == 0 {
 			return ""
 		}
@@ -467,9 +468,9 @@ func phaseText(phase install.PhaseInfo) string {
 			)
 		}
 		return fmt.Sprintf("Resolved %d packages", phase.Count)
-	case "identification":
+	case install.PhaseIdentify:
 		return "Identified the installed server"
-	case "classification":
+	case install.PhaseClassify:
 		if phase.Total == 0 {
 			return ""
 		}
@@ -484,11 +485,11 @@ func phaseText(phase install.PhaseInfo) string {
 			phase.Count,
 			phase.Total,
 		)
-	case "loader preparation":
+	case install.PhasePrepareLoader:
 		return "Prepared the loader"
-	case "bootstrap snapshot":
+	case install.PhaseRestoreBootstrap:
 		return fmt.Sprintf("Restored %d bootstrap files without running the installer", phase.Count)
-	case "processors":
+	case install.PhaseProcessors:
 		if phase.Count == 0 {
 			return ""
 		}
@@ -503,9 +504,7 @@ func phaseText(phase install.PhaseInfo) string {
 			return "Ran 1 installer processor"
 		}
 		return fmt.Sprintf("Ran %d installer processors", phase.Count)
-	case "python environment":
-		return "Prepared Python environment"
-	case "package staging":
+	case install.PhaseStagePackages:
 		if phase.Count == 0 {
 			return ""
 		}
@@ -520,11 +519,11 @@ func phaseText(phase install.PhaseInfo) string {
 			return "Staged 1 package"
 		}
 		return fmt.Sprintf("Staged %d packages", phase.Count)
-	case "download pack":
+	case install.PhaseDownloadPack:
 		return "Downloaded the modpack"
-	case "download archive":
+	case install.PhaseDownloadArchive:
 		return "Downloaded the archive"
-	case "files":
+	case install.PhaseWriteFiles:
 		if phase.Count == 0 {
 			return ""
 		}
@@ -532,9 +531,9 @@ func phaseText(phase install.PhaseInfo) string {
 			return "Wrote 1 server file"
 		}
 		return fmt.Sprintf("Wrote %d server files", phase.Count)
-	case "loader installer":
+	case install.PhaseRunLoader:
 		return "Ran the loader installer"
-	case "adoption":
+	case install.PhaseAdopt:
 		if phase.Total == 0 {
 			return ""
 		}
@@ -549,7 +548,7 @@ func phaseText(phase install.PhaseInfo) string {
 			phase.Count,
 			phase.Total,
 		)
-	case "install":
+	case install.PhaseInstall:
 		if phase.Count == 0 {
 			return ""
 		}

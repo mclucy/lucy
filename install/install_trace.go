@@ -11,9 +11,30 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
+type PhaseKind string
+
+const (
+	PhaseNone             PhaseKind = ""
+	PhaseResolveServer    PhaseKind = "server"
+	PhaseResolvePackages  PhaseKind = "packages"
+	PhaseIdentify         PhaseKind = "identification"
+	PhaseAdopt            PhaseKind = "adoption"
+	PhaseStagePackages    PhaseKind = "package staging"
+	PhaseRestoreBootstrap PhaseKind = "bootstrap snapshot"
+	PhaseInstall          PhaseKind = "install"
+	PhaseDownloadPack     PhaseKind = "download pack"
+	PhaseDownloadArchive  PhaseKind = "download archive"
+	PhaseWriteFiles       PhaseKind = "files"
+	PhaseClassify         PhaseKind = "classification"
+	PhasePrepareLoader    PhaseKind = "loader preparation"
+	PhaseProcessors       PhaseKind = "processors"
+	PhaseRunLoader        PhaseKind = "loader installer"
+	PhaseRuntimeImage     PhaseKind = "runtime image"
+)
+
 // PhaseInfo describes a finished stage.
 type PhaseInfo struct {
-	Name      string
+	Name      PhaseKind
 	Elapsed   time.Duration
 	Count     int
 	Total     int
@@ -25,8 +46,8 @@ type PhaseInfo struct {
 // Trace receives facts about an operation while it runs. Every field is
 // optional: a nil field or a nil Trace reports nothing.
 type Trace struct {
-	PhaseStarted  func(name string)
-	PhaseProgress func(name string, count, total int)
+	PhaseStarted  func(name PhaseKind)
+	PhaseProgress func(name PhaseKind, count, total int)
 	PhaseDone     func(phase PhaseInfo)
 	FetchStarted  func(name string, size int64)
 	FetchProgress func(name string, read, total int64)
@@ -42,7 +63,7 @@ type Trace struct {
 	Resolve       resolve.Trace
 }
 
-func (t *Trace) phaseStarted(name string) {
+func (t *Trace) phaseStarted(name PhaseKind) {
 	if t != nil && t.PhaseStarted != nil {
 		t.PhaseStarted(name)
 	}
@@ -54,14 +75,14 @@ func (t *Trace) phaseDone(phase PhaseInfo) {
 	}
 }
 
-func (t *Trace) progressPhase(name string, count, total int) {
+func (t *Trace) progressPhase(name PhaseKind, count, total int) {
 	if t != nil && t.PhaseProgress != nil {
 		t.PhaseProgress(name, count, total)
 	}
 }
 
 // ReportPhaseProgress publishes bounded progress inside a started stage.
-func (t *Trace) ReportPhaseProgress(name string, count, total int) {
+func (t *Trace) ReportPhaseProgress(name PhaseKind, count, total int) {
 	t.progressPhase(name, count, total)
 }
 
@@ -73,19 +94,20 @@ func (t *Trace) bootstrapProgress() bootstrap.Progress {
 	}
 	started := make(map[string]time.Time)
 	return func(stage string, done, total int) {
+		phase := PhaseKind(stage)
 		switch {
 		case done <= 0:
 			started[stage] = time.Now()
-			t.phaseStarted(stage)
+			t.phaseStarted(phase)
 		case done >= total:
 			t.phaseDone(PhaseInfo{
-				Name:    stage,
+				Name:    phase,
 				Elapsed: time.Since(started[stage]),
 				Count:   total,
 				Total:   total,
 			})
 		default:
-			t.progressPhase(stage, done, total)
+			t.progressPhase(phase, done, total)
 		}
 	}
 }
@@ -126,7 +148,7 @@ func (t *Trace) reportPackageCount(old *document.Lock) {
 }
 
 // ReportPhaseStarted publishes a stage another package began.
-func (t *Trace) ReportPhaseStarted(name string) {
+func (t *Trace) ReportPhaseStarted(name PhaseKind) {
 	t.phaseStarted(name)
 }
 

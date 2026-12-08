@@ -94,6 +94,8 @@ var integrityVariants = union.New([]union.Variant[Integrity]{
 	{Kind: "sha512", Zero: SHA512{}},
 }...)
 
+func IntegrityUnion() union.Definition { return integrityVariants }
+
 // integrityOf pairs a request's algorithm and expected digest. Without an
 // expectation the content is stored unverified.
 func integrityOf(algorithm HashAlgorithm, expected string) Integrity {

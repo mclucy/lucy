@@ -249,11 +249,12 @@ func initializePackageMapperResult(
 	svc := newInitializeTestServiceWithSource(t, source)
 	network := cache.New(t.TempDir(), cache.DefaultCacheConfig(), http.DefaultClient, nil)
 	svc.install = install.NewService(install.Dependencies{
-		Source:   packageMapperInstallSource{catalogue: source},
-		Network:  network,
-		Registry: svc.registry,
-		Logger:   svc.logger,
-		Link:     linkmode.Clone,
+		Source:    packageMapperInstallSource{catalogue: source},
+		Network:   network,
+		Registry:  svc.registry,
+		Logger:    svc.logger,
+		Link:      linkmode.Clone,
+		Artifacts: operationTestArtifacts(t),
 	})
 	result, err := svc.Initialize(
 		t.Context(),

@@ -153,10 +153,11 @@ func newInitializeTestServiceWithSource(t *testing.T, source Source) *Service {
 		}
 	})
 	installer := install.NewService(install.Dependencies{
-		Source:   initializeInstallSource{},
-		Registry: registry,
-		Logger:   logger,
-		Link:     linkmode.Clone,
+		Source:    initializeInstallSource{},
+		Registry:  registry,
+		Logger:    logger,
+		Link:      linkmode.Clone,
+		Artifacts: operationTestArtifacts(t),
 	})
 	return NewService(
 		installer,

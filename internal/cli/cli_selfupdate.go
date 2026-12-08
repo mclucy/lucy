@@ -2,8 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 	"runtime"
 
+	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/internal/selfupdate"
 	"github.com/spf13/cobra"
 )
@@ -89,7 +91,11 @@ func actionSelfUpdate(
 
 	output := NewOperationOutput(cmd, inv)
 	defer output.Close()
-	service := selfupdate.New(deps.Network, inv.Logger)
+	service := selfupdate.New(
+		deps.Network,
+		inv.Logger,
+		filepath.Join(filepath.Dir(cache.DefaultRoot()), "self-update.lock"),
+	)
 	options := selfupdate.Options{
 		Version:  build.Version,
 		Commit:   build.Commit,

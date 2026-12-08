@@ -36,6 +36,13 @@ func (t *Table[T]) Marshal(enc *jsontext.Encoder, value T) error {
 	return fmt.Errorf("union: unregistered variant type %v", typ)
 }
 
+// MarshalVariant writes value as one union member with kind. A variant that
+// carries its own encoder passes a shadow type without its methods, so this
+// call writes the fields once.
+func MarshalVariant(enc *jsontext.Encoder, kind string, value any) error {
+	return marshalVariant(enc, kind, value)
+}
+
 func marshalVariant(enc *jsontext.Encoder, kind string, value any) error {
 	opts := enc.Options()
 	raw, err := json.Marshal(value, opts, jsontext.Multiline(false))

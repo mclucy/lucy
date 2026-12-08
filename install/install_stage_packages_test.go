@@ -31,14 +31,18 @@ func TestStagePackagesReportsProgressDuringConcurrentFetches(t *testing.T) {
 	trace := &Trace{
 		FetchStarted: func(name string, _ int64) { active[name] = true },
 		FetchDone:    func(name string, _ bool) { delete(active, name) },
-		PhaseProgress: func(_ string, count, total int) {
+		PhaseProgress: func(_ PhaseKind, count, total int) {
 			if pending := len(active); pending > total-count {
 				t.Errorf("%d transfers still active with only %d packages pending", pending, total-count)
 			}
 			counts = append(counts, count)
 		},
 	}
-	store := &downloadStore{network: acquireTestCache(t), trace: trace}
+	store := &downloadStore{
+		network:   acquireTestCache(t),
+		trace:     trace,
+		artifacts: adoptedTestArtifacts(t),
+	}
 	service := &Service{}
 	if _, _, err := service.stagePackages(t.Context(), t.TempDir(), t.TempDir(), locked, store, nil, false); err != nil {
 		t.Fatal(err)

@@ -43,6 +43,7 @@ type downloadStore struct {
 	network     *cache.Client
 	logger      *log.Logger
 	githubProxy string
+	artifacts   func() (*artifactstore.Store, error)
 	injected    artifact.Materializer
 	verified    sync.Map   // cas.Digest -> *objectVerification
 	progressMu  sync.Mutex // concurrent staging and fetch reports
@@ -63,6 +64,15 @@ type objectVerification struct {
 	mu     sync.Mutex
 	info   os.FileInfo
 	hashes map[string]string
+}
+
+// artifactStore returns the shared store or a usable error when this op was
+// constructed without one. It never opens a per-user store of its own.
+func (s *downloadStore) artifactStore() (*artifactstore.Store, error) {
+	if s.artifacts == nil {
+		return nil, errors.New("artifact store is unavailable")
+	}
+	return s.artifacts()
 }
 
 func (s *downloadStore) verification(digest cas.Digest) *objectVerification {
@@ -226,11 +236,10 @@ func (s *downloadStore) materializeFor(
 		}
 		return file, err
 	}
-	store, err := artifactstore.Open()
+	store, err := s.artifactStore()
 	if err != nil {
 		return artifact.MaterializedFile{}, err
 	}
-	defer store.Close()
 	var entry *objectVerification
 	if expected := strings.ToLower(strings.TrimSpace(a.Hashes["sha256"])); expected != "" {
 		digest, err := cas.ParseDigest("sha256:" + expected)
@@ -342,11 +351,10 @@ func (s *downloadStore) injectedMaterialize(
 	if materialized.Path == "" {
 		return artifact.MaterializedFile{}, fmt.Errorf("injected artifact %s has no path", a.Filename)
 	}
-	store, err := artifactstore.Open()
+	store, err := s.artifactStore()
 	if err != nil {
 		return artifact.MaterializedFile{}, err
 	}
-	defer store.Close()
 	object, hashes, err := importFile(store, materialized.Path, a.Filename, expected)
 	if err != nil {
 		return artifact.MaterializedFile{}, err

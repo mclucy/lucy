@@ -133,7 +133,8 @@ func TestMaterializeSpigetMutableURLDoesNotReuseAnotherReleasesBytes(t *testing.
 
 		remote := newAcquireTestRemote(t, releaseOneBytes)
 		network := acquireTestCache(t)
-		store := &downloadStore{network: network}
+		artifacts := adoptedTestArtifacts(t)
+		store := &downloadStore{network: network, artifacts: artifacts}
 
 		releaseOne := acquireTestSpigetArtifact(remote, "101", "1.0.0")
 		hashes, firstBytes := acquireTestMaterialize(t, store, releaseOne)
@@ -146,8 +147,9 @@ func TestMaterializeSpigetMutableURLDoesNotReuseAnotherReleasesBytes(t *testing.
 		// Before release 102 is ever downloaded, an offline lookup must miss
 		// rather than borrow release 101 bytes cached under the shared URL.
 		offline := &downloadStore{
-			offline: true,
-			network: network,
+			offline:   true,
+			network:   network,
+			artifacts: artifacts,
 		}
 		releaseTwo := acquireTestSpigetArtifact(remote, "102", "2.0.0")
 		if materialized, err := offline.materialize(t.Context(), releaseTwo); err == nil {
@@ -224,7 +226,8 @@ func TestMaterializeSpigetMutableURLDoesNotReuseAnotherReleasesBytes(t *testing.
 		firstRemote := newAcquireTestRemote(t, firstURLBytes)
 		secondRemote := newAcquireTestRemote(t, secondURLBytes)
 		network := acquireTestCache(t)
-		store := &downloadStore{network: network}
+		artifacts := adoptedTestArtifacts(t)
+		store := &downloadStore{network: network, artifacts: artifacts}
 
 		// Both artifacts name the same release coordinates. Only their
 		// download URLs differ, so a cache key that omits the URL would return
@@ -260,8 +263,9 @@ func TestMaterializeSpigetMutableURLDoesNotReuseAnotherReleasesBytes(t *testing.
 		}
 
 		offline := &downloadStore{
-			offline: true,
-			network: network,
+			offline:   true,
+			network:   network,
+			artifacts: artifacts,
 		}
 		if _, offlineBytes := acquireTestMaterialize(t, offline, first); string(offlineBytes) != string(firstURLBytes) {
 			t.Fatalf("offline first URL bytes = %q, want %q", offlineBytes, firstURLBytes)
@@ -281,7 +285,8 @@ func TestMaterializeSpigetMutableURLDoesNotReuseAnotherReleasesBytes(t *testing.
 	t.Run("missing coordinates fail closed", func(t *testing.T) {
 		remote := newAcquireTestRemote(t, []byte("bytes that must not be fetched\n"))
 		network := acquireTestCache(t)
-		store := &downloadStore{network: network}
+		artifacts := adoptedTestArtifacts(t)
+		store := &downloadStore{network: network, artifacts: artifacts}
 
 		cases := []struct {
 			name   string
