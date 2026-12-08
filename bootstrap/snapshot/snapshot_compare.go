@@ -10,13 +10,10 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fileidentity"
 )
-
-// managedPolicy is the entry policy whose permission bits belong to its
-// identity.
-const managedPolicy = "managed"
 
 // Comparison classifies snapshot entries by the state of their path below a
 // directory. Every entry lands in exactly one list, in entry order. Files in
@@ -27,16 +24,16 @@ type Comparison struct {
 	// read-only copy or hard link runs the same as a writable one. A seed file
 	// belongs to the user once it exists, so its mode is never compared.
 	// Matching entries carry the observed permission bits.
-	Matching []Entry
+	Matching []bootstrap.Output
 	// Differing entries name a path that holds other content: other bytes or
 	// a non-regular file.
-	Differing []Entry
+	Differing []bootstrap.Output
 	// OtherPermissions entries name a managed regular file with the entry's
 	// digest but other read or execute bits. They carry the observed
 	// permission bits.
-	OtherPermissions []Entry
+	OtherPermissions []bootstrap.Output
 	// Missing entries name an absent path.
-	Missing []Entry
+	Missing []bootstrap.Output
 }
 
 // Complete reports whether every entry matches.
@@ -46,18 +43,25 @@ func (c Comparison) Complete() bool {
 
 // Compare digests each entry's path below dir. It refuses a path that leaves
 // dir or traverses a symlink, so a hostile tree cannot redirect the read.
-func Compare(dir string, entries []Entry) (Comparison, error) {
+func Compare(dir string, entries []bootstrap.Output) (Comparison, error) {
 	return CompareCached(dir, entries, nil)
 }
+
+type entryState int
+
+const (
+	entryMissing entryState = iota
+	entryDiffering
+	entryOtherPermissions
+	entryMatching
+)
 
 // compareResult is one entry's outcome. Observations are kept so a caller can
 // record the evidence without a second walk.
 type compareResult struct {
-	entry            Entry
-	differing        bool
-	otherPermissions bool
-	missing          bool
-	err              error
+	entry bootstrap.Output
+	state entryState
+	err   error
 }
 
 // CompareCached digests each entry's path below dir, reusing a digest the memo
@@ -65,7 +69,7 @@ type compareResult struct {
 // order decides the first error and the result lists.
 func CompareCached(
 	dir string,
-	entries []Entry,
+	entries []bootstrap.Output,
 	memo *fileidentity.Memo,
 ) (Comparison, error) {
 	root, err := os.OpenRoot(dir)
@@ -88,7 +92,14 @@ func CompareCached(
 				if index >= len(entries) {
 					return
 				}
-				results[index] = compareEntry(root, entries[index], memo)
+				observed, state, err := inspectEntry(root, entries[index], func(rel string, info fs.FileInfo) (string, error) {
+					observation, err := memo.ObserveRootInfo(root, rel, info, nil)
+					if err != nil {
+						return "", err
+					}
+					return observation.Hashes["sha256"], nil
+				})
+				results[index] = compareResult{entry: observed, state: state, err: err}
 			}
 		})
 	}
@@ -96,69 +107,69 @@ func CompareCached(
 
 	var comparison Comparison
 	for _, result := range results {
-		switch {
-		case result.err != nil:
+		if result.err != nil {
 			return Comparison{}, result.err
-		case result.missing:
+		}
+		switch result.state {
+		case entryMissing:
 			comparison.Missing = append(comparison.Missing, result.entry)
-		case result.differing:
+		case entryDiffering:
 			comparison.Differing = append(comparison.Differing, result.entry)
-		case result.otherPermissions:
+		case entryOtherPermissions:
 			comparison.OtherPermissions = append(comparison.OtherPermissions, result.entry)
-		default:
+		case entryMatching:
 			comparison.Matching = append(comparison.Matching, result.entry)
 		}
 	}
 	return comparison, nil
 }
 
-func compareEntry(
+// inspectEntry checks presence, regular-file type, optional content, and the
+// managed mode of entry below root. digest may be nil to trust content the
+// caller already verified. observed is the entry with the permission bits and
+// digest read from disk.
+func inspectEntry(
 	root *os.Root,
-	entry Entry,
-	memo *fileidentity.Memo,
-) compareResult {
-	result := compareResult{entry: entry}
-	rel := filepath.FromSlash(entry.Path)
+	entry bootstrap.Output,
+	digest func(rel string, info fs.FileInfo) (string, error),
+) (bootstrap.Output, entryState, error) {
+	rel := filepath.FromSlash(entry.ServerPath)
 	if err := document.SafeRelativePath(rel); err != nil {
-		result.err = fmt.Errorf("snapshot entry %s: %w", entry.Path, err)
-		return result
+		return entry, entryMissing, fmt.Errorf("snapshot entry %s: %w", entry.ServerPath, err)
 	}
 	info, err := lstatWithin(root, rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		result.missing = true
-		return result
+		return entry, entryMissing, nil
 	case err != nil:
-		result.err = err
-		return result
+		return entry, entryMissing, err
 	}
 	if !info.Mode().IsRegular() {
-		result.differing = true
-		return result
+		return entry, entryDiffering, nil
 	}
-	observation, err := memo.ObserveRootInfo(root, rel, info, nil)
-	if err != nil {
-		result.err = err
-		return result
+	observed := entry
+	if digest != nil {
+		value, err := digest(rel, info)
+		if err != nil {
+			return entry, entryMissing, err
+		}
+		if !strings.EqualFold(value, entry.SHA256) {
+			return entry, entryDiffering, nil
+		}
+		observed.SHA256 = value
 	}
-	digest := observation.Hashes["sha256"]
-	if !strings.EqualFold(digest, entry.SHA256) {
-		result.differing = true
-		return result
+	observed.Mode = uint32(info.Mode().Perm())
+	if entry.Zone == bootstrap.ZoneManaged && entry.Mode != 0 &&
+		observed.Mode&0o555 != entry.Mode&0o555 {
+		return observed, entryOtherPermissions, nil
 	}
-	result.entry.Mode = uint32(info.Mode().Perm())
-	result.entry.SHA256 = digest
-	if entry.Policy == managedPolicy && entry.Mode != 0 &&
-		info.Mode().Perm()&0o555 != os.FileMode(entry.Mode)&0o555 {
-		result.otherPermissions = true
-	}
-	return result
+	return observed, entryMatching, nil
 }
 
 // VerifyRestored classifies entries against a tree a verified restore
 // materialized. It checks presence, regular-file type, and the managed mode,
 // but never reads content the caller already verified.
-func VerifyRestored(dir string, entries []Entry) (Comparison, error) {
+func VerifyRestored(dir string, entries []bootstrap.Output) (Comparison, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return Comparison{}, err
@@ -166,30 +177,20 @@ func VerifyRestored(dir string, entries []Entry) (Comparison, error) {
 	defer root.Close()
 	var comparison Comparison
 	for _, entry := range entries {
-		rel := filepath.FromSlash(entry.Path)
-		if err := document.SafeRelativePath(rel); err != nil {
-			return Comparison{}, fmt.Errorf("snapshot entry %s: %w", entry.Path, err)
-		}
-		info, err := lstatWithin(root, rel)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			comparison.Missing = append(comparison.Missing, entry)
-			continue
-		case err != nil:
+		observed, state, err := inspectEntry(root, entry, nil)
+		if err != nil {
 			return Comparison{}, err
 		}
-		if !info.Mode().IsRegular() {
-			comparison.Differing = append(comparison.Differing, entry)
-			continue
-		}
-		observed := entry
-		observed.Mode = uint32(info.Mode().Perm())
-		if entry.Policy == managedPolicy && entry.Mode != 0 &&
-			info.Mode().Perm()&0o555 != os.FileMode(entry.Mode)&0o555 {
+		switch state {
+		case entryMissing:
+			comparison.Missing = append(comparison.Missing, observed)
+		case entryDiffering:
+			comparison.Differing = append(comparison.Differing, observed)
+		case entryOtherPermissions:
 			comparison.OtherPermissions = append(comparison.OtherPermissions, observed)
-			continue
+		case entryMatching:
+			comparison.Matching = append(comparison.Matching, observed)
 		}
-		comparison.Matching = append(comparison.Matching, observed)
 	}
 	return comparison, nil
 }

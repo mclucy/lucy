@@ -18,29 +18,30 @@ func (o *installOutput) provisionJava(
 	host *javainstall.Host,
 	request javainstall.Request,
 	offline bool,
-) func(context.Context, javaruntime.Requirement, *javaruntime.Check) (string, error) {
-	return func(ctx context.Context, _ javaruntime.Requirement, check *javaruntime.Check) (string, error) {
-		if check.Source == javaruntime.SourceConfigured {
+) func(context.Context, javaruntime.Requirement, javaruntime.Check) (string, error) {
+	return func(ctx context.Context, _ javaruntime.Requirement, check javaruntime.Check) (string, error) {
+		if configured, ok := check.(javaruntime.Configured); ok {
 			o.inv.Logger.Info(
 				"java installation skipped",
-				"reason", check.ConfigPath+" selects the Java runtime",
-				"home", check.ConfiguredHome,
+				"reason", configured.ConfigPath+" selects the Java runtime",
+				"home", configured.Home,
 			)
 			return "", nil
 		}
+		target := check.Target()
 		if offline {
 			return "", &report.Detail{
 				Title: "cannot install Java while offline",
 				Lines: []string{fmt.Sprintf(
 					"no installed runtime meets the requirement for Java %d, and every installation method needs network access",
-					check.Target,
+					target.Major,
 				)},
 				Hint: "Run lucy install --java without --offline, or select a runtime with lucy config set java.home <home>.",
 			}
 		}
 		req := javainstall.Request{
-			Major:           check.Target,
-			Distribution:    check.Distribution,
+			Major:           target.Major,
+			Distribution:    target.Distribution,
 			Interactive:     request.Interactive,
 			AllowRepository: request.AllowRepository,
 		}

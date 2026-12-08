@@ -14,8 +14,6 @@ import (
 
 // Start begins a session, or completes an interrupted start. It captures the
 // manifest, selects the requirements to search, and syncs the first range.
-// Findings from candidate selection are returned even when the transition
-// later fails.
 func Start(
 	ctx context.Context,
 	workDir string,
@@ -59,15 +57,13 @@ func Start(
 		return Result{}, err
 	}
 
-	mods, findings, err := selectCandidates(ctx, lookup, workDir, original)
-	result = Result{Findings: findings}
+	mods, err := selectCandidates(ctx, lookup, workDir, original)
 	if err != nil {
-		return result, err
+		return Result{}, err
 	}
 	if len(mods) == 0 {
 		return Result{
 			Complete:     true,
-			Findings:     findings,
 			NoCandidates: true,
 		}, nil
 	}
@@ -142,7 +138,6 @@ func Start(
 	if err != nil {
 		return result, err
 	}
-	output.Findings = findings
 	return output, nil
 }
 

@@ -121,8 +121,8 @@ type Result struct {
 	Diagnostics     []filetrack.Diagnostic `json:"diagnostics,omitempty"`
 	// Java reports the Java runtime that the server runs on. It is nil when
 	// the operation stopped before it selected one.
-	Java     *javaruntime.Check `json:"java,omitempty"`
-	Warnings []error            `json:"-"`
+	Java     javaruntime.Check `json:"java,omitempty"`
+	Warnings []error           `json:"-"`
 	// WarningMessages carries Warnings into machine-readable output.
 	WarningMessages []string `json:"warnings,omitempty"`
 	// TotalPackages counts every package the committed lock records.

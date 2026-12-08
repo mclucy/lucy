@@ -40,10 +40,12 @@ func NewService(client *http.Client, logger *log.Logger) *Service {
 
 // Run prepares every selected file before making any accepted-state change.
 func (s *Service) Run(ctx context.Context, root string, request Request) (result Result, resultErr error) {
+	request = requestValue(request)
 	if err := validateRequest(request); err != nil {
 		return result, err
 	}
-	result.Event.Operation = request.Operation
+	operation := request.operation()
+	result.Event.Operation = operation
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return result, err
@@ -69,16 +71,18 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	if err := store.Cleanup(); err != nil {
 		return result, err
 	}
-	events, historySize, err := readHistory(root, true)
-	if err != nil {
+	if err := repairHistory(root); err != nil {
 		return result, err
 	}
 	beforeManifest, err := capture(root, files, store, documentpkg.ManifestFilename)
 	if err != nil {
 		return result, err
 	}
-	if !beforeManifest.Exists {
-		return result, fmt.Errorf("no %s in this workspace; run lucy init first", documentpkg.ManifestFilename)
+	if _, present := beforeManifest.(workspacewrite.Present); !present {
+		return result, fmt.Errorf(
+			"no %s in this workspace; run lucy init first",
+			documentpkg.ManifestFilename,
+		)
 	}
 	beforeLock, err := capture(root, files, store, documentpkg.LockFilename)
 	if err != nil {
@@ -97,10 +101,10 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	if err != nil {
 		return result, err
 	}
-	own := make(map[string]struct{})
-	record := func(state image) {
-		if state.Exists && state.Hash != "" {
-			own[state.Hash] = struct{}{}
+	own := make(map[cas.Digest]struct{})
+	record := func(state workspacewrite.Image) {
+		if digest, present := workspacewrite.ImageDigest(state); present {
+			own[digest] = struct{}{}
 		}
 	}
 	record(beforeManifest)
@@ -124,8 +128,8 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	}
 	var locked *documentpkg.Lock
 	currentLock := false
-	existingLock := []byte{}
-	if beforeLock.Exists {
+	var existingLock []byte
+	if _, present := beforeLock.(workspacewrite.Present); present {
 		reader, err := imageReader(store, beforeLock)
 		if err != nil {
 			return result, err
@@ -145,39 +149,11 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 		}
 		currentLock = locked.ManifestFingerprint == fingerprint
 	}
-	switch request.Operation {
-	case Track, Untrack:
-		var exact map[string]struct{}
-		if request.Operation == Untrack {
-			exact = make(map[string]struct{}, len(document.Files))
-			for _, file := range document.Files {
-				exact[file.Path] = struct{}{}
-			}
-		}
-		request.Paths, err = expandFilePaths(
-			files,
-			request.Paths,
-			exact,
-		)
-		if err != nil {
-			return result, err
-		}
-	case Update, Recover, Lock, Unlock:
-		if !request.All {
-			var skipped []string
-			request.Paths, skipped, err = expandDeclaredPaths(
-				files,
-				document.Files,
-				request.Paths,
-				request.Operation,
-			)
-			if err != nil {
-				return result, err
-			}
-			result.Skipped = append(result.Skipped, skipped...)
-		}
+	paths, err := expandRequest(files, document, request, &result)
+	if err != nil {
+		return result, err
 	}
-	selected, skipped, err := selectFiles(document.Files, request)
+	selected, skipped, err := selectFiles(document.Files, request, paths)
 	if err != nil {
 		return result, err
 	}
@@ -185,8 +161,23 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	if len(selected) == 0 {
 		return result, nil
 	}
-	event := Event{Sequence: uint64(len(events) + 1), Time: time.Now().UTC(), ID: rand.Text(), Operation: request.Operation, Changes: make([]Change, 0, len(selected))}
-	txn := transaction{HistorySize: historySize}
+	beforeHistory, err := capture(root, files, store, historyName)
+	if err != nil {
+		return result, err
+	}
+	record(beforeHistory)
+	events, err := decodeHistoryImage(store, beforeHistory)
+	if err != nil {
+		return result, err
+	}
+	event := Event{
+		Sequence:  uint64(len(events) + 1),
+		Time:      time.Now().UTC(),
+		ID:        rand.Text(),
+		Operation: operation,
+		Changes:   make([]Change, 0, len(selected)),
+	}
+	journal := workspacewrite.Journal{Storage: workspacewrite.Objects{Root: ".lucy"}}
 	nextFiles := slices.Clone(document.Files)
 	for _, path := range selected {
 		if err := ctx.Err(); err != nil {
@@ -196,18 +187,30 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 		if err != nil {
 			return result, err
 		}
-		index := slices.IndexFunc(nextFiles, func(file documentpkg.TrackedFile) bool { return file.Path == path })
+		index := slices.IndexFunc(nextFiles, func(file documentpkg.TrackedFile) bool {
+			return file.Path == path
+		})
 		var previous *documentpkg.TrackedFile
 		if index >= 0 {
 			previousCopy := nextFiles[index]
 			previous = &previousCopy
 		}
-		change, after, err := prepare(ctx, s.client, store, events, event.Sequence, request, path, previous, before)
+		change, after, err := prepare(
+			ctx,
+			s.client,
+			store,
+			events,
+			event.Sequence,
+			request,
+			path,
+			previous,
+			before,
+		)
 		if err != nil {
 			return result, err
 		}
 		event.Changes = append(event.Changes, change)
-		txn.Mutations = append(txn.Mutations, mutation{Path: path, Before: before, After: after})
+		appendReplacement(&journal, path, before, after)
 		if change.After == nil {
 			nextFiles = slices.Delete(nextFiles, index, index+1)
 		} else if index >= 0 {
@@ -227,12 +230,17 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 	if err != nil {
 		return result, err
 	}
-	afterManifest, err := storeBytes(store, raw, os.FileMode(beforeManifest.Mode))
+	afterManifest, err := storeBytes(store, raw, os.FileMode(imageMode(beforeManifest)))
 	if err != nil {
 		return result, err
 	}
 	record(afterManifest)
-	txn.Mutations = append(txn.Mutations, mutation{Path: documentpkg.ManifestFilename, Before: beforeManifest, After: afterManifest})
+	appendReplacement(
+		&journal,
+		documentpkg.ManifestFilename,
+		beforeManifest,
+		afterManifest,
+	)
 	if locked != nil {
 		locked.Files = slices.Clone(document.Files)
 		if currentLock {
@@ -248,91 +256,356 @@ func (s *Service) Run(ctx context.Context, root string, request Request) (result
 		if err != nil {
 			return result, err
 		}
-		afterLock, err := storeBytes(store, raw, os.FileMode(beforeLock.Mode))
+		afterLock, err := storeBytes(store, raw, os.FileMode(imageMode(beforeLock)))
 		if err != nil {
 			return result, err
 		}
 		record(afterLock)
-		txn.Mutations = append(txn.Mutations, mutation{Path: documentpkg.LockFilename, Before: beforeLock, After: afterLock})
+		appendReplacement(
+			&journal,
+			documentpkg.LockFilename,
+			beforeLock,
+			afterLock,
+		)
 	}
-	txn.Event = event
+	data, err := marshalEvent(event)
+	if err != nil {
+		return result, err
+	}
+	journal.Entries = append(journal.Entries, workspacewrite.JournalEntry{
+		Path:   historyName,
+		Before: beforeHistory,
+		Effect: workspacewrite.Append{Data: data},
+	})
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if err := commit(root, files, store, txn); err != nil {
+	if err := commit(root, files, store, &journal, s.logger); err != nil {
 		return result, err
 	}
 	result.Event = event
 	return result, nil
 }
 
+// validateRequest rejects a request that names no target, so an empty
+// selection cannot report a completed transition.
 func validateRequest(request Request) error {
-	switch request.Operation {
-	case Track, Untrack, Update, Recover, Revert, Lock, Unlock:
-	default:
-		return fmt.Errorf("unknown file operation %q", request.Operation)
-	}
-	if request.All {
-		if len(request.Paths) > 0 || (request.Operation != Update && request.Operation != Recover) {
-			return fmt.Errorf("--all requires update or recover without a path")
+	switch value := request.(type) {
+	case TrackRequest:
+		return requirePaths(value.Paths)
+	case UntrackRequest:
+		return requirePaths(value.Paths)
+	case LockRequest:
+		return requirePaths(value.Paths)
+	case UnlockRequest:
+		return requirePaths(value.Paths)
+	case RevertRequest:
+		if value.Path == "" {
+			return fmt.Errorf("file operation requires a path")
 		}
-	} else if len(request.Paths) == 0 {
+		return nil
+	case UpdateRequest:
+		return requireSelection(value.Selection)
+	case RecoverRequest:
+		return requireSelection(value.Selection)
+	}
+	return fmt.Errorf("unknown file operation")
+}
+
+func requirePaths(paths []string) error {
+	if len(paths) == 0 {
 		return fmt.Errorf("file operation requires a path")
-	}
-	if request.FromSource && request.Operation != Update {
-		return fmt.Errorf("--from-source requires update")
-	}
-	if (request.Immutable || request.NoHash || request.RecoverURL != "") && request.Operation != Track {
-		return fmt.Errorf("tracking choices require track")
-	}
-	if request.NoHash && (request.Immutable || request.RecoverURL != "") {
-		return fmt.Errorf("--no-hash conflicts with --immutable and --recover-url")
-	}
-	if (request.Hash != "" || request.Revision != 0) && request.Operation != Revert {
-		return fmt.Errorf("revision targets require revert")
-	}
-	if request.Hash != "" && request.Revision != 0 {
-		return fmt.Errorf("hash and --revision are mutually exclusive")
 	}
 	return nil
 }
 
-func selectFiles(files []documentpkg.TrackedFile, request Request) ([]string, []string, error) {
-	if !request.All {
-		declared := make(map[string]struct{}, len(files))
-		for _, file := range files {
-			declared[file.Path] = struct{}{}
+func requireSelection(selection Selection) error {
+	if paths, ok := selection.(Paths); ok && len(paths) > 0 {
+		return nil
+	}
+	if _, ok := selection.(All); ok {
+		return nil
+	}
+	return fmt.Errorf("file operation requires a path or all")
+}
+
+// requestValue replaces a pointer request with its value and unwraps the
+// request fields that hold a pointer form, so every dispatch sees the same
+// concrete types.
+func requestValue(request Request) Request {
+	switch value := request.(type) {
+	case *TrackRequest:
+		if value != nil {
+			return withValues(*value)
 		}
-		selected := make([]string, 0, len(request.Paths))
-		skipped := make([]string, 0)
-		seen := make(map[string]struct{}, len(request.Paths))
-		for _, raw := range request.Paths {
-			path, err := input.TrackedPath(raw)
-			if err != nil {
-				return nil, nil, err
+	case *UntrackRequest:
+		if value != nil {
+			return *value
+		}
+	case *UpdateRequest:
+		if value != nil {
+			return withValues(*value)
+		}
+	case *RecoverRequest:
+		if value != nil {
+			return withValues(*value)
+		}
+	case *RevertRequest:
+		if value != nil {
+			return withValues(*value)
+		}
+	case *LockRequest:
+		if value != nil {
+			return *value
+		}
+	case *UnlockRequest:
+		if value != nil {
+			return *value
+		}
+	case TrackRequest, UntrackRequest, UpdateRequest, RecoverRequest,
+		RevertRequest, LockRequest, UnlockRequest:
+	default:
+	}
+	return withValues(request)
+}
+
+// withValues unwraps the optional fields that a caller may pass as pointers.
+// A nil pointer names the absent field, which each dispatch already handles.
+func withValues(request Request) Request {
+	switch value := request.(type) {
+	case TrackRequest:
+		value.Policy = policyValue(value.Policy)
+		return value
+	case UpdateRequest:
+		value.Selection = selectionValue(value.Selection)
+		return value
+	case RecoverRequest:
+		value.Selection = selectionValue(value.Selection)
+		return value
+	case RevertRequest:
+		value.Target = targetValue(value.Target)
+		return value
+	case UntrackRequest, LockRequest, UnlockRequest:
+	}
+	return request
+}
+
+func policyValue(policy TrackPolicy) TrackPolicy {
+	switch value := policy.(type) {
+	case *TrackObserved:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *TrackPresence:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *TrackImmutable:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *TrackRecoverable:
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return policy
+}
+
+func selectionValue(selection Selection) Selection {
+	switch value := selection.(type) {
+	case *All:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *Paths:
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return selection
+}
+
+func targetValue(target RevertTarget) RevertTarget {
+	switch value := target.(type) {
+	case *Previous:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *Revision:
+		if value == nil {
+			return nil
+		}
+		return *value
+	case *RevertHash:
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return target
+}
+
+// expandRequest resolves the request selection against the workspace and
+// returns the paths selectFiles checks.
+func expandRequest(
+	files *os.Root,
+	document *documentpkg.Manifest,
+	request Request,
+	result *Result,
+) ([]string, error) {
+	switch req := request.(type) {
+	case TrackRequest:
+		return expandFilePaths(files, req.Paths, nil)
+	case UntrackRequest:
+		exact := make(map[string]struct{}, len(document.Files))
+		for _, file := range document.Files {
+			exact[file.Path] = struct{}{}
+		}
+		return expandFilePaths(files, req.Paths, exact)
+	case UpdateRequest:
+		switch selection := req.Selection.(type) {
+		case All:
+			return nil, nil
+		case Paths:
+			selected, skipped, err := expandDeclaredPaths(
+				files,
+				document.Files,
+				selection,
+				request,
+			)
+			result.Skipped = append(result.Skipped, skipped...)
+			return selected, err
+		}
+	case RecoverRequest:
+		switch selection := req.Selection.(type) {
+		case All:
+			return nil, nil
+		case Paths:
+			selected, skipped, err := expandDeclaredPaths(
+				files,
+				document.Files,
+				selection,
+				request,
+			)
+			result.Skipped = append(result.Skipped, skipped...)
+			return selected, err
+		}
+	case LockRequest:
+		selected, skipped, err := expandDeclaredPaths(
+			files,
+			document.Files,
+			req.Paths,
+			request,
+		)
+		result.Skipped = append(result.Skipped, skipped...)
+		return selected, err
+	case UnlockRequest:
+		selected, skipped, err := expandDeclaredPaths(
+			files,
+			document.Files,
+			req.Paths,
+			request,
+		)
+		result.Skipped = append(result.Skipped, skipped...)
+		return selected, err
+	case RevertRequest:
+		return []string{req.Path}, nil
+	}
+	return nil, nil
+}
+
+func selectFiles(
+	files []documentpkg.TrackedFile,
+	request Request,
+	paths []string,
+) ([]string, []string, error) {
+	operation := request.operation()
+	all := false
+	fromSource := false
+	switch req := request.(type) {
+	case UpdateRequest:
+		fromSource = req.FromSource
+		switch req.Selection.(type) {
+		case All:
+			all = true
+		case Paths:
+		}
+	case RecoverRequest:
+		switch req.Selection.(type) {
+		case All:
+			all = true
+		case Paths:
+		}
+	case TrackRequest, UntrackRequest, RevertRequest, LockRequest, UnlockRequest:
+	}
+	if all {
+		return selectAllFiles(files, operation, fromSource)
+	}
+	declared := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		declared[file.Path] = struct{}{}
+	}
+	selected := make([]string, 0, len(paths))
+	skipped := make([]string, 0)
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		path, err := input.TrackedPath(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, exists := seen[path]; exists {
+			continue
+		}
+		seen[path] = struct{}{}
+		_, tracked := declared[path]
+		switch operation {
+		case Track:
+			if tracked {
+				return nil, nil, fmt.Errorf(
+					"file %s is already tracked; use update",
+					path,
+				)
 			}
-			if _, exists := seen[path]; exists {
+		case Untrack:
+			if !tracked {
+				skipped = append(skipped, path)
 				continue
 			}
-			seen[path] = struct{}{}
-			_, tracked := declared[path]
-			if request.Operation == Track && tracked {
-				return nil, nil, fmt.Errorf("file %s is already tracked; use update", path)
-			}
-			if request.Operation != Track && !tracked {
-				if request.Operation == Untrack {
-					skipped = append(skipped, path)
-					continue
-				}
+		case Update, Recover, Revert, Lock, Unlock:
+			if !tracked {
 				return nil, nil, fmt.Errorf("file %s is not tracked", path)
 			}
-			selected = append(selected, path)
 		}
-		return selected, skipped, nil
+		selected = append(selected, path)
 	}
-	selected, skipped := make([]string, 0, len(files)), make([]string, 0)
+	return selected, skipped, nil
+}
+
+func selectAllFiles(
+	files []documentpkg.TrackedFile,
+	operation Operation,
+	fromSource bool,
+) ([]string, []string, error) {
+	selected := make([]string, 0, len(files))
+	skipped := make([]string, 0)
 	for _, file := range files {
-		if (request.FromSource && file.RecoverURL() == "") || (request.Operation == Recover && file.Hash() == "") {
+		skip := false
+		switch operation {
+		case Update:
+			skip = fromSource && file.RecoverURL() == ""
+		case Recover:
+			skip = file.Hash() == ""
+		case Track, Untrack, Revert, Lock, Unlock:
+		}
+		if skip {
 			skipped = append(skipped, file.Path)
 			continue
 		}
@@ -341,7 +614,17 @@ func selectFiles(files []documentpkg.TrackedFile, request Request) ([]string, []
 	return selected, skipped, nil
 }
 
-func prepare(ctx context.Context, client *http.Client, store *cas.Store, events []Event, sequence uint64, request Request, path string, previous *documentpkg.TrackedFile, before image) (Change, image, error) {
+func prepare(
+	ctx context.Context,
+	client *http.Client,
+	store *cas.Store,
+	events []Event,
+	sequence uint64,
+	request Request,
+	path string,
+	previous *documentpkg.TrackedFile,
+	before workspacewrite.Image,
+) (Change, workspacewrite.Image, error) {
 	change := Change{Path: path, Before: previous}
 	after := before
 	file := documentpkg.TrackedFile{Path: path}
@@ -349,45 +632,47 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 		file = *previous
 		change.Revision = currentRevision(events, path, file.Hash()).sequence
 	}
-	if before.Exists {
-		change.BackupHash, change.BackupMode = before.Hash, before.Mode
+	if present, exists := before.(workspacewrite.Present); exists {
+		change.BackupHash, change.BackupMode = present.Digest.String(), present.Mode
 	}
-	switch request.Operation {
-	case Track:
-		if !before.Exists {
+	switch req := request.(type) {
+	case TrackRequest:
+		present, exists := before.(workspacewrite.Present)
+		if !exists {
 			return change, after, fmt.Errorf("cannot track missing file %s", path)
 		}
-		switch {
-		case request.NoHash:
+		hash := present.Digest.String()
+		switch policy := req.Policy.(type) {
+		case nil, TrackObserved:
+			file.Policy = documentpkg.Observed{Hash: hash}
+		case TrackPresence:
 			file.Policy = documentpkg.Observed{}
-		case request.RecoverURL != "":
-			drift := documentpkg.DriftAllowed
-			if request.Immutable {
-				drift = documentpkg.DriftWarn
+		case TrackImmutable:
+			file.Policy = documentpkg.Immutable{Hash: hash}
+		case TrackRecoverable:
+			file.Policy = documentpkg.Recoverable{
+				Hash:  hash,
+				URL:   policy.URL,
+				Drift: policy.Drift,
 			}
-			file.Policy = documentpkg.Recoverable{Hash: before.Hash, URL: request.RecoverURL, Drift: drift}
-		case request.Immutable:
-			file.Policy = documentpkg.Immutable{Hash: before.Hash}
-		default:
-			file.Policy = documentpkg.Observed{Hash: before.Hash}
 		}
-	case Untrack:
+	case UntrackRequest:
 		return change, after, nil
-	case Update:
-		if request.FromSource {
+	case UpdateRequest:
+		if req.FromSource {
 			var err error
 			after, err = sourceImage(ctx, client, store, file, true, false)
 			if err != nil {
 				return change, after, err
 			}
-			if before.Exists {
-				after.Mode = before.Mode
+			if present, exists := before.(workspacewrite.Present); exists {
+				after = imageWithMode(after, present.Mode)
 			}
-		} else if !before.Exists {
+		} else if _, exists := before.(workspacewrite.Present); !exists {
 			return change, after, fmt.Errorf("cannot accept missing file %s", path)
 		}
-		file.AcceptHash(after.Hash)
-	case Recover:
+		file.AcceptHash(imageHash(after))
+	case RecoverRequest:
 		if file.Hash() == "" {
 			return change, after, fmt.Errorf("file %s has no accepted hash to recover", path)
 		}
@@ -397,41 +682,59 @@ func prepare(ctx context.Context, client *http.Client, store *cas.Store, events 
 			return change, after, err
 		}
 		if revision := currentRevision(events, path, file.Hash()); revision.mode != 0 {
-			after.Mode = uint32(revision.mode.Perm())
-		} else if before.Exists {
-			after.Mode = before.Mode
+			after = imageWithMode(after, uint32(revision.mode.Perm()))
+		} else if present, exists := before.(workspacewrite.Present); exists {
+			after = imageWithMode(after, present.Mode)
 		}
-	case Revert:
+	case RevertRequest:
 		if file.Hash() == "" {
 			return change, after, fmt.Errorf("file %s has no accepted revision", path)
 		}
-		revision, err := revertRevision(events, path, file.Hash(), request.Hash, request.Revision)
+		revision, err := revertRevision(
+			events,
+			path,
+			file.Hash(),
+			req.Target,
+		)
 		if err != nil {
 			return change, after, err
 		}
 		if err := verifyObject(store, revision.hash); err != nil {
-			return change, after, fmt.Errorf("historical backup unavailable for %s: %w", path, err)
+			return change, after, fmt.Errorf(
+				"historical backup unavailable for %s: %w",
+				path, err,
+			)
 		}
 		file.AcceptHash(revision.hash)
-		after = image{Exists: true, Hash: revision.hash, Mode: uint32(revision.mode.Perm())}
-		if after.Mode == 0 {
-			after.Mode = 0o600
+		mode := uint32(revision.mode.Perm())
+		if mode == 0 {
+			mode = workspacewrite.EffectiveInstallMode(0o600)
 		}
+		restored, err := imageFromHash(revision.hash, mode)
+		if err != nil {
+			return change, after, err
+		}
+		after = restored
 		change.Revision = revision.sequence
-	case Lock:
-		if !before.Exists {
+	case LockRequest:
+		present, exists := before.(workspacewrite.Present)
+		if !exists {
 			return change, after, fmt.Errorf("cannot lock missing file %s", path)
 		}
-		file.LockDigest(before.Hash)
-	case Unlock:
+		file.LockDigest(present.Digest.String())
+	case UnlockRequest:
 		file.UnlockDigest()
 	}
 	change.After = &file
-	if (request.Operation == Track || request.Operation == Update || request.Operation == Lock) && file.Hash() != "" {
-		change.Parent = change.Revision
-		change.Revision = sequence
-		change.Accepted = true
-		change.Mode = after.Mode
+	switch request.operation() {
+	case Track, Update, Lock:
+		if file.Hash() != "" {
+			change.Parent = change.Revision
+			change.Revision = sequence
+			change.Accepted = true
+			change.Mode = imageMode(after)
+		}
+	case Untrack, Recover, Revert, Unlock:
 	}
 	return change, after, nil
 }
@@ -475,18 +778,35 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func sourceImage(ctx context.Context, client *http.Client, store *cas.Store, file documentpkg.TrackedFile, update, offline bool) (result image, resultErr error) {
+func sourceImage(
+	ctx context.Context,
+	client *http.Client,
+	store *cas.Store,
+	file documentpkg.TrackedFile,
+	update, offline bool,
+) (result workspacewrite.Image, resultErr error) {
+	result = workspacewrite.Absent{}
 	if !update {
 		if hash := file.Hash(); verifyObject(store, hash) == nil {
-			return image{Exists: true, Hash: hash, Mode: 0o600}, nil
+			image, err := imageFromHash(hash, workspacewrite.EffectiveInstallMode(0o600))
+			if err != nil {
+				return result, err
+			}
+			return image, nil
 		}
 	}
 	url := file.RecoverURL()
 	if offline || url == "" {
-		return result, fmt.Errorf("no verified local backup or recovery source for %s", file.Path)
+		return result, fmt.Errorf(
+			"no verified local backup or recovery source for %s",
+			file.Path,
+		)
 	}
 	if client == nil {
-		return result, fmt.Errorf("recovery source for %s requires an HTTP client", file.Path)
+		return result, fmt.Errorf(
+			"recovery source for %s requires an HTTP client",
+			file.Path,
+		)
 	}
 	ctx, cancel := context.WithTimeout(ctx, recoveryTimeout)
 	defer cancel()
@@ -496,11 +816,17 @@ func sourceImage(ctx context.Context, client *http.Client, store *cas.Store, fil
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return result, fmt.Errorf("fetch recovery source for %s: %w", file.Path, err)
+		return result, fmt.Errorf(
+			"fetch recovery source for %s: %w",
+			file.Path, err,
+		)
 	}
 	defer func() { resultErr = errors.Join(resultErr, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK {
-		return result, fmt.Errorf("recovery source for %s returned HTTP %d", file.Path, response.StatusCode)
+		return result, fmt.Errorf(
+			"recovery source for %s returned HTTP %d",
+			file.Path, response.StatusCode,
+		)
 	}
 	if response.ContentLength > maxRecoveryBytes {
 		return result, fmt.Errorf(
@@ -523,13 +849,20 @@ func sourceImage(ctx context.Context, client *http.Client, store *cas.Store, fil
 		expected,
 	)
 	if err != nil {
-		return result, fmt.Errorf("invalid recovery contents for %s: %w", file.Path, err)
+		return result, fmt.Errorf(
+			"invalid recovery contents for %s: %w",
+			file.Path, err,
+		)
 	}
-	return image{Exists: true, Hash: object.Digest.String(), Mode: 0o600}, nil
+	return workspacewrite.Present{Digest: object.Digest, Mode: workspacewrite.EffectiveInstallMode(0o600)}, nil
 }
 
 // ValidateOwnership includes generated outputs retained by the runtime receipt.
-func ValidateOwnership(root string, files []documentpkg.TrackedFile, locked *documentpkg.Lock) error {
+func ValidateOwnership(
+	root string,
+	files []documentpkg.TrackedFile,
+	locked *documentpkg.Lock,
+) error {
 	if len(files) == 0 {
 		return nil
 	}
@@ -575,8 +908,12 @@ func ValidateOwnership(root string, files []documentpkg.TrackedFile, locked *doc
 	for _, file := range files {
 		path := strings.ToLower(file.Path)
 		for _, output := range outputs {
-			if path == output || strings.HasPrefix(path, output+"/") || strings.HasPrefix(output, path+"/") {
-				return fmt.Errorf("tracked file %s collides with managed runtime output %s", file.Path, output)
+			if path == output || strings.HasPrefix(path, output+"/") ||
+				strings.HasPrefix(output, path+"/") {
+				return fmt.Errorf(
+					"tracked file %s collides with managed runtime output %s",
+					file.Path, output,
+				)
 			}
 		}
 	}

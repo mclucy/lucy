@@ -13,6 +13,7 @@ import (
 
 	"github.com/mclucy/lucy/cas"
 	documentpkg "github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/workspacewrite"
 )
 
 func provisionWorkspace(t *testing.T) string {
@@ -289,7 +290,7 @@ func TestProvisionRejectsUnsafeState(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, ".lucy"), 0o700); err != nil {
 			t.Fatalf("prepare workspace state: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(root, transactionName), []byte("{}"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, workspacewrite.JournalName), []byte("{}"), 0o600); err != nil {
 			t.Fatalf("write pending transaction: %v", err)
 		}
 		_, err := NewService(nil, nil).Provision(

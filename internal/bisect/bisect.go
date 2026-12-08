@@ -6,7 +6,6 @@ package bisect
 
 import (
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/internal/depgraph"
 	"github.com/mclucy/lucy/server"
 )
 
@@ -76,8 +75,6 @@ type Result struct {
 	Restored int
 	Warnings []string
 
-	// Findings is the live graph observation candidate selection consumed.
-	Findings depgraph.Findings
 	// NoCandidates reports a start that found no enabled requirement.
 	NoCandidates bool
 }

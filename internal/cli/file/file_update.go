@@ -3,6 +3,7 @@ package file
 import (
 	"fmt"
 
+	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/filetrack"
 	"github.com/mclucy/lucy/internal/cli"
 
@@ -89,10 +90,8 @@ func actionFileUpdate(
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation:  filetrack.Update,
-			Paths:      args,
-			All:        all,
+		filetrack.UpdateRequest{
+			Selection:  requestSelection(all, args),
 			FromSource: fromSource,
 		},
 	)
@@ -113,11 +112,7 @@ func actionFileRecover(
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation: filetrack.Recover,
-			Paths:     args,
-			All:       all,
-		},
+		filetrack.RecoverRequest{Selection: requestSelection(all, args)},
 	)
 	if err != nil {
 		return err
@@ -131,27 +126,38 @@ func actionFileRevert(
 	deps *cli.Dependencies,
 	args []string,
 ) error {
-	hash := ""
-	if len(args) == 2 {
-		hash = args[1]
-	}
 	revision, _ := cmd.Flags().GetUint64(flagRevision)
 	if cmd.Flags().Changed(flagRevision) && revision == 0 {
 		return fmt.Errorf("--revision requires a positive history sequence")
+	}
+	var target filetrack.RevertTarget = filetrack.Previous{}
+	switch {
+	case len(args) == 2:
+		digest, err := cas.ParseDigest(args[1])
+		if err != nil {
+			return fmt.Errorf("invalid revision hash: %w", err)
+		}
+		target = filetrack.RevertHash{Digest: digest}
+	case revision != 0:
+		target = filetrack.Revision{Sequence: revision}
 	}
 
 	result, err := deps.Files.Run(
 		cmd.Context(),
 		inv.Directory,
-		filetrack.Request{
-			Operation: filetrack.Revert,
-			Paths:     args[:1],
-			Hash:      hash,
-			Revision:  revision,
-		},
+		filetrack.RevertRequest{Path: args[0], Target: target},
 	)
 	if err != nil {
 		return err
 	}
 	return reportFileResult(cmd, inv, result)
+}
+
+// requestSelection maps the shared --all flag onto the update and recover
+// selection union.
+func requestSelection(all bool, args []string) filetrack.Selection {
+	if all {
+		return filetrack.All{}
+	}
+	return filetrack.Paths(args)
 }

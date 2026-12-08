@@ -104,6 +104,35 @@ func behaviorDigest(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+func behaviorDigestValue(hash string) cas.Digest {
+	digest, err := cas.ParseDigest(hash)
+	if err != nil {
+		panic(err)
+	}
+	return digest
+}
+
+// behaviorRequest builds the union variant for a runtime operation.
+func behaviorRequest(operation Operation, path string) Request {
+	switch operation {
+	case Track:
+		return TrackRequest{Paths: []string{path}, Policy: TrackObserved{}}
+	case Untrack:
+		return UntrackRequest{Paths: []string{path}}
+	case Update:
+		return UpdateRequest{Selection: Paths{path}}
+	case Recover:
+		return RecoverRequest{Selection: Paths{path}}
+	case Revert:
+		return RevertRequest{Path: path, Target: Previous{}}
+	case Lock:
+		return LockRequest{Paths: []string{path}}
+	case Unlock:
+		return UnlockRequest{Paths: []string{path}}
+	}
+	return nil
+}
+
 func behaviorHex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -137,7 +166,7 @@ func behaviorRun(t *testing.T, root string, request Request) Result {
 	t.Helper()
 	result, err := behaviorService().Run(t.Context(), root, request)
 	if err != nil {
-		t.Fatalf("file %s %v: %v", request.Operation, request.Paths, err)
+		t.Fatalf("file %T %+v: %v", request, request, err)
 	}
 	return result
 }
@@ -146,7 +175,7 @@ func behaviorRunErr(t *testing.T, root string, request Request) error {
 	t.Helper()
 	_, err := behaviorService().Run(t.Context(), root, request)
 	if err == nil {
-		t.Fatalf("file %s %v succeeded, want an error", request.Operation, request.Paths)
+		t.Fatalf("file %T %+v succeeded, want an error", request, request)
 	}
 	return err
 }
@@ -197,7 +226,7 @@ func TestFileTrackPublishesAcceptedRevision(t *testing.T) {
 	rules := []byte("keep the world border at 3000\n")
 	behaviorWrite(t, root, "config/rules.txt", rules, 0o644)
 
-	result := behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/rules.txt"}})
+	result := behaviorRun(t, root, TrackRequest{Paths: []string{"config/rules.txt"}})
 	change := behaviorSoleChange(t, result)
 	if result.Event.Sequence != 1 || result.Event.Operation != Track {
 		t.Fatalf("unexpected history event %+v", result.Event)
@@ -234,14 +263,12 @@ func TestFileUntrackSkipsUntrackedFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "config/sub"), 0o755); err != nil {
 		t.Fatalf("create config/sub: %v", err)
 	}
-	behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"config/a.json", "config/b.json"},
+	behaviorRun(t, root, TrackRequest{
+		Paths: []string{"config/a.json", "config/b.json"},
 	})
 
-	result := behaviorRun(t, root, Request{
-		Operation: Untrack,
-		Paths:     []string{"config/*"},
+	result := behaviorRun(t, root, UntrackRequest{
+		Paths: []string{"config/*"},
 	})
 
 	if result.Event.Operation != Untrack || len(result.Event.Changes) != 2 {
@@ -266,16 +293,16 @@ func TestFileTrackRequiresExplicitDotForHiddenEntries(t *testing.T) {
 	behaviorWrite(t, root, ".env", []byte("secret\n"), 0o644)
 	behaviorWrite(t, root, ".config/secret.json", []byte("{}\n"), 0o644)
 
-	behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"[!a]*"}})
-	behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"[!a]*/*.json"}})
-	behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"[^a]*"}})
-	behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"[!a-]*"}})
+	behaviorRunErr(t, root, TrackRequest{Paths: []string{"[!a]*"}})
+	behaviorRunErr(t, root, TrackRequest{Paths: []string{"[!a]*/*.json"}})
+	behaviorRunErr(t, root, TrackRequest{Paths: []string{"[^a]*"}})
+	behaviorRunErr(t, root, TrackRequest{Paths: []string{"[!a-]*"}})
 	if declared := behaviorDeclared(t, root); len(declared) != 0 {
 		t.Fatalf("wildcards tracked hidden files: %+v", declared)
 	}
 
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"[.]env"}})
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"[.]config/*.json"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"[.]env"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"[.]config/*.json"}})
 	declared := behaviorDeclared(t, root)
 	if len(declared) != 2 ||
 		declared[0].Path != ".config/secret.json" ||
@@ -298,18 +325,16 @@ func TestFileUpdateExpandsDeclaredPatterns(t *testing.T) {
 	for _, path := range append(visible, hidden...) {
 		behaviorWrite(t, root, path, []byte("old\n"), 0o644)
 	}
-	behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     append(append([]string{}, visible...), hidden...),
+	behaviorRun(t, root, TrackRequest{
+		Paths: append(append([]string{}, visible...), hidden...),
 	})
 	for _, path := range append(visible, hidden...) {
 		behaviorWrite(t, root, path, []byte("new\n"), 0o644)
 	}
 	behaviorWrite(t, root, "config/untracked.json", []byte("untracked\n"), 0o644)
 
-	result := behaviorRun(t, root, Request{
-		Operation: Update,
-		Paths:     []string{"config/**/*.json"},
+	result := behaviorRun(t, root, UpdateRequest{
+		Selection: Paths{"config/**/*.json"},
 	})
 
 	if len(result.Event.Changes) != 2 {
@@ -341,9 +366,8 @@ func TestFileUpdateExpandsDeclaredPatterns(t *testing.T) {
 			t.Fatalf("pattern updated hidden file %s: %+v", path, declared)
 		}
 	}
-	behaviorRunErr(t, root, Request{
-		Operation: Update,
-		Paths:     []string{"config/*.yaml"},
+	behaviorRunErr(t, root, UpdateRequest{
+		Selection: Paths{"config/*.yaml"},
 	})
 }
 
@@ -366,13 +390,11 @@ func TestFileRecoverExpandsDeclaredPatterns(t *testing.T) {
 	}
 	for path, content := range accepted {
 		behaviorWrite(t, root, path, content, 0o644)
-		behaviorRun(t, root, Request{Operation: Track, Paths: []string{path}})
+		behaviorRun(t, root, TrackRequest{Paths: []string{path}})
 	}
 	behaviorWrite(t, root, "config/present.bin", []byte("presence\n"), 0o644)
-	behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"config/present.bin"},
-		NoHash:    true,
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackPresence{}, Paths: []string{"config/present.bin"},
 	})
 	for path := range accepted {
 		if err := os.Remove(filepath.Join(root, path)); err != nil {
@@ -380,9 +402,8 @@ func TestFileRecoverExpandsDeclaredPatterns(t *testing.T) {
 		}
 	}
 
-	result := behaviorRun(t, root, Request{
-		Operation: Recover,
-		Paths:     []string{"config/**"},
+	result := behaviorRun(t, root, RecoverRequest{
+		Selection: Paths{"config/**"},
 	})
 
 	if len(result.Event.Changes) != 2 {
@@ -398,9 +419,8 @@ func TestFileRecoverExpandsDeclaredPatterns(t *testing.T) {
 		behaviorRequireAbsent(t, root, path)
 	}
 
-	behaviorRun(t, root, Request{
-		Operation: Recover,
-		Paths:     []string{"config/.hidden*"},
+	behaviorRun(t, root, RecoverRequest{
+		Selection: Paths{"config/.hidden*"},
 	})
 	behaviorRequireBytes(
 		t,
@@ -409,18 +429,16 @@ func TestFileRecoverExpandsDeclaredPatterns(t *testing.T) {
 	)
 	behaviorRequireAbsent(t, root, "config/.hidden/c.json")
 
-	presenceOnly := behaviorRun(t, root, Request{
-		Operation: Recover,
-		Paths:     []string{"config/*.bin"},
+	presenceOnly := behaviorRun(t, root, RecoverRequest{
+		Selection: Paths{"config/*.bin"},
 	})
 	if len(presenceOnly.Event.Changes) != 0 ||
 		len(presenceOnly.Skipped) != 1 ||
 		presenceOnly.Skipped[0] != "config/present.bin" {
 		t.Fatalf("presence-only pattern recovered %+v", presenceOnly)
 	}
-	behaviorRunErr(t, root, Request{
-		Operation: Recover,
-		Paths:     []string{"config/*.yaml"},
+	behaviorRunErr(t, root, RecoverRequest{
+		Selection: Paths{"config/*.yaml"},
 	})
 }
 
@@ -430,9 +448,8 @@ func TestFileLiteralPathsContainingPatternCharactersSelectExactly(t *testing.T) 
 	behaviorWrite(t, root, "mods/[Forge]Mod.jar", accepted, 0o644)
 	behaviorWrite(t, root, "mods/FMod.jar", []byte("decoy\n"), 0o644)
 
-	result := behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"mods/[Forge]Mod.jar"},
+	result := behaviorRun(t, root, TrackRequest{
+		Paths: []string{"mods/[Forge]Mod.jar"},
 	})
 	if change := behaviorSoleChange(t, result); change.Path != "mods/[Forge]Mod.jar" {
 		t.Fatalf("literal path tracked %+v", change)
@@ -444,9 +461,8 @@ func TestFileLiteralPathsContainingPatternCharactersSelectExactly(t *testing.T) 
 
 	updated := []byte("updated\n")
 	behaviorWrite(t, root, "mods/[Forge]Mod.jar", updated, 0o644)
-	result = behaviorRun(t, root, Request{
-		Operation: Update,
-		Paths:     []string{"mods/[Forge]Mod.jar"},
+	result = behaviorRun(t, root, UpdateRequest{
+		Selection: Paths{"mods/[Forge]Mod.jar"},
 	})
 	if change := behaviorSoleChange(t, result); change.Path != "mods/[Forge]Mod.jar" ||
 		change.After == nil || change.After.Hash() != behaviorDigest(updated) {
@@ -456,15 +472,13 @@ func TestFileLiteralPathsContainingPatternCharactersSelectExactly(t *testing.T) 
 	if err := os.Remove(filepath.Join(root, "mods/[Forge]Mod.jar")); err != nil {
 		t.Fatalf("remove literal path: %v", err)
 	}
-	behaviorRun(t, root, Request{
-		Operation: Recover,
-		Paths:     []string{"mods/[Forge]Mod.jar"},
+	behaviorRun(t, root, RecoverRequest{
+		Selection: Paths{"mods/[Forge]Mod.jar"},
 	})
 	behaviorRequireBytes(t, filepath.Join(root, "mods/[Forge]Mod.jar"), updated)
 
-	behaviorRun(t, root, Request{
-		Operation: Untrack,
-		Paths:     []string{"mods/[Forge]Mod.jar"},
+	behaviorRun(t, root, UntrackRequest{
+		Paths: []string{"mods/[Forge]Mod.jar"},
 	})
 	if declared := behaviorDeclared(t, root); len(declared) != 0 {
 		t.Fatalf("literal path untracked %+v", declared)
@@ -476,10 +490,10 @@ func TestFileTrackRejectsAlreadyTrackedPathAtomically(t *testing.T) {
 	root := behaviorWorkspace(t)
 	rules := []byte("rules\n")
 	behaviorWrite(t, root, "config/rules.txt", rules, 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/rules.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/rules.txt"}})
 	manifestBytes := behaviorRead(t, root, documentpkg.ManifestFilename)
 
-	behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"config/rules.txt"}})
+	behaviorRunErr(t, root, TrackRequest{Paths: []string{"config/rules.txt"}})
 
 	behaviorRequireBytes(t, filepath.Join(root, documentpkg.ManifestFilename), manifestBytes)
 	if events := behaviorHistory(t, root, ""); len(events) != 1 {
@@ -492,12 +506,11 @@ func TestFileUpdateAcceptsFreshRevisionWithParent(t *testing.T) {
 	first := []byte("rules v1\n")
 	second := []byte("rules v2\n")
 	behaviorWrite(t, root, "config/rules.txt", first, 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/rules.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/rules.txt"}})
 	behaviorWrite(t, root, "config/rules.txt", second, 0o644)
 
-	change := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation: Update,
-		Paths:     []string{"config/rules.txt"},
+	change := behaviorSoleChange(t, behaviorRun(t, root, UpdateRequest{
+		Selection: Paths{"config/rules.txt"},
 	}))
 	if !change.Accepted || change.Revision != 2 || change.Parent != 1 {
 		t.Fatalf("unexpected update lineage %+v", change)
@@ -516,11 +529,11 @@ func TestFileRevertNavigatesRecurringDigestsByParent(t *testing.T) {
 	alpha, beta := []byte("alpha\n"), []byte("beta\n")
 	path := "config/rules.txt"
 	behaviorWrite(t, root, path, alpha, 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{path}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{path}})
 	behaviorWrite(t, root, path, beta, 0o644)
-	behaviorRun(t, root, Request{Operation: Update, Paths: []string{path}})
+	behaviorRun(t, root, UpdateRequest{Selection: Paths{path}})
 	behaviorWrite(t, root, path, alpha, 0o644)
-	behaviorRun(t, root, Request{Operation: Update, Paths: []string{path}})
+	behaviorRun(t, root, UpdateRequest{Selection: Paths{path}})
 
 	events := behaviorHistory(t, root, path)
 	if len(events) != 3 {
@@ -535,7 +548,9 @@ func TestFileRevertNavigatesRecurringDigestsByParent(t *testing.T) {
 		}
 	}
 
-	moved := behaviorSoleChange(t, behaviorRun(t, root, Request{Operation: Revert, Paths: []string{path}}))
+	moved := behaviorSoleChange(t, behaviorRun(t, root, RevertRequest{
+		Target: Previous{}, Path: path,
+	}))
 	if moved.Revision != 2 || moved.Accepted {
 		t.Fatalf("default revert selected %+v, want revision 2", moved)
 	}
@@ -544,7 +559,9 @@ func TestFileRevertNavigatesRecurringDigestsByParent(t *testing.T) {
 		t.Fatalf("revert accepted %s, want the parent revision", declared[0].Hash())
 	}
 
-	behaviorRun(t, root, Request{Operation: Revert, Paths: []string{path}})
+	behaviorRun(t, root, RevertRequest{
+		Target: Previous{}, Path: path,
+	})
 	behaviorRequireBytes(t, filepath.Join(root, path), alpha)
 	if declared := behaviorDeclared(t, root); declared[0].Hash() != behaviorDigest(alpha) {
 		t.Fatalf("second revert accepted %s, want the grandparent revision", declared[0].Hash())
@@ -566,23 +583,23 @@ func TestFileRevertTargetsSelectRevisionAndSequence(t *testing.T) {
 	alpha, beta := []byte("alpha\n"), []byte("beta\n")
 	path := "config/rules.txt"
 	behaviorWrite(t, root, path, alpha, 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{path}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{path}})
 	behaviorWrite(t, root, path, beta, 0o644)
-	behaviorRun(t, root, Request{Operation: Update, Paths: []string{path}})
+	behaviorRun(t, root, UpdateRequest{Selection: Paths{path}})
 	behaviorWrite(t, root, path, alpha, 0o644)
-	behaviorRun(t, root, Request{Operation: Update, Paths: []string{path}})
+	behaviorRun(t, root, UpdateRequest{Selection: Paths{path}})
 
-	change := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation: Revert,
-		Paths:     []string{path},
-		Hash:      behaviorDigest(alpha),
+	change := behaviorSoleChange(t, behaviorRun(t, root, RevertRequest{
+		Target: RevertHash{Digest: behaviorDigestValue(behaviorDigest(alpha))}, Path: path,
 	}))
 	if change.Revision != 3 {
 		t.Fatalf("hash targeting selected revision %d, want 3", change.Revision)
 	}
 	behaviorRequireBytes(t, filepath.Join(root, path), alpha)
 
-	behaviorRun(t, root, Request{Operation: Revert, Paths: []string{path}, Revision: 2})
+	behaviorRun(t, root, RevertRequest{
+		Target: Revision{Sequence: 2}, Path: path,
+	})
 	behaviorRequireBytes(t, filepath.Join(root, path), beta)
 	if declared := behaviorDeclared(t, root); declared[0].Hash() != behaviorDigest(beta) {
 		t.Fatalf("sequence revert accepted %s", declared[0].Hash())
@@ -591,9 +608,12 @@ func TestFileRevertTargetsSelectRevisionAndSequence(t *testing.T) {
 	beforeManifest := behaviorRead(t, root, documentpkg.ManifestFilename)
 	beforeHistory := behaviorRead(t, root, ".lucy/history/files.jsonl")
 	for _, request := range []Request{
-		{Operation: Revert, Paths: []string{path}, Hash: behaviorDigest(alpha), Revision: 2},
-		{Operation: Revert, Paths: []string{path}, Revision: 99},
-		{Operation: Revert, Paths: []string{path}, Hash: behaviorDigest([]byte("never accepted"))},
+		RevertRequest{
+			Target: Revision{Sequence: 99}, Path: path,
+		},
+		RevertRequest{
+			Target: RevertHash{Digest: behaviorDigestValue(behaviorDigest([]byte("never accepted")))}, Path: path,
+		},
 	} {
 		behaviorRunErr(t, root, request)
 	}
@@ -607,15 +627,12 @@ func TestFileLockAndUnlockControlDriftState(t *testing.T) {
 	source := newBehaviorSource(t, []byte("published rules\n"))
 	first := []byte("rules v1\n")
 	behaviorWrite(t, root, "config/rules.txt", first, 0o644)
-	behaviorRun(t, root, Request{
-		Operation:  Track,
-		Paths:      []string{"config/rules.txt"},
-		RecoverURL: source.url("rules.txt"),
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackRecoverable{URL: source.url("rules.txt"), Drift: documentpkg.DriftAllowed}, Paths: []string{"config/rules.txt"},
 	})
 
-	change := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation: Lock,
-		Paths:     []string{"config/rules.txt"},
+	change := behaviorSoleChange(t, behaviorRun(t, root, LockRequest{
+		Paths: []string{"config/rules.txt"},
 	}))
 	if change.After == nil || !change.After.Immutable() || change.After.Hash() != behaviorDigest(first) ||
 		change.After.RecoverURL() != source.url("rules.txt") {
@@ -632,9 +649,8 @@ func TestFileLockAndUnlockControlDriftState(t *testing.T) {
 		t.Fatalf("drift hides one of the two digests: %+v", status)
 	}
 
-	unlocked := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation: Unlock,
-		Paths:     []string{"config/rules.txt"},
+	unlocked := behaviorSoleChange(t, behaviorRun(t, root, UnlockRequest{
+		Paths: []string{"config/rules.txt"},
 	}))
 	if unlocked.After == nil || unlocked.After.Immutable() {
 		t.Fatalf("unlock kept the immutable policy: %+v", unlocked.After)
@@ -654,9 +670,9 @@ func TestFileUntrackKeepsWorkingBytesAndHistory(t *testing.T) {
 	root := behaviorWorkspace(t)
 	rules := []byte("rules\n")
 	behaviorWrite(t, root, "config/rules.txt", rules, 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/rules.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/rules.txt"}})
 
-	behaviorRun(t, root, Request{Operation: Untrack, Paths: []string{"config/rules.txt"}})
+	behaviorRun(t, root, UntrackRequest{Paths: []string{"config/rules.txt"}})
 
 	behaviorRequireBytes(t, filepath.Join(root, "config/rules.txt"), rules)
 	behaviorRequireObject(t, root, behaviorDigest(rules), rules)
@@ -736,10 +752,8 @@ func TestFileTrackNoHashTracksPresenceOnly(t *testing.T) {
 	marker := []byte("marker\n")
 	behaviorWrite(t, root, "config/present.bin", marker, 0o644)
 
-	change := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"config/present.bin"},
-		NoHash:    true,
+	change := behaviorSoleChange(t, behaviorRun(t, root, TrackRequest{
+		Policy: TrackPresence{}, Paths: []string{"config/present.bin"},
 	}))
 	if change.After == nil || change.After.Hash() != "" {
 		t.Fatalf("presence-only tracking recorded an accepted hash: %+v", change.After)
@@ -748,12 +762,12 @@ func TestFileTrackNoHashTracksPresenceOnly(t *testing.T) {
 	if status.State != "presence-only" || status.Hash != "" {
 		t.Fatalf("unexpected presence-only status %+v", status)
 	}
-	behaviorRunErr(t, root, Request{Operation: Recover, Paths: []string{"config/present.bin"}})
+	behaviorRunErr(t, root, RecoverRequest{Selection: Paths{"config/present.bin"}})
 	behaviorRequireBytes(t, filepath.Join(root, "config/present.bin"), marker)
 
 	replaced := []byte("marker v2\n")
 	behaviorWrite(t, root, "config/present.bin", replaced, 0o644)
-	behaviorRun(t, root, Request{Operation: Update, Paths: []string{"config/present.bin"}})
+	behaviorRun(t, root, UpdateRequest{Selection: Paths{"config/present.bin"}})
 	status = behaviorStatus(t, root, "config/present.bin")
 	if status.State != "matching" || status.Hash != behaviorDigest(replaced) {
 		t.Fatalf("update did not accept bytes for a previously presence-only file: %+v", status)
@@ -765,17 +779,14 @@ func TestFileRecoverPrefersLocalObjectBeforeSource(t *testing.T) {
 	source := newBehaviorSource(t, []byte("published rules\n"))
 	rules := []byte("accepted rules\n")
 	behaviorWrite(t, root, "config/rules.txt", rules, 0o644)
-	behaviorRun(t, root, Request{
-		Operation:  Track,
-		Paths:      []string{"config/rules.txt"},
-		RecoverURL: source.url("rules.txt"),
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackRecoverable{URL: source.url("rules.txt"), Drift: documentpkg.DriftAllowed}, Paths: []string{"config/rules.txt"},
 	})
 	drifted := []byte("drifted rules\n")
 	behaviorWrite(t, root, "config/rules.txt", drifted, 0o644)
 
-	change := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation: Recover,
-		Paths:     []string{"config/rules.txt"},
+	change := behaviorSoleChange(t, behaviorRun(t, root, RecoverRequest{
+		Selection: Paths{"config/rules.txt"},
 	}))
 	behaviorRequireBytes(t, filepath.Join(root, "config/rules.txt"), rules)
 	if declared := behaviorDeclared(t, root); declared[0].Hash() != behaviorDigest(rules) {
@@ -795,10 +806,8 @@ func TestFileRecoverFetchesAcceptedBytesFromSource(t *testing.T) {
 	rules := []byte("accepted rules\n")
 	source := newBehaviorSource(t, rules)
 	behaviorWrite(t, root, "config/rules.txt", rules, 0o644)
-	behaviorRun(t, root, Request{
-		Operation:  Track,
-		Paths:      []string{"config/rules.txt"},
-		RecoverURL: source.url("rules.txt"),
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackRecoverable{URL: source.url("rules.txt"), Drift: documentpkg.DriftAllowed}, Paths: []string{"config/rules.txt"},
 	})
 	behaviorDropObject(t, root, behaviorDigest(rules))
 	if err := os.Remove(filepath.Join(root, "config/rules.txt")); err != nil {
@@ -806,7 +815,7 @@ func TestFileRecoverFetchesAcceptedBytesFromSource(t *testing.T) {
 	}
 	behaviorRequireAbsent(t, root, "config/rules.txt")
 
-	behaviorRun(t, root, Request{Operation: Recover, Paths: []string{"config/rules.txt"}})
+	behaviorRun(t, root, RecoverRequest{Selection: Paths{"config/rules.txt"}})
 
 	behaviorRequireBytes(t, filepath.Join(root, "config/rules.txt"), rules)
 	behaviorRequireObject(t, root, behaviorDigest(rules), rules)
@@ -823,10 +832,8 @@ func TestFileRecoverKeepsMismatchedTargetAndDeclaration(t *testing.T) {
 	rules := []byte("accepted rules\n")
 	source := newBehaviorSource(t, []byte("published rules\n"))
 	behaviorWrite(t, root, "config/rules.txt", rules, 0o644)
-	behaviorRun(t, root, Request{
-		Operation:  Track,
-		Paths:      []string{"config/rules.txt"},
-		RecoverURL: source.url("rules.txt"),
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackRecoverable{URL: source.url("rules.txt"), Drift: documentpkg.DriftAllowed}, Paths: []string{"config/rules.txt"},
 	})
 	drifted := []byte("drifted rules\n")
 	behaviorWrite(t, root, "config/rules.txt", drifted, 0o644)
@@ -834,7 +841,7 @@ func TestFileRecoverKeepsMismatchedTargetAndDeclaration(t *testing.T) {
 	source.publish([]byte("rotated upstream rules\n"))
 	beforeHistory := behaviorRead(t, root, ".lucy/history/files.jsonl")
 
-	behaviorRunErr(t, root, Request{Operation: Recover, Paths: []string{"config/rules.txt"}})
+	behaviorRunErr(t, root, RecoverRequest{Selection: Paths{"config/rules.txt"}})
 
 	behaviorRequireBytes(t, filepath.Join(root, "config/rules.txt"), drifted)
 	if declared := behaviorDeclared(t, root); declared[0].Hash() != behaviorDigest(rules) {
@@ -852,16 +859,13 @@ func TestFileUpdateFromSourceAcceptsBytesAndKeepsBackup(t *testing.T) {
 	source := newBehaviorSource(t, first)
 	working := []byte("working rules 1\n")
 	behaviorWrite(t, root, "config/rules.txt", working, 0o644)
-	behaviorRun(t, root, Request{
-		Operation:  Track,
-		Paths:      []string{"config/rules.txt"},
-		RecoverURL: source.url("rules.txt"),
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackRecoverable{URL: source.url("rules.txt"), Drift: documentpkg.DriftAllowed}, Paths: []string{"config/rules.txt"},
 	})
 	source.publish(second)
 
-	change := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation:  Update,
-		Paths:      []string{"config/rules.txt"},
+	change := behaviorSoleChange(t, behaviorRun(t, root, UpdateRequest{
+		Selection:  Paths{"config/rules.txt"},
 		FromSource: true,
 	}))
 	if !change.Accepted || change.Revision != 2 || change.Parent != 1 {
@@ -882,9 +886,8 @@ func TestFileUpdateFromSourceAcceptsBytesAndKeepsBackup(t *testing.T) {
 
 	third := []byte("published rules 3\n")
 	source.publish(third)
-	fresh := behaviorSoleChange(t, behaviorRun(t, root, Request{
-		Operation:  Update,
-		Paths:      []string{"config/rules.txt"},
+	fresh := behaviorSoleChange(t, behaviorRun(t, root, UpdateRequest{
+		Selection:  Paths{"config/rules.txt"},
 		FromSource: true,
 	}))
 	if fresh.After == nil || fresh.After.Hash() != behaviorDigest(third) {
@@ -900,15 +903,17 @@ func TestFileUpdateAllFailsAtomicallyThenSucceeds(t *testing.T) {
 	oldA, newA, oldB := []byte("rules a v1\n"), []byte("rules a v2\n"), []byte("rules b v1\n")
 	behaviorWrite(t, root, "config/a.txt", oldA, 0o644)
 	behaviorWrite(t, root, "config/b.txt", oldB, 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/a.txt"}})
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/b.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/a.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/b.txt"}})
 	behaviorWrite(t, root, "config/a.txt", newA, 0o644)
 	if err := os.Remove(filepath.Join(root, "config/b.txt")); err != nil {
 		t.Fatalf("remove tracked file: %v", err)
 	}
 
 	manifestBytes := behaviorRead(t, root, documentpkg.ManifestFilename)
-	behaviorRunErr(t, root, Request{Operation: Update, All: true})
+	behaviorRunErr(t, root, UpdateRequest{
+		Selection: All{},
+	})
 	behaviorRequireBytes(t, filepath.Join(root, documentpkg.ManifestFilename), manifestBytes)
 	behaviorRequireBytes(t, filepath.Join(root, "config/a.txt"), newA)
 	if events := behaviorHistory(t, root, ""); len(events) != 2 {
@@ -919,7 +924,9 @@ func TestFileUpdateAllFailsAtomicallyThenSucceeds(t *testing.T) {
 	}
 
 	behaviorWrite(t, root, "config/b.txt", oldB, 0o644)
-	result := behaviorRun(t, root, Request{Operation: Update, All: true})
+	result := behaviorRun(t, root, UpdateRequest{
+		Selection: All{},
+	})
 	if len(result.Event.Changes) != 2 {
 		t.Fatalf("bulk update returned %d changes, want 2", len(result.Event.Changes))
 	}
@@ -942,15 +949,15 @@ func TestFileRecoverAllSkipsPresenceOnlyEntries(t *testing.T) {
 	rules := []byte("accepted rules\n")
 	behaviorWrite(t, root, "config/a.txt", rules, 0o644)
 	behaviorWrite(t, root, "config/present.bin", []byte("marker\n"), 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/a.txt"}})
-	behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"config/present.bin"},
-		NoHash:    true,
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/a.txt"}})
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackPresence{}, Paths: []string{"config/present.bin"},
 	})
 	behaviorWrite(t, root, "config/a.txt", []byte("drifted\n"), 0o644)
 
-	result := behaviorRun(t, root, Request{Operation: Recover, All: true})
+	result := behaviorRun(t, root, RecoverRequest{
+		Selection: All{},
+	})
 	if len(result.Skipped) != 1 || result.Skipped[0] != "config/present.bin" {
 		t.Fatalf("bulk recovery skipped %v", result.Skipped)
 	}
@@ -971,17 +978,14 @@ func TestFileUpdateAllFromSourceSkipsEntriesWithoutURL(t *testing.T) {
 	source := newBehaviorSource(t, published)
 	behaviorWrite(t, root, "config/a.txt", []byte("working a\n"), 0o644)
 	behaviorWrite(t, root, "config/b.txt", []byte("working b\n"), 0o644)
-	behaviorRun(t, root, Request{
-		Operation:  Track,
-		Paths:      []string{"config/a.txt"},
-		RecoverURL: source.url("a.txt"),
+	behaviorRun(t, root, TrackRequest{
+		Policy: TrackRecoverable{URL: source.url("a.txt"), Drift: documentpkg.DriftAllowed}, Paths: []string{"config/a.txt"},
 	})
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/b.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/b.txt"}})
 	source.publish([]byte("fresh published rules\n"))
 
-	result := behaviorRun(t, root, Request{
-		Operation:  Update,
-		All:        true,
+	result := behaviorRun(t, root, UpdateRequest{
+		Selection:  All{},
 		FromSource: true,
 	})
 	if len(result.Skipped) != 1 || result.Skipped[0] != "config/b.txt" {
@@ -1024,7 +1028,7 @@ func TestFileTrackRejectsForbiddenPaths(t *testing.T) {
 				t.Fatalf("create server directory: %v", err)
 			}
 			before := behaviorRead(t, root, documentpkg.ManifestFilename)
-			behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{test.path}})
+			behaviorRunErr(t, root, TrackRequest{Paths: []string{test.path}})
 			behaviorRequireBytes(t, filepath.Join(root, documentpkg.ManifestFilename), before)
 			behaviorRequireBytes(t, filepath.Join(root, "config/retained.txt"), []byte("retained\n"))
 			behaviorRequireAbsent(t, root, ".lucy/history/files.jsonl")
@@ -1043,9 +1047,8 @@ func TestFileTrackRejectsDirectory(t *testing.T) {
 		}
 	}
 
-	err := behaviorRunErr(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"server"},
+	err := behaviorRunErr(t, root, TrackRequest{
+		Paths: []string{"server"},
 	})
 	if !strings.Contains(err.Error(), "is a directory") {
 		t.Fatalf("error = %v, want a directory rejection", err)
@@ -1054,9 +1057,8 @@ func TestFileTrackRejectsDirectory(t *testing.T) {
 		t.Fatalf("manifest declares %+v after a rejected request", declared)
 	}
 
-	result := behaviorRun(t, root, Request{
-		Operation: Track,
-		Paths:     []string{"config/*"},
+	result := behaviorRun(t, root, TrackRequest{
+		Paths: []string{"config/*"},
 	})
 	change := behaviorSoleChange(t, result)
 	if change.Path != "config/rules.json" || !change.Accepted {
@@ -1088,7 +1090,7 @@ func TestFileOperationsRejectPathsOutsideWorkspace(t *testing.T) {
 			filepath.Dir(sibling) + "/*",
 			".lucy/*",
 		} {
-			err := behaviorRunErr(t, root, Request{Operation: operation, Paths: []string{path}})
+			err := behaviorRunErr(t, root, behaviorRequest(operation, path))
 			if !strings.Contains(err.Error(), "workspace") &&
 				!strings.Contains(err.Error(), "reserved state") {
 				t.Fatalf("%s %q error = %v", operation, path, err)
@@ -1129,7 +1131,7 @@ func TestFileTrackRejectsSymlinkedPaths(t *testing.T) {
 	}
 
 	for _, path := range []string{"config/linked.txt", "outside/inside.txt", "internal/inside.txt"} {
-		behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{path}})
+		behaviorRunErr(t, root, TrackRequest{Paths: []string{path}})
 	}
 	behaviorRequireBytes(t, filepath.Join(root, "real/inside.txt"), []byte("inside\n"))
 	behaviorRequireBytes(t, filepath.Join(root, "outside/inside.txt"), inside)
@@ -1205,8 +1207,12 @@ func TestFileTrackRejectsConflictingChoices(t *testing.T) {
 	beforeManifest := behaviorRead(t, root, documentpkg.ManifestFilename)
 
 	for _, request := range []Request{
-		{Operation: Track, Paths: []string{path}, RecoverURL: "not-a-url"},
-		{Operation: Track, Paths: []string{path}, RecoverURL: "ftp://127.0.0.1/rules.txt"},
+		TrackRequest{
+			Policy: TrackRecoverable{URL: "not-a-url", Drift: documentpkg.DriftAllowed}, Paths: []string{path},
+		},
+		TrackRequest{
+			Policy: TrackRecoverable{URL: "ftp://127.0.0.1/rules.txt", Drift: documentpkg.DriftAllowed}, Paths: []string{path},
+		},
 	} {
 		behaviorRunErr(t, root, request)
 	}
@@ -1214,10 +1220,10 @@ func TestFileTrackRejectsConflictingChoices(t *testing.T) {
 	behaviorRequireBytes(t, filepath.Join(root, path), rules)
 	behaviorRequireAbsent(t, root, ".lucy/history/files.jsonl")
 
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{path}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{path}})
 	beforeManifest = behaviorRead(t, root, documentpkg.ManifestFilename)
 	beforeHistory := behaviorRead(t, root, ".lucy/history/files.jsonl")
-	behaviorRunErr(t, root, Request{Operation: Update, Paths: []string{path}, FromSource: true})
+	behaviorRunErr(t, root, UpdateRequest{Selection: Paths{path}, FromSource: true})
 	behaviorRequireBytes(t, filepath.Join(root, documentpkg.ManifestFilename), beforeManifest)
 	behaviorRequireBytes(t, filepath.Join(root, ".lucy/history/files.jsonl"), beforeHistory)
 	if declared := behaviorDeclared(t, root); len(declared) != 1 || declared[0].Hash() != behaviorDigest(rules) {
@@ -1248,7 +1254,7 @@ func TestFileTrackRejectsManagedOutputCollisions(t *testing.T) {
 		}
 		behaviorWrite(t, root, ".lucy/install.yaml", data, 0o600)
 
-		behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"generated/notes.txt"}})
+		behaviorRunErr(t, root, TrackRequest{Paths: []string{"generated/notes.txt"}})
 		behaviorRequireBytes(t, filepath.Join(root, "generated/notes.txt"), notes)
 		if declared := behaviorDeclared(t, root); len(declared) != 0 {
 			t.Fatalf("the collision still published a declaration: %+v", declared)
@@ -1264,7 +1270,7 @@ func TestFileTrackRejectsManagedOutputCollisions(t *testing.T) {
 			t.Fatalf("write lock: %v", err)
 		}
 
-		behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"server/server.jar"}})
+		behaviorRunErr(t, root, TrackRequest{Paths: []string{"server/server.jar"}})
 		behaviorRequireBytes(t, filepath.Join(root, "server/server.jar"), core)
 		if declared := behaviorDeclared(t, root); len(declared) != 0 {
 			t.Fatalf("the collision still published a declaration: %+v", declared)
@@ -1291,7 +1297,7 @@ func TestFileTrackRejectsManagedOutputCollisions(t *testing.T) {
 			t.Fatalf("write lock: %v", err)
 		}
 
-		behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"server/mods/sodium.jar"}})
+		behaviorRunErr(t, root, TrackRequest{Paths: []string{"server/mods/sodium.jar"}})
 		behaviorRequireBytes(t, filepath.Join(root, "server/mods/sodium.jar"), jar)
 	})
 }
@@ -1320,7 +1326,7 @@ func TestDisabledPackageLeavesFolderAvailable(t *testing.T) {
 	}
 	behaviorWrite(t, root, "server/mods/notes.txt", []byte("handwritten note\n"), 0o644)
 
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"server/mods/notes.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"server/mods/notes.txt"}})
 
 	status := behaviorStatus(t, root, "server/mods/notes.txt")
 	if status.State != "matching" {
@@ -1339,7 +1345,7 @@ func TestFileCommandsPreserveDocumentModes(t *testing.T) {
 	if err := documentpkg.LockFile(root).Write(behaviorLock(t, root, []byte("core bytes\n"))); err != nil {
 		t.Fatalf("write lock: %v", err)
 	}
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/rules.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/rules.txt"}})
 	modes := make(map[string]os.FileMode)
 	for _, name := range []string{documentpkg.ManifestFilename, documentpkg.LockFilename} {
 		if err := os.Chmod(filepath.Join(root, name), 0o640); err != nil {
@@ -1355,7 +1361,7 @@ func TestFileCommandsPreserveDocumentModes(t *testing.T) {
 		}
 	}
 	behaviorWrite(t, root, "config/extra.txt", []byte("extra note\n"), 0o644)
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"config/extra.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"config/extra.txt"}})
 	for _, name := range []string{documentpkg.ManifestFilename, documentpkg.LockFilename} {
 		info, err := os.Stat(filepath.Join(root, name))
 		if err != nil {
@@ -1453,7 +1459,7 @@ func TestFileRootRelativeMCDRWrapperLayout(t *testing.T) {
 	notes := []byte("wrapper note\n")
 	behaviorWrite(t, root, "wrapper-notes.txt", notes, 0o644)
 
-	behaviorRun(t, root, Request{Operation: Track, Paths: []string{"wrapper-notes.txt"}})
+	behaviorRun(t, root, TrackRequest{Paths: []string{"wrapper-notes.txt"}})
 
 	status := behaviorStatus(t, root, "wrapper-notes.txt")
 	if status.State != "matching" {
@@ -1464,7 +1470,7 @@ func TestFileRootRelativeMCDRWrapperLayout(t *testing.T) {
 		t.Fatalf("unexpected declaration set: %+v", declared)
 	}
 	behaviorWrite(t, root, "run-mcdr.sh", []byte("#!/bin/sh\n"), 0o755)
-	behaviorRunErr(t, root, Request{Operation: Track, Paths: []string{"run-mcdr.sh"}})
+	behaviorRunErr(t, root, TrackRequest{Paths: []string{"run-mcdr.sh"}})
 	if declared := behaviorDeclared(t, root); len(declared) != 1 {
 		t.Fatalf("the wrapper collision changed the declaration set: %+v", declared)
 	}

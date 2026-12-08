@@ -14,18 +14,11 @@ import (
 // CorePath returns the server-relative path where the method keeps the core
 // artifact unchanged, or an empty path when it keeps no copy.
 func CorePath(locked document.LockedServer) (string, error) {
-	switch locked.Bootstrap {
-	case serverpkg.BootstrapMethodVanilla, serverpkg.BootstrapMethodPaperclip:
-		return "server.jar", nil
-	case serverpkg.BootstrapMethodFabric:
-		return fabricLoaderPath(locked.CoreVersion.String())
-	case serverpkg.BootstrapMethodQuilt:
-		return quiltLoaderPath(locked.CoreVersion.String())
-	case serverpkg.BootstrapMethodForge:
-		return "", nil
-	default:
-		return "", locked.Bootstrap.Validate()
+	contract, err := methodContractFor(locked.Bootstrap)
+	if err != nil {
+		return "", err
 	}
+	return contract.corePath(locked)
 }
 
 // InputPath places one locked input in the server tree of method. The lock
@@ -33,6 +26,14 @@ func CorePath(locked document.LockedServer) (string, error) {
 // follow the Maven layout under libraries/. The Mojang server jar lands where
 // the method's launcher or patcher reads it.
 func InputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string, error) {
+	contract, err := methodContractFor(method)
+	if err != nil {
+		return "", err
+	}
+	return contract.inputPath(method, input)
+}
+
+func inputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string, error) {
 	var placed string
 	switch {
 	case input.Provider == catalog.ProviderMaven:
@@ -74,7 +75,7 @@ func inputPaths(server document.LockedServer) ([]string, error) {
 	paths := make([]string, len(server.Inputs))
 	seen := make(map[string]bool, len(server.Inputs))
 	for i, input := range server.Inputs {
-		placed, err := InputPath(server.Bootstrap, input)
+		placed, err := inputPath(server.Bootstrap, input)
 		if err != nil {
 			return nil, err
 		}

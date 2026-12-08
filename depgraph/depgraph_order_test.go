@@ -13,37 +13,47 @@ func TestOrderedArtifacts(t *testing.T) {
 		environment = server.EnvironmentServer
 		ecosystem   = catalog.EcosystemFabric
 	)
-	artifact := func(id string) *Node {
-		return &Node{
-			ID:          id,
+	artifact := func(id string) *ArtifactNode {
+		return &ArtifactNode{
+			Provider:    catalog.ProviderModrinth,
+			ProjectID:   id,
 			Environment: environment,
 			Ecosystem:   ecosystem,
 		}
 	}
-	module := func(owner *Node, id string) *Node {
-		return &Node{
+	module := func(owner *ArtifactNode, id string) *ModuleNode {
+		return &ModuleNode{
 			ID:          id,
-			Artifact:    owner.ID,
+			Artifact:    owner.Coordinate(),
 			Environment: environment,
 			Ecosystem:   ecosystem,
-			Module:      true,
 		}
 	}
-	link := func(parent, child *Node) {
-		parent.Children = append(parent.Children, child)
-		child.Parents = append(child.Parents, parent)
+	link := func(parent, child Node) {
+		switch parent := parent.(type) {
+		case *ArtifactNode:
+			parent.Children = append(parent.Children, child)
+		case *ModuleNode:
+			parent.Children = append(parent.Children, child)
+		}
+		switch child := child.(type) {
+		case *ArtifactNode:
+			child.Parents = append(child.Parents, parent)
+		case *ModuleNode:
+			child.Parents = append(child.Parents, parent)
+		}
 	}
-	buildGraph := func(nodes ...*Node) *Graph {
-		built := &Graph{Nodes: make(map[string]*Node, len(nodes))}
+	buildGraph := func(nodes ...Node) *Graph {
+		built := &Graph{Nodes: make(map[string]Node, len(nodes))}
 		for _, node := range nodes {
 			built.Nodes[node.Key()] = node
 		}
 		return built
 	}
-	ids := func(nodes []*Node) []string {
+	ids := func(nodes []*ArtifactNode) []string {
 		ids := make([]string, 0, len(nodes))
 		for _, node := range nodes {
-			ids = append(ids, node.ID)
+			ids = append(ids, node.Identifier())
 		}
 		return ids
 	}
@@ -79,10 +89,10 @@ func TestOrderedArtifacts(t *testing.T) {
 	}
 
 	t.Run("module provider precedes its dependent", func(t *testing.T) {
-		provider := artifact("modrinth:provider")
+		provider := artifact("provider")
 		providerAPI := module(provider, "provider-api")
 		providerDeep := module(provider, "provider-deep")
-		dependent := artifact("modrinth:dependent")
+		dependent := artifact("dependent")
 		dependentModule := module(dependent, "dependent")
 
 		// The provider ships a second module, so the provider artifact is not
@@ -101,21 +111,21 @@ func TestOrderedArtifacts(t *testing.T) {
 			dependent,
 			dependentModule,
 		))
-		requireBefore(t, order, provider.ID, dependent.ID)
+		requireBefore(t, order, provider.Identifier(), dependent.Identifier())
 	})
 
 	t.Run("direct artifact edge is preserved", func(t *testing.T) {
-		provider := artifact("modrinth:provider")
-		dependent := artifact("modrinth:dependent")
+		provider := artifact("provider")
+		dependent := artifact("dependent")
 		link(dependent, provider)
 
 		order := stableArtifacts(t, buildGraph(provider, dependent))
-		requireBefore(t, order, provider.ID, dependent.ID)
+		requireBefore(t, order, provider.Identifier(), dependent.Identifier())
 	})
 
 	t.Run("cycle still lists every artifact once", func(t *testing.T) {
-		provider := artifact("modrinth:provider")
-		dependent := artifact("modrinth:dependent")
+		provider := artifact("provider")
+		dependent := artifact("dependent")
 		link(dependent, provider)
 		link(provider, dependent)
 

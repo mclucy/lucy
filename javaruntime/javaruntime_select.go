@@ -3,6 +3,8 @@ package javaruntime
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"sort"
@@ -13,16 +15,6 @@ import (
 	"github.com/mclucy/lucy/internal/toolchain"
 	"github.com/mclucy/lucy/java"
 	"github.com/mclucy/lucy/log"
-)
-
-// Source names how a Java runtime was selected.
-type Source string
-
-const (
-	// SourceConfigured means configuration selects the runtime.
-	SourceConfigured Source = "configured"
-	// SourceInstalled means Lucy picked the runtime among the installed ones.
-	SourceInstalled Source = "installed"
 )
 
 // Runtime is one installed Java runtime.
@@ -37,7 +29,7 @@ type Runtime struct {
 
 // Build names the build of r for people, for example "Eclipse Temurin" or
 // "Homebrew".
-func (r *Runtime) Build() string {
+func (r Runtime) Build() string {
 	if r.Distribution != java.DistributionAny {
 		return r.Distribution.Title()
 	}
@@ -47,38 +39,126 @@ func (r *Runtime) Build() string {
 	return "unbranded"
 }
 
+// Target is the Java major version and distribution that meet a requirement.
+type Target struct {
+	Major        int               `json:"major"`
+	Distribution java.Distribution `json:"distribution,omitempty"`
+}
+
 // Check reports the Java runtime that a server runs on and how the runtime
 // misses the requirement of the server.
-type Check struct {
-	// Runtime is nil when no usable runtime exists.
-	Runtime *Runtime `json:"runtime,omitempty"`
-	Source  Source   `json:"source,omitempty"`
-	// ConfiguredHome names the selected home, even when it is not usable.
-	ConfiguredHome string `json:"configured_home,omitempty"`
-	ConfigPath     string `json:"config_path,omitempty"`
-	// Target is the major version that meets the requirement.
-	Target       int               `json:"target"`
-	Distribution java.Distribution `json:"distribution,omitempty"`
-	// Problems describe each way the selection misses the requirement.
-	Problems []string `json:"problems,omitempty"`
+//
+//sumtype:decl
+type Check interface {
+	isCheck()
+	// Satisfied reports whether a usable runtime meets the requirement.
+	Satisfied() bool
+	// Executable returns the java executable of the selected runtime, or "".
+	Executable() string
+	// Selected returns the selected runtime, or false when none is usable.
+	Selected() (Runtime, bool)
+	// Problems lists each way the selection misses the requirement.
+	Problems() []string
+	// Target returns the major version and distribution that meet the
+	// requirement.
+	Target() Target
 }
 
-// Satisfied reports whether a runtime exists and meets the requirement.
-func (c *Check) Satisfied() bool {
-	return c != nil && c.Runtime != nil && len(c.Problems) == 0
-}
-
-// Executable returns the java executable of the selected runtime, or "" when
-// no runtime is usable.
-func (c *Check) Executable() string {
-	if c == nil || c.Runtime == nil {
-		return ""
-	}
-	return c.Runtime.Executable
-}
-
-// Configured names the Java home that configuration selects.
+// Configured is the selection that machine configuration makes. Runtime is
+// the zero Runtime when the configured home is not usable.
 type Configured struct {
+	Home       string   `json:"home"`
+	ConfigPath string   `json:"config_path"`
+	Runtime    Runtime  `json:"runtime,omitzero"`
+	Misses     []string `json:"problems,omitempty"`
+	Goal       Target   `json:"target"`
+}
+
+// Installed is the closest installed runtime to the requirement.
+type Installed struct {
+	Runtime Runtime  `json:"runtime"`
+	Misses  []string `json:"problems,omitempty"`
+	Goal    Target   `json:"target"`
+}
+
+// Unavailable reports that no usable runtime is installed.
+type Unavailable struct {
+	Misses []string `json:"problems,omitempty"`
+	Goal   Target   `json:"target"`
+}
+
+func (Configured) isCheck()  {}
+func (Installed) isCheck()   {}
+func (Unavailable) isCheck() {}
+
+func (c Configured) Satisfied() bool {
+	return c.Runtime.Executable != "" && len(c.Misses) == 0
+}
+func (c Configured) Executable() string { return c.Runtime.Executable }
+func (c Configured) Selected() (Runtime, bool) {
+	return c.Runtime, c.Runtime.Executable != ""
+}
+func (c Configured) Problems() []string { return c.Misses }
+func (c Configured) Target() Target     { return c.Goal }
+
+func (c Installed) Satisfied() bool           { return len(c.Misses) == 0 }
+func (c Installed) Executable() string        { return c.Runtime.Executable }
+func (c Installed) Selected() (Runtime, bool) { return c.Runtime, true }
+func (c Installed) Problems() []string        { return c.Misses }
+func (c Installed) Target() Target            { return c.Goal }
+
+func (Unavailable) Satisfied() bool           { return false }
+func (Unavailable) Executable() string        { return "" }
+func (Unavailable) Selected() (Runtime, bool) { return Runtime{}, false }
+func (u Unavailable) Problems() []string      { return u.Misses }
+func (u Unavailable) Target() Target          { return u.Goal }
+
+func (c Configured) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind       string   `json:"kind"`
+		Home       string   `json:"home"`
+		ConfigPath string   `json:"config_path"`
+		Runtime    Runtime  `json:"runtime,omitzero"`
+		Problems   []string `json:"problems,omitempty"`
+		Target     Target   `json:"target"`
+	}{
+		Kind:       "configured",
+		Home:       c.Home,
+		ConfigPath: c.ConfigPath,
+		Runtime:    c.Runtime,
+		Problems:   c.Misses,
+		Target:     c.Goal,
+	})
+}
+
+func (c Installed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind     string   `json:"kind"`
+		Runtime  Runtime  `json:"runtime"`
+		Problems []string `json:"problems,omitempty"`
+		Target   Target   `json:"target"`
+	}{
+		Kind:     "installed",
+		Runtime:  c.Runtime,
+		Problems: c.Misses,
+		Target:   c.Goal,
+	})
+}
+
+func (u Unavailable) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, struct {
+		Kind     string   `json:"kind"`
+		Problems []string `json:"problems,omitempty"`
+		Target   Target   `json:"target"`
+	}{
+		Kind:     "unavailable",
+		Problems: u.Misses,
+		Target:   u.Goal,
+	})
+}
+
+// Config names the Java home that machine configuration selects.
+type Config struct {
 	Home       string
 	ConfigPath string
 }
@@ -86,61 +166,74 @@ type Configured struct {
 // Select honors a configured Java home without fallback. Otherwise it picks the
 // installed runtime that misses the fewest constraints, preferring the oldest
 // major version that meets the Mojang advisory.
-func Select(ctx context.Context, configured Configured, req Requirement, logger *log.Logger, additionalHomes ...string) (*Check, error) {
-	check := &Check{
-		Target:       req.Target(),
-		Distribution: req.Distribution,
-	}
+func Select(
+	ctx context.Context,
+	configured Config,
+	req Requirement,
+	logger *log.Logger,
+	additionalHomes ...string,
+) (Check, error) {
+	goal := Target{Major: req.Target(), Distribution: req.Distribution}
 	if configured.Home != "" {
-		check.Source = SourceConfigured
-		check.ConfiguredHome = configured.Home
-		check.ConfigPath = configured.ConfigPath
 		installation, err := toolchain.ProbeJava(ctx, configured.Home)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			check.Problems = append(check.Problems, fmt.Sprintf(
-				"%s selects %s, which is not a usable Java runtime: %v",
-				configured.ConfigPath,
-				configured.Home,
-				err,
-			))
-			return check, nil
+			return Configured{
+				Home:       configured.Home,
+				ConfigPath: configured.ConfigPath,
+				Misses: []string{fmt.Sprintf(
+					"%s selects %s, which is not a usable Java runtime: %v",
+					configured.ConfigPath,
+					configured.Home,
+					err,
+				)},
+				Goal: goal,
+			}, nil
 		}
-		check.Runtime = runtimeOf(installation)
-		check.Problems = append(conflicts(req), req.Misses(check.Runtime)...)
+		runtime := runtimeOf(installation)
 		logger.Debug(
 			"java selected",
-			"home", check.Runtime.Home,
-			"major", check.Runtime.Major,
+			"home", runtime.Home,
+			"major", runtime.Major,
 			"reason", "configuration selects it",
 		)
-		return check, nil
+		return Configured{
+			Home:       configured.Home,
+			ConfigPath: configured.ConfigPath,
+			Runtime:    runtime,
+			Misses:     append(conflicts(req), req.Misses(runtime)...),
+			Goal:       goal,
+		}, nil
 	}
-	runtimes, err := Installed(ctx, logger, additionalHomes...)
+	runtimes, err := Discover(ctx, logger, additionalHomes...)
 	if err != nil {
 		return nil, err
 	}
 	if len(runtimes) == 0 {
-		check.Problems = append(check.Problems, "no Java runtime is installed")
-		return check, nil
+		return Unavailable{
+			Misses: []string{"no Java runtime is installed"},
+			Goal:   goal,
+		}, nil
 	}
-	check.Source = SourceInstalled
-	check.Runtime = Choose(req, runtimes)
-	check.Problems = append(conflicts(req), req.Misses(check.Runtime)...)
+	runtime := Choose(req, runtimes)
 	logger.Debug(
 		"java selected",
-		"home", check.Runtime.Home,
-		"major", check.Runtime.Major,
-		"problems", len(check.Problems),
+		"home", runtime.Home,
+		"major", runtime.Major,
+		"problems", len(req.Misses(runtime)),
 		"reason", "closest installed runtime to the requirement",
 	)
-	return check, nil
+	return Installed{
+		Runtime: runtime,
+		Misses:  append(conflicts(req), req.Misses(runtime)...),
+		Goal:    goal,
+	}, nil
 }
 
-// Installed includes explicitly supplied homes in ordinary machine discovery.
-func Installed(ctx context.Context, logger *log.Logger, additionalHomes ...string) ([]Runtime, error) {
+// Discover includes explicitly supplied homes in ordinary machine discovery.
+func Discover(ctx context.Context, logger *log.Logger, additionalHomes ...string) ([]Runtime, error) {
 	inventory, err := toolchain.DiscoverJava(ctx, additionalHomes...)
 	if err != nil {
 		return nil, err
@@ -150,7 +243,7 @@ func Installed(ctx context.Context, logger *log.Logger, additionalHomes ...strin
 	}
 	runtimes := make([]Runtime, 0, len(inventory.Java))
 	for _, installation := range inventory.Java {
-		runtimes = append(runtimes, *runtimeOf(installation))
+		runtimes = append(runtimes, runtimeOf(installation))
 	}
 	return runtimes, nil
 }
@@ -158,19 +251,19 @@ func Installed(ctx context.Context, logger *log.Logger, additionalHomes ...strin
 // Choose returns the runtime that misses the fewest parts of req. Among
 // equal runtimes it prefers one that meets the Mojang advisory, then the
 // oldest major version, then the newest update. runtimes must not be empty.
-func Choose(req Requirement, runtimes []Runtime) *Runtime {
+func Choose(req Requirement, runtimes []Runtime) Runtime {
 	ranked := slices.Clone(runtimes)
 	sort.SliceStable(ranked, func(i, j int) bool {
 		a, b := &ranked[i], &ranked[j]
 		return cmp.Or(
-			cmp.Compare(len(req.Misses(a)), len(req.Misses(b))),
+			cmp.Compare(len(req.Misses(*a)), len(req.Misses(*b))),
 			compareBool(a.Major < req.Advisory, b.Major < req.Advisory),
 			cmp.Compare(a.Major, b.Major),
 			compareVersions(b.Version, a.Version),
 			cmp.Compare(a.Home, b.Home),
 		) < 0
 	})
-	return &ranked[0]
+	return ranked[0]
 }
 
 // conflicts reports a requirement that no Java version meets.
@@ -180,17 +273,17 @@ func conflicts(req Requirement) []string {
 	}
 	sources := make([]string, len(req.Constraints))
 	for i, c := range req.Constraints {
-		sources[i] = c.Source + " (" + c.Expression + ")"
+		sources[i] = c.Source() + " (" + c.Expression() + ")"
 	}
 	return []string{"no Java version meets every requirement: " + strings.Join(sources, ", ")}
 }
 
 // Misses describes each way runtime misses r. An empty result means runtime
 // meets r.
-func (r Requirement) Misses(runtime *Runtime) []string {
+func (r Requirement) Misses(runtime Runtime) []string {
 	var found []string
 	for _, c := range r.Unmet(runtime.Major) {
-		found = append(found, c.miss(runtime.Major))
+		found = append(found, c.Miss(runtime.Major))
 	}
 	if !r.Distribution.Accepts(runtime.Distribution) {
 		found = append(found, fmt.Sprintf(
@@ -204,8 +297,8 @@ func (r Requirement) Misses(runtime *Runtime) []string {
 	return found
 }
 
-func runtimeOf(installation toolchain.JavaInstallation) *Runtime {
-	return &Runtime{
+func runtimeOf(installation toolchain.JavaInstallation) Runtime {
+	return Runtime{
 		Home:         installation.Home,
 		Executable:   installation.Java,
 		Version:      installation.Version,

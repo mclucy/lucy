@@ -129,10 +129,7 @@ func TestFileCommandsPreserveRuntimePinsAndReceipt(t *testing.T) {
 
 	rules := []byte("server rules v1\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Track,
-		Paths:     []string{"config/rules.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
 	current, err := document.LockFile(root).Read()
@@ -167,10 +164,7 @@ func TestFileCommandsPreserveRuntimePinsAndReceipt(t *testing.T) {
 		}
 	}
 	operationTestWrite(t, root, "config/extra.txt", []byte("extra note\n"), 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Track,
-		Paths:     []string{"config/extra.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/extra.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
 		t.Fatalf("track second file: %v", err)
 	}
 	for _, name := range []string{document.ManifestFilename, document.LockFilename} {
@@ -229,10 +223,7 @@ func TestInstallProvisionsMissingTrackedFileFromCAS(t *testing.T) {
 	tracker, _, service := compositeServices(t)
 	rules := []byte("server rules v2\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Track,
-		Paths:     []string{"config/rules.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
 	coreInfo, err := os.Stat(filepath.Join(root, "server", "server.jar"))
@@ -278,16 +269,10 @@ func TestInstallReportsImmutableDriftWithoutRestoring(t *testing.T) {
 	tracker, _, service := compositeServices(t)
 	rules := []byte("server rules v3\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Track,
-		Paths:     []string{"config/rules.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Lock,
-		Paths:     []string{"config/rules.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.LockRequest{Paths: []string{"config/rules.txt"}}); err != nil {
 		t.Fatalf("lock file: %v", err)
 	}
 	coreInfo, err := os.Stat(filepath.Join(root, "server", "server.jar"))
@@ -345,16 +330,10 @@ func TestFileOnlyChangeKeepsStaleLockStale(t *testing.T) {
 
 	rules := []byte("server rules v4\n")
 	operationTestWrite(t, root, "config/rules.txt", rules, 0o644)
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Track,
-		Paths:     []string{"config/rules.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.TrackRequest{Paths: []string{"config/rules.txt"}, Policy: filetrack.TrackObserved{}}); err != nil {
 		t.Fatalf("track file: %v", err)
 	}
-	if _, err := tracker.Run(t.Context(), root, filetrack.Request{
-		Operation: filetrack.Lock,
-		Paths:     []string{"config/rules.txt"},
-	}); err != nil {
+	if _, err := tracker.Run(t.Context(), root, filetrack.LockRequest{Paths: []string{"config/rules.txt"}}); err != nil {
 		t.Fatalf("lock file: %v", err)
 	}
 

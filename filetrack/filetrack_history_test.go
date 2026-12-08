@@ -273,28 +273,25 @@ func TestHistoryRevisionNavigation(t *testing.T) {
 		t.Fatalf("currentRevision(first) = %+v, want no current revision", got)
 	}
 
-	revision, err := revertRevision(events, "a.txt", secondHash, "", 0)
+	revision, err := revertRevision(events, "a.txt", secondHash, Previous{})
 	if err != nil || revision.hash != firstHash {
 		t.Fatalf("previous revision = %+v, %v", revision, err)
 	}
-	revision, err = revertRevision(events, "a.txt", secondHash, firstHash, 0)
+	revision, err = revertRevision(events, "a.txt", secondHash, RevertHash{Digest: behaviorDigestValue(firstHash)})
 	if err != nil || revision.hash != firstHash {
 		t.Fatalf("hash revision = %+v, %v", revision, err)
 	}
-	revision, err = revertRevision(events, "a.txt", secondHash, "", 1)
+	revision, err = revertRevision(events, "a.txt", secondHash, Revision{Sequence: 1})
 	if err != nil || revision.hash != firstHash {
 		t.Fatalf("sequence revision = %+v, %v", revision, err)
 	}
-	if _, err := revertRevision(events, "a.txt", secondHash, firstHash, 1); err == nil {
-		t.Fatal("revertRevision accepted hash and revision together")
-	}
-	if _, err := revertRevision(events, "a.txt", secondHash, behaviorDigest([]byte("missing")), 0); err == nil {
+	if _, err := revertRevision(events, "a.txt", secondHash, RevertHash{Digest: behaviorDigestValue(behaviorDigest([]byte("missing")))}); err == nil {
 		t.Fatal("revertRevision accepted an unknown hash")
 	}
-	if _, err := revertRevision(events, "a.txt", secondHash, "", 3); err == nil {
+	if _, err := revertRevision(events, "a.txt", secondHash, Revision{Sequence: 3}); err == nil {
 		t.Fatal("revertRevision accepted an unknown revision")
 	}
-	if _, err := revertRevision([]Event{first}, "a.txt", firstHash, "", 0); err == nil {
+	if _, err := revertRevision([]Event{first}, "a.txt", firstHash, Previous{}); err == nil {
 		t.Fatal("revertRevision accepted a revision without a parent")
 	}
 }

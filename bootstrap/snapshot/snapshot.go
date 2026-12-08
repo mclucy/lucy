@@ -1,50 +1,28 @@
 // Package snapshot identifies reusable bootstrap output trees and describes
 // their contents independently of any one workspace. It computes the recipe
-// key, validates a manifest, and defines the storage contract that the
-// artifact store implements. It never decides ownership, runs a bootstrap
+// key and validates a manifest. It never decides ownership, runs a bootstrap
 // method, or encodes a method's file layout.
 package snapshot
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"hash"
 	"path/filepath"
 	"strings"
 
+	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/buildid"
-	"github.com/mclucy/lucy/linkmode"
 )
-
-// Entry describes one runtime-zone or seed-zone file of a bootstrap output.
-// Policy and Role keep their bootstrap package words as opaque labels; this
-// package does not interpret them.
-type Entry struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Mode   uint32 `json:"mode"`
-	Policy string `json:"policy"`
-	Role   string `json:"role"`
-}
 
 // Snapshot is one stored bootstrap output set addressed by its recipe key.
 // The key covers the Lucy build, so the manifest encoding needs no version.
 type Snapshot struct {
-	Key     cas.Digest `json:"key"`
-	Entries []Entry    `json:"entries"`
-}
-
-// Store persists snapshot manifests and their file contents. The artifact
-// store implements it; installation wires it. A lookup miss is not an error.
-// RestoreSnapshot places each entry with link and verifies its digest.
-type Store interface {
-	LookupSnapshot(ctx context.Context, key cas.Digest) (Snapshot, bool, error)
-	SaveSnapshot(ctx context.Context, snap Snapshot, sourceDir string) error
-	RestoreSnapshot(ctx context.Context, snap Snapshot, destination string, link linkmode.Mode) error
+	Key     cas.Digest         `json:"key"`
+	Entries []bootstrap.Output `json:"entries"`
 }
 
 // Key computes the recipe identity of a locked server: H(Lucy build, method,
@@ -142,29 +120,32 @@ func (s Snapshot) Validate() error {
 		if err := ValidateEntry(entry); err != nil {
 			return fmt.Errorf("snapshot entry %d: %w", i, err)
 		}
-		if seen[entry.Path] {
-			return fmt.Errorf("snapshot entry %d repeats path %q", i, entry.Path)
+		if seen[entry.ServerPath] {
+			return fmt.Errorf("snapshot entry %d repeats path %q", i, entry.ServerPath)
 		}
-		seen[entry.Path] = true
+		seen[entry.ServerPath] = true
 	}
 	return nil
 }
 
 // ValidateEntry rejects one entry that cannot be restored safely.
-func ValidateEntry(entry Entry) error {
-	path := filepath.FromSlash(entry.Path)
-	if entry.Path == "" || entry.Path == "." || filepath.IsAbs(path) ||
-		filepath.ToSlash(filepath.Clean(path)) != entry.Path {
-		return fmt.Errorf("path %q is not a canonical server-relative path", entry.Path)
+func ValidateEntry(entry bootstrap.Output) error {
+	path := filepath.FromSlash(entry.ServerPath)
+	if entry.ServerPath == "" || entry.ServerPath == "." || filepath.IsAbs(path) ||
+		filepath.ToSlash(filepath.Clean(path)) != entry.ServerPath {
+		return fmt.Errorf("path %q is not a canonical server-relative path", entry.ServerPath)
 	}
 	if err := document.SafeRelativePath(path); err != nil {
 		return err
 	}
 	if _, err := cas.ParseDigest("sha256:" + strings.ToLower(entry.SHA256)); err != nil {
-		return fmt.Errorf("path %q has an invalid sha256 digest %q", entry.Path, entry.SHA256)
+		return fmt.Errorf("path %q has an invalid sha256 digest %q", entry.ServerPath, entry.SHA256)
 	}
 	if entry.Mode > 0o777 {
-		return fmt.Errorf("path %q has unsupported mode %#o", entry.Path, entry.Mode)
+		return fmt.Errorf("path %q has unsupported mode %#o", entry.ServerPath, entry.Mode)
+	}
+	if !entry.Zone.Valid() {
+		return fmt.Errorf("path %q has unknown zone %q", entry.ServerPath, entry.Zone)
 	}
 	return nil
 }

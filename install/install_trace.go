@@ -68,19 +68,25 @@ func (t *Trace) ReportPhaseProgress(name string, count, total int) {
 // bootstrapProgress adapts the bootstrap package's callback shape to this
 // operation's trace without either package importing the other.
 func (t *Trace) bootstrapProgress() bootstrap.Progress {
-	return bootstrap.Progress{
-		PhaseStarted: func(name string) { t.phaseStarted(name) },
-		PhaseProgress: func(name string, count, total int) {
-			t.progressPhase(name, count, total)
-		},
-		PhaseDone: func(name string, elapsed time.Duration, count, total int) {
+	if t == nil {
+		return nil
+	}
+	started := make(map[string]time.Time)
+	return func(stage string, done, total int) {
+		switch {
+		case done <= 0:
+			started[stage] = time.Now()
+			t.phaseStarted(stage)
+		case done >= total:
 			t.phaseDone(PhaseInfo{
-				Name:    name,
-				Elapsed: elapsed,
-				Count:   count,
+				Name:    stage,
+				Elapsed: time.Since(started[stage]),
+				Count:   total,
 				Total:   total,
 			})
-		},
+		default:
+			t.progressPhase(stage, done, total)
+		}
 	}
 }
 

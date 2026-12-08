@@ -11,12 +11,28 @@ import (
 // pending journal needs no runtime check; replay itself performs the mandatory
 // inactivity check before any mutation.
 func RecoverInstall(root string, logger *log.Logger) error {
-	journal, err := workspacewrite.ReadInstallJournal(root)
+	journal, err := workspacewrite.ReadJournal(root)
 	if err != nil {
-		return err
+		var legacy *workspacewrite.InstallJournal
+		legacy, err = workspacewrite.ReadInstallJournal(root)
+		if err != nil {
+			return err
+		}
+		if legacy == nil {
+			return nil
+		}
+		return workspacewrite.ReplayInstallJournal(
+			root,
+			legacy,
+			logger,
+			CheckInactive,
+		)
 	}
 	if journal == nil {
 		return nil
 	}
-	return workspacewrite.ReplayInstallJournal(root, journal, logger, CheckInactive)
+	if err := CheckInactive(root, "recovering an interrupted workspace transaction"); err != nil {
+		return err
+	}
+	return workspacewrite.ReplayJournal(root, journal, logger)
 }

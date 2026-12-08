@@ -186,9 +186,8 @@ func TestInstallRenderReportsWarnings(t *testing.T) {
 
 			result := &install.Result{
 				Warnings: []error{errors.New("result warning"), nil},
-				Java: &javaruntime.Check{
-					Source:   javaruntime.SourceConfigured,
-					Problems: []string{"Java 17 is too old"},
+				Java: javaruntime.Configured{
+					Misses: []string{"Java 17 is too old"},
 				},
 				Diagnostics: []filetrack.Diagnostic{{
 					Path:    "server.jar",

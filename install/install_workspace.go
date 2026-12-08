@@ -76,7 +76,7 @@ type (
 		// ProvisionJava runs before staging when the selected runtime misses
 		// the requirement. It returns the installed home when ordinary
 		// discovery cannot find it; selection then verifies the runtime again.
-		ProvisionJava func(ctx context.Context, requirement javaruntime.Requirement, check *javaruntime.Check) (string, error)
+		ProvisionJava func(ctx context.Context, requirement javaruntime.Requirement, check javaruntime.Check) (string, error)
 		// Materialize, when non-nil, supplies artifact bytes for this
 		// operation instead of the configured cache and network. The returned
 		// path must exist; installation recomputes its digests and verifies
@@ -536,15 +536,7 @@ func restoredServerOutputs(
 	}
 	outputs := make(map[string]bootstrap.Output, len(snap.Entries))
 	for _, entry := range snap.Entries {
-		path := filepath.ToSlash(filepath.Join(server.Directory, filepath.FromSlash(entry.Path)))
-		outputs[path] = bootstrap.Output{
-			Path:       path,
-			ServerPath: entry.Path,
-			SHA256:     entry.SHA256,
-			Mode:       entry.Mode,
-			Policy:     bootstrap.OutputPolicy(entry.Policy),
-			Role:       bootstrap.MaterialRole(entry.Role),
-		}
+		outputs[entry.WorkspacePath(server.Directory)] = entry
 	}
 	return outputs, nil
 }
@@ -556,13 +548,13 @@ func stagedServerOutputs(stage string, server document.LockedServer) (map[string
 	if err != nil {
 		return nil, err
 	}
-	return indexServerOutputs(stagedOutputs), nil
+	return indexServerOutputs(stagedOutputs, server.Directory), nil
 }
 
-func indexServerOutputs(stagedOutputs []bootstrap.Output) map[string]bootstrap.Output {
+func indexServerOutputs(stagedOutputs []bootstrap.Output, directory string) map[string]bootstrap.Output {
 	outputs := make(map[string]bootstrap.Output, len(stagedOutputs))
 	for _, output := range stagedOutputs {
-		outputs[output.Path] = output
+		outputs[output.WorkspacePath(directory)] = output
 	}
 	return outputs
 }
@@ -621,14 +613,12 @@ func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	launcher := filepath.ToSlash(filepath.Join(directory, "run-mcdr.sh"))
 	return map[string]bootstrap.Output{
 		config: {
-			Path:   config,
-			Policy: bootstrap.PolicySeed,
-			Role:   bootstrap.RoleRuntime,
+			ServerPath: strings.TrimPrefix(config, directory+"/"),
+			Zone:       bootstrap.ZoneSeed,
 		},
 		launcher: {
-			Path:   launcher,
-			Policy: bootstrap.PolicyManaged,
-			Role:   bootstrap.RoleRuntime,
+			ServerPath: strings.TrimPrefix(launcher, directory+"/"),
+			Zone:       bootstrap.ZoneManaged,
 		},
 	}
 }
@@ -748,10 +738,10 @@ func rejectSharedDestinations(
 	resolved *document.Lock,
 	stagedOutputs map[string]bootstrap.Output,
 ) error {
-	outputs := make(map[string][]bootstrap.Output, len(stagedOutputs))
-	for _, output := range stagedOutputs {
-		key := strings.ToLower(output.Path)
-		outputs[key] = append(outputs[key], output)
+	outputs := make(map[string][]string, len(stagedOutputs))
+	for path := range stagedOutputs {
+		key := strings.ToLower(path)
+		outputs[key] = append(outputs[key], path)
 	}
 	type claim struct {
 		path     string
@@ -771,16 +761,16 @@ func rejectSharedDestinations(
 		identity := p.Artifact.Provider.String() + ":" + p.Artifact.ProjectID
 		key := strings.ToLower(destination)
 		for _, output := range outputs[key] {
-			if output.Path == destination {
+			if output == destination {
 				return fmt.Errorf(
 					"package %s installs to %s, which bootstrap already produces",
 					identity, destination,
 				)
 			}
-			if workspacewrite.InstallPathsAlias(root, output.Path, destination) {
+			if workspacewrite.InstallPathsAlias(root, output, destination) {
 				return fmt.Errorf(
 					"package %s installs to %s, which aliases bootstrap output %s",
-					identity, destination, output.Path,
+					identity, destination, output,
 				)
 			}
 		}

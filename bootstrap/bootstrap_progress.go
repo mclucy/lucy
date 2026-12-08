@@ -1,29 +1,17 @@
 package bootstrap
 
-import "time"
+// Progress receives one bounded preparation stage. done counts finished units:
+// it is zero when the stage starts and total when the stage ends.
+type Progress func(stage string, done, total int)
 
-// Progress receives preparation facts from a bootstrap method. A zero-value
-// callback reports nothing; the caller decides how to present them.
-type Progress struct {
-	PhaseStarted  func(name string)
-	PhaseProgress func(name string, count, total int)
-	PhaseDone     func(name string, elapsed time.Duration, count, total int)
-}
-
-func (p Progress) started(name string) {
-	if p.PhaseStarted != nil {
-		p.PhaseStarted(name)
+func (p Progress) started(stage string, total int) {
+	if p != nil {
+		p(stage, 0, total)
 	}
 }
 
-func (p Progress) progressed(name string, count, total int) {
-	if p.PhaseProgress != nil {
-		p.PhaseProgress(name, count, total)
-	}
-}
-
-func (p Progress) done(name string, elapsed time.Duration, count, total int) {
-	if p.PhaseDone != nil {
-		p.PhaseDone(name, elapsed, count, total)
+func (p Progress) progressed(stage string, done, total int) {
+	if p != nil {
+		p(stage, done, total)
 	}
 }

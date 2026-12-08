@@ -7,7 +7,6 @@ import (
 
 	"github.com/mclucy/lucy/internal/bisect"
 	"github.com/mclucy/lucy/internal/cli/help"
-	"github.com/mclucy/lucy/internal/depgraph"
 	"github.com/spf13/cobra"
 )
 
@@ -95,21 +94,6 @@ type bisectOutput struct {
 	Disabled int          `json:"disabled"`
 	Restored int          `json:"restored"`
 	Warnings []string     `json:"warnings,omitempty"`
-}
-
-// reportBisectFindings renders the live observation candidate selection
-// consumed and returns its warnings for the result document.
-func reportBisectFindings(
-	cmd *cobra.Command,
-	inv *Invocation,
-	findings depgraph.Findings,
-) []string {
-	if findings.Observation == nil {
-		return nil
-	}
-	output := NewOperationOutput(cmd, inv)
-	reportObservationFindings(findings.Observation, output)
-	return output.Warnings()
 }
 
 func bisectOutputFrom(result bisect.Result) bisectOutput {
@@ -265,7 +249,6 @@ func actionBisectStart(
 		deps.Operations,
 		deps.Router.ResolveArtifactsByHash,
 	)
-	warnings := reportBisectFindings(cmd, inv, result.Findings)
 	if err != nil {
 		return err
 	}
@@ -276,11 +259,11 @@ func actionBisectStart(
 			bisectOutput{
 				Message:  "no enabled package requirements found in this manifest",
 				Complete: true,
-				Warnings: warnings,
+				Warnings: result.Warnings,
 			},
 		)
 	}
-	result.Warnings = append(warnings, result.Warnings...)
+	result.Warnings = append(result.Warnings, result.Warnings...)
 	output := bisectOutputFrom(result)
 	output.Message = bisectTransitionMessage(bisect.StepStart, result)
 	return outputBisect(cmd, inv, output)

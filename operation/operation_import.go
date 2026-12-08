@@ -627,7 +627,7 @@ func (s *Service) runTreeInstaller(
 		return nil, fmt.Errorf(
 			"run the %s installer: %s",
 			installer.Kind,
-			strings.Join(check.Problems, "; "),
+			strings.Join(check.Problems(), "; "),
 		)
 	}
 

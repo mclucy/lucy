@@ -16,10 +16,7 @@ import (
 	"github.com/mclucy/lucy/internal/workspacewrite"
 )
 
-const (
-	historyName     = ".lucy/history/files.jsonl"
-	transactionName = ".lucy/file-commit.json"
-)
+const historyName = ".lucy/history/files.jsonl"
 
 // History is read-only and includes events for paths that are no longer tracked.
 func History(root, path string) ([]Event, error) {
@@ -33,7 +30,7 @@ func History(root, path string) ([]Event, error) {
 			return nil, err
 		}
 	}
-	events, _, err := readHistory(root, false)
+	events, err := readHistory(root, false)
 	if err != nil {
 		return nil, err
 	}
@@ -57,22 +54,20 @@ func History(root, path string) ([]Event, error) {
 }
 
 func noPending(root string) error {
-	for _, name := range []string{transactionName, workspacewrite.InstallJournalName} {
-		if err := workspacewrite.SafePath(root, name); err != nil {
-			return err
-		}
-		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
-			return fmt.Errorf("unfinished workspace transaction; run a mutating Lucy command to recover it")
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if err := workspacewrite.SafePath(root, workspacewrite.JournalName); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(root, workspacewrite.JournalName)); err == nil {
+		return fmt.Errorf("unfinished workspace transaction; run a mutating Lucy command to recover it")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
 
-func readHistory(root string, repair bool) (events []Event, offset int64, resultErr error) {
+func readHistory(root string, repair bool) (events []Event, resultErr error) {
 	if err := workspacewrite.SafePath(root, historyName); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	flag := os.O_RDONLY
 	if repair {
@@ -80,48 +75,106 @@ func readHistory(root string, repair bool) (events []Event, offset int64, result
 	}
 	file, err := os.OpenFile(filepath.Join(root, historyName), flag, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return []Event{}, 0, nil
+		return []Event{}, nil
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	if repair {
+		if err := repairHistoryTail(file); err != nil {
+			return nil, err
+		}
+	}
+	return decodeHistory(file)
+}
+
+// repairHistory truncates an incomplete trailing line, so the history a
+// capture takes next parses as whole events.
+func repairHistory(root string) error {
+	if err := workspacewrite.SafePath(root, historyName); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(root, historyName), os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.Join(repairHistoryTail(file), file.Close())
+}
+
+func repairHistoryTail(file *os.File) error {
 	reader := bufio.NewReader(file)
+	offset := int64(0)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			if len(line) == 0 {
+				return nil
+			}
+			if err := file.Truncate(offset); err != nil {
+				return err
+			}
+			return fsutil.Barrier(file)
+		}
+		if err != nil {
+			return err
+		}
+		offset += int64(len(line))
+	}
+}
+
+// decodeHistory parses whole event lines. A trailing partial line is an
+// error: the caller either repaired it or captured an image that holds it.
+func decodeHistory(source io.Reader) (events []Event, err error) {
+	reader := bufio.NewReader(source)
 	events = make([]Event, 0)
 	identities := map[string]bool{}
+	offset := int64(0)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			if len(line) != 0 {
-				if !repair {
-					return nil, offset, fmt.Errorf("incomplete file history tail; run a mutating file command to recover it")
-				}
-				if err := file.Truncate(offset); err != nil {
-					return nil, offset, err
-				}
-				if err := fsutil.Barrier(file); err != nil {
-					return nil, offset, err
-				}
+				return nil, fmt.Errorf("incomplete file history tail; run a mutating file command to recover it")
 			}
-			return events, offset, nil
+			return events, nil
 		}
 		if err != nil {
-			return nil, offset, err
+			return nil, err
 		}
 		var event Event
 		if err := json.Unmarshal(line, &event); err != nil {
-			return nil, offset, fmt.Errorf("corrupt file history at byte %d: %w", offset, err)
+			return nil, fmt.Errorf("corrupt file history at byte %d: %w", offset, err)
 		}
 		if identities[event.ID] {
-			return nil, offset, fmt.Errorf("duplicate file history identity at byte %d", offset)
+			return nil, fmt.Errorf("duplicate file history identity at byte %d", offset)
 		}
 		identities[event.ID] = true
 		if err := validateEvent(events, event); err != nil {
-			return nil, offset, fmt.Errorf("invalid file history at byte %d: %w", offset, err)
+			return nil, fmt.Errorf("invalid file history at byte %d: %w", offset, err)
 		}
 		events = append(events, event)
 		offset += int64(len(line))
 	}
+}
+
+// decodeHistoryImage decodes the events a captured history image holds, so the
+// new sequence and the append precondition describe the same history.
+func decodeHistoryImage(
+	store *cas.Store,
+	image workspacewrite.Image,
+) (events []Event, resultErr error) {
+	if _, present := image.(workspacewrite.Present); !present {
+		return []Event{}, nil
+	}
+	reader, err := imageReader(store, image)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, reader.Close()) }()
+	return decodeHistory(reader)
 }
 
 func validateEvent(previous []Event, event Event) error {
@@ -208,23 +261,35 @@ func currentRevision(events []Event, path, hash string) acceptedRevision {
 	return acceptedRevision{}
 }
 
-func revertRevision(events []Event, path, acceptedHash, hash string, sequence uint64) (acceptedRevision, error) {
-	if hash != "" && sequence != 0 {
-		return acceptedRevision{}, fmt.Errorf("hash and --revision are mutually exclusive")
-	}
-	if sequence != 0 {
-		if revision, ok := revisionAt(events, path, sequence); ok {
+func revertRevision(
+	events []Event,
+	path, acceptedHash string,
+	target RevertTarget,
+) (acceptedRevision, error) {
+	switch value := target.(type) {
+	case Previous:
+	case Revision:
+		if revision, ok := revisionAt(events, path, value.Sequence); ok {
 			return revision, nil
 		}
-		return acceptedRevision{}, fmt.Errorf("accepted revision %d is not available for %s", sequence, path)
-	}
-	if hash != "" {
+		return acceptedRevision{}, fmt.Errorf(
+			"accepted revision %d is not available for %s",
+			value.Sequence, path,
+		)
+	case RevertHash:
+		hash := value.Digest.String()
 		for i := len(events) - 1; i >= 0; i-- {
-			if revision, ok := revisionAt(events, path, uint64(i+1)); ok && revision.hash == hash {
+			if revision, ok := revisionAt(events, path, uint64(i+1)); ok &&
+				revision.hash == hash {
 				return revision, nil
 			}
 		}
-		return acceptedRevision{}, fmt.Errorf("accepted revision %s is not available for %s", hash, path)
+		return acceptedRevision{}, fmt.Errorf(
+			"accepted revision %s is not available for %s",
+			hash, path,
+		)
+	default:
+		return acceptedRevision{}, fmt.Errorf("unsupported revert target %T", target)
 	}
 	current := currentRevision(events, path, acceptedHash)
 	if previous, ok := revisionAt(events, path, current.parent); ok {

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 
 	"github.com/mclucy/lucy/artifact"
+	serverpkg "github.com/mclucy/lucy/server"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -15,15 +16,29 @@ import (
 // this package cannot execute yet.
 var ErrInstallerUnsupported = errors.New("installer execution is not supported")
 
+// installerMethods maps an installer tool to the bootstrap method that runs
+// its native entry point.
+var installerMethods = map[artifact.InstallerKind]serverpkg.BootstrapMethod{
+	artifact.InstallerForge:    serverpkg.BootstrapMethodForge,
+	artifact.InstallerNeoForge: serverpkg.BootstrapMethodForge,
+}
+
+// installerArguments returns the native entry-point arguments declared by the
+// bootstrap method of kind.
+func installerArguments(kind artifact.InstallerKind) ([]string, bool) {
+	method, ok := installerMethods[kind]
+	if !ok {
+		return nil, false
+	}
+	args := bootstrapMethods[method].installer
+	return args, args != nil
+}
+
 // InstallerSupported reports whether RunInstaller can execute kind natively.
 // Callers use it before selecting Java for an installer they cannot run.
 func InstallerSupported(kind artifact.InstallerKind) bool {
-	switch kind {
-	case artifact.InstallerForge, artifact.InstallerNeoForge:
-		return true
-	default:
-		return false
-	}
+	_, ok := installerArguments(kind)
+	return ok
 }
 
 // RunInstaller executes an identified installer with its native entry point
@@ -35,20 +50,20 @@ func RunInstaller(
 	java string,
 	output io.Writer,
 ) error {
-	switch installer.Kind {
-	case artifact.InstallerForge, artifact.InstallerNeoForge:
-		if err := requireJava(java, fmt.Sprintf("%s installer", installer.Kind)); err != nil {
-			return err
-		}
-		cmd := exec.CommandContext(ctx, java, "-jar", installer.FilePath, "--installServer")
-		cmd.Dir = root
-		if err := runLockedProcess(cmd, output); err != nil {
-			return fmt.Errorf("%s installer: %w", installer.Kind, err)
-		}
-		return nil
-	default:
+	args, ok := installerArguments(installer.Kind)
+	if !ok {
 		return fmt.Errorf("%w: %s", ErrInstallerUnsupported, installer.Kind)
 	}
+	if err := requireJava(java, fmt.Sprintf("%s installer", installer.Kind)); err != nil {
+		return err
+	}
+	command := append([]string{"-jar", installer.FilePath}, args...)
+	cmd := exec.CommandContext(ctx, java, command...)
+	cmd.Dir = root
+	if err := runLockedProcess(cmd, output); err != nil {
+		return fmt.Errorf("%s installer: %w", installer.Kind, err)
+	}
+	return nil
 }
 
 // nativeInstallerJava is the Java major version a Forge-family native
