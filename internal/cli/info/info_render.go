@@ -14,15 +14,12 @@ import (
 // Markdown renderers emit OSC 8 links for every parsed link. Keep only HTTP(S)
 // targets clickable and expose rejected targets as text. Images that render as
 // links to data URIs are dropped, because the target carries the payload.
-var infoRenderHyperlink = regexp.MustCompile(
-	"\x1b\\]8;[^\x07\x1b]*(?:\x07|\x1b\\\\)",
-)
+var infoRenderHyperlink = regexp.MustCompile("\x1b\\]8;[^\x07\x1b]*(?:\x07|\x1b\\\\)")
 
 func infoRenderFilterHyperlinks(rendered string, tty bool) string {
 	if !tty {
 		return infoRenderHyperlink.ReplaceAllString(rendered, "")
 	}
-
 	var pending string
 	var kept bool
 	return infoRenderHyperlink.ReplaceAllStringFunc(rendered, func(seq string) string {
@@ -52,8 +49,7 @@ func infoRenderFilterHyperlinks(rendered string, tty bool) string {
 }
 
 func infoRenderHyperlinkTarget(seq string) string {
-	body := strings.TrimSuffix(seq, "\x07")
-	body = strings.TrimSuffix(body, "\x1b\\")
+	body := strings.TrimSuffix(strings.TrimSuffix(seq, "\x07"), "\x1b\\")
 	_, target, ok := strings.Cut(strings.TrimPrefix(body, "\x1b]8;"), ";")
 	if !ok {
 		return ""
@@ -94,7 +90,6 @@ func renderInfoDocument(
 	if len(entries) == 0 {
 		return ""
 	}
-
 	height := terminal.Height
 	if !terminal.IsTTY || height <= 0 {
 		height = infoRenderFallbackHeight
@@ -103,7 +98,7 @@ func renderInfoDocument(
 
 	file := ""
 	if raw := document.file(); raw != "" {
-		file = style.DisplayPath(root, infoClean(raw, infoTextPath))
+		file = style.DisplayPath(root, raw)
 	}
 	blocks := make([]string, 0, len(entries))
 	for index, entry := range entries {
@@ -111,20 +106,8 @@ func renderInfoDocument(
 		if index == 0 {
 			entryFile = file
 		}
-		blocks = append(
-			blocks,
-			renderInfoEntry(
-				entry,
-				long,
-				width,
-				terminal.IsTTY,
-				share,
-				root,
-				entryFile,
-				theme,
-				terminal,
-			),
-		)
+		blocks = append(blocks, renderInfoEntry(entry, long, width,
+			terminal.IsTTY, share, root, entryFile, theme, terminal))
 	}
 	return infoRenderTrim(strings.Join(blocks, "\n\n"))
 }
@@ -141,12 +124,12 @@ func renderInfoEntry(
 	terminal style.Terminal,
 ) string {
 	common := entry.common()
-	title := infoClean(common.Title, infoTextLine)
+	title := common.Title
 	if title == "" {
-		title = infoClean(common.Ref, infoTextLine)
+		title = common.Ref
 	}
 	if title == "" {
-		title = infoClean(entry.identityName(), infoTextLine)
+		title = entry.identityName()
 	}
 	if title == "" {
 		title = "unnamed"
@@ -155,18 +138,19 @@ func renderInfoEntry(
 	for i := range titleLines {
 		titleLines[i] = theme.Accent(titleLines[i])
 	}
-
-	summary := infoClean(common.Summary, infoTextLine)
 	var summaryLines []string
-	if summary != "" && summary != title {
-		summaryLines = strings.Split(lipgloss.Wrap(summary, width, ""), "\n")
+	if common.Summary != "" && common.Summary != title {
+		wrapped := lipgloss.Wrap(common.Summary, width, "")
+		summaryLines = strings.Split(wrapped, "\n")
 	}
 
-	facts := infoRenderEntryFacts(entry, long, tty, root, file, theme)
-	factsText := infoRenderFacts(facts, width, tty, theme)
+	var table style.FactTable
+	table.Section()
+	infoRenderEntryFacts(&table, entry, long, tty, root, file, theme)
+	facts := infoRenderFacts(&table, width, tty, theme)
 	var factLines []string
-	if factsText != "" {
-		factLines = strings.Split(factsText, "\n")
+	if facts != "" {
+		factLines = strings.Split(facts, "\n")
 	}
 
 	lines := make([]string, 0, len(titleLines)+len(summaryLines)+len(factLines)+8)
@@ -176,15 +160,7 @@ func renderInfoEntry(
 		lines = append(lines, "")
 		lines = append(lines, factLines...)
 	}
-
-	description := infoRenderDescription(
-		common.Description,
-		width,
-		long,
-		height-len(lines)-2,
-		theme,
-		terminal,
-	)
+	description := infoRenderDescription(common.Description, width, long, height-len(lines)-2, theme, terminal)
 	if description != "" {
 		lines = append(lines, "", theme.Accent("About"))
 		lines = append(lines, infoRenderIndentLines(description)...)
@@ -192,199 +168,118 @@ func renderInfoEntry(
 	return strings.Join(lines, "\n")
 }
 
-// infoFact is one label/value row. The value renders itself once the table
-// knows its value column width.
-type infoFact struct {
-	key   string
-	value func(width int) string
+// infoAddFact appends a row with a fixed value, skipping an empty value.
+func infoAddFact(table *style.FactTable, key, value string) {
+	if value != "" {
+		table.Add(key, value)
+	}
 }
 
-func infoPlainFact(key, value string) infoFact {
-	return infoFact{key: key, value: func(int) string { return value }}
-}
-
-func infoFittedFact(key string, value func(int) string) infoFact {
-	return infoFact{key: key, value: value}
-}
-
-// infoRenderFacts renders rows through style.FactTable so the value column
-// width has one owner.
+// infoRenderFacts renders the table at a width that keeps every piped value on
+// one line, so a URL or path is never broken by terminal-width wrapping.
 func infoRenderFacts(
-	facts []infoFact,
+	table *style.FactTable,
 	width int,
 	tty bool,
 	theme style.Theme,
 ) string {
-	if len(facts) == 0 {
-		return ""
+	if !tty {
+		width = table.UnwrappedWidth(width)
 	}
-	var table style.FactTable
-	table.Section()
-	for _, fact := range facts {
-		table.AddFitted(fact.key, fact.value)
-	}
-	return table.Render(infoFactTableWidth(facts, width, tty), theme)
-}
-
-// infoFactProbeWidth asks a fitted value for its unwrapped form. Piped output
-// never breaks a URL or a path, so the probe is wider than any value the
-// document renders.
-const infoFactProbeWidth = 1 << 20
-
-// infoFactTableWidth returns the width that keeps every piped value on one
-// line while the label column stays aligned. A TTY keeps the document width.
-func infoFactTableWidth(facts []infoFact, width int, tty bool) int {
-	if tty {
-		return width
-	}
-	keyWidth := 0
-	valueWidth := 0
-	for _, fact := range facts {
-		keyWidth = max(keyWidth, ansi.StringWidth(fact.key))
-		for _, line := range strings.Split(fact.value(infoFactProbeWidth), "\n") {
-			valueWidth = max(valueWidth, ansi.StringWidth(line))
-		}
-	}
-	return max(width, keyWidth+2+valueWidth)
+	return table.Render(width, theme)
 }
 
 func infoRenderEntryFacts(
+	table *style.FactTable,
 	entry infoEntry,
 	long bool,
 	tty bool,
 	root string,
 	file string,
 	theme style.Theme,
-) []infoFact {
+) {
 	common := entry.common()
-	facts := make([]infoFact, 0, 14)
 	if file != "" {
-		facts = append(facts, infoFittedFact("File", func(width int) string {
+		table.AddFitted("File", func(width int) string {
 			return ansi.Wrap(file, width, "/-_.")
-		}))
+		})
 	}
 	ref := infoClean(common.Ref, infoTextLine)
 	if ref != "" {
-		facts = append(facts, infoFittedFact("Ref", func(width int) string {
+		table.AddFitted("Ref", func(width int) string {
 			return ansi.Wrap(ref, width, ":@-/")
-		}))
+		})
 	}
-	switch entry := entry.(type) {
-	case infoProjectEntry:
-		if entry.Installed != nil {
-			facts = append(facts, infoFittedFact("Installed", func(
-				width int,
-			) string {
-				return infoRenderInstalled(
-					entry.Installed,
-					ref,
-					width,
-					root,
-				)
-			}))
-		}
-		facts = append(facts, infoRenderMetadataFacts(common, long, tty,
-			theme)...)
-		if builds := infoRenderBuilds(entry.Builds, long, theme); builds != "" {
-			facts = append(facts, infoPlainFact("Builds", builds))
-		}
-		facts = append(facts, infoPlainFact(
-			"Needs",
-			theme.Muted(infoRenderUnknownDependencies),
-		))
-	case infoArchiveEntry:
-		facts = append(facts, infoRenderMetadataFacts(common, long, tty,
-			theme)...)
-		facts = append(facts, infoRenderArchiveDetails(entry, long, theme)...)
+	project, isProject := entry.(infoProjectEntry)
+	if isProject && project.Installed != nil {
+		installed := project.Installed
+		table.AddFitted("Installed", func(width int) string {
+			return infoRenderInstalled(installed, ref, width, root)
+		})
+	}
+	if long {
+		infoAddFact(table, "License", common.License)
+		infoAddFact(table, "Authors", infoRenderAuthors(common.Authors, tty, theme))
+	}
+	if isProject {
+		infoAddFact(table, "Builds", infoRenderBuilds(project.Builds, long, theme))
+		infoAddFact(table, "Needs", theme.Muted(infoRenderUnknownDependencies))
+	} else {
+		infoRenderArchiveFacts(table, entry.(infoArchiveEntry), long, theme)
 	}
 	if links := infoRenderLinkCandidates(common.Links, long); len(links) > 0 {
-		facts = append(facts, infoFittedFact("Links", func(width int) string {
+		table.AddFitted("Links", func(width int) string {
 			return infoRenderLinks(links, long, width, tty, theme)
-		}))
+		})
 	}
-	return facts
 }
 
-func infoRenderMetadataFacts(
-	common infoEntryCommon,
-	long bool,
-	tty bool,
-	theme style.Theme,
-) []infoFact {
-	if !long {
-		return nil
-	}
-	facts := make([]infoFact, 0, 2)
-	if license := infoClean(common.License, infoTextLine); license != "" {
-		facts = append(facts, infoPlainFact("License", license))
-	}
-	if authors := infoRenderAuthors(common.Authors, tty, theme); authors != "" {
-		facts = append(facts, infoPlainFact("Authors", authors))
-	}
-	return facts
-}
-
-func infoRenderArchiveDetails(
-	entry infoArchiveEntry,
-	long bool,
-	theme style.Theme,
-) []infoFact {
-	facts := make([]infoFact, 0, 6)
+func infoRenderArchiveFacts(table *style.FactTable, entry infoArchiveEntry, long bool, theme style.Theme) {
 	if long {
-		if identity := infoRenderIdentity(entry.Identity); identity != "" {
-			facts = append(facts, infoPlainFact("Identity", identity))
-		}
-		if upstream := infoRenderUpstream(entry.Upstream); upstream != "" {
-			facts = append(facts, infoPlainFact("Upstream", upstream))
+		identity := strings.TrimSpace(entry.Identity.Name + " " + entry.Identity.Version)
+		infoAddFact(table, "Identity", infoRenderQualified(identity, []string{
+			entry.Identity.Provider,
+			entry.Identity.Ecosystem,
+		}))
+		if upstream := entry.Upstream; upstream != nil {
+			details := []string{upstream.Version}
+			infoAddFact(table, "Upstream", infoRenderQualified(upstream.Ref, details))
 		}
 	}
 	needs := "none"
 	if len(entry.Needs) > 0 {
 		needs = infoRenderDependencyValue(entry.Needs, long, theme)
 	}
-	facts = append(facts, infoPlainFact("Needs", needs))
+	infoAddFact(table, "Needs", needs)
 	if len(entry.Optional) > 0 {
-		facts = append(facts, infoPlainFact("Optional",
-			infoRenderDependencyValue(entry.Optional, long, theme)))
+		infoAddFact(table, "Optional", infoRenderDependencyValue(entry.Optional, long, theme))
 	}
-	if long {
-		if bundled := infoRenderDependenciesAt(
-			entry.Dependencies,
-			infoDependencyBundledPlacement,
-		); len(bundled) > 0 {
-			facts = append(facts, infoPlainFact("Bundled",
-				infoRenderDependencyValue(bundled, true, theme)))
-		}
-		if server := infoRenderDependenciesAt(
-			entry.Dependencies,
-			infoDependencyServerPlacement,
-		); len(server) > 0 {
-			facts = append(facts, infoPlainFact("Server",
-				infoRenderDependencyValue(server, true, theme)))
-		}
-		if conflicts := infoRenderDependenciesAt(
-			entry.Dependencies,
-			infoDependencyConflictPlacement,
-		); len(conflicts) > 0 {
-			facts = append(facts, infoPlainFact("Dependencies",
-				infoRenderDependencyValue(conflicts, true, theme)))
+	if !long {
+		return
+	}
+	groups := []struct {
+		key       string
+		placement infoDependencyPlacement
+	}{
+		{"Bundled", infoDependencyBundledPlacement},
+		{"Server", infoDependencyServerPlacement},
+		{"Dependencies", infoDependencyConflictPlacement},
+	}
+	for _, group := range groups {
+		deps := infoRenderDependenciesAt(entry.Dependencies, group.placement)
+		if len(deps) > 0 {
+			value := infoRenderDependencyValue(deps, true, theme)
+			infoAddFact(table, group.key, value)
 		}
 	}
-	return facts
 }
 
-func infoRenderInstalled(
-	installed *infoInstalled,
-	entryRef string,
-	valueWidth int,
-	root string,
-) string {
-	version := infoClean(installed.Version, infoTextLine)
+func infoRenderInstalled(installed *infoInstalled, entryRef string, valueWidth int, root string) string {
 	ref := infoClean(installed.Ref, infoTextLine)
 	if ref == entryRef {
 		ref = ""
 	}
-	head := version
+	head := installed.Version
 	if ref != "" {
 		if head == "" {
 			head = ref
@@ -392,11 +287,7 @@ func infoRenderInstalled(
 			head += " (" + ref + ")"
 		}
 	}
-
-	path := style.DisplayPath(
-		root,
-		infoClean(installed.Path, infoTextPath),
-	)
+	path := style.DisplayPath(root, installed.Path)
 	if path != "" {
 		path = ansi.Wrap(path, valueWidth, "/-_.")
 	}
@@ -412,60 +303,38 @@ func infoRenderInstalled(
 	}
 }
 
-func infoRenderIdentity(identity infoIdentity) string {
-	name := infoClean(identity.Name, infoTextLine)
-	version := infoClean(identity.Version, infoTextLine)
-	head := strings.TrimSpace(name + " " + version)
-	details := make([]string, 0, 2)
-	if provider := infoClean(identity.Provider, infoTextLine); provider != "" {
-		details = append(details, provider)
+// infoRenderQualified appends " (details)" to a head, skipping empty parts.
+func infoRenderQualified(head string, details []string) string {
+	kept := make([]string, 0, len(details))
+	for _, detail := range details {
+		if detail != "" {
+			kept = append(kept, detail)
+		}
 	}
-	if ecosystem := infoClean(identity.Ecosystem, infoTextLine); ecosystem != "" {
-		details = append(details, ecosystem)
-	}
-	if len(details) == 0 {
-		return head
-	}
-	if head == "" {
-		return strings.Join(details, ", ")
-	}
-	return head + " (" + strings.Join(details, ", ") + ")"
-}
-
-func infoRenderUpstream(upstream *infoUpstream) string {
-	if upstream == nil {
-		return ""
-	}
-	ref := infoClean(upstream.Ref, infoTextLine)
-	version := infoClean(upstream.Version, infoTextLine)
 	switch {
-	case ref != "" && version != "":
-		return ref + " (" + version + ")"
+	case len(kept) == 0:
+		return head
+	case head == "":
+		return strings.Join(kept, ", ")
 	default:
-		return strings.TrimSpace(ref + " " + version)
+		return head + " (" + strings.Join(kept, ", ") + ")"
 	}
 }
 
-func infoRenderAuthors(
-	authors []infoAuthor,
-	tty bool,
-	theme style.Theme,
-) string {
+func infoRenderAuthors(authors []infoAuthor, tty bool, theme style.Theme) string {
 	lines := make([]string, 0, len(authors))
 	for _, author := range authors {
-		name := infoClean(author.Name, infoTextLine)
-		if name == "" {
+		if author.Name == "" {
 			continue
 		}
-		line := name
-		if role := infoClean(author.Role, infoTextLine); role != "" {
-			line += " (" + role + ")"
+		line := author.Name
+		if author.Role != "" {
+			line += " (" + author.Role + ")"
 		}
-		if raw := infoClean(author.URL, infoTextLine); raw != "" {
-			link := raw
-			if safe, ok := infoRenderSafeURL(raw); ok && tty {
-				link = ansi.SetHyperlink(safe) +
-					theme.Link(raw) +
+		if author.URL != "" {
+			link := author.URL
+			if safe, ok := infoRenderSafeURL(author.URL); ok && tty {
+				link = ansi.SetHyperlink(safe) + theme.Link(author.URL) +
 					ansi.ResetHyperlink()
 			}
 			line += "  " + link
@@ -480,24 +349,16 @@ func infoRenderDependenciesAt(
 	dependencies []infoDependency,
 	placement infoDependencyPlacement,
 ) []infoDependency {
-	if len(dependencies) == 0 {
-		return nil
-	}
-	matches := make([]infoDependency, 0, len(dependencies))
+	var matches []infoDependency
 	for _, dependency := range dependencies {
-		if dependency.placement() != placement {
-			continue
+		if dependency.placement() == placement {
+			matches = append(matches, dependency)
 		}
-		matches = append(matches, dependency)
 	}
 	return matches
 }
 
-func infoRenderDependencyValue(
-	dependencies []infoDependency,
-	long bool,
-	theme style.Theme,
-) string {
+func infoRenderDependencyValue(dependencies []infoDependency, long bool, theme style.Theme) string {
 	lines := make([]string, 0, len(dependencies)+1)
 	for _, dependency := range dependencies {
 		lines = append(lines, infoRenderDependency(dependency, long))
@@ -514,15 +375,10 @@ func infoRenderDependencyValue(
 }
 
 // infoRenderBuilds bounds the human view, even with --long.
-func infoRenderBuilds(
-	builds []infoBuild,
-	long bool,
-	theme style.Theme,
-) string {
+func infoRenderBuilds(builds []infoBuild, long bool, theme style.Theme) string {
 	if len(builds) == 0 {
 		return ""
 	}
-
 	visible := infoBuildsNewestFirst(builds)
 	limit := infoRenderDefaultBuilds
 	if long {
@@ -533,16 +389,14 @@ func infoRenderBuilds(
 		hidden = len(visible) - limit
 		visible = visible[:limit]
 	}
-
-	lines := make([]string, 0, len(visible)+2)
+	lines := make([]string, 0, len(visible)+1)
 	for _, build := range visible {
 		lines = append(lines, infoRenderBuildLine(build))
 	}
 	if hidden > 0 {
 		if long {
 			lines = append(lines, theme.Muted(fmt.Sprintf(
-				"… %d more builds, see --json for the complete list",
-				hidden,
+				"… %d more builds, see --json for the complete list", hidden,
 			)))
 		} else {
 			lines = append(lines, style.FoldHint(hidden, theme))
@@ -552,27 +406,21 @@ func infoRenderBuilds(
 }
 
 func infoRenderBuildLine(build infoBuild) string {
-	version := infoClean(build.Version, infoTextLine)
+	version := build.Version
 	if version == "" {
 		version = "unknown version"
 	}
 	notes := make([]string, 0, 4)
-	if channel := infoClean(build.Channel, infoTextLine); channel != "" {
-		notes = append(notes, channel)
+	if build.Channel != "" {
+		notes = append(notes, build.Channel)
 	}
 	if len(build.GameVersions) > 0 {
-		notes = append(notes, infoClean(strings.Join(
-			build.GameVersions,
-			", ",
-		), infoTextLine))
+		notes = append(notes, strings.Join(build.GameVersions, ", "))
 	} else {
 		notes = append(notes, "Minecraft version unknown")
 	}
 	if len(build.Loaders) > 0 {
-		notes = append(notes, infoClean(strings.Join(
-			build.Loaders,
-			", ",
-		), infoTextLine))
+		notes = append(notes, strings.Join(build.Loaders, ", "))
 	} else {
 		notes = append(notes, "loaders unknown")
 	}
@@ -586,7 +434,7 @@ func infoRenderBuildLine(build infoBuild) string {
 
 func infoRenderDependency(dependency infoDependency, long bool) string {
 	base := dependency.base()
-	ref := infoClean(base.Ref, infoTextLine)
+	ref := base.Ref
 	if ref == "" {
 		ref = "unknown"
 	}
@@ -594,8 +442,8 @@ func infoRenderDependency(dependency infoDependency, long bool) string {
 		return ref
 	}
 	notes := make([]string, 0, 3)
-	if constraint := infoClean(base.Constraint, infoTextLine); constraint != "" {
-		notes = append(notes, constraint)
+	if base.Constraint != "" {
+		notes = append(notes, base.Constraint)
 	}
 	notes = append(notes, dependency.labels()...)
 	if len(notes) == 0 {
@@ -605,7 +453,7 @@ func infoRenderDependency(dependency infoDependency, long bool) string {
 }
 
 func infoRenderLinkCandidates(links []infoLink, long bool) []infoLink {
-	candidates := make([]infoLink, 0, len(links))
+	var candidates []infoLink
 	for _, link := range links {
 		if infoClean(link.base().URL, infoTextLine) == "" {
 			continue
@@ -620,13 +468,7 @@ func infoRenderLinkCandidates(links []infoLink, long bool) []infoLink {
 	return candidates
 }
 
-func infoRenderLinks(
-	links []infoLink,
-	long bool,
-	valueWidth int,
-	tty bool,
-	theme style.Theme,
-) string {
+func infoRenderLinks(links []infoLink, long bool, valueWidth int, tty bool, theme style.Theme) string {
 	visible := links
 	hidden := 0
 	if !long && len(visible) > infoRenderDefaultLinks {
@@ -635,10 +477,7 @@ func infoRenderLinks(
 	}
 	lines := make([]string, 0, len(visible)+1)
 	for _, link := range visible {
-		lines = append(
-			lines,
-			infoRenderLinkLine(link, valueWidth, tty, theme),
-		)
+		lines = append(lines, infoRenderLinkLine(link, valueWidth, tty, theme))
 	}
 	if hidden > 0 {
 		lines = append(lines, style.FoldHint(hidden, theme))
@@ -646,37 +485,24 @@ func infoRenderLinks(
 	return strings.Join(lines, "\n")
 }
 
-func infoRenderLinkLine(
-	link infoLink,
-	width int,
-	tty bool,
-	theme style.Theme,
-) string {
+func infoRenderLinkLine(link infoLink, width int, tty bool, theme style.Theme) string {
 	base := link.base()
 	label := infoClean(base.Label, infoTextLine)
 	raw := infoClean(base.URL, infoTextLine)
 	if label == raw {
 		label = ""
 	}
-	if raw == "" {
-		return label
-	}
-
 	target, safe := infoRenderSafeURL(raw)
 	display := raw
 	if tty {
 		budget := max(1, width)
 		if label != "" {
-			label = style.TruncateMiddle(
-				label,
-				max(1, min(ansi.StringWidth(label), max(1, width/3))),
-			)
+			label = style.TruncateMiddle(label, max(1, min(ansi.StringWidth(label), max(1, width/3))))
 			budget = max(1, width-ansi.StringWidth(label)-2)
 		}
 		display = style.TruncateMiddle(display, budget)
 		if safe {
-			display = ansi.SetHyperlink(target) +
-				theme.Link(display) +
+			display = ansi.SetHyperlink(target) + theme.Link(display) +
 				ansi.ResetHyperlink()
 		}
 	}
@@ -714,11 +540,9 @@ func infoRenderDescription(
 	theme style.Theme,
 	terminal style.Terminal,
 ) string {
-	description = strings.TrimSpace(infoClean(description, infoTextProse))
-	if description == "" {
+	if description = strings.TrimSpace(description); description == "" {
 		return ""
 	}
-
 	contentWidth := max(1, width-len(infoRenderIndent))
 	rendered := theme.Markdown(description, contentWidth, terminal)
 	rendered = infoRenderFilterHyperlinks(rendered, terminal.IsTTY)
@@ -726,10 +550,7 @@ func infoRenderDescription(
 		return ""
 	}
 	if !long {
-		budget = min(
-			max(budget, infoRenderDescriptionMinLines),
-			infoRenderDescriptionMaxLines,
-		)
+		budget = min(max(budget, infoRenderDescriptionMinLines), infoRenderDescriptionMaxLines)
 		rendered = style.CenterElide(rendered, budget, theme)
 	}
 	return infoRenderTrim(rendered)

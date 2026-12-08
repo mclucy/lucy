@@ -16,25 +16,9 @@ func NewLeavesCommand(
 	inv *Invocation,
 	_ AppProvider,
 ) *cobra.Command {
-	leavesCmd := &cobra.Command{
-		Use:   "leaves",
-		Short: help.LeavesShort,
-		Args:  cobra.NoArgs,
-	}
-	return registerGraphCommand(
-		contracts,
-		inv,
-		leavesCmd,
-		func(
-			_ *cobra.Command,
-			_ *Output,
-			graph *depgraph.Graph,
-			warnings []string,
-		) leavesOutput {
-			return leavesDocument(graph, warnings)
-		},
-		renderLeavesResult,
-	)
+	return registerGraphCommand(contracts, inv,
+		&cobra.Command{Use: "leaves", Short: help.LeavesShort, Args: cobra.NoArgs},
+		leavesDocument, renderLeavesResult)
 }
 
 func renderLeavesResult(
@@ -75,25 +59,19 @@ type leavesOutput struct {
 	Warnings []string   `json:"warnings,omitempty"`
 }
 
-func leavesDocument(graph *depgraph.Graph, warnings []string) leavesOutput {
+func leavesDocument(_ *cobra.Command, _ *Output, graph *depgraph.Graph, warnings []string) leavesOutput {
 	leaves := graph.Leaves()
 	jsonLeaves := make([]leafNode, 0, len(leaves))
 	for _, leaf := range leaves {
-		jsonLeaves = append(
-			jsonLeaves, leafNode{
-				ID:          leaf.Coordinate(),
-				Version:     leaf.Version,
-				Provider:    leaf.Provider.String(),
-				Project:     leaf.ProjectID,
-				Filename:    leaf.Filename,
-				Environment: string(leaf.Environment),
-				Ecosystem:   leaf.Ecosystem.String(),
-			},
-		)
+		jsonLeaves = append(jsonLeaves, leafNode{
+			ID:          leaf.Coordinate(),
+			Version:     leaf.Version,
+			Provider:    leaf.Provider.String(),
+			Project:     leaf.ProjectID,
+			Filename:    leaf.Filename,
+			Environment: string(leaf.Environment),
+			Ecosystem:   leaf.Ecosystem.String(),
+		})
 	}
-
-	return leavesOutput{
-		Leaves:   jsonLeaves,
-		Warnings: warnings,
-	}
+	return leavesOutput{Leaves: jsonLeaves, Warnings: warnings}
 }

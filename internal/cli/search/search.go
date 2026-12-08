@@ -25,95 +25,45 @@ const (
 	flagRegistryName      = "registry"
 )
 
+// searchOptions are the validated flags of one invocation.
+type searchOptions struct {
+	sort      Sort
+	client    bool
+	ecosystem catalog.Ecosystem
+	registry  catalog.Provider
+}
+
 func NewCommand(
 	contracts *cli.JSONContracts,
 	inv *cli.Invocation,
 	apps cli.AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "search",
-		Short: help.SearchShort,
-		Args:  cobra.ExactArgs(1),
-		ValidArgsFunction: func(
-			cmd *cobra.Command,
-			args []string,
-			toComplete string,
-		) ([]string, cobra.ShellCompDirective) {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		},
-		PreRunE: func(cmd *cobra.Command, args []string) error {
-			sort, _ := cmd.Flags().GetString(flagSortName)
-			if !Sort(sort).Valid() {
-				return errors.New("--sort must be one of \"relevance\", \"downloads\", \"newest\"")
-			}
-			ecosystem, _ := cmd.Flags().GetString(flagEcosystemName)
-			if _, err := searchEcosystem(ecosystem); err != nil {
-				return err
-			}
-			registry, _ := cmd.Flags().GetString(flagRegistryName)
-			_, err := searchRegistry(registry)
+		Use:               "search",
+		Short:             help.SearchShort,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: cobra.NoFileCompletions,
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := searchFlags(cmd)
 			return err
 		},
 	}
-	cmd.Flags().String(
-		flagSortName,
-		"relevance",
-		"Sort results by SORT (relevance, downloads, newest)",
-	)
-	cmd.Flags().BoolP(
-		flagIncludeClientName,
-		"c",
-		false,
-		"Also show client-only mods in results",
-	)
+	cmd.Flags().String(flagSortName, "relevance",
+		"Sort results by SORT (relevance, downloads, newest)")
+	cmd.Flags().BoolP(flagIncludeClientName, "c", false,
+		"Also show client-only mods in results")
 	cmd.Flags().String(
 		flagEcosystemName,
 		"",
 		"Filter results by ecosystem (fabric, quilt, forge, neoforge, bukkit, paper)",
 	)
-	cmd.Flags().StringP(
-		flagRegistryName,
-		"s",
-		"",
-		"Restrict results to REGISTRY",
-	)
+	cmd.Flags().StringP(flagRegistryName, "s", "", "Restrict results to REGISTRY")
 	cli.AddLongFlag(cmd)
-	_ = cmd.RegisterFlagCompletionFunc(
-		flagRegistryName,
-		func(cmd *cobra.Command, args []string, toComplete string) (
-			[]string,
-			cobra.ShellCompDirective,
-		) {
-			candidates := cli.FilterByPrefix(
-				cli.StaticSearchRegistryCandidates(),
-				toComplete,
-			)
-			return cli.ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
-		},
-	)
-	_ = cmd.RegisterFlagCompletionFunc(
-		flagSortName,
-		func(cmd *cobra.Command, args []string, toComplete string) (
-			[]string,
-			cobra.ShellCompDirective,
-		) {
-			candidates := cli.FilterByPrefix(StaticSortCandidates(), toComplete)
-			return cli.ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
-		},
-	)
-	_ = cmd.RegisterFlagCompletionFunc(
-		flagEcosystemName,
-		func(cmd *cobra.Command, args []string, toComplete string) (
-			[]string,
-			cobra.ShellCompDirective,
-		) {
-			candidates := cli.FilterByPrefix(
-				cli.StaticSearchEcosystemCandidates(),
-				toComplete,
-			)
-			return cli.ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
-		},
-	)
+	searchCompletion(cmd, flagSortName, StaticSortCandidates())
+	searchCompletion(cmd, flagEcosystemName,
+		cli.StaticSearchEcosystemCandidates())
+	searchCompletion(cmd, flagRegistryName,
+		cli.StaticSearchRegistryCandidates())
 	return (cli.Command[[]upstream.SearchResponse]{
 		Cobra: cmd,
 		Sink:  cli.Query,
@@ -134,12 +84,7 @@ func NewCommand(
 				writer io.Writer,
 				screen style.Terminal,
 			) error {
-				rendered := renderSearchResults(
-					results,
-					long,
-					inv.Theme,
-					screen,
-				)
+				rendered := renderSearchResults(results, long, inv.Theme, screen)
 				if rendered == "" {
 					return nil
 				}
@@ -150,6 +95,51 @@ func NewCommand(
 	}).Register(contracts, inv)
 }
 
+// searchCompletion registers candidates for one flag. Shell completion never
+// offers file names here.
+func searchCompletion(
+	cmd *cobra.Command,
+	flag string,
+	candidates []cli.CompletionCandidate,
+) {
+	_ = cmd.RegisterFlagCompletionFunc(flag, func(
+		_ *cobra.Command,
+		_ []string,
+		toComplete string,
+	) ([]string, cobra.ShellCompDirective) {
+		filtered := cli.FilterByPrefix(candidates, toComplete)
+		return cli.ToCobraCompletions(filtered),
+			cobra.ShellCompDirectiveNoFileComp
+	})
+}
+
+// searchFlags reads and validates the flags. Cobra calls it before the action
+// so a bad flag fails before any provider runs.
+func searchFlags(cmd *cobra.Command) (searchOptions, error) {
+	sortName, _ := cmd.Flags().GetString(flagSortName)
+	if !Sort(sortName).Valid() {
+		return searchOptions{}, errors.New(
+			`--sort must be one of "relevance", "downloads", "newest"`)
+	}
+	ecosystemArg, _ := cmd.Flags().GetString(flagEcosystemName)
+	ecosystem, err := searchEcosystem(ecosystemArg)
+	if err != nil {
+		return searchOptions{}, err
+	}
+	registryArg, _ := cmd.Flags().GetString(flagRegistryName)
+	registry, err := searchRegistry(registryArg)
+	if err != nil {
+		return searchOptions{}, err
+	}
+	client, _ := cmd.Flags().GetBool(flagIncludeClientName)
+	return searchOptions{
+		sort:      Sort(sortName),
+		client:    client,
+		ecosystem: ecosystem,
+		registry:  registry,
+	}, nil
+}
+
 func actionSearch(
 	cmd *cobra.Command,
 	inv *cli.Invocation,
@@ -157,41 +147,30 @@ func actionSearch(
 	args []string,
 ) ([]upstream.SearchResponse, error) {
 	ctx := cmd.Context()
+	options, err := searchFlags(cmd)
+	if err != nil {
+		return nil, err
+	}
 	machine, err := apps()
-	if err != nil {
-		return nil, err
-	}
-	sortOrder, _ := cmd.Flags().GetString(flagSortName)
-	client, _ := cmd.Flags().GetBool(flagIncludeClientName)
-	ecosystemArg, _ := cmd.Flags().GetString(flagEcosystemName)
-	resolvedEcosystem, err := searchEcosystem(ecosystemArg)
-	if err != nil {
-		return nil, err
-	}
-	registryArg, _ := cmd.Flags().GetString(flagRegistryName)
-	specifiedRegistry, err := searchRegistry(registryArg)
 	if err != nil {
 		return nil, err
 	}
 
 	audience := upstream.AudienceServer
-	if client {
+	if options.client {
 		audience = upstream.AudienceAny
 	}
 	query := upstream.Query{
 		Keyword:         args[0],
 		Audience:        audience,
-		FilterEcosystem: resolvedEcosystem,
+		FilterEcosystem: options.ecosystem,
 	}
-
 	providers, err := machine.Router.ResolveSearchProviders(
-		query.FilterEcosystem,
-		specifiedRegistry,
-	)
+		query.FilterEcosystem, options.registry)
 	if err != nil {
 		errArg := query.FilterEcosystem.String()
-		if specifiedRegistry != catalog.ProviderUnspecified {
-			errArg = specifiedRegistry.String()
+		if options.registry != catalog.ProviderUnspecified {
+			errArg = options.registry.String()
 		}
 		return nil, fmt.Errorf("%w: %s", err, errArg)
 	}
@@ -200,8 +179,7 @@ func actionSearch(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	applySearchSort(results, Sort(sortOrder))
-
+	applySearchSort(results, options.sort)
 	if err := searchResultError(results, errs); err != nil {
 		return nil, err
 	}
@@ -224,7 +202,6 @@ func actionSearch(
 			providerErr.Err,
 		))
 	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -235,18 +212,19 @@ func searchEcosystem(value string) (catalog.Ecosystem, error) {
 	if value == "" {
 		return catalog.EcosystemUnspecified, nil
 	}
-
 	ecosystem := catalog.Ecosystem(strings.ToLower(strings.TrimSpace(value)))
 	if !ecosystem.IsSearchable() {
-		return catalog.EcosystemUnspecified, fmt.Errorf("invalid --ecosystem %q", value)
+		return catalog.EcosystemUnspecified,
+			fmt.Errorf("invalid --ecosystem %q", value)
 	}
 	return ecosystem, nil
 }
 
 func searchRegistry(value string) (catalog.Provider, error) {
 	provider, ok := catalog.ParseProvider(value)
-	isExplicitSource := provider != catalog.ProviderUnspecified && provider != catalog.ProviderUnknown
-	if !ok || (isExplicitSource && !provider.IsPackageRegistry()) {
+	isExplicit := provider != catalog.ProviderUnspecified &&
+		provider != catalog.ProviderUnknown
+	if !ok || (isExplicit && !provider.IsPackageRegistry()) {
 		return catalog.ProviderUnknown, fmt.Errorf("invalid --registry %q", value)
 	}
 	return provider, nil
@@ -261,10 +239,9 @@ func searchResultError(
 	}
 	joined := make([]error, 0, len(providerErrors))
 	for _, providerErr := range providerErrors {
-		if isNoResultsError(providerErr.Err) {
-			continue
+		if !isNoResultsError(providerErr.Err) {
+			joined = append(joined, providerErr)
 		}
-		joined = append(joined, providerErr)
 	}
 	if len(joined) == 0 {
 		return nil
@@ -336,14 +313,12 @@ func renderSearchCompactItems(
 		BorderRow(false).
 		BorderHeader(false).
 		Wrap(false).
-		StyleFunc(
-			func(row, col int) lipgloss.Style {
-				if col == 0 {
-					return lipgloss.NewStyle().Bold(true).PaddingRight(1)
-				}
-				return lipgloss.NewStyle().Faint(true)
-			},
-		)
+		StyleFunc(func(row, col int) lipgloss.Style {
+			if col == 0 {
+				return lipgloss.NewStyle().Bold(true).PaddingRight(1)
+			}
+			return lipgloss.NewStyle().Faint(true)
+		})
 
 	for _, item := range items {
 		// The row label is the installable project name. A title only fills an
@@ -352,10 +327,8 @@ func renderSearchCompactItems(
 		if summary == "" && item.Title != "" && item.Title != item.ProjectName {
 			summary = item.Title
 		}
-		t.Row(
-			truncateText("  "+searchResultReference(item), nameWidth),
-			truncateText(summary, descWidth),
-		)
+		t.Row(truncateText("  "+searchResultReference(item), nameWidth),
+			truncateText(summary, descWidth))
 	}
 	sb.WriteString(t.String())
 	sb.WriteString("\n")
@@ -378,39 +351,37 @@ func renderSearchLongItems(
 		sb.WriteString("  " + theme.Accent(displayName) + "\n")
 
 		if item.Description != "" {
-			desc := strings.ReplaceAll(item.Description, "\n", " ")
-			desc = strings.ReplaceAll(desc, "\r", "")
+			desc := strings.NewReplacer("\n", " ", "\r", "").
+				Replace(item.Description)
 			wrapWidth := min(80, terminal.Width) - 2
-			wrapped := lipgloss.Wrap(desc, wrapWidth, "")
-			for line := range strings.SplitSeq(wrapped, "\n") {
+			for line := range strings.SplitSeq(
+				lipgloss.Wrap(desc, wrapWidth, ""),
+				"\n",
+			) {
 				sb.WriteString("  " + line + "\n")
 			}
 		}
-
-		stats := searchStatsLine(item)
-		if stats != "" {
+		if stats := searchStatsLine(item); stats != "" {
 			sb.WriteString("  " + theme.Muted(stats) + "\n")
 		}
-
-		installID := searchResultReference(item)
-		sb.WriteString("  " + theme.Muted(installID) + "\n")
+		sb.WriteString(
+			"  " + theme.Muted(searchResultReference(item)) + "\n",
+		)
 	}
 }
 
 func searchSectionHeader(
-	res upstream.SearchResponse,
+	response upstream.SearchResponse,
 	theme style.Theme,
 ) string {
+	count := strconv.Itoa(len(response.Items))
 	header := theme.Muted(
-		"Results from " + res.Provider.Title() +
-			" (" + strconv.Itoa(len(res.Items)) + ")",
+		"Results from " + response.Provider.Title() + " (" + count + ")",
 	)
-	var sb strings.Builder
-	sb.WriteString(header + "\n")
-	if res.Provider == catalog.ProviderModrinth && len(res.Items) == 100 {
-		sb.WriteString(theme.Muted("* only showing the top 100") + "\n")
+	if response.Provider == catalog.ProviderModrinth && len(response.Items) == 100 {
+		return header + "\n" + theme.Muted("* only showing the top 100") + "\n"
 	}
-	return sb.String()
+	return header + "\n"
 }
 
 func searchStatsLine(item upstream.SearchResult) string {
@@ -442,52 +413,45 @@ func formatDownloads(n int64) string {
 	}
 }
 
+// timeAgoUnits maps an age limit to the unit that reports it, in increasing
+// order. The first entry handles anything younger than a minute.
+var timeAgoUnits = []struct {
+	limit time.Duration
+	unit  time.Duration
+	name  string
+}{
+	{time.Minute, time.Second, ""},
+	{time.Hour, time.Minute, "minute"},
+	{24 * time.Hour, time.Hour, "hour"},
+	{30 * 24 * time.Hour, 24 * time.Hour, "day"},
+	{365 * 24 * time.Hour, 30 * 24 * time.Hour, "month"},
+	{1<<63 - 1, 365 * 24 * time.Hour, "year"},
+}
+
 func timeAgo(t time.Time) string {
 	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		m := int(d.Minutes())
-		if m == 1 {
-			return "1 minute ago"
+	for _, unit := range timeAgoUnits {
+		if d < unit.limit {
+			if unit.name == "" {
+				return "just now"
+			}
+			return ago(int(d/unit.unit), unit.name)
 		}
-		return strconv.Itoa(m) + " minutes ago"
-	case d < 24*time.Hour:
-		h := int(d.Hours())
-		if h == 1 {
-			return "1 hour ago"
-		}
-		return strconv.Itoa(h) + " hours ago"
-	case d < 30*24*time.Hour:
-		days := int(d.Hours() / 24)
-		if days == 1 {
-			return "1 day ago"
-		}
-		return strconv.Itoa(days) + " days ago"
-	case d < 365*24*time.Hour:
-		months := int(d.Hours() / 24 / 30)
-		if months <= 1 {
-			return "1 month ago"
-		}
-		return strconv.Itoa(months) + " months ago"
-	default:
-		years := int(d.Hours() / 24 / 365)
-		if years == 1 {
-			return "1 year ago"
-		}
-		return strconv.Itoa(years) + " years ago"
 	}
+	return "just now"
+}
+
+func ago(count int, unit string) string {
+	if count == 1 {
+		return "1 " + unit + " ago"
+	}
+	return strconv.Itoa(count) + " " + unit + "s ago"
 }
 
 func truncateText(s string, maxLen int) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.NewReplacer("\n", " ", "\r", "").Replace(s)
 	if len(s) <= maxLen {
 		return s
-	}
-	if maxLen <= 3 {
-		return s[:maxLen]
 	}
 	return s[:maxLen-3] + "..."
 }

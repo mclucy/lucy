@@ -36,43 +36,30 @@ func NewJavaCommand(
 		Use:   "java <subcommand>",
 		Short: help.JavaShort,
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	MarkHelpOnly(javaCmd)
-	list := Command[javaListView]{
-		Cobra: &cobra.Command{
-			Use:     "list",
-			Aliases: []string{"ls"},
-			Short:   help.JavaListShort,
-			Args:    cobra.NoArgs,
-		},
-		Sink: Query,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) (javaListView, error) {
+	list := leaf(contracts, inv, &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   help.JavaListShort,
+		Args:    cobra.NoArgs,
+	}, Query,
+		func(cmd *cobra.Command, _ *Output, args []string) (javaListView, error) {
 			return actionJavaList(cmd, inv, apps, args)
-		},
-		Text: renderJavaList,
-	}
-	use := Command[*operation.JavaChangeResult]{
-		Cobra: &cobra.Command{
-			Use:   "use [version|auto]",
-			Short: help.JavaUseShort,
-			Long:  help.JavaUseLong,
-			Args:  cobra.MaximumNArgs(1),
-		},
-		Sink: Operation,
-		Run: func(cmd *cobra.Command, _ *Output, args []string) (*operation.JavaChangeResult, error) {
+		}, renderJavaList)
+	use := leaf(contracts, inv, &cobra.Command{
+		Use:   "use [version|auto]",
+		Short: help.JavaUseShort,
+		Long:  help.JavaUseLong,
+		Args:  cobra.MaximumNArgs(1),
+	}, Operation,
+		func(cmd *cobra.Command, _ *Output, args []string) (*operation.JavaChangeResult, error) {
 			return actionJavaUse(cmd, inv, apps, args)
-		},
-		Text: renderJavaUse,
-	}
-	use.Cobra.Flags().String(
-		flagJavaDistributionName,
-		"",
-		"Pin a Java distribution in lucy.yaml, or auto to accept any",
-	)
-	javaCmd.AddCommand(list.Register(contracts, inv), use.Register(contracts, inv))
+		}, renderJavaUse)
+	use.Flags().String(flagJavaDistributionName, "",
+		"Pin a Java distribution in lucy.yaml, or auto to accept any")
+	javaCmd.AddCommand(list, use)
 	return javaCmd
 }
 
@@ -89,15 +76,9 @@ type javaRuntimeView struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-func actionJavaList(
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	_ []string,
-) (javaListView, error) {
-	root := inv.Directory
+func actionJavaList(cmd *cobra.Command, inv *Invocation, apps AppProvider, _ []string) (javaListView, error) {
 	ctx := cmd.Context()
-	requirement, err := lockedJavaRequirement(root, inv)
+	requirement, err := lockedJavaRequirement(inv.Directory, inv)
 	if err != nil {
 		return javaListView{}, err
 	}
@@ -111,7 +92,7 @@ func actionJavaList(
 		if err != nil {
 			return javaListView{}, err
 		}
-		settings, err := machine.Settings(root)
+		settings, err := machine.Settings(inv.Directory)
 		if err != nil {
 			return javaListView{}, err
 		}
@@ -119,12 +100,8 @@ func actionJavaList(
 		if err != nil {
 			return javaListView{}, err
 		}
-		if view.Selection, err = javaruntime.Select(
-			ctx,
-			javaruntime.Config{Home: home, ConfigPath: configPath},
-			*requirement,
-			inv.Logger,
-		); err != nil {
+		if view.Selection, err = javaruntime.Select(ctx,
+			javaruntime.Config{Home: home, ConfigPath: configPath}, *requirement, inv.Logger); err != nil {
 			return javaListView{}, err
 		}
 	}
@@ -151,11 +128,8 @@ func renderJavaList(
 ) error {
 	if err := out.Document(func(writer io.Writer, _ style.Terminal) error {
 		if view.Requirement == nil {
-			fmt.Fprintf(
-				writer,
-				"No %s; run lucy install to resolve the Java the server asks for.\n",
-				document.LockFilename,
-			)
+			fmt.Fprintf(writer, "No %s; run lucy install to resolve the Java the server asks for.\n",
+				document.LockFilename)
 		} else {
 			writeJavaRequirement(writer, view.Requirement, out.inv.Theme)
 		}
@@ -182,39 +156,20 @@ func renderJavaList(
 	return nil
 }
 
-func writeJavaRequirement(
-	out io.Writer,
-	requirement *javaruntime.Requirement,
-	theme style.Theme,
-) {
+func writeJavaRequirement(out io.Writer, requirement *javaruntime.Requirement, theme style.Theme) {
 	target := strconv.Itoa(requirement.Target())
-	fmt.Fprintf(
-		out,
-		"%s %s\n",
-		theme.Accent("Requires"),
-		javaSpecLabel(target, requirement.Distribution),
-	)
+	fmt.Fprintf(out, "%s %s\n", theme.Accent("Requires"),
+		javaSpecLabel(target, requirement.Distribution))
 	width := 0
 	for _, c := range requirement.Constraints {
 		width = max(width, len(c.Source()))
 	}
 	for _, c := range requirement.Constraints {
-		fmt.Fprintf(
-			out,
-			"  %-*s  %s\n",
-			width,
-			c.Source(),
-			theme.Muted(c.Expression()),
-		)
+		fmt.Fprintf(out, "  %-*s  %s\n", width, c.Source(), theme.Muted(c.Expression()))
 	}
 }
 
-func writeJavaRuntime(
-	out io.Writer,
-	entry javaRuntimeView,
-	checked bool,
-	theme style.Theme,
-) {
+func writeJavaRuntime(out io.Writer, entry javaRuntimeView, checked bool, theme style.Theme) {
 	marker := " "
 	switch {
 	case !checked:
@@ -223,28 +178,16 @@ func writeJavaRuntime(
 	default:
 		marker = theme.Failure("✗")
 	}
-	line := fmt.Sprintf(
-		"%s %-3d %-12s %-22s %s",
-		marker,
-		entry.Major,
-		entry.Version,
-		entry.Build(),
-		theme.Muted(entry.Home),
-	)
+	fmt.Fprintf(out, "%s %-3d %-12s %-22s %s",
+		marker, entry.Major, entry.Version, entry.Build(), theme.Muted(entry.Home))
 	if entry.Selected {
-		line += " " + theme.Accent("(selected)")
+		fmt.Fprint(out, " "+theme.Accent("(selected)"))
 	}
-	fmt.Fprintln(out, line)
+	fmt.Fprintln(out)
 }
 
-func actionJavaUse(
-	cmd *cobra.Command,
-	inv *Invocation,
-	apps AppProvider,
-	args []string,
-) (*operation.JavaChangeResult, error) {
+func actionJavaUse(cmd *cobra.Command, inv *Invocation, apps AppProvider, args []string) (*operation.JavaChangeResult, error) {
 	root := inv.Directory
-	ctx := cmd.Context()
 	machine, err := apps()
 	if err != nil {
 		return nil, err
@@ -254,14 +197,13 @@ func actionJavaUse(
 		return nil, err
 	}
 	if change == nil {
-		if !NewPromptGate(cmd, inv).Available() {
+		gate := NewPromptGate(cmd, inv)
+		if !gate.Available() {
 			return nil, fmt.Errorf(
 				"specify a Java version, auto, or --%s; interactive selection is unavailable "+
-					"with --no-interactive or without a terminal",
-				flagJavaDistributionName,
-			)
+					"with --no-interactive or without a terminal", flagJavaDistributionName)
 		}
-		policy, err := promptJavaChange(ctx, root, NewPromptGate(cmd, inv), inv.Logger)
+		policy, err := promptJavaChange(cmd.Context(), root, gate, inv.Logger)
 		if err != nil {
 			return nil, err
 		}
@@ -270,19 +212,9 @@ func actionJavaUse(
 	return machine.Operations.SetJava(root, change)
 }
 
-func renderJavaUse(
-	_ *cobra.Command,
-	out *Output,
-	_ []string,
-	result *operation.JavaChangeResult,
-) error {
+func renderJavaUse(_ *cobra.Command, out *Output, _ []string, result *operation.JavaChangeResult) error {
 	writer := out.Human()
-	if _, err := fmt.Fprintf(
-		writer,
-		"%s: %s\n",
-		document.ManifestFilename,
-		javaOverrideLabel(result.Java),
-	); err != nil {
+	if _, err := fmt.Fprintf(writer, "%s: %s\n", document.ManifestFilename, javaOverrideLabel(result.Java)); err != nil {
 		return err
 	}
 	if result.PublishedManifest {
@@ -298,19 +230,19 @@ func javaChangeFromFlags(cmd *cobra.Command, args []string) (func(document.JavaS
 	if !versionSet && !distributionSet {
 		return nil, nil
 	}
-	var version int
-	var distribution java.Distribution
-	var err error
+	var (
+		version      int
+		err          error
+		distribution java.Distribution
+	)
 	if versionSet {
-		version, err = document.ParseJavaMajor(args[0])
-		if err != nil {
+		if version, err = document.ParseJavaMajor(args[0]); err != nil {
 			return nil, err
 		}
 	}
 	if distributionSet {
 		raw, _ := cmd.Flags().GetString(flagJavaDistributionName)
-		distribution, err = document.ParseJavaDistribution(raw)
-		if err != nil {
+		if distribution, err = document.ParseJavaDistribution(raw); err != nil {
 			return nil, err
 		}
 	}
@@ -328,12 +260,7 @@ func javaChangeFromFlags(cmd *cobra.Command, args []string) (func(document.JavaS
 
 // promptJavaChange asks for the Java version and distribution that lucy.yaml
 // pins. Each answer starts at the current value.
-func promptJavaChange(
-	ctx context.Context,
-	root string,
-	gate PromptGate,
-	logger *log.Logger,
-) (document.JavaSelection, error) {
+func promptJavaChange(ctx context.Context, root string, gate PromptGate, logger *log.Logger) (document.JavaSelection, error) {
 	d, err := document.ManifestFile(root).Read()
 	if err != nil {
 		return document.JavaSelection{}, err
@@ -343,7 +270,6 @@ func promptJavaChange(
 		return document.JavaSelection{}, err
 	}
 	version, distribution := d.Server.Java.Major(), d.Server.Java.Distribution()
-
 	majors := slices.Clone(javaChoices)
 	for _, runtime := range runtimes {
 		majors = append(majors, runtime.Major)
@@ -354,9 +280,7 @@ func promptJavaChange(
 	slices.Sort(majors)
 	majors = slices.Compact(majors)
 	slices.Reverse(majors)
-	versionOptions := []huh.Option[int]{
-		huh.NewOption("auto (the version Mojang recommends)", 0),
-	}
+	versionOptions := []huh.Option[int]{huh.NewOption("auto (the version Mojang recommends)", 0)}
 	for _, major := range majors {
 		versionOptions = append(versionOptions, huh.NewOption("Java "+strconv.Itoa(major), major))
 	}
@@ -364,25 +288,19 @@ func promptJavaChange(
 		huh.NewOption("auto (any distribution)", java.DistributionAny),
 	}
 	for _, known := range java.Distributions {
-		distributionOptions = append(
-			distributionOptions,
-			huh.NewOption(known.Title()+" ("+string(known)+")", known),
-		)
+		distributionOptions = append(distributionOptions,
+			huh.NewOption(known.Title()+" ("+string(known)+")", known))
 	}
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[int]().
-				Title("Java version in "+document.ManifestFilename).
-				Options(versionOptions...).
-				Value(&version),
-			huh.NewSelect[java.Distribution]().
-				Title("Java distribution in "+document.ManifestFilename).
-				Options(distributionOptions...).
-				Value(&distribution),
-		),
-	).
-		WithInput(gate.Input()).
-		WithOutput(gate.Output())
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewSelect[int]().
+			Title("Java version in "+document.ManifestFilename).
+			Options(versionOptions...).
+			Value(&version),
+		huh.NewSelect[java.Distribution]().
+			Title("Java distribution in "+document.ManifestFilename).
+			Options(distributionOptions...).
+			Value(&distribution),
+	)).WithInput(gate.Input()).WithOutput(gate.Output())
 	if err := RunPrompt(ctx, form); err != nil {
 		return document.JavaSelection{}, err
 	}
@@ -415,19 +333,13 @@ func javaWarnings(check javaruntime.Check) []error {
 		warnings = append(warnings, errors.New(problem))
 	}
 	if _, ok := check.(javaruntime.Configured); ok {
-		warnings = append(warnings, errors.New(
+		return append(warnings, errors.New(
 			"run lucy config set java.home <home> to select another Java runtime, "+
-				"or lucy config set java.home '' to let Lucy choose",
-		))
-		return warnings
+				"or lucy config set java.home '' to let Lucy choose"))
 	}
 	target := check.Target()
-	warnings = append(warnings, fmt.Errorf(
-		"run lucy install --java to install Java %d (%s)",
-		target.Major,
-		javaDistributionLabel(target.Distribution),
-	))
-	return warnings
+	return append(warnings, fmt.Errorf("run lucy install --java to install Java %d (%s)",
+		target.Major, javaDistributionLabel(target.Distribution)))
 }
 
 func javaDistributionLabel(distribution java.Distribution) string {

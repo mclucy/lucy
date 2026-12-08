@@ -68,13 +68,13 @@ func (document infoArtifactDocument) entries() []infoEntry {
 func (infoProjectDocument) file() string           { return "" }
 func (document infoArtifactDocument) file() string { return document.File }
 
-func (document infoProjectDocument) withWarnings(warnings []string) infoDocument {
-	document.Warnings = warnings
+func (document infoProjectDocument) withWarnings(warning []string) infoDocument {
+	document.Warnings = warning
 	return document
 }
 
-func (document infoArtifactDocument) withWarnings(warnings []string) infoDocument {
-	document.Warnings = warnings
+func (document infoArtifactDocument) withWarnings(warning []string) infoDocument {
+	document.Warnings = warning
 	return document
 }
 
@@ -187,12 +187,30 @@ type infoDependency interface {
 	labels() []string
 }
 
+// infoDependencyBase holds the shared facts and the variant's presentation.
+// The presentation fields are unexported, so the wire shape stays ref and
+// constraint for every variant.
 type infoDependencyBase struct {
 	Ref        string `json:"ref"`
 	Constraint string `json:"constraint,omitempty"`
+
+	place      infoDependencyPlacement
+	kindLabels []string
 }
 
 func (base infoDependencyBase) base() infoDependencyBase { return base }
+
+func (base infoDependencyBase) withKind(kind infoDependencyKind) infoDependencyBase {
+	base.place = kind.place
+	base.kindLabels = kind.kindLabels
+	return base
+}
+
+func (base infoDependencyBase) placement() infoDependencyPlacement {
+	return base.place
+}
+
+func (base infoDependencyBase) labels() []string { return base.kindLabels }
 
 // infoDependencyPlacement groups dependencies for the human view.
 type infoDependencyPlacement uint8
@@ -240,84 +258,61 @@ func (infoDependencyServer) isInfoDependency()       {}
 func (infoDependencyConflict) isInfoDependency()     {}
 func (infoDependencyIncompatible) isInfoDependency() {}
 
-func (infoDependencyRequired) placement() infoDependencyPlacement {
-	return infoDependencyRequiredPlacement
-}
-
-func (infoDependencyOptional) placement() infoDependencyPlacement {
-	return infoDependencyOptionalPlacement
-}
-
-func (infoDependencyBundled) placement() infoDependencyPlacement {
-	return infoDependencyBundledPlacement
-}
-
-func (infoDependencyServer) placement() infoDependencyPlacement {
-	return infoDependencyServerPlacement
-}
-
-func (dependency infoDependencyConflict) placement() infoDependencyPlacement {
-	return infoDependencyNegativePlacement(dependency.Delivery)
-}
-
-func (dependency infoDependencyIncompatible) placement() infoDependencyPlacement {
-	return infoDependencyNegativePlacement(dependency.Delivery)
-}
-
-func infoDependencyNegativePlacement(delivery string) infoDependencyPlacement {
-	switch delivery {
-	case infoDependencyDeliveryBundled:
-		return infoDependencyBundledPlacement
-	case infoDependencyDeliveryServer:
-		return infoDependencyServerPlacement
-	}
-	return infoDependencyConflictPlacement
+// infoDependencyKind is the presentation of one dependency variant.
+type infoDependencyKind struct {
+	place      infoDependencyPlacement
+	kindLabels []string
 }
 
 var (
-	infoDependencySeparateLabels        = []string{"separate"}
-	infoDependencyBundledLabels         = []string{"bundled"}
-	infoDependencyServerLabels          = []string{"server"}
-	infoDependencyBundledOptionalLabels = []string{"bundled", "optional"}
-	infoDependencyServerOptionalLabels  = []string{"server", "optional"}
-	infoDependencyOptionalLabels        = []string{"separate", "optional"}
+	infoDependencyRequiredKind = infoDependencyKind{
+		place:      infoDependencyRequiredPlacement,
+		kindLabels: []string{"separate"},
+	}
+	infoDependencyOptionalKind = infoDependencyKind{
+		place:      infoDependencyOptionalPlacement,
+		kindLabels: []string{"separate", "optional"},
+	}
+	infoDependencyBundledKind = infoDependencyKind{
+		place:      infoDependencyBundledPlacement,
+		kindLabels: []string{"bundled"},
+	}
+	infoDependencyBundledOptionalKind = infoDependencyKind{
+		place:      infoDependencyBundledPlacement,
+		kindLabels: []string{"bundled", "optional"},
+	}
+	infoDependencyServerKind = infoDependencyKind{
+		place:      infoDependencyServerPlacement,
+		kindLabels: []string{"server"},
+	}
+	infoDependencyServerOptionalKind = infoDependencyKind{
+		place:      infoDependencyServerPlacement,
+		kindLabels: []string{"server", "optional"},
+	}
 )
 
-func (infoDependencyRequired) labels() []string {
-	return infoDependencySeparateLabels
-}
-
-func (infoDependencyOptional) labels() []string {
-	return infoDependencyOptionalLabels
-}
-
-func (dependency infoDependencyBundled) labels() []string {
-	if !dependency.Required {
-		return infoDependencyBundledOptionalLabels
+// infoDependencyNegativeKind reports a negative relationship together with the
+// placement that satisfies it, when the descriptor records one.
+func infoDependencyNegativeKind(
+	delivery string,
+	relationship string,
+) infoDependencyKind {
+	switch delivery {
+	case infoDependencyDeliveryBundled:
+		return infoDependencyKind{
+			place:      infoDependencyBundledPlacement,
+			kindLabels: []string{"bundled", relationship},
+		}
+	case infoDependencyDeliveryServer:
+		return infoDependencyKind{
+			place:      infoDependencyServerPlacement,
+			kindLabels: []string{"server", relationship},
+		}
 	}
-	return infoDependencyBundledLabels
-}
-
-func (dependency infoDependencyServer) labels() []string {
-	if !dependency.Required {
-		return infoDependencyServerOptionalLabels
+	return infoDependencyKind{
+		place:      infoDependencyConflictPlacement,
+		kindLabels: []string{"separate", relationship},
 	}
-	return infoDependencyServerLabels
-}
-
-func (dependency infoDependencyConflict) labels() []string {
-	return infoDependencyNegativeLabels(dependency.Delivery, "conflict")
-}
-
-func (dependency infoDependencyIncompatible) labels() []string {
-	return infoDependencyNegativeLabels(dependency.Delivery, "incompatible")
-}
-
-func infoDependencyNegativeLabels(delivery, relationship string) []string {
-	if delivery == "" {
-		return []string{"separate", relationship}
-	}
-	return []string{delivery, relationship}
 }
 
 var infoDependencyVariants = union.NonNullable([]union.Variant[infoDependency]{
@@ -365,37 +360,14 @@ func (infoLinkForum) isInfoLink()    {}
 func (infoLinkFunding) isInfoLink()  {}
 func (infoLinkOther) isInfoLink()    {}
 
-func (infoLinkHomepage) withBase(base infoLinkBase) infoLink {
-	return infoLinkHomepage{base}
-}
-
-func (infoLinkSource) withBase(base infoLinkBase) infoLink {
-	return infoLinkSource{base}
-}
-
-func (infoLinkIssues) withBase(base infoLinkBase) infoLink {
-	return infoLinkIssues{base}
-}
-
-func (infoLinkWiki) withBase(base infoLinkBase) infoLink {
-	return infoLinkWiki{base}
-}
-
-func (infoLinkDownload) withBase(base infoLinkBase) infoLink {
-	return infoLinkDownload{base}
-}
-
-func (infoLinkForum) withBase(base infoLinkBase) infoLink {
-	return infoLinkForum{base}
-}
-
-func (infoLinkFunding) withBase(base infoLinkBase) infoLink {
-	return infoLinkFunding{base}
-}
-
-func (infoLinkOther) withBase(base infoLinkBase) infoLink {
-	return infoLinkOther{base}
-}
+func (infoLinkHomepage) withBase(b infoLinkBase) infoLink { return infoLinkHomepage{b} }
+func (infoLinkSource) withBase(b infoLinkBase) infoLink   { return infoLinkSource{b} }
+func (infoLinkIssues) withBase(b infoLinkBase) infoLink   { return infoLinkIssues{b} }
+func (infoLinkWiki) withBase(b infoLinkBase) infoLink     { return infoLinkWiki{b} }
+func (infoLinkDownload) withBase(b infoLinkBase) infoLink { return infoLinkDownload{b} }
+func (infoLinkForum) withBase(b infoLinkBase) infoLink    { return infoLinkForum{b} }
+func (infoLinkFunding) withBase(b infoLinkBase) infoLink  { return infoLinkFunding{b} }
+func (infoLinkOther) withBase(b infoLinkBase) infoLink    { return infoLinkOther{b} }
 
 var infoLinkVariants = union.NonNullable([]union.Variant[infoLink]{
 	{Kind: "homepage", Zero: infoLinkHomepage{}},
@@ -428,9 +400,7 @@ type infoUpstream struct {
 
 func newInfoProjectDocument(entries []infoProjectDocumentEntry) infoDocument {
 	return infoProjectDocument{
-		Schema:   infoDocumentSchema,
-		Entries:  infoSlice(entries),
-		Warnings: []string{},
+		Schema: infoDocumentSchema, Entries: infoSlice(entries), Warnings: []string{},
 	}
 }
 
@@ -439,10 +409,8 @@ func newInfoArtifactDocument(
 	entries []infoArchiveDocumentEntry,
 ) infoDocument {
 	return infoArtifactDocument{
-		Schema:   infoDocumentSchema,
-		File:     file,
-		Entries:  infoSlice(entries),
-		Warnings: []string{},
+		Schema: infoDocumentSchema, File: file,
+		Entries: infoSlice(entries), Warnings: []string{},
 	}
 }
 

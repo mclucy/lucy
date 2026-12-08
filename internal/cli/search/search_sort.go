@@ -2,7 +2,7 @@ package search
 
 import (
 	"cmp"
-	"sort"
+	"slices"
 
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/upstream"
@@ -30,33 +30,30 @@ func (s Sort) Valid() bool {
 // applySearchSort reorders items in each response according to s. Relevance
 // preserves the provider's order, and unrecognized sorts leave it in place.
 func applySearchSort(results []upstream.SearchResponse, s Sort) {
+	var compare func(a, b upstream.SearchResult) int
 	switch s {
-	case "", SortRelevance:
-		return
 	case SortDownloads:
-		for i := range results {
-			items := results[i].Items
-			sort.SliceStable(items, func(a, b int) bool {
-				return cmp.Compare(items[b].Downloads, items[a].Downloads) < 0
-			})
+		compare = func(a, b upstream.SearchResult) int {
+			return cmp.Compare(b.Downloads, a.Downloads)
 		}
 	case SortNewest:
-		for i := range results {
-			items := results[i].Items
-			sort.SliceStable(items, func(a, b int) bool {
-				return items[a].LastUpdated.After(items[b].LastUpdated)
-			})
+		compare = func(a, b upstream.SearchResult) int {
+			return b.LastUpdated.Compare(a.LastUpdated)
 		}
+	case SortRelevance:
+		return
+	default:
+		return
+	}
+	for _, response := range results {
+		slices.SortStableFunc(response.Items, compare)
 	}
 }
 
 func StaticSortCandidates() []cli.CompletionCandidate {
 	return []cli.CompletionCandidate{
 		{Value: string(SortRelevance), Description: "Sort by relevance"},
-		{
-			Value:       string(SortDownloads),
-			Description: "Sort by download count",
-		},
+		{Value: string(SortDownloads), Description: "Sort by download count"},
 		{Value: string(SortNewest), Description: "Sort by newest"},
 	}
 }

@@ -32,3 +32,15 @@ func (spec Command[R]) Register(contracts *JSONContracts, inv *Invocation) *cobr
 	}
 	return cmd
 }
+
+// leaf binds one command to its action and text renderer.
+func leaf[R any](
+	contracts *JSONContracts,
+	inv *Invocation,
+	cmd *cobra.Command,
+	sink Sink,
+	run func(*cobra.Command, *Output, []string) (R, error),
+	text func(*cobra.Command, *Output, []string, R) error,
+) *cobra.Command {
+	return Command[R]{Cobra: cmd, Sink: sink, Run: run, Text: text}.Register(contracts, inv)
+}

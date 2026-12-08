@@ -28,9 +28,8 @@ func NewStatusCommand(
 		Short:   help.StatusShort,
 		Args:    cobra.NoArgs,
 		Aliases: []string{"s"},
-		PreRunE: func(cmd *cobra.Command, args []string) error {
-			logo, _ := cmd.Flags().GetString(FlagLogo)
-			if _, ok := style.ParseLogo(logo); !ok {
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if logo, _ := cmd.Flags().GetString(FlagLogo); !validLogo(logo) {
 				return fmt.Errorf("--logo must be one of none, small, large")
 			}
 			return nil
@@ -43,16 +42,11 @@ func NewStatusCommand(
 		false,
 		"Render the server identity and packages from lucy-lock.yaml instead of the live directory",
 	)
-	_ = statusCmd.RegisterFlagCompletionFunc(
-		FlagLogo,
-		func(cmd *cobra.Command, args []string, toComplete string) (
-			[]string,
-			cobra.ShellCompDirective,
-		) {
-			candidates := FilterByPrefix(StaticStatusLogoCandidates(), toComplete)
-			return ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
-		},
-	)
+	_ = statusCmd.RegisterFlagCompletionFunc(FlagLogo,
+		func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+			return ToCobraCompletions(FilterByPrefix(StaticStatusLogoCandidates(), toComplete)),
+				cobra.ShellCompDirectiveNoFileComp
+		})
 	MarkTelemetryExempt(statusCmd)
 	return (Command[statusDocument]{
 		Cobra:      statusCmd,
@@ -65,18 +59,16 @@ func NewStatusCommand(
 	}).Register(contracts, inv)
 }
 
-func actionStatus(
-	cmd *cobra.Command,
-	output *Output,
-	inv *Invocation,
-	apps AppProvider,
-	_ []string,
-) (statusDocument, error) {
-	fromLock := flagBool(cmd, flagStatusFromLockName)
-	if fromLock {
+func actionStatus(cmd *cobra.Command, output *Output, inv *Invocation, apps AppProvider, _ []string) (statusDocument, error) {
+	if flagBool(cmd, flagStatusFromLockName) {
 		return actionStatusFromLock(cmd.Context(), inv)
 	}
 	return actionStatusLive(cmd, output, inv, apps)
+}
+
+func validLogo(value string) bool {
+	_, ok := style.ParseLogo(value)
+	return ok
 }
 
 // actionStatusLive observes the working directory and reports the runtime and
@@ -172,9 +164,7 @@ func statusSelectionFailure(observed *workspace.Workspace) error {
 			discovery.MissingDeclaredSelection,
 			discovery.UnsupportedSelection:
 			return nil
-		case discovery.Selected,
-			discovery.UnmatchedSelection,
-			discovery.InvalidSelection:
+		case discovery.Selected, discovery.UnmatchedSelection, discovery.InvalidSelection:
 		}
 	}
 	return &report.Detail{

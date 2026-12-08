@@ -1,8 +1,9 @@
 package info
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -21,14 +22,10 @@ func newInfoProjectEntry(
 	requested version.Version,
 ) infoProjectEntry {
 	return infoProjectEntry{
-		infoEntryCommon: newInfoEntryCommon(
-			infoTitle(metadata.Title, ref.Name.String()),
-			infoClean(metadata.Brief, infoTextLine),
+		infoEntryCommon: infoCommonFromMetadata(
+			metadata,
+			ref.Name.String(),
 			infoProjectRef(ref.Name.String(), ref.Provider, requested),
-			infoClean(metadata.License, infoTextLine),
-			infoDescription(metadata),
-			infoAuthors(metadata.Authors),
-			infoLinks(metadata),
 		),
 		Builds: []infoBuild{},
 	}
@@ -43,58 +40,68 @@ func newInfoArchiveEntry(
 ) infoArchiveEntry {
 	metadata := local.Metadata
 	if match != nil {
-		metadata = infoMergeMetadata(metadata, match.Metadata)
+		remote := match.Metadata
+		merged := catalog.Metadata{
+			Title:   infoFirstNonEmpty(remote.Title, metadata.Title),
+			Brief:   infoFirstNonEmpty(remote.Brief, metadata.Brief),
+			License: infoFirstNonEmpty(remote.License, metadata.License),
+			Authors: infoFirstNonEmptySlice(remote.Authors, metadata.Authors),
+			URLs:    infoFirstNonEmptySlice(remote.URLs, metadata.URLs),
+		}
+		// The description is one unit: never mix one document's text with
+		// another document's URL.
+		if remote.Description != "" || remote.DescriptionURL != "" {
+			merged.Description = remote.Description
+			merged.DescriptionURL = remote.DescriptionURL
+		} else {
+			merged.Description = metadata.Description
+			merged.DescriptionURL = metadata.DescriptionURL
+		}
+		metadata = merged
 	}
 	fallbackName := local.Ref.Name.String()
 	if upstreamRef != nil {
-		fallbackName = infoFirstNonEmpty(
-			upstreamRef.Name.String(),
-			fallbackName,
-		)
+		fallbackName = infoFirstNonEmpty(upstreamRef.Name.String(), fallbackName)
 	}
 	ref := infoProjectRef(
-		local.Ref.Name.String(),
-		local.Ref.Provider,
-		local.Ref.Version,
-	)
+		local.Ref.Name.String(), local.Ref.Provider, local.Ref.Version)
 	var upstreamInfo *infoUpstream
 	if upstreamRef != nil {
 		ref = infoProjectRef(
-			upstreamRef.Name.String(),
-			upstreamRef.Provider,
-			upstreamRef.Version,
-		)
+			upstreamRef.Name.String(), upstreamRef.Provider,
+			upstreamRef.Version)
 		upstreamInfo = &infoUpstream{
 			Ref: infoProjectRef(
-				upstreamRef.Name.String(),
-				upstreamRef.Provider,
-				version.Any,
-			),
+				upstreamRef.Name.String(), upstreamRef.Provider, version.Any),
 			Version: infoVersionText(upstreamRef.Version),
 		}
 	}
-	needs, optional, dependencies := infoArtifactDependencies(
-		local.Dependencies,
-	)
+	needs, optional, dependencies := infoArtifactDependencies(local.Dependencies)
 	return infoArchiveEntry{
-		infoEntryCommon: newInfoEntryCommon(
-			infoTitle(metadata.Title, fallbackName),
-			infoClean(metadata.Brief, infoTextLine),
-			ref,
-			infoClean(metadata.License, infoTextLine),
-			infoDescription(metadata),
-			infoAuthors(metadata.Authors),
-			infoLinks(metadata),
-		),
-		Identity:     infoArtifactIdentity(local),
-		Upstream:     upstreamInfo,
-		Needs:        needs,
-		Optional:     optional,
-		Dependencies: dependencies,
+		infoEntryCommon: infoCommonFromMetadata(metadata, fallbackName, ref),
+		Identity:        infoArtifactIdentity(local),
+		Upstream:        upstreamInfo,
+		Needs:           needs,
+		Optional:        optional,
+		Dependencies:    dependencies,
 	}
 }
 
+// infoCommonFromMetadata projects the fields both entry variants share.
+func infoCommonFromMetadata(metadata catalog.Metadata, fallbackName string, ref string) infoEntryCommon {
+	return newInfoEntryCommon(
+		infoTitle(metadata.Title, fallbackName),
+		infoClean(metadata.Brief, infoTextLine),
+		ref,
+		infoClean(metadata.License, infoTextLine),
+		infoClean(metadata.Description, infoTextProse),
+		infoAuthors(metadata.Authors),
+		infoLinks(metadata),
+	)
+}
+
 func infoArtifactIdentity(local artifact.PackageInfo) infoIdentity {
+	provider := infoProviderText(local.Ref.Provider)
 	ecosystem := ""
 	if local.Ref.Ecosystem != catalog.EcosystemUnspecified {
 		ecosystem = local.Ref.Ecosystem.String()
@@ -102,59 +109,9 @@ func infoArtifactIdentity(local artifact.PackageInfo) infoIdentity {
 	return infoIdentity{
 		Name:      infoClean(local.Ref.Name.String(), infoTextLine),
 		Version:   infoVersionText(local.Ref.Version),
-		Provider:  infoProviderText(local.Ref.Provider),
+		Provider:  provider,
 		Ecosystem: ecosystem,
 	}
-}
-
-// infoArtifactUpstream reports the hash match worth applying to this
-// descriptor. A single-descriptor archive is unambiguous even when the local
-// module id differs from the upstream slug. A multi-descriptor archive needs
-// the descriptor to name the matched project.
-func infoArtifactUpstream(
-	local artifact.PackageInfo,
-	single bool,
-	lookup artifactLookup,
-) (*catalog.VersionedRef, *upstream.Info) {
-	if lookup.Ref == nil || !lookup.Matched() {
-		return nil, nil
-	}
-	if single {
-		return lookup.Ref, lookup.Info
-	}
-	if infoNormalizedName(local.Ref.Name.String()) ==
-		infoNormalizedName(lookup.Ref.Name.String()) {
-		return lookup.Ref, lookup.Info
-	}
-	return nil, nil
-}
-
-// infoMergeMetadata lets upstream project content win while the archive fills
-// the gaps. The description is one unit: never mix one document's text with
-// another document's URL.
-func infoMergeMetadata(
-	local catalog.Metadata,
-	remote catalog.Metadata,
-) catalog.Metadata {
-	merged := catalog.Metadata{
-		Title:   infoFirstNonEmpty(remote.Title, local.Title),
-		Brief:   infoFirstNonEmpty(remote.Brief, local.Brief),
-		License: infoFirstNonEmpty(remote.License, local.License),
-		Authors: infoFirstNonEmptySlice(remote.Authors, local.Authors),
-		URLs:    infoFirstNonEmptySlice(remote.URLs, local.URLs),
-	}
-	if remote.Description != "" || remote.DescriptionURL != "" {
-		merged.Description = remote.Description
-		merged.DescriptionURL = remote.DescriptionURL
-	} else {
-		merged.Description = local.Description
-		merged.DescriptionURL = local.DescriptionURL
-	}
-	return merged
-}
-
-func infoDescription(metadata catalog.Metadata) string {
-	return infoClean(metadata.Description, infoTextProse)
 }
 
 func infoTitle(title, fallback string) string {
@@ -165,10 +122,7 @@ func infoTitle(title, fallback string) string {
 }
 
 func infoHumanTitle(name string) string {
-	cleaned := infoClean(
-		strings.NewReplacer("-", " ", "_", " ").Replace(name),
-		infoTextLine,
-	)
+	cleaned := infoClean(strings.NewReplacer("-", " ", "_", " ").Replace(name), infoTextLine)
 	if cleaned == "" {
 		return ""
 	}
@@ -220,24 +174,15 @@ var infoLinkSpecs = map[catalog.URLType]infoLinkSpec{
 
 var infoLinkOtherSpec = infoLinkSpec{label: "Link", rank: 7, zero: infoLinkOther{}}
 
-func infoLinkSpecOf(urlType catalog.URLType) infoLinkSpec {
-	if spec, ok := infoLinkSpecs[urlType]; ok {
-		return spec
-	}
-	return infoLinkOtherSpec
-}
-
 func infoLinks(metadata catalog.Metadata) []infoLink {
 	type candidate struct {
 		rank int
-		url  string
 		link infoLink
 	}
 	candidates := make([]candidate, 0, len(metadata.URLs)+1)
 	add := func(spec infoLinkSpec, label, raw string) {
 		candidates = append(candidates, candidate{
 			rank: spec.rank,
-			url:  raw,
 			link: spec.zero.withBase(infoLinkBase{Label: label, URL: raw}),
 		})
 	}
@@ -246,7 +191,10 @@ func infoLinks(metadata catalog.Metadata) []infoLink {
 		if raw == "" {
 			continue
 		}
-		spec := infoLinkSpecOf(url.Type)
+		spec, ok := infoLinkSpecs[url.Type]
+		if !ok {
+			spec = infoLinkOtherSpec
+		}
 		label := infoClean(url.Name, infoTextLine)
 		if label == "" {
 			label = spec.label
@@ -258,17 +206,18 @@ func infoLinks(metadata catalog.Metadata) []infoLink {
 			add(infoLinkOtherSpec, "Full description", raw)
 		}
 	}
-	sort.SliceStable(candidates, func(left, right int) bool {
-		return candidates[left].rank < candidates[right].rank
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		return cmp.Compare(a.rank, b.rank)
 	})
 
 	links := make([]infoLink, 0, len(candidates))
 	seen := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
-		if _, exists := seen[candidate.url]; exists {
+		raw := candidate.link.base().URL
+		if _, exists := seen[raw]; exists {
 			continue
 		}
-		seen[candidate.url] = struct{}{}
+		seen[raw] = struct{}{}
 		links = append(links, candidate.link)
 	}
 	return links
@@ -286,49 +235,65 @@ func infoArtifactDependencies(
 			continue
 		}
 		base := infoDependencyBase{
-			Ref:        ref,
-			Constraint: infoConstraintText(dependency.Constraint),
+			Ref: ref, Constraint: infoConstraintText(dependency.Constraint),
 		}
+		var projected infoDependency
+		delivery := infoDependencyDelivery(dependency.Delivery)
 		switch dependency.Role {
 		case catalog.DependencyEmbedded:
-			all = append(all, infoDependencyBundled{
-				infoDependencyBase: base,
+			kind := infoDependencyBundledKind
+			if !dependency.Mandatory {
+				kind = infoDependencyBundledOptionalKind
+			}
+			projected = infoDependencyBundled{
+				infoDependencyBase: base.withKind(kind),
 				Required:           dependency.Mandatory,
-			})
+			}
 		case catalog.DependencyServerProvided:
-			all = append(all, infoDependencyServer{
-				infoDependencyBase: base,
+			kind := infoDependencyServerKind
+			if !dependency.Mandatory {
+				kind = infoDependencyServerOptionalKind
+			}
+			projected = infoDependencyServer{
+				infoDependencyBase: base.withKind(kind),
 				Required:           dependency.Mandatory,
-			})
+			}
 		case catalog.DependencyIncompatible:
 			base.Constraint = infoConstraintText(dependency.Constraint.Negate())
-			all = append(all, infoDependencyIncompatible{
-				infoDependencyBase: base,
-				Delivery:           infoDependencyDelivery(dependency.Delivery),
-			})
+			projected = infoDependencyIncompatible{
+				infoDependencyBase: base.withKind(
+					infoDependencyNegativeKind(delivery, "incompatible"),
+				),
+				Delivery: delivery,
+			}
 		case catalog.DependencyConflict:
 			base.Constraint = infoConstraintText(dependency.Constraint.Negate())
-			all = append(all, infoDependencyConflict{
-				infoDependencyBase: base,
-				Delivery:           infoDependencyDelivery(dependency.Delivery),
-			})
+			projected = infoDependencyConflict{
+				infoDependencyBase: base.withKind(
+					infoDependencyNegativeKind(delivery, "conflict"),
+				),
+				Delivery: delivery,
+			}
 		case catalog.DependencyRequired:
-			projected := infoDependencyRequired{base}
-			all = append(all, projected)
+			projected = infoDependencyRequired{base.withKind(infoDependencyRequiredKind)}
 			needs = append(needs, projected)
 		case catalog.DependencyUnknown, catalog.DependencyOptional,
 			catalog.DependencyRecommended, catalog.DependencySuggested,
 			catalog.DependencyPython:
 			if dependency.Mandatory {
-				projected := infoDependencyRequired{base}
-				all = append(all, projected)
+				projected = infoDependencyRequired{
+					base.withKind(infoDependencyRequiredKind),
+				}
 				needs = append(needs, projected)
-				continue
+				break
 			}
-			projected := infoDependencyOptional{base}
-			all = append(all, projected)
+			projected = infoDependencyOptional{base.withKind(infoDependencyOptionalKind)}
+			optional = append(optional, projected)
+		default:
+			projected = infoDependencyOptional{base.withKind(infoDependencyOptionalKind)}
 			optional = append(optional, projected)
 		}
+		all = append(all, projected)
 	}
 	return needs, optional, all
 }
@@ -356,7 +321,6 @@ func infoConstraintText(expr version.Expr) string {
 	if len(expr) == 0 {
 		return ""
 	}
-
 	alternatives := make([]string, 0, len(expr))
 	for _, conjunction := range expr {
 		terms := make([]string, 0, len(conjunction))
@@ -383,24 +347,20 @@ func infoDependencyRef(ref catalog.VersionedRef) string {
 	if name == "" {
 		return ""
 	}
-	if infoProviderUsable(ref.Provider) {
-		return ref.Provider.String() + ":" + name
+	if provider := infoProviderText(ref.Provider); provider != "" {
+		return provider + ":" + name
 	}
 	return name
 }
 
-func infoProjectRef(
-	name string,
-	provider catalog.Provider,
-	projectVersion version.Version,
-) string {
+func infoProjectRef(name string, provider catalog.Provider, projectVersion version.Version) string {
 	name = infoClean(name, infoTextLine)
 	if name == "" {
 		return ""
 	}
 	ref := name
-	if infoProviderUsable(provider) {
-		ref = provider.String() + ":" + name
+	if provider := infoProviderText(provider); provider != "" {
+		ref = provider + ":" + name
 	}
 	if requested := infoProjectVersionText(projectVersion); requested != "" {
 		ref += "@" + requested
@@ -432,15 +392,23 @@ func infoProviderUsable(provider catalog.Provider) bool {
 		provider != catalog.ProviderUnknown
 }
 
+// infoProviderText removes terminal controls from a provider that is shown.
 func infoProviderText(provider catalog.Provider) string {
 	if !infoProviderUsable(provider) {
 		return ""
 	}
-	return provider.String()
+	return infoClean(provider.String(), infoTextLine)
 }
 
 func infoNormalizedName(name string) string {
 	return input.ToProjectName(name).String()
+}
+
+func infoProviderLabel(provider catalog.Provider) string {
+	if !infoProviderUsable(provider) {
+		return "the provider"
+	}
+	return provider.Title()
 }
 
 func infoFirstNonEmpty(values ...string) string {
@@ -481,20 +449,17 @@ func infoClean(value string, layout infoTextLayout) string {
 	var clean strings.Builder
 	clean.Grow(len(value))
 	for _, character := range value {
-		if character == '\n' || character == '\t' {
-			if layout != infoTextProse {
-				clean.WriteByte(' ')
-			} else if character == '\n' {
-				clean.WriteRune(character)
-			} else {
-				clean.WriteString("    ")
-			}
-			continue
+		switch {
+		case character == '\n' && layout == infoTextProse:
+			clean.WriteRune(character)
+		case character == '\t' && layout == infoTextProse:
+			clean.WriteString("    ")
+		case character == '\n' || character == '\t':
+			clean.WriteByte(' ')
+		case character < 0x20 || (character >= 0x7f && character <= 0x9f):
+		default:
+			clean.WriteRune(character)
 		}
-		if character < 0x20 || (character >= 0x7f && character <= 0x9f) {
-			continue
-		}
-		clean.WriteRune(character)
 	}
 	if layout == infoTextLine {
 		return strings.Join(strings.Fields(clean.String()), " ")

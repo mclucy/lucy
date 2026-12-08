@@ -119,48 +119,36 @@ type statusMCDR struct {
 	Version   string `json:"version"`
 }
 
-// server returns the server the source reports, or nil when it proves none.
+// unpack projects the selected source onto the facts every renderer reads.
+func (d statusDocument) unpack() (server *statusServer, packages []statusPackage, mcdr *statusMCDR) {
+	var source statusMCDR
+	switch value := d.Source.(type) {
+	case statusLive:
+		server, packages, source = &value.Server, value.Packages, value.MCDR
+	case statusLocked:
+		server, packages, source = &value.Server, value.Packages, value.MCDR
+	case statusEmpty:
+		packages, source = value.Packages, value.MCDR
+	}
+	if source != (statusMCDR{}) {
+		mcdr = &source
+	}
+	return server, packages, mcdr
+}
+
 func (d statusDocument) server() *statusServer {
-	switch source := d.Source.(type) {
-	case statusLive:
-		return &source.Server
-	case statusLocked:
-		return &source.Server
-	case statusEmpty:
-	}
-	return nil
+	server, _, _ := d.unpack()
+	return server
 }
 
-// packages returns the content packages the source reports.
 func (d statusDocument) packages() []statusPackage {
-	switch source := d.Source.(type) {
-	case statusLive:
-		return source.Packages
-	case statusLocked:
-		return source.Packages
-	case statusEmpty:
-		return source.Packages
-	}
-	return nil
+	_, packages, _ := d.unpack()
+	return packages
 }
 
-// mcdr returns the MCDReforged facts the source reports, or nil when absent.
 func (d statusDocument) mcdr() *statusMCDR {
-	switch source := d.Source.(type) {
-	case statusLive:
-		if source.MCDR != (statusMCDR{}) {
-			return &source.MCDR
-		}
-	case statusLocked:
-		if source.MCDR != (statusMCDR{}) {
-			return &source.MCDR
-		}
-	case statusEmpty:
-		if source.MCDR != (statusMCDR{}) {
-			return &source.MCDR
-		}
-	}
-	return nil
+	_, _, mcdr := d.unpack()
+	return mcdr
 }
 
 func newStatusDocument(root string) statusDocument {
@@ -200,51 +188,29 @@ func newLiveStatusDocument(
 		return document
 	}
 	document.Source = statusLive{
-		Server:   statusServerFrom(statusEvidenceFromObservation(observed, selection, root)),
+		Server:   statusServerObserved(observed, selection, root),
 		Packages: statusPackagesFromObservation(observed.Packages, selection, root),
 		MCDR:     statusMCDRObserved(observed, root),
 	}
 	return document
 }
 
-// statusEvidence is the source-neutral set of server facts a status document
-// reports.
-type statusEvidence struct {
-	Product              statusProduct
-	Minecraft            string
-	Activity             string
-	Components           []catalog.VersionedRef
-	CompatibleEcosystems []workspace.ServedEcosystem
-	PackageDirectories   []string
-}
-
-// statusServerFrom maps source-neutral evidence onto the wire server facts.
-func statusServerFrom(evidence statusEvidence) statusServer {
-	return statusServer{
-		Product:              evidence.Product,
-		Minecraft:            evidence.Minecraft,
-		Activity:             evidence.Activity,
-		Components:           statusComponents(evidence.Components),
-		CompatibleEcosystems: statusCompatibleEcosystems(evidence.CompatibleEcosystems),
-		PackageDirectories:   evidence.PackageDirectories,
-	}
-}
-
-func statusEvidenceFromObservation(
+// statusServerObserved maps a live selection onto the wire server facts.
+func statusServerObserved(
 	observed *workspace.Workspace,
 	selection *discovery.Selected,
 	root string,
-) statusEvidence {
+) statusServer {
 	activity := statusActivityStopped
 	if observed.Running() {
 		activity = statusActivityRunning
 	}
-	return statusEvidence{
+	return statusServer{
 		Product:              statusProductObserved(selection, observed.ApplicableLock()),
 		Minecraft:            selection.MinecraftVersion().String(),
 		Activity:             activity,
-		Components:           statusRuntimeComponents(selection),
-		CompatibleEcosystems: observed.ServedEcosystems(),
+		Components:           statusComponents(statusRuntimeComponents(selection)),
+		CompatibleEcosystems: statusCompatibleEcosystems(observed.ServedEcosystems()),
 		PackageDirectories:   statusRelativePaths(root, observed.PackageDirs()),
 	}
 }
@@ -429,29 +395,22 @@ func newLockStatusDocument(
 ) statusDocument {
 	document := newStatusDocument(root)
 	document.Source = statusLocked{
-		Server:   statusServerFrom(statusEvidenceFromLock(root, lock)),
+		Server: statusServer{
+			Product: statusProduct{
+				Name:      lock.Server.Product.String(),
+				Version:   lock.Server.CoreVersion.String(),
+				Ecosystem: statusLockProductEcosystem(lock).String(),
+			},
+			Minecraft:            lock.Server.Minecraft.String(),
+			Activity:             statusActivityUnknown,
+			Components:           statusComponents(statusLockComponents(lock)),
+			CompatibleEcosystems: statusCompatibleEcosystems(statusLockCompatibleEcosystems(lock)),
+			PackageDirectories:   statusLockPackageDirectories(root, lock),
+		},
 		Packages: statusPackagesFromLock(root, lock),
 		MCDR:     statusMCDRFromLock(root, lock),
 	}
 	return document
-}
-
-func statusEvidenceFromLock(
-	root string,
-	lock *documentpkg.Lock,
-) statusEvidence {
-	return statusEvidence{
-		Product: statusProduct{
-			Name:      lock.Server.Product.String(),
-			Version:   lock.Server.CoreVersion.String(),
-			Ecosystem: statusLockProductEcosystem(lock).String(),
-		},
-		Minecraft:            lock.Server.Minecraft.String(),
-		Activity:             statusActivityUnknown,
-		Components:           statusLockComponents(lock),
-		CompatibleEcosystems: statusLockCompatibleEcosystems(lock),
-		PackageDirectories:   statusLockPackageDirectories(root, lock),
-	}
 }
 
 // statusLockComponents reports the runtime components the lock proves. The

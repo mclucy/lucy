@@ -3,7 +3,7 @@ package info
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
@@ -25,11 +25,8 @@ func infoProjectBuilds(
 		if failure := infoOperationFailure(ctx, err); failure != nil {
 			return nil, nil, failure
 		}
-		return nil, []string{fmt.Sprintf(
-			"could not list builds from %s: %v",
-			infoProviderLabel(ref.Provider),
-			err,
-		)}, nil
+		warning := fmt.Sprintf("could not list builds from %s: %v", infoProviderLabel(ref.Provider), err)
+		return nil, []string{warning}, nil
 	}
 	return infoBuildsFromUpstream(builds), nil, nil
 }
@@ -61,9 +58,9 @@ func infoCleanList(values []string) []string {
 // infoBuildsNewestFirst orders the bounded human view. Builds without a
 // publication date stay last without inventing an order among themselves.
 func infoBuildsNewestFirst(builds []infoBuild) []infoBuild {
-	sorted := append([]infoBuild(nil), builds...)
-	sort.SliceStable(sorted, func(left, right int) bool {
-		return sorted[left].Published.After(sorted[right].Published)
+	sorted := slices.Clone(builds)
+	slices.SortStableFunc(sorted, func(a, b infoBuild) int {
+		return b.Published.Compare(a.Published)
 	})
 	return sorted
 }

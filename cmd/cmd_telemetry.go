@@ -28,15 +28,8 @@ import (
 func (r *Runner) registerTelemetryCommands() {
 	status := telemetrycli.NewCommand(r.contracts, r.invocation, &r.telemetryState)
 	status.AddCommand(telemetrycli.NewUploadCommand(r.uploadDetachedTelemetry))
-	r.root.AddCommand(
-		status,
-		telemetrycli.NewAgentReportCommand(
-			r.contracts,
-			r.invocation,
-			&r.telemetryState,
-			r.spawnTelemetryUpload,
-		),
-	)
+	r.root.AddCommand(status, telemetrycli.NewAgentReportCommand(
+		r.contracts, r.invocation, &r.telemetryState, r.spawnTelemetryUpload))
 }
 
 func telemetryClientConfig() telemetry.Config {
@@ -53,11 +46,10 @@ func telemetryClientConfig() telemetry.Config {
 func (r *Runner) startTelemetry() time.Time {
 	started := time.Now()
 	r.invocation.TelemetryEnabled = false
-	local := !isTelemetryRelease()
 	config := telemetryClientConfig()
 	config.HTTPClient = r.httpClient
 	client, err := telemetry.New(config)
-	r.telemetryState = telemetrycli.State{Client: client, Err: err, Local: local}
+	r.telemetryState = telemetrycli.State{Client: client, Err: err, Local: !isTelemetryRelease()}
 	return started
 }
 
@@ -158,14 +150,15 @@ func invocationTelemetryPolicy(command *cobra.Command, commandErr error) telemet
 		return telemetryInvocationPolicy{}
 	}
 	for current := command; current.Parent() != nil; current = current.Parent() {
-		if current.Parent() == current.Root() {
-			switch current.Name() {
-			case "completion", "__complete", "__completeNoDesc", "help", "man":
+		if current.Parent() != current.Root() {
+			continue
+		}
+		switch current.Name() {
+		case "completion", "__complete", "__completeNoDesc", "help", "man":
+			return telemetryInvocationPolicy{}
+		case "schema":
+			if commandErr == nil {
 				return telemetryInvocationPolicy{}
-			case "schema":
-				if commandErr == nil {
-					return telemetryInvocationPolicy{}
-				}
 			}
 		}
 	}
@@ -181,11 +174,7 @@ func invocationTelemetryPolicy(command *cobra.Command, commandErr error) telemet
 			}
 		}
 	}
-	policy := telemetryInvocationPolicy{collect: true, flush: true}
-	if telemetryBoolFlag(command, "offline") {
-		policy.flush = false
-	}
-	return policy
+	return telemetryInvocationPolicy{collect: true, flush: !telemetryBoolFlag(command, "offline")}
 }
 
 // recordInvocation records the terminal event and, for failures, a diagnostic
@@ -194,10 +183,8 @@ func invocationTelemetryPolicy(command *cobra.Command, commandErr error) telemet
 func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, started, ended time.Time, commandErr error) {
 	client := r.telemetryState.Client
 	outcome := r.invocationOutcome(commandErr, ended.Sub(started))
-
-	localLog := r.telemetryLocalLog()
 	id := telemetry.NewUUID()
-	if localLog {
+	if r.telemetryLocalLog() {
 		r.invocation.Logger.Debug("telemetry invocation", "invocation_id", id)
 	}
 	event := telemetry.Event{
@@ -210,20 +197,18 @@ func (r *Runner) recordInvocation(ctx context.Context, command *cobra.Command, s
 	r.logTelemetrySubmission("event", submission, enqueueErr)
 
 	var report telemetry.Report
-	switch value := outcome.(type) {
-	case telemetry.Success, telemetry.Canceled:
-	case telemetry.Failure:
-		switch value.Kind {
+	if failure, failed := outcome.(telemetry.Failure); failed {
+		switch failure.Kind {
 		case telemetry.FailureReported:
 			report = telemetry.FailureReport{
 				InvocationID: id,
-				Body:         failureReportBody(command, commandErr, value.Code),
+				Body:         failureReportBody(command, commandErr, failure.Code),
 			}
 		case telemetry.FailurePanic:
 			if panicFailure, ok := errors.AsType[*panicError](commandErr); ok {
 				report = telemetry.PanicReport{
 					InvocationID: id,
-					Body:         failureReportBody(command, commandErr, value.Code),
+					Body:         failureReportBody(command, commandErr, failure.Code),
 					Stack:        telemetryPanicFunctions(panicFailure.stack),
 				}
 			}
@@ -282,8 +267,7 @@ func (r *Runner) telemetryCancelReason(err error) telemetry.CancelReason {
 // failureReportBody renders the machine-readable evidence the CLI allows into
 // telemetry transport.
 func failureReportBody(command *cobra.Command, commandErr error, code string) string {
-	failure := cli.NewFailure(command, commandErr, "", code)
-	return cli.EncodeFailure(failure, cli.ReportProjection{
+	return cli.EncodeFailure(cli.NewFailure(command, commandErr, "", code), cli.ReportProjection{
 		Command: command.CommandPath(),
 		Message: commandErr.Error(),
 	})
@@ -302,8 +286,7 @@ func telemetryPanicFunctions(stack []byte) []string {
 		if strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-()*") != "" {
 			continue
 		}
-		functions = append(functions, name)
-		if len(functions) == 32 {
+		if functions = append(functions, name); len(functions) == 32 {
 			break
 		}
 	}
@@ -313,7 +296,7 @@ func telemetryPanicFunctions(stack []byte) []string {
 // telemetryUsageError recognizes framework rejections and structured usage
 // documents, including schema's invalid command path and unsupported output.
 func (r *Runner) telemetryUsageError(err error) bool {
-	return r.flagParsingFailed || cli.IsUsageError(err)
+	return r.flagParseError || cli.IsUsageError(err)
 }
 
 // telemetryFailureCode maps typed failure causes to the fixed event codes used
@@ -337,10 +320,10 @@ func telemetryFailureCode(err error) string {
 		case discovery.Selected:
 		}
 	}
-	if errors.Is(err, fsutil.ErrLocked) {
+	switch {
+	case errors.Is(err, fsutil.ErrLocked):
 		return "workspace.lock_busy"
-	}
-	if errors.Is(err, bootstrap.ErrNoJava) {
+	case errors.Is(err, bootstrap.ErrNoJava):
 		return "runtime.no_java"
 	}
 	if _, ok := errors.AsType[*resolve.SearchLimitError](err); ok {
@@ -391,8 +374,7 @@ func (r *Runner) logTelemetrySubmission(kind string, submission telemetry.Submis
 		logger.Debug("telemetry " + kind + " enqueue failed")
 	case submission.Queued:
 		logger.Debug("telemetry " + kind + " queued")
-	case submission.Reason == telemetry.SkipDisabled,
-		submission.Reason == telemetry.SkipEnvironment:
+	case submission.Reason == telemetry.SkipDisabled, submission.Reason == telemetry.SkipEnvironment:
 		logger.Debug("telemetry "+kind+" skipped", "reason", string(submission.Reason))
 	default:
 		logger.Debug("telemetry "+kind+" not queued", "reason", string(submission.Reason))
@@ -403,19 +385,16 @@ func logTelemetryFlush(logger *log.Logger, result telemetry.FlushResult, err err
 	if logger == nil {
 		return
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		logger.Debug("telemetry flush failed")
-		return
-	}
-	if result.Skipped {
+	case result.Skipped:
 		logger.Debug("telemetry flush skipped", "reason", string(result.Reason))
-		return
+	default:
+		logger.Debug("telemetry flush completed",
+			"attempted", result.Attempted,
+			"accepted", result.Accepted,
+			"rejected", result.Rejected,
+			"remaining", result.Remaining)
 	}
-	logger.Debug(
-		"telemetry flush completed",
-		"attempted", result.Attempted,
-		"accepted", result.Accepted,
-		"rejected", result.Rejected,
-		"remaining", result.Remaining,
-	)
 }

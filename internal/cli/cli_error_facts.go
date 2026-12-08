@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -71,10 +72,9 @@ func (c *factCollector) walk(err error, depth int) {
 	switch node := err.(type) {
 	case *resolve.Failure:
 		c.addFailure(node)
+		c.walk(node.Unwrap(), depth+1)
 	case *resolve.SearchLimitError:
 		c.facts.SearchLimit.Attempts = max(node.Attempts, c.facts.SearchLimit.Attempts)
-	}
-	switch node := err.(type) {
 	case interface{ Unwrap() []error }:
 		for _, child := range node.Unwrap() {
 			c.walk(child, depth+1)
@@ -89,15 +89,9 @@ func (c *factCollector) addType(name string) {
 	case "", "report.Detail", "errors.errorString", "errors.joinError", "fmt.wrapError":
 		return
 	}
-	if len(c.facts.Chain) >= maxFactChainTypes {
-		return
+	if len(c.facts.Chain) < maxFactChainTypes && !slices.Contains(c.facts.Chain, name) {
+		c.facts.Chain = append(c.facts.Chain, name)
 	}
-	for _, existing := range c.facts.Chain {
-		if existing == name {
-			return
-		}
-	}
-	c.facts.Chain = append(c.facts.Chain, name)
 }
 
 func (c *factCollector) addFailure(failure *resolve.Failure) {

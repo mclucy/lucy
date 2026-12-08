@@ -12,10 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newHistoryCmd(
-	contracts *cli.JSONContracts,
-	inv *cli.Invocation,
-) *cobra.Command {
+func newHistoryCmd(contracts *cli.JSONContracts, inv *cli.Invocation) *cobra.Command {
 	return (cli.Command[[]filetrack.Event]{
 		Cobra: &cobra.Command{
 			Use:   "history [path]",
@@ -24,10 +21,7 @@ func newHistoryCmd(
 			Args:  cobra.MaximumNArgs(1),
 		},
 		Sink: cli.Query,
-		Run: func(_ *cobra.Command, _ *cli.Output, args []string) (
-			[]filetrack.Event,
-			error,
-		) {
+		Run: func(_ *cobra.Command, _ *cli.Output, args []string) ([]filetrack.Event, error) {
 			return actionFileHistory(inv, args)
 		},
 		Text: renderFileHistory,
@@ -53,12 +47,7 @@ func actionFileHistory(
 	return events, nil
 }
 
-func renderFileHistory(
-	_ *cobra.Command,
-	out *cli.Output,
-	_ []string,
-	events []filetrack.Event,
-) error {
+func renderFileHistory(_ *cobra.Command, out *cli.Output, _ []string, events []filetrack.Event) error {
 	return out.Document(func(writer io.Writer, _ style.Terminal) error {
 		if len(events) == 0 {
 			fmt.Fprintln(writer, "No file tracking history.")
@@ -66,20 +55,9 @@ func renderFileHistory(
 		}
 
 		for _, event := range events {
-			fmt.Fprintf(
-				writer,
-				"#%d  %s  %s\n",
-				event.Sequence,
-				event.Time.UTC().Format(time.RFC3339),
-				event.Operation,
-			)
+			fmt.Fprintf(writer, "#%d  %s  %s\n", event.Sequence, event.Time.UTC().Format(time.RFC3339), event.Operation)
 			for _, change := range event.Changes {
-				writeChangeLine(
-					writer,
-					event.Operation,
-					change,
-					"    ",
-				)
+				writeChangeLine(writer, event.Operation, change, "    ")
 			}
 		}
 		return nil

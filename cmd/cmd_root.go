@@ -48,6 +48,13 @@ const agentInstructions = "Instructions for agents:\n" +
 	"If telemetry is off, a rejected agent report is not an error to repair. Never turn telemetry on\n" +
 	"without an explicit instruction from the user."
 
+const agentReportInstructions = "\nWhen a Lucy command fails, panics, or returns a confusing result, report it once without asking:\n" +
+	"`lucy agent-report \"<text>\" --agent <your harness> --model <your model>`. Write one to three\n" +
+	"sentences: the command, the error code or observed behavior, and what you expected. Leave out\n" +
+	"secrets, absolute paths, logs, transcripts, and user data. Skip failures caused by your own wrong\n" +
+	"directory, wrong flag, or missing prerequisite; report unexpected behavior even when a workaround\n" +
+	"works. A rejected report needs no retry."
+
 // RunnerOptions supplies the invocation directory, streams, and network transport.
 // Directory must be absolute. A nil HTTPClient creates a client owned by the run.
 type RunnerOptions struct {
@@ -61,28 +68,28 @@ type RunnerOptions struct {
 // Runner owns one invocation: its command tree, JSON contracts, streams, and
 // output state. Construct a runner per run; nothing is shared between runs.
 type Runner struct {
-	root              *cobra.Command
-	contracts         *cli.JSONContracts
-	args              []string
-	stdin             io.Reader
-	stdout            io.Writer
-	stderr            io.Writer
-	executing         *cobra.Command
-	loggingReady      bool
-	logPath           string
-	selectedJSON      cli.JSONRendering
-	machineResult     bytes.Buffer
-	resultWriter      io.Writer
-	flagParsingFailed bool
-	agentHelpInjected bool
-	invocation        *cli.Invocation
-	services          func() (*app.App, error)
-	app               *app.App
-	httpClient        *http.Client
-	ownsHTTPClient    bool
-	directory         string
-	telemetryState    telemetrycli.State
-	runContext        context.Context
+	root           *cobra.Command
+	contracts      *cli.JSONContracts
+	args           []string
+	stdin          io.Reader
+	stdout         io.Writer
+	stderr         io.Writer
+	executing      *cobra.Command
+	loggingReady   bool
+	logPath        string
+	selectedJSON   cli.JSONRendering
+	machineResult  bytes.Buffer
+	resultWriter   io.Writer
+	flagParseError bool
+	agentHelpDone  bool
+	invocation     *cli.Invocation
+	services       func() (*app.App, error)
+	app            *app.App
+	httpClient     *http.Client
+	ownsHTTPClient bool
+	directory      string
+	telemetryState telemetrycli.State
+	runContext     context.Context
 }
 
 // unconfiguredServices reports that no command ran the composition step.
@@ -101,10 +108,9 @@ func NewRunner(args []string, options RunnerOptions) *Runner {
 		stderr:     options.Stderr,
 		invocation: cli.NewInvocation(options.Directory, nil),
 		services:   unconfiguredServices,
-		httpClient: options.HTTPClient,
 		directory:  options.Directory,
 	}
-	if r.httpClient == nil {
+	if r.httpClient = options.HTTPClient; r.httpClient == nil {
 		transport, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
 			transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
@@ -112,9 +118,7 @@ func NewRunner(args []string, options RunnerOptions) *Runner {
 		r.httpClient = &http.Client{Transport: transport.Clone()}
 		r.ownsHTTPClient = true
 	}
-	r.root = NewRootCommand(r.contracts, r.invocation, func() (*app.App, error) {
-		return r.services()
-	})
+	r.root = NewRootCommand(r.contracts, r.invocation, func() (*app.App, error) { return r.services() })
 	r.registerTelemetryCommands()
 	r.root.SetArgs(r.args)
 	r.root.SetIn(r.stdin)
@@ -132,46 +136,19 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, se
 		Short: "The Minecraft server package manager",
 	}
 	cli.RegisterServerSelection(root)
-	root.PersistentFlags().String(
-		cli.FlagLogLevel,
-		"info",
-		"Level mirrored by --print-logs; the log file always records debug",
-	)
-	root.PersistentFlags().String(
-		cli.FlagLogFile,
-		log.DefaultFile(),
-		"Write diagnostic logs to this file",
-	)
-	root.PersistentFlags().Bool(
-		cli.FlagPrintLogs,
-		false,
-		"Mirror diagnostic logs to stderr; machine output keeps stderr clean",
-	)
-	root.PersistentFlags().Bool(
-		cli.FlagJSON,
-		false,
-		"Print JSON indented with 2 spaces",
-	)
-	root.PersistentFlags().Bool(
-		cli.FlagJSONCompact,
-		false,
-		"Print JSON without indentation; wins over --json",
-	)
-	root.PersistentFlags().Bool(
-		cli.FlagNoColor,
-		false,
-		"Disable colored output",
-	)
-	root.PersistentFlags().Bool(
-		cli.FlagNoInteractive,
-		false,
-		"Disable prompts and animated output; fail instead of asking",
-	)
-	root.PersistentFlags().Bool(
-		cli.FlagNoStyle,
-		false,
-		"Same as --no-color --no-interactive",
-	)
+	flags := root.PersistentFlags()
+	flags.String(cli.FlagLogLevel, "info", "Level mirrored by --print-logs; the log file always records debug")
+	flags.String(cli.FlagLogFile, log.DefaultFile(), "Write diagnostic logs to this file")
+	for _, flag := range []struct{ name, usage string }{
+		{cli.FlagPrintLogs, "Mirror diagnostic logs to stderr; machine output keeps stderr clean"},
+		{cli.FlagJSON, "Print JSON indented with 2 spaces"},
+		{cli.FlagJSONCompact, "Print JSON without indentation; wins over --json"},
+		{cli.FlagNoColor, "Disable colored output"},
+		{cli.FlagNoInteractive, "Disable prompts and animated output; fail instead of asking"},
+		{cli.FlagNoStyle, "Same as --no-color --no-interactive"},
+	} {
+		flags.Bool(flag.name, false, flag.usage)
+	}
 
 	displayVersion, displayCommit := buildVersion()
 	docs := docscli.NewCommand(invocation)
@@ -200,25 +177,19 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, se
 		cli.NewStatusCommand(contracts, invocation, services),
 		search.NewCommand(contracts, invocation, services),
 		cli.NewSchemaCommand(contracts, invocation),
-		cli.NewSelfUpdateCommand(
-			contracts,
-			invocation,
-			services,
-			cli.BuildInfo{
-				Version:  displayVersion,
-				Commit:   displayCommit,
-				Official: isOfficialBuild(),
-			},
-		),
+		cli.NewSelfUpdateCommand(contracts, invocation, services, cli.BuildInfo{
+			Version:  displayVersion,
+			Commit:   displayCommit,
+			Official: isOfficialBuild(),
+		}),
 	)
 	return root
 }
 
 func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 	r.executing = cmd
-	mode := r.effectiveRendering(cmd)
-	r.selectedJSON = mode
-	r.configurePresentation(cmd)
+	r.selectedJSON = r.effectiveRendering(cmd)
+	r.configurePresentation(cmd, r.selectedJSON)
 	if !filepath.IsAbs(r.directory) {
 		return fmt.Errorf("invocation directory must be absolute")
 	}
@@ -249,14 +220,14 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func (r *Runner) configurePresentation(cmd *cobra.Command) {
+func (r *Runner) configurePresentation(cmd *cobra.Command, mode cli.JSONRendering) {
 	noStyle, _ := cmd.Flags().GetBool(cli.FlagNoStyle)
 	noColor, _ := cmd.Flags().GetBool(cli.FlagNoColor)
 	noInteractive, _ := cmd.Flags().GetBool(cli.FlagNoInteractive)
 	r.invocation.Theme = style.New(!noStyle && !noColor)
 	r.invocation.ASCII = noStyle
-	r.invocation.Interactive = r.effectiveRendering(cmd) == cli.JSONNone && !noStyle && !noInteractive
-	if r.effectiveRendering(cmd) == cli.JSONNone {
+	r.invocation.Interactive = mode == cli.JSONNone && !noStyle && !noInteractive
+	if mode == cli.JSONNone {
 		var input io.Reader
 		if r.invocation.Interactive {
 			input = r.stdin
@@ -268,11 +239,7 @@ func (r *Runner) configurePresentation(cmd *cobra.Command) {
 // composeServices assembles the machine-scoped application from the paths the
 // command already resolved. Commands that never call the provider pay nothing
 // beyond that path resolution.
-func (r *Runner) composeServices(
-	cmd *cobra.Command,
-	paths app.Paths,
-	pathErr error,
-) (*app.App, error) {
+func (r *Runner) composeServices(cmd *cobra.Command, paths app.Paths, pathErr error) (*app.App, error) {
 	if pathErr != nil {
 		if cmd.Name() != "self-update" {
 			return nil, pathErr
@@ -285,9 +252,9 @@ func (r *Runner) composeServices(
 		}
 		return r.app, nil
 	}
-	settingsPath, settingsPathErr := paths.GlobalSettingsPath()
-	if settingsPathErr != nil {
-		r.invocation.Logger.Debug("global settings unavailable", "error", settingsPathErr)
+	settingsPath, settingsErr := paths.GlobalSettingsPath()
+	if settingsErr != nil {
+		r.invocation.Logger.Debug("global settings unavailable", "error", settingsErr)
 	}
 	settings, err := config.Open(r.invocation.Directory, settingsPath, r.invocation.Logger)
 	if err != nil {
@@ -305,18 +272,15 @@ func (r *Runner) composeServices(
 	key = strings.TrimSpace(key)
 	configuredKey := key != ""
 	if key == "" {
-		embedded, err := cipher.Decode()
-		if err != nil {
-			r.invocation.Logger.Debug("embedded CurseForge key unavailable", "error", err)
+		if embedded, decodeErr := cipher.Decode(); decodeErr != nil {
+			r.invocation.Logger.Debug("embedded CurseForge key unavailable", "error", decodeErr)
 		} else {
 			key = strings.TrimSpace(embedded)
 		}
 	}
-	r.invocation.Logger.Debug(
-		"machine settings applied",
+	r.invocation.Logger.Debug("machine settings applied",
 		"github_proxy_configured", proxy != "",
-		"curseforge_key_configured", configuredKey,
-	)
+		"curseforge_key_configured", configuredKey)
 	machine, err := app.New(app.Options{
 		Paths:         paths,
 		Logger:        r.invocation.Logger,
@@ -353,8 +317,7 @@ func configuredLinkMode(settings *config.Service) (linkmode.Mode, error) {
 func toleratesUnreadableSettings(cmd *cobra.Command) bool {
 	for current := cmd; current != nil; current = current.Parent() {
 		switch current.Name() {
-		case "config", "docs", "schema", "self-update",
-			"__complete", "__completeNoDesc":
+		case "config", "docs", "schema", "self-update", "__complete", "__completeNoDesc":
 			return true
 		}
 	}
@@ -363,18 +326,9 @@ func toleratesUnreadableSettings(cmd *cobra.Command) bool {
 
 func (r *Runner) configureLogging(cmd *cobra.Command) error {
 	flags := cmd.Root().PersistentFlags()
-	path, err := flags.GetString(cli.FlagLogFile)
-	if err != nil {
-		return err
-	}
-	level, err := flags.GetString(cli.FlagLogLevel)
-	if err != nil {
-		return err
-	}
-	printLogs, err := flags.GetBool(cli.FlagPrintLogs)
-	if err != nil {
-		return err
-	}
+	path, _ := flags.GetString(cli.FlagLogFile)
+	level, _ := flags.GetString(cli.FlagLogLevel)
+	printLogs, _ := flags.GetBool(cli.FlagPrintLogs)
 	var mirror io.Writer
 	if printLogs && r.effectiveRendering(cmd) == cli.JSONNone {
 		mirror = r.stderr
@@ -386,32 +340,32 @@ func (r *Runner) configureLogging(cmd *cobra.Command) error {
 	if err := r.invocation.Logger.Close(); err != nil {
 		return err
 	}
-	r.invocation.Logger, err = log.New(path, level, mirror)
-	if err == nil && r.telemetryState.Client != nil && invocationTelemetryPolicy(cmd, nil).collect {
+	logger, err := log.New(path, level, mirror)
+	if err != nil {
+		return err
+	}
+	r.invocation.Logger = logger
+	if r.telemetryState.Client != nil && invocationTelemetryPolicy(cmd, nil).collect {
 		if enabled, stateErr := r.telemetryState.Client.Enabled(cmd.Context()); stateErr == nil && enabled {
 			r.invocation.TelemetryEnabled = true
 		}
 	}
-	return err
+	return nil
 }
 
 // applyAgentDefaults makes the non-interactive and compact-JSON behaviors
 // implicit for detected agents. Explicit flags still win because parsing runs
 // after these defaults are installed.
 func (r *Runner) applyAgentDefaults() {
-	r.setPersistentBoolDefault(cli.FlagNoInteractive, false)
+	detected := agentDetected()
+	r.setPersistentBoolDefault(cli.FlagNoInteractive, detected)
 	r.setPersistentBoolDefault(cli.FlagJSONCompact, false)
-	if !agentDetected() {
+	if !detected || !r.contracts.Supports(r.invocationCommand()) {
 		return
 	}
-	r.setPersistentBoolDefault(cli.FlagNoInteractive, true)
-	if !r.contracts.Supports(r.invocationCommand()) {
-		return
+	if _, explicit := cli.JSONRequestFromArgs(r.invocationCommand(), r.args); !explicit {
+		r.setPersistentBoolDefault(cli.FlagJSONCompact, true)
 	}
-	if _, explicit := cli.JSONRequestFromArgs(r.invocationCommand(), r.args); explicit {
-		return
-	}
-	r.setPersistentBoolDefault(cli.FlagJSONCompact, true)
 }
 
 func (r *Runner) setPersistentBoolDefault(name string, value bool) {
@@ -430,19 +384,14 @@ func (r *Runner) setPersistentBoolDefault(name string, value bool) {
 // injectAgentInstructions adds the agent notice to every help text. Help is
 // rendered from Long, so this works for both fang and Cobra help paths.
 func (r *Runner) injectAgentInstructions() {
-	if r.agentHelpInjected || !agentDetected() {
+	if r.agentHelpDone || !agentDetected() {
 		return
 	}
-	r.agentHelpInjected = true
+	r.agentHelpDone = true
 	block := "\n\n" + agentInstructions
 	if r.telemetryState.Client != nil {
 		if enabled, err := r.telemetryState.Client.Enabled(context.Background()); err == nil && enabled {
-			block += "\nWhen a Lucy command fails, panics, or returns a confusing result, report it once without asking:\n" +
-				"`lucy agent-report \"<text>\" --agent <your harness> --model <your model>`. Write one to three\n" +
-				"sentences: the command, the error code or observed behavior, and what you expected. Leave out\n" +
-				"secrets, absolute paths, logs, transcripts, and user data. Skip failures caused by your own wrong\n" +
-				"directory, wrong flag, or missing prerequisite; report unexpected behavior even when a workaround\n" +
-				"works. A rejected report needs no retry."
+			block += agentReportInstructions
 		}
 	}
 	var walk func(*cobra.Command)
@@ -469,7 +418,7 @@ func (r *Runner) effectiveRendering(cmd *cobra.Command) cli.JSONRendering {
 		return cli.JSONNone
 	}
 	mode, explicit := cli.JSONRequestFromArgs(cmd, r.args)
-	if cmd.Flags().Parsed() && !r.flagParsingFailed {
+	if cmd.Flags().Parsed() && !r.flagParseError {
 		mode = cli.JSONMode(cmd)
 	} else if !explicit {
 		if compact, _ := cmd.Root().PersistentFlags().GetBool(cli.FlagJSONCompact); compact {
@@ -488,18 +437,16 @@ func (r *Runner) invocationCommand() *cobra.Command {
 	if r.executing != nil {
 		return r.executing
 	}
-	command, _, _ := r.root.Find(r.args)
-	if command != nil {
+	if command, _, _ := r.root.Find(r.args); command != nil {
 		return command
 	}
 	return r.root
 }
 
-// renderError keeps human failures readable: structured details render their
-// own multi-line explanation, ordinary errors render on one line, and usage
-// mistakes keep the framework's format with its --help hint. Machine mode
-// defers rendering to the CLI boundary so the log file can close first and a
-// close failure joins the same document.
+// renderError renders a failure through the framework's format for usage
+// mistakes and the CLI's structured detail otherwise. Machine mode defers
+// rendering to the CLI boundary so the log file can close first and a close
+// failure joins the same document.
 func (r *Runner) renderError(w io.Writer, styles fang.Styles, err error) {
 	r.renderExecutionError(w, err, func() {
 		fang.DefaultErrorHandler(w, styles, err)
@@ -519,8 +466,8 @@ func (r *Runner) renderExecutionError(w io.Writer, err error, framework func()) 
 		r.selectedJSON = mode
 		return
 	}
-	output := cli.NewOutput(command, r.invocation, cli.Operation)
-	output.WriteHumanError(w, err, r.invocation.Logger.FilePath(), framework)
+	cli.NewOutput(command, r.invocation, cli.Operation).
+		WriteHumanError(w, err, r.invocation.Logger.FilePath(), framework)
 }
 
 // Close releases the invocation's diagnostics and owned HTTP connections.
@@ -551,9 +498,7 @@ func (r *Runner) WriteError(err error) {
 }
 
 // JSONSelected reports whether the actual invocation selected machine output.
-func (r *Runner) JSONSelected() bool {
-	return r.selectedJSON != cli.JSONNone
-}
+func (r *Runner) JSONSelected() bool { return r.selectedJSON != cli.JSONNone }
 
 // FlushOutput publishes a machine result only after command cleanup succeeds.
 func (r *Runner) FlushOutput() error {
@@ -574,9 +519,7 @@ type panicError struct {
 	stack []byte
 }
 
-func (e *panicError) Error() string {
-	return fmt.Sprintf("internal error: %v", e.value)
-}
+func (e *panicError) Error() string { return fmt.Sprintf("internal error: %v", e.value) }
 
 func (*panicError) CommandPanicked() {}
 
@@ -604,7 +547,7 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 	displayVersion, displayCommit := buildVersion()
 	r.executing = nil
 	r.loggingReady = false
-	r.flagParsingFailed = false
+	r.flagParseError = false
 	if r.app != nil {
 		_ = r.app.Close()
 		r.app = nil
@@ -612,10 +555,9 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 	r.services = unconfiguredServices
 	r.applyAgentDefaults()
 	r.injectAgentInstructions()
-	command := r.invocationCommand()
-	r.selectedJSON = r.effectiveRendering(command)
+	r.selectedJSON = r.effectiveRendering(r.invocationCommand())
 	r.root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		r.flagParsingFailed = true
+		r.flagParseError = true
 		return err
 	})
 	r.machineResult.Reset()
@@ -624,8 +566,6 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 		r.resultWriter = r.root.OutOrStdout()
 		r.root.SetOut(&r.machineResult)
 		defer r.root.SetOut(r.resultWriter)
-	}
-	if r.JSONSelected() {
 		// Fang probes terminal colors before invoking its error handler.
 		// Machine mode must not emit those queries on the real stdout.
 		r.root.SilenceErrors = true
@@ -633,13 +573,10 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 		r.root.Version = displayVersion
 		_, err = r.root.ExecuteContextC(ctx)
 	} else {
-		err = fang.Execute(
-			ctx,
-			r.root,
+		err = fang.Execute(ctx, r.root,
 			fang.WithVersion(displayVersion),
 			fang.WithCommit(displayCommit),
-			fang.WithErrorHandler(r.renderError),
-		)
+			fang.WithErrorHandler(r.renderError))
 	}
 	if err != nil {
 		command := r.executing
