@@ -134,8 +134,8 @@ func TestResolveSearchProvidersExplicitRegistry(t *testing.T) {
 	if _, err := router.ResolveSearchProviders(
 		catalog.EcosystemUnspecified,
 		catalog.ProviderUnknown,
-	); !errors.Is(err, ErrUnknownProvider) {
-		t.Fatalf("expected unknown registry error, got %v", err)
+	); !errors.Is(err, ErrUnsupportedProvider) {
+		t.Fatalf("expected unsupported registry error, got %v", err)
 	}
 }
 
@@ -187,8 +187,8 @@ func TestResolveInfoProvidersExplicitErrors(t *testing.T) {
 	if _, err := router.ResolveInfoProviders(
 		catalog.EcosystemUnspecified,
 		catalog.ProviderUnknown,
-	); !errors.Is(err, ErrUnknownProvider) {
-		t.Fatalf("expected unknown provider error, got %v", err)
+	); !errors.Is(err, ErrUnsupportedProvider) {
+		t.Fatalf("expected unsupported provider error, got %v", err)
 	}
 	if _, err := router.ResolveInfoProviders(
 		catalog.EcosystemUnspecified,

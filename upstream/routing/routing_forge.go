@@ -1,9 +1,8 @@
-package forge
+package routing
 
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -15,47 +14,30 @@ import (
 )
 
 const (
-	docsURL               = "https://files.minecraftforge.net/"
-	promotionsURL         = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
-	mavenBaseURL          = "https://maven.minecraftforge.net/net/minecraftforge/forge"
+	forgeDocsURL          = "https://files.minecraftforge.net/"
+	forgePromotionsURL    = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+	forgeMavenBaseURL     = "https://maven.minecraftforge.net/net/minecraftforge/forge"
 	neoForgeComparisonURL = "https://docs.neoforged.net/user/docs/server"
 )
 
-// Provider resolves Forge promotions and installer artifacts over the shared
-// network cache.
-type Provider struct {
-	network *cache.Client
-}
-
-// New constructs a Forge installer provider. network supplies the cached HTTP
-// transport; construction performs no requests.
-func New(network *cache.Client) *Provider {
-	return &Provider{network: network}
-}
-
-func (p *Provider) Provider() catalog.Provider {
-	return catalog.ProviderForge
-}
-
-type promotions struct {
+type forgePromotions struct {
 	Promos map[string]string `json:"promos"`
 }
 
-// LatestMinecraftVersion reports the newest Minecraft version the promotions
+// latestForgeMinecraft reports the newest Minecraft version the promotions
 // list a build for. Forge publishes release builds only.
-func (p *Provider) LatestMinecraftVersion(ctx context.Context) (
-	version.Version,
-	error,
-) {
-	body, err := p.network.CachedGetBytes(
+func (r *Router) latestForgeMinecraft(
+	ctx context.Context,
+) (version.Version, error) {
+	body, err := r.network.CachedGetBytes(
 		ctx,
-		promotionsURL,
+		forgePromotionsURL,
 		cache.BytesRequestOptions{Kind: cache.KindMetadata},
 	)
 	if err != nil {
 		return "", fmt.Errorf("fetch forge promotions failed: %w", err)
 	}
-	var data promotions
+	var data forgePromotions
 	if err := json.Unmarshal(body, &data); err != nil {
 		return "", fmt.Errorf("parse forge promotions failed: %w", err)
 	}
@@ -69,25 +51,23 @@ func (p *Provider) LatestMinecraftVersion(ctx context.Context) (
 	return version.NewestMinecraft(versions)
 }
 
-func (p *Provider) Fetch(
+func (r *Router) forgePackage(
 	ctx context.Context,
 	minecraft version.Version,
 	id catalog.VersionedRef,
 ) (upstream.ResolvedPackage, error) {
-	gameVersion, err := minecraftVersionForInstall(minecraft)
+	gameVersion, err := minecraftVersionForInstall(minecraft, "forge")
 	if err != nil {
 		return upstream.ResolvedPackage{}, err
 	}
 
-	forgeVersion, err := p.forgeVersionFromPackageRef(ctx, id, gameVersion)
+	forgeVersion, err := r.forgeVersionFromPackageRef(ctx, id, gameVersion)
 	if err != nil {
 		return upstream.ResolvedPackage{}, err
 	}
-
-	fileURL := installerURL(gameVersion, forgeVersion)
 
 	return upstream.ResolvedPackage{
-		FileURL: fileURL,
+		FileURL: forgeInstallerURL(gameVersion, forgeVersion),
 		Filename: fmt.Sprintf(
 			"forge-%s-%s-installer.jar",
 			gameVersion.String(),
@@ -96,16 +76,20 @@ func (p *Provider) Fetch(
 	}, nil
 }
 
-func minecraftVersionForInstall(minecraft version.Version) (version.Version, error) {
+func minecraftVersionForInstall(
+	minecraft version.Version,
+	product string,
+) (version.Version, error) {
 	if minecraft == "" || minecraft.IsInvalid() || minecraft.CanInfer() {
-		return "", errors.New(
-			"forge bootstrap requires a concrete Minecraft version",
+		return "", fmt.Errorf(
+			"%s bootstrap requires a concrete Minecraft version",
+			product,
 		)
 	}
 	return minecraft, nil
 }
 
-func (p *Provider) forgeVersionFromPackageRef(
+func (r *Router) forgeVersionFromPackageRef(
 	ctx context.Context,
 	ref catalog.VersionedRef,
 	gameVersion version.Version,
@@ -116,32 +100,32 @@ func (p *Provider) forgeVersionFromPackageRef(
 		ref.Version != version.Unknown {
 		return ref.Version.String(), nil
 	}
-	return p.fetchVersion(ctx, gameVersion, ref.Version)
+	return r.forgeVersion(ctx, gameVersion, ref.Version)
 }
 
-// fetchVersion selects a Forge version from the `promotions` data. stable
+// forgeVersion selects a Forge version from the `promotions` data. stable
 // accepts the recommended promotion only; beta accepts the latest promotion;
 // any prefers the recommended release and falls back to the latest.
-func (p *Provider) fetchVersion(
+func (r *Router) forgeVersion(
 	ctx context.Context,
 	gameVersion version.Version,
 	selector version.Version,
 ) (string, error) {
-	body, err := p.network.CachedGetBytes(
+	body, err := r.network.CachedGetBytes(
 		ctx,
-		promotionsURL,
+		forgePromotionsURL,
 		cache.BytesRequestOptions{Kind: cache.KindMetadata},
 	)
 	if err != nil {
 		return "", fmt.Errorf("fetch forge promotions failed: %w", err)
 	}
 
-	var data promotions
+	var data forgePromotions
 	if err := json.Unmarshal(body, &data); err != nil {
 		return "", fmt.Errorf("parse forge promotions failed: %w", err)
 	}
 	if len(data.Promos) == 0 {
-		return "", fmt.Errorf("forge promotions is empty; see %s", docsURL)
+		return "", fmt.Errorf("forge promotions is empty; see %s", forgeDocsURL)
 	}
 
 	keyBase := gameVersion.String()
@@ -171,12 +155,12 @@ func (p *Provider) fetchVersion(
 	return "", fmt.Errorf(
 		"no forge version found for minecraft %s in promotions data; see %s (Forge) and %s (NeoForge comparison)",
 		gameVersion,
-		docsURL,
+		forgeDocsURL,
 		neoForgeComparisonURL,
 	)
 }
 
-func installerURL(
+func forgeInstallerURL(
 	gameVersion version.Version,
 	forgeVersion string,
 ) string {
@@ -184,7 +168,7 @@ func installerURL(
 	escaped := url.PathEscape(combinedVersion)
 	return fmt.Sprintf(
 		"%s/%s/forge-%s-installer.jar",
-		mavenBaseURL,
+		forgeMavenBaseURL,
 		escaped,
 		escaped,
 	)

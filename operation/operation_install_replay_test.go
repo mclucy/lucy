@@ -103,21 +103,13 @@ func (s *replaySource) Candidates(
 	return nil, nil
 }
 
-func (s *replaySource) GetArtifactReleaseMapper(catalog.Provider) (upstream.ArtifactReleaseMapper, bool, error) {
-	return nil, false, nil
+func (s *replaySource) HashLookups() []upstream.HashLookup {
+	return nil
 }
 
-func (s *replaySource) IdentifyFillBuild(
+func (s *replaySource) IdentifyBuild(
 	_ context.Context,
-	_ string,
-	_ version.Version,
-	_ string,
-) (version.Version, bool, error) {
-	return "", false, nil
-}
-
-func (s *replaySource) IdentifyPurpurBuild(
-	_ context.Context,
+	_ serverpkg.Product,
 	_ version.Version,
 	_ string,
 ) (version.Version, bool, error) {
@@ -127,8 +119,20 @@ func (s *replaySource) IdentifyPurpurBuild(
 func (s *replaySource) ResolveArtifactsByHash(
 	_ context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	return make([]upstream.ArtifactReleaseResolution, len(artifacts))
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(artifacts))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+	}
+	return outcomes
+}
+
+func (s *replaySource) ResolveImportPack(
+	_ context.Context,
+	_ catalog.Provider,
+	_, _ string,
+) (upstream.ImportPack, error) {
+	return upstream.ImportPack{}, fmt.Errorf("unexpected import pack request")
 }
 
 func (s *replaySource) Metadata(_ context.Context, endpoint string, _ any) error {
@@ -240,7 +244,7 @@ func testInitializedLockReplaysOffline(t *testing.T, reuseLock bool) {
 		t.Fatal("initialization did not record the adopted bootstrap identity")
 	}
 	if len(adopted.Entries) != 1 || adopted.Entries[0].Path != "server.jar" ||
-		adopted.Entries[0].Origin != receipt.OriginBootstrap ||
+		adopted.Entries[0].Origin != (receipt.Bootstrap{}) ||
 		adopted.Entries[0].SHA256 != operationTestDigest(core) {
 		t.Fatalf("initialization did not record the adopted runtime: %+v", adopted.Entries)
 	}

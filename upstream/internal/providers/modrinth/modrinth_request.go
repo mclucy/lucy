@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 
 	"github.com/mclucy/lucy/cache"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 	"github.com/mclucy/lucy/upstream/internal/providers/retry"
 )
 
@@ -123,7 +123,7 @@ func (p *Provider) versionFilesByHash(
 					),
 				)
 			}
-			return lookupAttempt(res, err)
+			return retry.AttemptFrom(res, err)
 		},
 	)
 	if incomplete != nil && errors.Is(outcome.Err, incomplete) {
@@ -140,7 +140,7 @@ func (p *Provider) versionFilesByHash(
 		statusErr := fmt.Errorf(
 			"%w: %w",
 			ErrInvalidAPIResponse,
-			outcomeStatusError(outcome),
+			outcome.FinalError(nil),
 		)
 		if outcome.Err != nil {
 			return nil, errors.Join(statusErr, outcome.Err)
@@ -153,36 +153,9 @@ func (p *Provider) versionFilesByHash(
 	return out, nil
 }
 
-// lookupAttempt retains the response status and retry headers even when
-// reading a non-2xx body failed, so the status still classifies the failure.
-func lookupAttempt(res *cache.BytesResponse, err error) retry.Attempt {
-	attempt := retry.Attempt{Err: err}
-	if res != nil {
-		attempt.Status = res.StatusCode
-		attempt.RetryAfter = retry.RetryAfter(res.Header)
-	}
-	return attempt
-}
-
-// outcomeStatusError classifies a finished lookup's non-OK status. A retryable
-// status that asked for a delay becomes a ThrottledError so splitting and
-// later batches stop instead of reaching the provider early.
-func outcomeStatusError(outcome retry.Attempt) error {
-	if retry.TransientStatus(outcome.Status) && outcome.RetryAfter > 0 {
-		return &retry.ThrottledError{
-			Status:     outcome.Status,
-			RetryAfter: outcome.RetryAfter,
-		}
-	}
-	return &retry.StatusError{Status: outcome.Status}
-}
-
 // responseStatusError classifies one response that is not retried.
 func responseStatusError(res *cache.BytesResponse) error {
-	return outcomeStatusError(retry.Attempt{
-		Status:     res.StatusCode,
-		RetryAfter: retry.RetryAfter(res.Header),
-	})
+	return retry.AttemptFrom(res, nil).FinalError(nil)
 }
 
 // versionsByIdsUrl and projectsByIdsUrl serialize IDs as one JSON array in a
@@ -200,25 +173,29 @@ func jsonArray(values []string) string {
 	return string(encoded)
 }
 
-// batchIds sorts and deduplicates ids in place. Every caller owns its slice.
-func batchIds(ids []string) []string {
-	slices.Sort(ids)
-	return slices.Compact(ids)
+// reader is one configured Modrinth metadata read.
+func (p *Provider) reader() providerapi.Reader {
+	return providerapi.Reader{
+		Network:   p.network,
+		Logger:    p.logger,
+		Name:      "modrinth",
+		LogPrefix: "modrinth api: GET ",
+		Headers:   metadataRequestHeaders,
+		Wrap:      modrinthStatusWrap,
+	}
+}
+
+// modrinthStatusWrap labels every non-OK status, including a throttle, as an
+// invalid Modrinth API response.
+func modrinthStatusWrap(err error) error {
+	return fmt.Errorf("%w: %w", ErrInvalidAPIResponse, err)
 }
 
 func (p *Provider) requestBytes(
 	ctx context.Context,
 	rawURL string,
 ) (*cache.BytesResponse, error) {
-	p.logger.Debug("modrinth api: GET " + rawURL)
-	return p.network.CachedGetRequest(
-		ctx,
-		rawURL,
-		cache.BytesRequestOptions{
-			Kind:    cache.KindMetadata,
-			Headers: metadataRequestHeaders,
-		},
-	)
+	return p.reader().Bytes(ctx, rawURL)
 }
 
 // requestJSON decodes one GET response. A non-2xx status is classified even
@@ -231,29 +208,5 @@ func (p *Provider) requestJSON(
 	out any,
 	notFound error,
 ) error {
-	res, err := p.requestBytes(ctx, rawURL)
-	if res != nil && res.StatusCode != http.StatusOK {
-		if res.StatusCode == http.StatusNotFound && notFound != nil {
-			return notFound
-		}
-		statusErr := fmt.Errorf(
-			"%w: %w",
-			ErrInvalidAPIResponse,
-			responseStatusError(res),
-		)
-		if err != nil {
-			return errors.Join(statusErr, err)
-		}
-		return statusErr
-	}
-	if err != nil {
-		return fmt.Errorf("modrinth: request failed: %w", err)
-	}
-	if err := json.Unmarshal(res.Data, out); err != nil {
-		if notFound != nil {
-			return fmt.Errorf("%w: %w", notFound, err)
-		}
-		return fmt.Errorf("modrinth: failed to parse response: %w", err)
-	}
-	return nil
+	return p.reader().GetJSON(ctx, rawURL, out, notFound)
 }

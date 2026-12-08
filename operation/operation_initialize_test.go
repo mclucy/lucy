@@ -40,23 +40,13 @@ func (initializeTestSource) Candidates(
 	return nil, nil
 }
 
-func (initializeTestSource) GetArtifactReleaseMapper(
-	catalog.Provider,
-) (upstream.ArtifactReleaseMapper, bool, error) {
-	return nil, false, nil
+func (initializeTestSource) HashLookups() []upstream.HashLookup {
+	return nil
 }
 
-func (initializeTestSource) IdentifyFillBuild(
+func (initializeTestSource) IdentifyBuild(
 	context.Context,
-	string,
-	versionpkg.Version,
-	string,
-) (versionpkg.Version, bool, error) {
-	return versionpkg.Unknown, false, nil
-}
-
-func (initializeTestSource) IdentifyPurpurBuild(
-	context.Context,
+	serverpkg.Product,
 	versionpkg.Version,
 	string,
 ) (versionpkg.Version, bool, error) {
@@ -66,8 +56,21 @@ func (initializeTestSource) IdentifyPurpurBuild(
 func (initializeTestSource) ResolveArtifactsByHash(
 	_ context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	return make([]upstream.ArtifactReleaseResolution, len(artifacts))
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(artifacts))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+	}
+	return outcomes
+}
+
+func (initializeTestSource) ResolveImportPack(
+	context.Context,
+	catalog.Provider,
+	string,
+	string,
+) (upstream.ImportPack, error) {
+	return upstream.ImportPack{}, errors.New("unexpected import pack request")
 }
 
 // initializeInstallSource resolves the requested runtime into a lock record

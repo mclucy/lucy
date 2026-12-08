@@ -93,7 +93,7 @@ func compositeWriteReceipt(t *testing.T, root string) {
 		Path:   "server/server.jar",
 		SHA256: operationTestDigest(core),
 		Mode:   0o644,
-		Origin: receipt.OriginBootstrap,
+		Origin: receipt.Bootstrap{},
 	}}
 	data, err := recorded.Snapshot()
 	if err != nil {

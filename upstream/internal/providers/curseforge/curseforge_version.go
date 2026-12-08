@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strconv"
+
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 const modFilesPageSize = 50
@@ -16,24 +18,26 @@ func (p *Provider) listAllFiles(
 	gameVersion string,
 	loaderType int,
 ) ([]fileResponse, error) {
-	var files []fileResponse
-	for offset := 0; ; offset += modFilesPageSize {
-		u := modFilesUrl(modID, gameVersion, loaderType) +
-			"&index=" + strconv.Itoa(offset)
-		var page filesResponse
-		if err := p.get(ctx, u, &page); err != nil {
-			return nil, err
-		}
-		files = append(files, page.Data...)
-		if len(page.Data) < modFilesPageSize {
-			break
-		}
-		if page.Pagination.TotalCount > 0 &&
-			int32(len(files)) >= page.Pagination.TotalCount {
-			break
-		}
-	}
-	return files, nil
+	return providerapi.Pages(
+		ctx,
+		func(
+			ctx context.Context,
+			offset int,
+		) (providerapi.Page[fileResponse], error) {
+			u := modFilesUrl(modID, gameVersion, loaderType) +
+				"&index=" + strconv.Itoa(offset)
+			var page filesResponse
+			if err := p.get(ctx, u, &page); err != nil {
+				return providerapi.Page[fileResponse]{}, err
+			}
+			return providerapi.Page[fileResponse]{
+				Items: page.Data,
+				Done: len(page.Data) < modFilesPageSize ||
+					(page.Pagination.TotalCount > 0 &&
+						int32(offset+len(page.Data)) >= page.Pagination.TotalCount),
+			}, nil
+		},
+	)
 }
 
 type modFileDataResponse struct {

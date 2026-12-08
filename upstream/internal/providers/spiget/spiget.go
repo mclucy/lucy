@@ -51,7 +51,7 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 }
 
 func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.SearchResponse, error) {
-	// Spiget publishes server resources only; IncludeClient needs no filter.
+	// Spiget publishes server resources only; the audience needs no filter.
 	if q.FilterEcosystem == catalog.EcosystemBukkit || q.FilterEcosystem == catalog.EcosystemPaper {
 		p.logger.Debug("spiget: platform filter is not supported upstream; search will run without a platform query parameter")
 	}

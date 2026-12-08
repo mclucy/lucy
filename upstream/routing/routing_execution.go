@@ -18,7 +18,7 @@ var ErrNoProviderSucceeded = errors.New("no provider succeeded")
 // slice, kept separate from the other providers' results.
 func (r *Router) SearchMany(
 	ctx context.Context,
-	providers []upstream.SearchProvider,
+	providers []upstream.Registry,
 	query upstream.Query,
 ) ([]upstream.SearchResponse, []upstream.ProviderError) {
 	if len(providers) == 0 {
@@ -81,7 +81,7 @@ func (r *Router) SearchMany(
 // first successful result. Ref.Provider records the provider that answered.
 func (r *Router) GetInfoFirstSuccess(
 	ctx context.Context,
-	providers []upstream.InfoProvider,
+	providers []upstream.Registry,
 	ref catalog.Ref,
 ) (upstream.Info, []upstream.ProviderError, error) {
 	if len(providers) == 0 {
@@ -95,7 +95,7 @@ func (r *Router) GetInfoFirstSuccess(
 	errChan := make(chan upstream.ProviderError, len(providers))
 
 	for _, provider := range providers {
-		go func(provider upstream.InfoProvider) {
+		go func(provider upstream.Registry) {
 			metadata, err := provider.Info(ctx, ref)
 			if err != nil {
 				errChan <- upstream.ProviderError{Provider: provider.Provider(), Err: fmt.Errorf("information failed: %w", err)}
@@ -126,42 +126,28 @@ func (r *Router) GetInfoFirstSuccess(
 	return upstream.Info{}, providerErrors, joinProviderErrors(providerErrors)
 }
 
-// ResolveArtifactByHash resolves an artifact's canonical upstream release.
-// Mappers run in policy order; a failed or missing match does not stop later
-// mappers. Provider failures are returned for callers that surface warnings.
+// ResolveArtifactByHash resolves one artifact's canonical upstream release.
+// Lookups run in policy order; a failed or missing match does not stop later
+// lookups.
 func (r *Router) ResolveArtifactByHash(
 	ctx context.Context,
 	artifact upstream.ArtifactFingerprint,
-) upstream.ArtifactReleaseResolution {
-	resolutions := upstream.LookupArtifactReleases(
+) upstream.Lookup {
+	return r.ResolveArtifactsByHash(
 		ctx,
 		[]upstream.ArtifactFingerprint{artifact},
-		r.artifactReleaseMappers(),
-		namedRelease,
-	)
-	return resolutions[0]
+	)[0]
 }
 
-// ResolveArtifactsByHash resolves canonical upstream releases for artifacts
-// in input order. Only a named release is reported; provider failures stay
-// attached to the artifact they affected, including failures from mappers
-// that ran before a later one matched.
+// ResolveArtifactsByHash resolves canonical upstream releases for artifacts in
+// input order. Only a release that names its project counts as a match. A
+// resolved artifact carries no provider errors; a failed artifact lists the
+// attempts that did not finish.
 func (r *Router) ResolveArtifactsByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
-) []upstream.ArtifactReleaseResolution {
-	return upstream.LookupArtifactReleases(
-		ctx,
-		artifacts,
-		r.artifactReleaseMappers(),
-		namedRelease,
-	)
-}
-
-// namedRelease accepts the release a mapper matched only when it names its
-// project, which is the identity resolution and adoption can use.
-func namedRelease(release upstream.Release) bool {
-	return release.Ref.Name != ""
+) []upstream.Lookup {
+	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups(), nil)
 }
 
 func joinProviderErrors(providerErrors []upstream.ProviderError) error {

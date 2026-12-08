@@ -147,12 +147,12 @@ func packageSetObserved(
 		}
 		cleanDest := cleanWorkspacePath(dest)
 		entry, ok := entries[cleanDest]
-		if !ok || entry.Origin != receipt.OriginPackage {
+		origin, isPackage := entry.Origin.(receipt.Package)
+		if !ok || !isPackage {
 			return false
 		}
 		expectedID := pkg.Artifact.Provider.String() + ":" + pkg.Artifact.ProjectID
-		if pkg.Artifact.ProjectID != "" && entry.Package != "" &&
-			entry.Package != expectedID && entry.Package != pkg.Filename {
+		if pkg.Artifact.ProjectID != "" && origin.ID != expectedID && origin.ID != pkg.Filename {
 			return false
 		}
 		if len(pkg.Artifact.Hashes) == 0 {
@@ -165,12 +165,13 @@ func packageSetObserved(
 		claimed[cleanDest] = struct{}{}
 	}
 	for path, entry := range entries {
-		switch entry.Origin {
-		case receipt.OriginPackage:
+		switch entry.Origin.(type) {
+		case receipt.Bootstrap:
+		case receipt.Package:
 			if _, ok := claimed[path]; !ok {
 				return false
 			}
-		case receipt.OriginMCDR:
+		case receipt.MCDR:
 			if lock.MCDR == nil {
 				return false
 			}

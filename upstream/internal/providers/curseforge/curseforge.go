@@ -47,8 +47,8 @@ func (p *Provider) Search(
 	ctx context.Context,
 	q upstream.Query,
 ) (upstream.SearchResponse, error) {
-	// CurseForge exposes no client/server search facet; IncludeClient cannot
-	// be applied upstream and is left to post-filtering. An ecosystem that
+	// CurseForge exposes no client/server search facet; the audience cannot be
+	// applied upstream and is left to post-filtering. An ecosystem that
 	// accepts more than one loader (Quilt accepts Fabric) needs one request
 	// per loader filter, merged by project identity.
 	search := searchResponse{}
@@ -70,6 +70,14 @@ func (p *Provider) Search(
 		}
 	}
 	return search.ToSearchResults(p.Provider()), nil
+}
+
+// ServerSideByName reports no side labels; CurseForge publishes none.
+func (p *Provider) ServerSideByName(
+	context.Context,
+	string,
+) (upstream.ProjectServerSide, bool, error) {
+	return upstream.ProjectServerSide{}, false, nil
 }
 
 func (p *Provider) Info(

@@ -178,17 +178,33 @@ func importDownloadPhase(source string) string {
 	return ""
 }
 
-// importProgress adapts the operation trace to importpack's download hooks. A
+// importProgress adapts the operation trace to importpack's download events. A
 // nil trace reports nothing.
 func importProgress(trace *install.Trace) importpack.Progress {
 	if trace == nil {
-		return importpack.Progress{}
+		return nil
 	}
-	return importpack.Progress{
-		FileStarted:  trace.ReportFetchStarted,
-		FileProgress: trace.ReportFetchProgress,
-		FileDone:     trace.ReportFetchDone,
+	return func(event importpack.Event) {
+		switch event := event.(type) {
+		case importpack.FileStarted:
+			trace.ReportFetchStarted(event.Name, event.Size)
+		case importpack.FileProgress:
+			trace.ReportFetchProgress(event.Name, event.Read, event.Total)
+		case importpack.FileDone:
+			trace.ReportFetchDone(event.Name, event.FromCache)
+		}
 	}
+}
+
+// importFormat names the source layout for the import result.
+func importFormat(source importpack.Source) string {
+	switch source.(type) {
+	case importpack.Mrpack:
+		return "mrpack"
+	case importpack.ServerTree:
+		return "tree"
+	}
+	return ""
 }
 
 // errImportNotInitialized reports an imported tree with no runtime. The tree
@@ -309,9 +325,10 @@ func (s *Service) importSource(
 	}
 	filesElapsed := time.Since(filesStarted)
 	analyses := new(artifact.Analyses)
-	var matches map[string]upstream.ArtifactReleaseResolution
+	var matches map[string]upstream.Lookup
 	var removalWarnings []error
-	if materialized.Format == importpack.FormatMrpack {
+	switch materialized.Source.(type) {
+	case importpack.Mrpack:
 		// A client modpack marks its client-only files server-required, so the
 		// env declaration alone cannot exclude them from a server.
 		classificationStarted := time.Now()
@@ -336,6 +353,7 @@ func (s *Service) importSource(
 			Count:   classified - len(removed),
 			Total:   classified,
 		})
+	case importpack.ServerTree:
 	}
 	opts.Trace.ReportPhase(install.PhaseInfo{
 		Name:    importFilesPhase,
@@ -345,7 +363,8 @@ func (s *Service) importSource(
 
 	var loaderWarnings []error
 	force := false
-	if materialized.Format == importpack.FormatMrpack {
+	switch materialized.Source.(type) {
+	case importpack.Mrpack:
 		loaderStarted := time.Now()
 		opts.Trace.ReportPhaseStarted(importLoaderPhase)
 		if err := s.installDeclaredLoader(ctx, stage, name, materialized, opts.Trace); err != nil {
@@ -356,7 +375,7 @@ func (s *Service) importSource(
 			Elapsed: time.Since(loaderStarted),
 		})
 		force = true
-	} else {
+	case importpack.ServerTree:
 		loaderWarnings, err = s.runTreeInstaller(ctx, stage, opts.Trace)
 		if err != nil {
 			return nil, err
@@ -385,7 +404,7 @@ func (s *Service) importSource(
 			target,
 			name,
 			source,
-			materialized.Format,
+			materialized.Source,
 			materialized,
 			loaderWarnings,
 			initResult,
@@ -431,7 +450,7 @@ func (s *Service) importSource(
 		Workspace:     target,
 		Initialized:   true,
 		Source:        source,
-		Format:        string(materialized.Format),
+		Format:        importFormat(materialized.Source),
 		Name:          manifest.Name,
 		Minecraft:     string(manifest.Server.Minecraft),
 		Product:       string(manifest.Server.Core.Product),
@@ -509,7 +528,7 @@ func (s *Service) importSource(
 // required.
 func publishUninitializedImport(
 	stage, target, name, source string,
-	format importpack.Format,
+	layout importpack.Source,
 	materialized *importpack.Result,
 	loaderWarnings []error,
 	initResult *InitResult,
@@ -531,7 +550,7 @@ func publishUninitializedImport(
 		Workspace:     target,
 		Initialized:   false,
 		Source:        source,
-		Format:        string(format),
+		Format:        importFormat(layout),
 		Name:          name,
 		ServerFiles:   materialized.ServerFiles,
 		SkippedClient: materialized.SkippedClient,
@@ -881,9 +900,9 @@ func downloadImportSource(
 		FileMode: 0o600,
 		MaxBytes: importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
-			progress.ReportStarted(filename, size)
+			progress.Report(importpack.FileStarted{Name: filename, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
-				progress.ReportProgress(filename, read, total)
+				progress.Report(importpack.FileProgress{Name: filename, Read: read, Total: total})
 			})
 		},
 	})
@@ -900,7 +919,7 @@ func downloadImportSource(
 		release()
 		return "", "", nil, err
 	}
-	progress.ReportDone(filename, download.CacheHit)
+	progress.Report(importpack.FileDone{Name: filename, FromCache: download.CacheHit})
 	return file, source, release, nil
 }
 
@@ -1044,7 +1063,7 @@ func (s *Service) removeClientOnlyMods(
 	minecraft string,
 	analyses *artifact.Analyses,
 	trace *install.Trace,
-) ([]string, []error, int, map[string]upstream.ArtifactReleaseResolution, error) {
+) ([]string, []error, int, map[string]upstream.Lookup, error) {
 	modsDir := filepath.Join(stage, "mods")
 	entries, err := os.ReadDir(modsDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1054,13 +1073,7 @@ func (s *Service) removeClientOnlyMods(
 		return nil, nil, 0, nil, fmt.Errorf("read imported mod directory: %w", err)
 	}
 	ecosystem := catalog.Ecosystem(product)
-	mappers, mapperErr := s.packageMappers()
-	if mapperErr != nil {
-		s.logger.Debug(
-			"package mappers unavailable during import",
-			"error", mapperErr,
-		)
-	}
+	lookups := s.source.HashLookups()
 
 	var paths []string
 	for _, entry := range entries {
@@ -1071,12 +1084,12 @@ func (s *Service) removeClientOnlyMods(
 		paths = append(paths, filepath.Join(modsDir, entry.Name()))
 	}
 	files := make([]importModFile, len(paths))
-	resolutions := s.importReleaseResolutions(ctx, paths, mappers, analyses)
+	outcomes := s.importReleaseOutcomes(ctx, paths, lookups, analyses)
 	var progress sync.Mutex
 	completed := 0
 	parallelPackageProbes(ctx, len(paths), func(i int) {
 		modPath := paths[i]
-		files[i] = s.classifyImportMod(ctx, modPath, analyses.File(modPath), ecosystem, minecraft, mappers, resolutions[i])
+		files[i] = s.classifyImportMod(ctx, modPath, analyses.File(modPath), ecosystem, minecraft, lookups, outcomes[i])
 		progress.Lock()
 		completed++
 		trace.ReportPhaseProgress(importClassificationPhase, completed, len(paths))
@@ -1090,7 +1103,7 @@ func (s *Service) removeClientOnlyMods(
 
 	var removed []string
 	var warnings []error
-	matches := make(map[string]upstream.ArtifactReleaseResolution, len(paths))
+	matches := make(map[string]upstream.Lookup, len(paths))
 	for i, file := range files {
 		relative, err := filepath.Rel(stage, file.path)
 		if err != nil {
@@ -1122,9 +1135,14 @@ func (s *Service) removeClientOnlyMods(
 			))
 		}
 		if file.kept {
-			resolution := resolutions[i]
-			if !resolution.Matched || resolution.Release.Ref.Name != "" {
-				matches[file.path] = resolution
+			outcome := outcomes[i]
+			switch lookup := outcome.(type) {
+			case upstream.Resolved:
+				if lookup.Release.Ref.Name != "" {
+					matches[file.path] = lookup
+				}
+			case upstream.Miss, upstream.Failed:
+				matches[file.path] = lookup
 			}
 			continue
 		}
@@ -1154,8 +1172,8 @@ func (s *Service) classifyImportMod(
 	analysis *artifact.Analysis,
 	ecosystem catalog.Ecosystem,
 	minecraft string,
-	mappers []upstream.ArtifactReleaseMapper,
-	resolution upstream.ArtifactReleaseResolution,
+	lookups []upstream.HashLookup,
+	outcome upstream.Lookup,
 ) importModFile {
 	infos, _ := analysis.Info()
 	loaders := descriptorLoaders(infos, ecosystem)
@@ -1170,12 +1188,8 @@ func (s *Service) classifyImportMod(
 		modules: modules,
 		kept:    true,
 	}
-	matched := resolution.Matched
+	release, matched := resolvedRelease(outcome)
 	if matched {
-		release := resolution.Release
-		if release.Candidate.Provider == "" {
-			release.Candidate.Provider = resolution.Provider
-		}
 		file.project = projectKey(
 			release.Candidate.Provider,
 			release.Candidate.ProjectID,
@@ -1183,7 +1197,7 @@ func (s *Service) classifyImportMod(
 		file.dependencies = release.Candidate.Dependencies
 		file.provider = release.Candidate.Provider
 		switch {
-		case release.ServerSide == upstream.ServerSideUnsupported:
+		case release.ServerSide == upstream.SideUnsupported:
 			file.reason = "release does not support a dedicated server"
 			file.remote = true
 		case release.ClientOnly():
@@ -1207,10 +1221,10 @@ func (s *Service) classifyImportMod(
 		if project, found := s.catalogProjectSide(
 			ctx,
 			infos,
-			mappers,
+			lookups,
 		); found {
 			switch {
-			case project.ServerSide == upstream.ServerSideUnsupported:
+			case project.ServerSide == upstream.SideUnsupported:
 				file.reason = "release does not support a dedicated server"
 				file.remote = true
 			case project.IsClientOnly():
@@ -1220,6 +1234,24 @@ func (s *Service) classifyImportMod(
 		}
 	}
 	return file
+}
+
+// resolvedRelease reports the release a lookup outcome identifies, labelled
+// with the provider that answered when the candidate names none.
+func resolvedRelease(
+	outcome upstream.Lookup,
+) (upstream.Release, bool) {
+	switch lookup := outcome.(type) {
+	case upstream.Resolved:
+		release := lookup.Release
+		if release.Candidate.Provider == "" {
+			release.Candidate.Provider = lookup.Provider
+		}
+		return release, true
+	case upstream.Miss, upstream.Failed:
+		return upstream.Release{}, false
+	}
+	return upstream.Release{}, false
 }
 
 // importDescriptorIdentities reads the package identities a client-only
@@ -1422,20 +1454,16 @@ func clientOnlyDescriptor(
 func (s *Service) catalogProjectSide(
 	ctx context.Context,
 	infos []artifact.PackageInfo,
-	mappers []upstream.ArtifactReleaseMapper,
+	lookups []upstream.HashLookup,
 ) (upstream.ProjectServerSide, bool) {
 	for _, info := range infos {
 		names := projectNameCandidates(info)
 		if len(names) == 0 {
 			continue
 		}
-		for _, mapper := range mappers {
-			resolver, ok := mapper.(upstream.ServerSideResolver)
-			if !ok {
-				continue
-			}
+		for _, lookup := range lookups {
 			for _, candidate := range names {
-				project, found, err := resolver.ServerSideByName(
+				project, found, err := lookup.ServerSideByName(
 					ctx,
 					candidate,
 				)
@@ -1443,7 +1471,7 @@ func (s *Service) catalogProjectSide(
 					s.logger.Debug(
 						"project side lookup failed",
 						"name", candidate,
-						"provider", mapper.Provider(),
+						"provider", lookup.Provider(),
 						"error", err,
 					)
 					continue
@@ -1487,28 +1515,31 @@ func sameProjectTitle(left, right string) bool {
 	return a == b
 }
 
-// importReleaseResolutions asks the release mappers once for every imported
-// file. Mappers run in trial order: the first provider that identifies a file
+// importReleaseOutcomes asks the hash lookups once for every imported file.
+// Lookups run in trial order: the first provider that identifies a file
 // supplies its side labels, project identity, and declared dependencies, and a
 // failed lookup leaves the file to the next provider.
-func (s *Service) importReleaseResolutions(
+func (s *Service) importReleaseOutcomes(
 	ctx context.Context,
 	paths []string,
-	mappers []upstream.ArtifactReleaseMapper,
+	lookups []upstream.HashLookup,
 	analyses *artifact.Analyses,
-) []upstream.ArtifactReleaseResolution {
-	resolutions := make([]upstream.ArtifactReleaseResolution, len(paths))
-	if len(paths) == 0 || len(mappers) == 0 {
-		return resolutions
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(paths))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+	}
+	if len(paths) == 0 || len(lookups) == 0 {
+		return outcomes
 	}
 	fingerprints := make([]upstream.ArtifactFingerprint, len(paths))
 	for i, filePath := range paths {
 		fingerprints[i] = analyses.File(filePath)
 	}
-	found := upstream.LookupArtifactReleases(ctx, fingerprints, mappers, nil)
-	for i := 0; i < len(resolutions) && i < len(found); i++ {
-		resolutions[i] = found[i]
-		for _, providerErr := range found[i].Errors {
+	found := upstream.LookupArtifacts(ctx, fingerprints, lookups, nil)
+	for i := 0; i < len(outcomes) && i < len(found); i++ {
+		outcomes[i] = found[i]
+		for _, providerErr := range lookupFailures(found[i]) {
 			s.logger.Debug(
 				"artifact hash lookup failed",
 				"path", paths[i],
@@ -1517,7 +1548,7 @@ func (s *Service) importReleaseResolutions(
 			)
 		}
 	}
-	return resolutions
+	return outcomes
 }
 
 // projectKey identifies one provider project across the files of an import.

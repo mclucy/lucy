@@ -43,7 +43,7 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (
 	var facets []facetItems
 	facets = append(facets, loaderFacets(q.FilterEcosystem))
 
-	if !q.IncludeClient {
+	if q.Audience == upstream.AudienceServer {
 		facets = append(facets, facetServerSupported)
 	}
 
@@ -89,7 +89,6 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (
 	resp = upstream.SearchResponse{
 		Provider: p.Provider(),
 		Items:    items,
-		Warnings: nil,
 	}
 
 	return

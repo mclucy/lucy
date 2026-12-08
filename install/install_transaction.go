@@ -64,17 +64,18 @@ func prunable(
 		stagedOutputPreserved(out) {
 		return false, nil
 	}
-	switch entry.Origin {
-	case receipt.OriginBootstrap:
+	switch entry.Origin.(type) {
+	case receipt.Bootstrap:
 		return stagedBootstrap, nil
-	case receipt.OriginPackage, receipt.OriginMCDR:
+	case receipt.Package, receipt.MCDR:
 		return true, nil
-	default:
+	case nil:
 		return false, fmt.Errorf(
-			"unrecognized entry origin %q for path %s; refusing implicit prune",
-			entry.Origin, entry.Path,
+			"missing entry origin for path %s; refusing implicit prune",
+			entry.Path,
 		)
 	}
+	return false, nil
 }
 
 // pruneTargets plans the accepted entries a reconcile removes. An entry whose
@@ -307,7 +308,7 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 		next.PackageFingerprint = pf
 		if !stagedBootstrap {
 			for _, entry := range previous.Entries {
-				if entry.Origin != receipt.OriginBootstrap {
+				if _, bootstrap := entry.Origin.(receipt.Bootstrap); !bootstrap {
 					continue
 				}
 				if out, classified := stagedOutputs[entry.Path]; classified &&
@@ -493,38 +494,37 @@ func applyCommit(root, stage string, d *document.Manifest, l *document.Lock, pub
 				// precondition instead of dropping the path.
 			}
 			if !isSeed {
-				origin := receipt.OriginBootstrap
+				var origin receipt.Origin = receipt.Bootstrap{}
 				if _, isMCDR := mcdrOutputs[relative]; isMCDR {
-					origin = receipt.OriginMCDR
+					origin = receipt.MCDR{}
 				}
 				if isPackage {
-					if origin != receipt.OriginBootstrap {
+					if _, bootstrap := origin.(receipt.Bootstrap); !bootstrap {
 						return fmt.Errorf(
 							"staged output %s has both MCDR and package origins",
 							relative,
 						)
 					}
-					origin = receipt.OriginPackage
+					origin = receipt.Package{ID: packageID}
 				}
 				entry := receipt.Entry{
-					Path:    relative,
-					SHA256:  sha256,
-					Mode:    uint32(fileMode),
-					Origin:  origin,
-					Package: packageID,
+					Path:   relative,
+					SHA256: sha256,
+					Mode:   uint32(fileMode),
+					Origin: origin,
 				}
-				if prior, exists := owned[relative]; exists && prior.Origin != entry.Origin {
+				if prior, exists := owned[relative]; exists && prior.Origin.Kind() != entry.Origin.Kind() {
 					return fmt.Errorf(
 						"staged output %s changes receipt origin from %s to %s",
-						relative, prior.Origin, entry.Origin,
+						relative, prior.Origin.Kind(), entry.Origin.Kind(),
 					)
 				}
 				if index, exists := nextIndex[relative]; exists {
 					prior := next.Entries[index]
-					if prior.Origin != entry.Origin {
+					if prior.Origin.Kind() != entry.Origin.Kind() {
 						return fmt.Errorf(
 							"staged output %s changes receipt origin from %s to %s",
-							relative, prior.Origin, entry.Origin,
+							relative, prior.Origin.Kind(), entry.Origin.Kind(),
 						)
 					}
 					next.Entries[index] = entry

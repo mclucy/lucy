@@ -143,9 +143,13 @@ func actionSearch(
 		return err
 	}
 
+	audience := upstream.AudienceServer
+	if client {
+		audience = upstream.AudienceAny
+	}
 	query := upstream.Query{
 		Keyword:         args[0],
-		IncludeClient:   client,
+		Audience:        audience,
 		FilterEcosystem: resolvedEcosystem,
 	}
 

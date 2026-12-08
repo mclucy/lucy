@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream/internal/providers/retry"
@@ -78,30 +77,16 @@ func (p *Provider) getVersionsByIds(
 	ctx context.Context,
 	ids []string,
 ) (map[string]*versionResponse, map[string]error) {
-	versions := make(map[string]*versionResponse, len(ids))
-	errs := make(map[string]error)
-	var throttle error
-	for batch := range slices.Chunk(batchIds(ids), batchSize) {
-		if throttle != nil {
-			for _, id := range batch {
-				errs[id] = throttle
-			}
-			continue
-		}
-		found, err := p.getVersionsBatch(ctx, batch)
-		if err != nil {
-			for _, id := range batch {
-				errs[id] = err
-			}
-			if retry.Throttled(err) {
-				throttle = err
-			}
-			continue
-		}
-		for id, v := range found {
-			versions[id] = v
-		}
-	}
+	versions, errs, _ := retry.Batch[string, *versionResponse]{
+		Size: batchSize,
+		Resolve: func(
+			ctx context.Context,
+			batch []string,
+		) (map[string]*versionResponse, map[string]error, error) {
+			found, err := p.getVersionsBatch(ctx, batch)
+			return found, nil, err
+		},
+	}.All(ctx, ids)
 	return versions, errs
 }
 

@@ -102,7 +102,7 @@ func TestInspectMrpackMapsServerFilesAndLoader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect: %v", err)
 	}
-	if plan.Format != FormatMrpack || plan.Minecraft != "1.21.4" ||
+	if _, ok := plan.Source.(Mrpack); !ok || plan.Minecraft != "1.21.4" ||
 		plan.Product != server.ProductFabric || plan.CoreVersion != "0.16.9" {
 		t.Fatalf("plan = %+v", plan)
 	}
@@ -120,7 +120,7 @@ func TestInspectRejectsClientPackAndLauncher(t *testing.T) {
 		})
 		_, err := Inspect(context.Background(), path)
 		var formatErr *FormatError
-		if !asFormatError(err, &formatErr) || !strings.Contains(formatErr.Kind, "client") {
+		if !asFormatError(err, &formatErr) || formatErr.Kind != RejectionClientPack {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -128,7 +128,7 @@ func TestInspectRejectsClientPackAndLauncher(t *testing.T) {
 		path := writeZip(t, map[string]string{"mmc-pack.json": "{}", "minecraft/mods/a.jar": "x"})
 		_, err := Inspect(context.Background(), path)
 		var formatErr *FormatError
-		if !asFormatError(err, &formatErr) || !strings.Contains(formatErr.Kind, "launcher") {
+		if !asFormatError(err, &formatErr) || formatErr.Kind != RejectionLauncherInstance {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -183,7 +183,7 @@ func TestMaterializeTreeRejectsTraversalAndCaseCollision(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeZip(t, tt.files)
 			dest := t.TempDir()
-			_, err := Materialize(context.Background(), path, dest, nil, Progress{})
+			_, err := Materialize(context.Background(), path, dest, nil, nil)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want error matching %v", err, tt.want)
 			}
@@ -200,11 +200,11 @@ func TestMaterializeTreeFlattensSingleRoot(t *testing.T) {
 		"pack/mods/example.jar":  "jar",
 	})
 	dest := t.TempDir()
-	result, err := Materialize(context.Background(), path, dest, nil, Progress{})
+	result, err := Materialize(context.Background(), path, dest, nil, nil)
 	if err != nil {
 		t.Fatalf("Materialize: %v", err)
 	}
-	if result.Format != FormatTree || result.ServerFiles != 2 {
+	if _, ok := result.Source.(ServerTree); !ok || result.ServerFiles != 2 {
 		t.Fatalf("result = %+v", result)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "server.properties")); err != nil {
@@ -255,13 +255,13 @@ func TestMaterializeKeepsServerRootWrapper(t *testing.T) {
 				writeZip(t, tt.files),
 				dest,
 				nil,
-				Progress{},
+				nil,
 			)
 			if err != nil {
 				t.Fatalf("Materialize: %v", err)
 			}
-			if result.Format != FormatTree {
-				t.Fatalf("Format = %q, want %q", result.Format, FormatTree)
+			if _, ok := result.Source.(ServerTree); !ok {
+				t.Fatalf("source = %T, want ServerTree", result.Source)
 			}
 			for _, rel := range tt.want {
 				if _, err := os.Stat(filepath.Join(dest, filepath.FromSlash(rel))); err != nil {
@@ -283,7 +283,7 @@ func TestMaterializeTarball(t *testing.T) {
 		"root/mods/a.jar":        "jar",
 	})
 	dest := t.TempDir()
-	result, err := Materialize(context.Background(), path, dest, nil, Progress{})
+	result, err := Materialize(context.Background(), path, dest, nil, nil)
 	if err != nil {
 		t.Fatalf("Materialize: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestMaterializeMrpackSkipsClientAndAppliesServerOverrides(t *testing.T) {
 		"server-overrides/config/example.toml": "server",
 	})
 	dest := t.TempDir()
-	result, err := Materialize(context.Background(), path, dest, nil, Progress{})
+	result, err := Materialize(context.Background(), path, dest, nil, nil)
 	if err != nil {
 		t.Fatalf("Materialize: %v", err)
 	}
@@ -370,7 +370,7 @@ func openTarTest(t *testing.T, path string, budget int64) *archive {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = file.Close() })
-	return &archive{path: path, container: containerTarGzip, file: file, budget: budget}
+	return &archive{path: path, container: tarGzipContainer{}, file: file, budget: budget}
 }
 
 // writeRawTarGzip writes a tar.gz stream built by fn and leaves the tar stream
@@ -529,11 +529,12 @@ func TestMrpackFailingDownloadDoesNotStarveAnother(t *testing.T) {
 			m := &materializer{
 				network: client,
 				budget:  &byteBudget{left: budget},
-				progress: Progress{FileProgress: func(name string, read, _ int64) {
-					if name == bad.rel && read == int64(len(payload)) {
+				progress: func(event Event) {
+					progress, ok := event.(FileProgress)
+					if ok && progress.Name == bad.rel && progress.Read == int64(len(payload)) {
 						close(started)
 					}
-				}},
+				},
 			}
 			failed := make(chan error, 1)
 			badDir := t.TempDir()
@@ -616,7 +617,7 @@ func TestFetchTriesAnotherMirrorAfterAnOversizedResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m, err := newMaterializer(t.Context(), t.TempDir(), newImportCache(t), Progress{})
+	m, err := newMaterializer(t.Context(), t.TempDir(), newImportCache(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

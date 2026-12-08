@@ -2,9 +2,7 @@ package mcdr
 
 import (
 	"context"
-	"encoding/json/v2"
 	"fmt"
-	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -12,7 +10,7 @@ import (
 
 	"github.com/junegunn/fzf/src/algo"
 	"github.com/junegunn/fzf/src/util"
-	"github.com/mclucy/lucy/cache"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 const (
@@ -31,7 +29,7 @@ func (p *Provider) search(
 	query string,
 ) (mcdrSearchResult, error) {
 	ghEndpoint := pluginCatalogueRepoEndpoint + "plugins/" + branchCatalogue
-	err, msg, items := p.githubClient.GetDirectoryFromGitHub(ctx, ghEndpoint)
+	msg, items, err := p.getDirectoryFromGitHub(ctx, ghEndpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -141,18 +139,7 @@ func (p *Provider) getPluginDocument(
 	out any,
 ) error {
 	rawURL := mcdrCatalogueEndpoint + url.PathEscape(id) + "/" + document
-	res, err := p.fetchCatalogue(ctx, rawURL)
-	if err != nil {
-		return err
-	}
-	switch res.StatusCode {
-	case http.StatusOK:
-		return decodeCatalogue(res.Data, out)
-	case http.StatusNotFound:
-		return ErrPluginNotFound(id)
-	default:
-		return fmt.Errorf("%w: unexpected status %d", ErrorCatalogueApi, res.StatusCode)
-	}
+	return p.reader().GetJSON(ctx, rawURL, out, ErrPluginNotFound(id))
 }
 
 func (p *Provider) getCatalogueJSON(
@@ -160,35 +147,33 @@ func (p *Provider) getCatalogueJSON(
 	rawURL string,
 	out any,
 ) error {
-	res, err := p.fetchCatalogue(ctx, rawURL)
-	if err != nil {
-		return err
-	}
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: unexpected status %d", ErrorCatalogueApi, res.StatusCode)
-	}
-	return decodeCatalogue(res.Data, out)
+	return p.reader().GetJSON(ctx, rawURL, out, nil)
 }
 
-func (p *Provider) fetchCatalogue(
-	ctx context.Context,
-	rawURL string,
-) (*cache.BytesResponse, error) {
-	p.logger.Debug("mcdr catalogue: GET " + rawURL)
-	res, err := p.network.CachedGetRequest(
-		ctx,
-		rawURL,
-		cache.BytesRequestOptions{Kind: cache.KindMetadata},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrorCatalogueApi, err)
+// reader is one configured MCDR catalogue read.
+func (p *Provider) reader() providerapi.Reader {
+	return providerapi.Reader{
+		Network:   p.network,
+		Logger:    p.logger,
+		Name:      "mcdr catalogue",
+		LogPrefix: "mcdr catalogue: GET ",
+		Status:    mcdrStatus,
+		Wrap:      mcdrStatusWrap,
+		Decode:    mcdrDecode,
 	}
-	return res, nil
 }
 
-func decodeCatalogue(data []byte, out any) error {
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%w: %w", ErrorCatalogueApi, err)
-	}
-	return nil
+// mcdrStatus names an unexpected catalogue status.
+func mcdrStatus(status int) error {
+	return fmt.Errorf("unexpected status %d", status)
+}
+
+// mcdrStatusWrap labels every non-OK status as a catalogue API failure.
+func mcdrStatusWrap(err error) error {
+	return fmt.Errorf("%w: %w", ErrorCatalogueApi, err)
+}
+
+// mcdrDecode labels a malformed catalogue document.
+func mcdrDecode(err error) error {
+	return fmt.Errorf("%w: %w", ErrorCatalogueApi, err)
 }

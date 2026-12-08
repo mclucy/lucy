@@ -35,7 +35,7 @@ type packageAdopter struct {
 	manifest *documentpkg.Manifest
 	observed *workspace.Workspace
 	served   map[catalog.Ecosystem]struct{}
-	mappers  []upstream.ArtifactReleaseMapper
+	lookups  []upstream.HashLookup
 
 	accepted  []acceptedPackage
 	index     map[string]int
@@ -96,15 +96,15 @@ type adoptionProposal struct {
 // adoptInstalledPackages adds requirements for the packages discovery
 // identified and returns the ownership claims installation must record,
 // together with the releases resolution selects for them and the absent
-// modules the adoption report already named. known holds the resolutions an
-// earlier identification pass obtained for these paths, so adoption never
+// modules the adoption report already named. known holds the lookup outcomes
+// an earlier identification pass obtained for these paths, so adoption never
 // resends them to the provider chain.
 func (s *Service) adoptInstalledPackages(
 	ctx context.Context,
 	root string,
 	manifest *documentpkg.Manifest,
 	observed *workspace.Workspace,
-	known map[string]upstream.ArtifactReleaseResolution,
+	known map[string]upstream.Lookup,
 ) (
 	packages []install.AdoptedPackage,
 	releases []install.AdoptedRelease,
@@ -112,10 +112,6 @@ func (s *Service) adoptInstalledPackages(
 	inspected int,
 	err error,
 ) {
-	mappers, err := s.packageMappers()
-	if err != nil {
-		return nil, nil, nil, 0, err
-	}
 	mcdrVersion := ""
 	if manifest.MCDR != nil {
 		mcdrVersion = string(manifest.MCDR.Version)
@@ -126,7 +122,7 @@ func (s *Service) adoptInstalledPackages(
 		manifest:  manifest,
 		observed:  observed,
 		served:    servedEcosystemSet(manifest, observed),
-		mappers:   mappers,
+		lookups:   s.source.HashLookups(),
 		index:     map[string]int{},
 		conflicts: map[string]bool{},
 		target: resolve.Target{
@@ -176,7 +172,8 @@ func (s *Service) adoptInstalledPackages(
 	}
 	if observed != nil {
 		for _, path := range observed.UnidentifiedPackageFiles {
-			if lookupErrors := known[path].Errors; len(lookupErrors) != 0 {
+			lookupErrors := lookupFailures(known[path])
+			if len(lookupErrors) != 0 {
 				adopter.warn("%v", incompleteHashLookupWarning("package", path, lookupErrors))
 			}
 		}
@@ -236,14 +233,6 @@ func uniquePackages(
 	return unique
 }
 
-// packageMapperProviders are the hash mappers that identify installed
-// packages, in trial order. A file that Modrinth identifies is managed under
-// Modrinth even when CurseForge also matches it.
-var packageMapperProviders = []catalog.Provider{
-	catalog.ProviderModrinth,
-	catalog.ProviderCurseForge,
-}
-
 // packageProbeLimit bounds concurrent package I/O during initialization and
 // import. Probes read local descriptors and collect digests; one shared lookup
 // then batches provider requests, so an unbounded fan-out over a large modpack
@@ -267,23 +256,6 @@ func parallelPackageProbes(ctx context.Context, count int, run func(int)) {
 	wg.Wait()
 }
 
-// packageMappers returns the configured release mappers in trial order. A
-// provider without a configured mapper is skipped, not an error.
-func (s *Service) packageMappers() ([]upstream.ArtifactReleaseMapper, error) {
-	var mappers []upstream.ArtifactReleaseMapper
-	for _, provider := range packageMapperProviders {
-		release, ok, err := s.source.GetArtifactReleaseMapper(provider)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
-		mappers = append(mappers, release)
-	}
-	return mappers, nil
-}
-
 // prepare collects the local evidence a hash lookup needs. A file whose digest
 // or metadata cannot be read fails adoption before any provider is queried, and
 // a file MCDR owns or no mapper covers is never sent to the mappers.
@@ -291,7 +263,7 @@ func (a *packageAdopter) prepare(
 	p workspace.DiscoveredPackage,
 ) adoptionProposal {
 	proposal := adoptionProposal{pkg: p, analysis: a.observed.PackageAnalysis(p.Path)}
-	if p.ID.Ecosystem == catalog.EcosystemMCDR || len(a.mappers) == 0 {
+	if p.ID.Ecosystem == catalog.EcosystemMCDR || len(a.lookups) == 0 {
 		return proposal
 	}
 	sha256, err := proposal.analysis.SHA256()
@@ -313,44 +285,42 @@ func (a *packageAdopter) prepare(
 // lookupReleases resolves the prepared files identification has not already
 // resolved. A path an earlier pass resolved, including a clean miss or a
 // provider failure, is reused as is, so each file enters the provider chain at
-// most once. The remaining files share one batched lookup. A provider
-// identifies a package only by a named release, so a mapper that matched
-// without a project name leaves the file to the next provider.
+// most once. The remaining files share one batched lookup.
 func (a *packageAdopter) lookupReleases(
 	ctx context.Context,
 	proposals []adoptionProposal,
-	known map[string]upstream.ArtifactReleaseResolution,
-) []upstream.ArtifactReleaseResolution {
-	resolutions := make([]upstream.ArtifactReleaseResolution, len(proposals))
+	known map[string]upstream.Lookup,
+) []upstream.Lookup {
+	outcomes := make([]upstream.Lookup, len(proposals))
+	for i := range outcomes {
+		outcomes[i] = upstream.Miss{}
+	}
 	fingerprints := make([]upstream.ArtifactFingerprint, 0, len(proposals))
 	positions := make([]int, 0, len(proposals))
 	for i := range proposals {
 		if !proposals[i].mapped {
 			// MCDR uses its own catalogue to match releases, but can retain
-			// diagnostics from an earlier lookup without querying mappers.
-			resolutions[i].Errors = known[proposals[i].pkg.Path].Errors
+			// failures from an earlier lookup without querying hash lookups.
+			if failures := lookupFailures(known[proposals[i].pkg.Path]); len(failures) > 0 {
+				outcomes[i] = upstream.Failed{Errors: failures}
+			}
 			continue
 		}
-		if resolution, ok := known[proposals[i].pkg.Path]; ok {
-			resolutions[i] = resolution
+		if outcome, ok := known[proposals[i].pkg.Path]; ok {
+			outcomes[i] = outcome
 			continue
 		}
 		positions = append(positions, i)
 		fingerprints = append(fingerprints, proposals[i].analysis)
 	}
 	if len(fingerprints) == 0 {
-		return resolutions
+		return outcomes
 	}
-	found := upstream.LookupArtifactReleases(
-		ctx,
-		fingerprints,
-		a.mappers,
-		func(release upstream.Release) bool { return release.Ref.Name != "" },
-	)
+	found := upstream.LookupArtifacts(ctx, fingerprints, a.lookups, nil)
 	for j, position := range positions {
-		resolutions[position] = found[j]
+		outcomes[position] = found[j]
 	}
-	return resolutions
+	return outcomes
 }
 
 // complete turns one resolution into either an adopted release or the
@@ -360,23 +330,35 @@ func (a *packageAdopter) lookupReleases(
 func (a *packageAdopter) complete(
 	ctx context.Context,
 	proposal *adoptionProposal,
-	resolution upstream.ArtifactReleaseResolution,
+	outcome upstream.Lookup,
 ) {
-	for _, providerErr := range resolution.Errors {
-		a.service.logger.Debug(
-			"artifact hash lookup failed",
-			"path", proposal.pkg.Path,
-			"provider", providerErr.Provider,
-			"error", providerErr.Err,
-		)
-	}
-	if resolution.Matched {
+	switch lookup := outcome.(type) {
+	case upstream.Resolved:
 		// A provider that identifies the file already answers its project,
 		// version, and release, so descriptor inspection cannot add ownership.
-		a.adoptMapped(ctx, proposal, resolution)
-		return
+		a.adoptMapped(ctx, proposal, lookup)
+	case upstream.Miss:
+		a.probeDescriptor(ctx, proposal, nil)
+	case upstream.Failed:
+		for _, providerErr := range lookup.Errors {
+			a.service.logger.Debug(
+				"artifact hash lookup failed",
+				"path", proposal.pkg.Path,
+				"provider", providerErr.Provider,
+				"error", providerErr.Err,
+			)
+		}
+		a.probeDescriptor(ctx, proposal, lookup.Errors)
 	}
-	a.probeDescriptor(ctx, proposal, resolution.Errors)
+}
+
+// lookupFailures reports the provider failures recorded for one artifact.
+func lookupFailures(outcome upstream.Lookup) []upstream.ProviderError {
+	failed, ok := outcome.(upstream.Failed)
+	if !ok {
+		return nil
+	}
+	return failed.Errors
 }
 
 // probeDescriptor classifies a file no provider identified. Adoption needs a
@@ -544,7 +526,7 @@ func incompleteHashLookupWarning(kind, path string, failures []upstream.Provider
 func (a *packageAdopter) adoptMapped(
 	ctx context.Context,
 	proposal *adoptionProposal,
-	resolution upstream.ArtifactReleaseResolution,
+	resolution upstream.Resolved,
 ) {
 	p := proposal.pkg
 	release := resolution.Release
@@ -622,7 +604,7 @@ func (a *packageAdopter) adoptMapped(
 	proposal.modules = modules
 	if !known {
 		switch {
-		case release.ServerSide == upstream.ServerSideUnsupported:
+		case release.ServerSide == upstream.SideUnsupported:
 			proposal.warnings = append(proposal.warnings, a.importWarning(
 				importWarningRemoteSide,
 				p.Path,

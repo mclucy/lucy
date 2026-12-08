@@ -17,17 +17,6 @@ import (
 	"github.com/mclucy/lucy/upstream"
 )
 
-// importPackResolver is the optional capability a Source provides to turn a
-// remote modpack reference into the pack file its provider publishes. A Source
-// without it cannot import remote modpacks.
-type importPackResolver interface {
-	ResolveImportPack(
-		ctx context.Context,
-		provider catalog.Provider,
-		project, version string,
-	) (upstream.ImportPack, error)
-}
-
 // RemoteImportSource names a modpack on a provider. Project is a slug or, for
 // CurseForge, a numeric id. Version is empty when the source does not pin a
 // version or file, so the resolver chooses the provider's latest pack.
@@ -195,18 +184,10 @@ func (s *Service) acquireRemoteImportSource(
 	network *cache.Client,
 	progress importpack.Progress,
 ) (string, string, func(), error) {
-	resolver, ok := s.source.(importPackResolver)
-	if !ok {
-		return "", "", nil, fmt.Errorf(
-			"import source %q: no %s pack resolver is configured",
-			source,
-			ref.Provider,
-		)
-	}
 	if network == nil {
 		return "", "", nil, fmt.Errorf("import source %q requires a network client", source)
 	}
-	pack, err := resolver.ResolveImportPack(ctx, ref.Provider, ref.Project, ref.Version)
+	pack, err := s.source.ResolveImportPack(ctx, ref.Provider, ref.Project, ref.Version)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("resolve import source %q: %w", source, err)
 	}
@@ -277,9 +258,9 @@ func downloadImportPack(
 		FileMode:      0o600,
 		MaxBytes:      importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
-			progress.ReportStarted(name, size)
+			progress.Report(importpack.FileStarted{Name: name, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
-				progress.ReportProgress(name, read, total)
+				progress.Report(importpack.FileProgress{Name: name, Read: read, Total: total})
 			})
 		},
 	})
@@ -300,7 +281,7 @@ func downloadImportPack(
 		release()
 		return "", "", nil, err
 	}
-	progress.ReportDone(name, download.CacheHit)
+	progress.Report(importpack.FileDone{Name: name, FromCache: download.CacheHit})
 	return file, source, release, nil
 }
 

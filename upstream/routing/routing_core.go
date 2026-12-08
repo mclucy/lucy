@@ -14,6 +14,116 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
+// serverProductRoute is the per-product resolution behavior the router binds.
+// The table replaces per-product branching in the resolution paths.
+type serverProductRoute struct {
+	// latestMinecraft reports the newest Minecraft version the product builds.
+	latestMinecraft func(context.Context) (version.Version, error)
+	// resolve selects the core artifact, bootstrap, and product version.
+	resolve func(
+		context.Context,
+		upstream.ServerProductRequest,
+		*upstream.ServerProductResolution,
+	) error
+	// install runs once the core is acquired, when selection needs its bytes.
+	install func(
+		context.Context,
+		upstream.ServerProductRequest,
+		*upstream.ServerProductResolution,
+		string,
+	) error
+	// identify matches a core digest against the published builds.
+	identify func(
+		context.Context,
+		version.Version,
+		string,
+	) (version.Version, bool, error)
+}
+
+// serverProductRoutes binds every supported server product to its resolution
+// behavior.
+func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
+	routes := map[server.Product]serverProductRoute{
+		server.ProductMinecraft: {
+			latestMinecraft: func(ctx context.Context) (version.Version, error) {
+				return r.LatestMojangMinecraft(ctx, false)
+			},
+		},
+		server.ProductForge: {
+			latestMinecraft: r.latestForgeMinecraft,
+			resolve:         r.resolveForge,
+			install:         r.resolveInstaller,
+		},
+		server.ProductNeoForge: {
+			latestMinecraft: r.latestNeoForgeMinecraft,
+			resolve:         r.resolveNeoForge,
+			install:         r.resolveInstaller,
+		},
+		server.ProductPaper: {
+			latestMinecraft: r.latestPaperMinecraft,
+			resolve:         r.resolvePaper,
+			identify:        r.identifyPaperBuild,
+		},
+		server.ProductFolia: {
+			identify: r.identifyFoliaBuild,
+		},
+		server.ProductPurpur: {
+			latestMinecraft: r.latestPurpurMinecraft,
+			resolve:         r.resolvePurpur,
+			identify:        r.identifyPurpurBuild,
+		},
+	}
+	for product, metaProvider := range r.loaders {
+		definition := loaderRuntimes[product]
+		routes[product] = serverProductRoute{
+			latestMinecraft: metaProvider.LatestGameVersion,
+			resolve: func(
+				ctx context.Context,
+				req upstream.ServerProductRequest,
+				out *upstream.ServerProductResolution,
+			) error {
+				return r.resolveLoaderProduct(ctx, req, out, definition)
+			},
+		}
+	}
+	return routes
+}
+
+// LatestMinecraftVersion reports the newest Minecraft version a server product
+// serves. It answers a floating Minecraft request: each product names the
+// version it builds for, which can lag Mojang's release channel.
+func (r *Router) LatestMinecraftVersion(
+	ctx context.Context,
+	product server.Product,
+) (version.Version, error) {
+	route, ok := r.routes[product]
+	if !ok || route.latestMinecraft == nil {
+		return "", fmt.Errorf(
+			"server product %q publishes no Minecraft versions",
+			product,
+		)
+	}
+	return route.latestMinecraft(ctx)
+}
+
+// IdentifyBuild matches an installed core digest against the published builds
+// of its server product.
+func (r *Router) IdentifyBuild(
+	ctx context.Context,
+	product server.Product,
+	minecraft version.Version,
+	digest string,
+) (version.Version, bool, error) {
+	route, ok := r.routes[product]
+	if !ok || route.identify == nil {
+		return "", false, fmt.Errorf(
+			"server product %q has no build identification",
+			product,
+		)
+	}
+	return route.identify(ctx, minecraft, digest)
+}
+
 // CoreModules reports the descriptor modules the server core artifact ships.
 // A lock may predate module recording, so the artifact is read when the lock
 // carries none. Fabric and Quilt loaders ship their own mod descriptors.
@@ -106,29 +216,14 @@ func (r *Router) ResolveServerProduct(
 		Product:        req.Product,
 		ProductVersion: req.ProductVersion,
 	}
-	advisory, err := r.mojang.JavaAdvisory(ctx, req.Minecraft)
+	advisory, err := r.javaAdvisory(ctx, req.Minecraft)
 	if err != nil {
 		return out, err
 	}
 	out.JavaAdvisory = advisory
-	vanilla, err := r.mojang.Fetch(
-		ctx,
-		catalog.VersionedRef{
-			Name:      "minecraft",
-			Ecosystem: catalog.EcosystemMinecraft,
-			Version:   req.Minecraft,
-		},
-	)
+	minecraft, err := r.minecraftArtifact(ctx, req.Minecraft)
 	if err != nil {
 		return out, err
-	}
-	minecraft := catalog.Artifact{
-		Provider:  catalog.ProviderMojang,
-		ProjectID: "minecraft",
-		Version:   req.Minecraft,
-		Filename:  "server.jar",
-		URL:       vanilla.FileURL,
-		Hashes:    map[string]string{"sha1": vanilla.Hash},
 	}
 	if req.Product == server.ProductMinecraft {
 		r.logger.Debug(
@@ -147,7 +242,11 @@ func (r *Router) ResolveServerProduct(
 		return out, nil
 	}
 	out.Inputs = []catalog.Artifact{minecraft}
-	if req.Repository != "" {
+
+	route, routed := r.routes[req.Product]
+	routed = routed && route.resolve != nil
+	switch {
+	case req.Repository != "":
 		r.logger.Debug(
 			"routing: server product route selected",
 			"product", req.Product,
@@ -155,117 +254,15 @@ func (r *Router) ResolveServerProduct(
 			"repository", req.Repository,
 		)
 		err = r.resolveGithubProduct(ctx, req, &out, acquire)
-	} else if definition, ok := loaderRuntimeFor(req.Product); ok {
-		err = r.resolveLoaderProduct(ctx, req, &out, definition)
-	} else {
-		switch req.Product {
-		case server.ProductForge, server.ProductNeoForge:
-			var (
-				remote   upstream.ResolvedPackage
-				provider catalog.Provider
-			)
-			if req.Product == server.ProductForge {
-				provider = catalog.ProviderForge
-				remote, err = r.forge.Fetch(
-					ctx,
-					req.Minecraft,
-					catalog.VersionedRef{
-						Name:      "forge",
-						Ecosystem: catalog.EcosystemForge,
-						Version:   req.ProductVersion,
-					},
-				)
-			} else {
-				provider = catalog.ProviderNeoForge
-				remote, err = r.neoforge.Fetch(
-					ctx,
-					req.Minecraft,
-					catalog.VersionedRef{
-						Name:      "neoforge",
-						Ecosystem: catalog.EcosystemNeoForge,
-						Version:   req.ProductVersion,
-					},
-				)
-			}
-			if err != nil {
-				return out, err
-			}
-			out.Artifact = catalog.Artifact{
-				Provider:  provider,
-				ProjectID: req.Product.String(),
-				Version:   req.ProductVersion,
-				Filename:  remote.Filename,
-				URL:       remote.FileURL,
-				Hashes:    map[string]string{},
-			}
-			materialized, e := acquire(ctx, &out.Artifact)
-			if e != nil {
-				return out, e
-			}
-			out.Artifact.Hashes = materialized.Hashes
-			if err := r.resolveInstaller(ctx, req, &out, materialized.Path); err != nil {
-				return out, err
-			}
-			r.logger.Debug(
-				"routing: server product route selected",
-				"product", req.Product,
-				"provider", provider,
-				"version", out.ProductVersion,
-			)
-		case server.ProductPaper:
-			err = r.resolvePaper(ctx, req, &out)
-		case server.ProductPurpur:
-			build := req.ProductVersion
-			if floating(build) {
-				build = "latest"
-			}
-			var info struct {
-				Build   string `json:"build"`
-				Version string `json:"version"`
-				MD5     string `json:"md5"`
-			}
-			if e := r.Metadata(
-				ctx,
-				"https://api.purpurmc.org/v2/purpur/"+
-					req.Minecraft.String()+"/"+build.String(),
-				&info,
-			); e != nil {
-				return out, e
-			}
-			if info.Version != req.Minecraft.String() {
-				return out, fmt.Errorf(
-					"purpur release targets Minecraft %s, requested %s",
-					info.Version,
-					req.Minecraft,
-				)
-			}
-			out.ProductVersion = version.Version(info.Build)
-			out.Artifact = catalog.Artifact{
-				Provider:  catalog.ProviderPurpur,
-				ProjectID: "purpur",
-				ReleaseID: info.Build,
-				Version:   version.Version(info.Build),
-				Filename: "purpur-" + req.Minecraft.String() + "-" +
-					info.Build + ".jar",
-				URL: "https://api.purpurmc.org/v2/purpur/" +
-					req.Minecraft.String() + "/" + info.Build + "/download",
-				Hashes: map[string]string{"md5": info.MD5},
-			}
-			out.Bootstrap = server.BootstrapMethodPaperclip
-			r.logger.Debug(
-				"routing: server product route selected",
-				"product", req.Product,
-				"provider", catalog.ProviderPurpur,
-				"build", info.Build,
-			)
-		default:
-			r.logger.Debug(
-				"routing: server product route rejected",
-				"product", req.Product,
-				"reason", "unsupported server product",
-			)
-			return out, fmt.Errorf("unsupported server product %q", req.Product)
-		}
+	case !routed:
+		r.logger.Debug(
+			"routing: server product route rejected",
+			"product", req.Product,
+			"reason", "unsupported server product",
+		)
+		return out, fmt.Errorf("unsupported server product %q", req.Product)
+	default:
+		err = route.resolve(ctx, req, &out)
 	}
 	if err != nil {
 		return out, err
@@ -275,6 +272,11 @@ func (r *Router) ResolveServerProduct(
 		return out, err
 	}
 	out.Artifact.Hashes = materialized.Hashes
+	if req.Repository == "" && route.install != nil {
+		if err := route.install(ctx, req, &out, materialized.Path); err != nil {
+			return out, err
+		}
+	}
 	if definition, ok := loaderRuntimeFor(out.Product); ok {
 		modules, e := artifact.ReadModules(
 			ctx,
@@ -295,6 +297,72 @@ func (r *Router) ResolveServerProduct(
 		return out, err
 	}
 	return out, nil
+}
+
+func (r *Router) resolveForge(
+	ctx context.Context,
+	req upstream.ServerProductRequest,
+	out *upstream.ServerProductResolution,
+) error {
+	remote, err := r.forgePackage(
+		ctx,
+		req.Minecraft,
+		catalog.VersionedRef{
+			Name:      "forge",
+			Ecosystem: catalog.EcosystemForge,
+			Version:   req.ProductVersion,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	out.Artifact = catalog.Artifact{
+		Provider:  catalog.ProviderForge,
+		ProjectID: req.Product.String(),
+		Version:   req.ProductVersion,
+		Filename:  remote.Filename,
+		URL:       remote.FileURL,
+		Hashes:    map[string]string{},
+	}
+	r.logger.Debug(
+		"routing: server product route selected",
+		"product", req.Product,
+		"provider", catalog.ProviderForge,
+	)
+	return nil
+}
+
+func (r *Router) resolveNeoForge(
+	ctx context.Context,
+	req upstream.ServerProductRequest,
+	out *upstream.ServerProductResolution,
+) error {
+	remote, err := r.neoForgePackage(
+		ctx,
+		req.Minecraft,
+		catalog.VersionedRef{
+			Name:      "neoforge",
+			Ecosystem: catalog.EcosystemNeoForge,
+			Version:   req.ProductVersion,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	out.Artifact = catalog.Artifact{
+		Provider:  catalog.ProviderNeoForge,
+		ProjectID: req.Product.String(),
+		Version:   req.ProductVersion,
+		Filename:  remote.Filename,
+		URL:       remote.FileURL,
+		Hashes:    map[string]string{},
+	}
+	r.logger.Debug(
+		"routing: server product route selected",
+		"product", req.Product,
+		"provider", catalog.ProviderNeoForge,
+	)
+	return nil
 }
 
 func floating(v version.Version) bool {

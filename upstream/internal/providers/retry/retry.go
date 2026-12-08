@@ -1,6 +1,7 @@
 // Package retry performs bounded retries with backoff for read-only provider
 // lookups. It never wraps a mutation: callers use it only for requests whose
-// repetition has no side effect.
+// repetition has no side effect. Batch isolates a failed batched lookup by
+// splitting it while the failure is transient.
 package retry
 
 import (

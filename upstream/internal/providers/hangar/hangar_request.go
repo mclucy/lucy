@@ -2,17 +2,14 @@ package hangar
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
-	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 const hangarAPIBaseURL = "https://hangar.papermc.io/api/v1"
@@ -187,28 +184,33 @@ func (p *Provider) listProjectVersions(
 
 	// pageSize respects Hangar's maximum of 25 versions per response.
 	const pageSize = 25
-	var versions []hangarVersion
-	for offset := 0; ; {
-		params := url.Values{}
-		params.Set("limit", strconv.Itoa(pageSize))
-		params.Set("offset", strconv.Itoa(offset))
+	versions, err := providerapi.Pages(
+		ctx,
+		func(
+			ctx context.Context,
+			offset int,
+		) (providerapi.Page[hangarVersion], error) {
+			params := url.Values{}
+			params.Set("limit", strconv.Itoa(pageSize))
+			params.Set("offset", strconv.Itoa(offset))
 
-		res := &VersionListResponse{}
-		if err := p.getJSON(
-			ctx,
-			hangarVersionsURL(lookup, params),
-			res,
-		); err != nil {
-			return nil, err
-		}
-
-		versions = append(versions, res.Result...)
-		offset += len(res.Result)
-		if len(res.Result) == 0 || offset >= res.Pagination.Count {
-			break
-		}
+			res := &VersionListResponse{}
+			if err := p.getJSON(
+				ctx,
+				hangarVersionsURL(lookup, params),
+				res,
+			); err != nil {
+				return providerapi.Page[hangarVersion]{}, err
+			}
+			return providerapi.Page[hangarVersion]{
+				Items: res.Result,
+				Done:  offset+len(res.Result) >= res.Pagination.Count,
+			}, nil
+		},
+	)
+	if err != nil {
+		return nil, err
 	}
-
 	if len(versions) == 0 {
 		return nil, ErrNoVersion
 	}
@@ -227,32 +229,22 @@ func hangarProjectLookup(project *hangarProject) string {
 	return project.ProjectRef().LookupPath()
 }
 
+// reader is one configured Hangar metadata read.
+func (p *Provider) reader() providerapi.Reader {
+	return providerapi.Reader{
+		Network:   p.network,
+		Logger:    p.logger,
+		Name:      "hangar",
+		LogPrefix: "hangar request: ",
+	}
+}
+
 func (p *Provider) getJSON(
 	ctx context.Context,
 	rawURL string,
 	out any,
 ) error {
-	p.logger.Debug("hangar request: " + rawURL)
-	res, err := p.network.CachedGetRequest(
-		ctx,
-		rawURL,
-		cache.BytesRequestOptions{Kind: cache.KindMetadata},
-	)
-	if err != nil {
-		return fmt.Errorf("hangar: request failed: %w", err)
-	}
-
-	if res.StatusCode == http.StatusNotFound {
-		return ErrNoProject
-	}
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("hangar: unexpected status %d", res.StatusCode)
-	}
-
-	if err := json.Unmarshal(res.Data, out); err != nil {
-		return fmt.Errorf("hangar: failed to decode response: %w", err)
-	}
-	return nil
+	return p.reader().GetJSON(ctx, rawURL, out, ErrNoProject)
 }
 
 func hangarProjectsURL(params url.Values) string {
@@ -279,16 +271,11 @@ func withQuery(base string, params url.Values) string {
 }
 
 func searchEcosystem(ecosystem catalog.Ecosystem) string {
-	switch ecosystem {
-	case catalog.EcosystemBukkit, catalog.EcosystemPaper:
-		return hangarPlatformPaper
-	case catalog.EcosystemBungeeCord:
-		return hangarPlatformWaterfall
-	case catalog.EcosystemVelocity:
-		return hangarPlatformVelocity
-	default:
+	platforms, supported := hangarPlatformKeysFor(ecosystem)
+	if !supported || len(platforms) == 0 {
 		return ""
 	}
+	return platforms[0]
 }
 
 func hangarNumericProjectID(raw string) (int64, bool) {

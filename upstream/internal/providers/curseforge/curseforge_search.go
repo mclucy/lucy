@@ -25,6 +25,15 @@ var curseForgeLoaderTypes = map[catalog.Ecosystem]int{
 	catalog.EcosystemNeoForge: 6,
 }
 
+// curseForgeEcosystemsByLoader is the inverse of curseForgeLoaderTypes.
+var curseForgeEcosystemsByLoader = func() map[int32]catalog.Ecosystem {
+	byLoader := make(map[int32]catalog.Ecosystem, len(curseForgeLoaderTypes))
+	for ecosystem, loader := range curseForgeLoaderTypes {
+		byLoader[int32(loader)] = ecosystem
+	}
+	return byLoader
+}()
+
 // modLoaderType maps a lucy ecosystem to its CurseForge ModLoaderType enum.
 func modLoaderType(p catalog.Ecosystem) int {
 	return curseForgeLoaderTypes[p]

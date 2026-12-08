@@ -2,16 +2,23 @@ package spiget
 
 import (
 	"context"
-	"encoding/json/v2"
-	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
-	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
+
+// reader is one configured Spiget metadata read.
+func (p *Provider) reader() providerapi.Reader {
+	return providerapi.Reader{
+		Network:   p.network,
+		Logger:    p.logger,
+		Name:      "spiget",
+		LogPrefix: "spiget api: GET ",
+	}
+}
 
 func (p *Provider) requestJSON(
 	ctx context.Context,
@@ -19,28 +26,11 @@ func (p *Provider) requestJSON(
 	out any,
 	notFound error,
 ) error {
-	p.logger.Debug("spiget api: GET " + requestURL)
-
-	resp, err := p.network.CachedGetRequest(
-		ctx,
-		requestURL,
-		cache.BytesRequestOptions{Kind: cache.KindMetadata},
-	)
-	if err != nil {
-		return fmt.Errorf("spiget: request failed: %w", err)
+	reader := p.reader()
+	reader.Status = func(status int) error {
+		return unexpectedStatusError(requestURL, status)
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusNotFound && notFound != nil {
-			return notFound
-		}
-		return unexpectedStatusError(requestURL, resp.StatusCode)
-	}
-
-	if err := json.Unmarshal(resp.Data, out); err != nil {
-		return fmt.Errorf("spiget: failed to decode response: %w", err)
-	}
-	return nil
+	return reader.GetJSON(ctx, requestURL, out, notFound)
 }
 
 func (p *Provider) searchResources(
@@ -75,24 +65,28 @@ func (p *Provider) listVersions(
 	ctx context.Context,
 	resourceID int64,
 ) ([]versionResponse, error) {
-	var versions []versionResponse
-	for page := 1; ; page++ {
-		var resp []versionResponse
-		if err := p.requestJSON(
-			ctx,
-			versionsURL(resourceID, page),
-			&resp,
-			ErrNoVersion,
-		); err != nil {
-			return nil, err
-		}
-
-		versions = append(versions, resp...)
-		if len(resp) < spigetVersionPageSize {
-			break
-		}
-	}
-	return versions, nil
+	return providerapi.Pages(
+		ctx,
+		func(
+			ctx context.Context,
+			offset int,
+		) (providerapi.Page[versionResponse], error) {
+			page := offset/spigetVersionPageSize + 1
+			var resp []versionResponse
+			if err := p.requestJSON(
+				ctx,
+				versionsURL(resourceID, page),
+				&resp,
+				ErrNoVersion,
+			); err != nil {
+				return providerapi.Page[versionResponse]{}, err
+			}
+			return providerapi.Page[versionResponse]{
+				Items: resp,
+				Done:  len(resp) < spigetVersionPageSize,
+			}, nil
+		},
+	)
 }
 
 func searchResourcesURL(query string) string {

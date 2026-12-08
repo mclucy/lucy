@@ -33,14 +33,16 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 			projectID = name
 		}
 		c := upstream.Candidate{
-			Provider:     catalog.ProviderMCDR,
-			ProjectID:    projectID,
-			ReleaseID:    rel.TagName,
-			FileID:       strconv.Itoa(rel.Asset.ID),
-			Version:      version.Version(rel.Meta.Version),
-			Filename:     rel.Asset.Name,
-			URL:          rel.Asset.BrowserDownloadUrl,
-			Hashes:       hashes,
+			Artifact: catalog.Artifact{
+				Provider:  catalog.ProviderMCDR,
+				ProjectID: projectID,
+				ReleaseID: rel.TagName,
+				FileID:    strconv.Itoa(rel.Asset.ID),
+				Version:   version.Version(rel.Meta.Version),
+				Filename:  rel.Asset.Name,
+				URL:       rel.Asset.BrowserDownloadUrl,
+				Hashes:    hashes,
+			},
 			Channel:      channel,
 			PublishedAt:  rel.CreatedAt,
 			FileRole:     upstream.FilePrimary,

@@ -82,10 +82,10 @@ type paperBuild struct {
 	} `json:"downloads"`
 }
 
-// IdentifyFillBuild matches a server jar digest against the published builds
+// identifyFillBuild matches a server jar digest against the published builds
 // of a PaperMC fill project. Init uses it when a renamed jar no longer carries
 // its build number.
-func (r *Router) IdentifyFillBuild(
+func (r *Router) identifyFillBuild(
 	ctx context.Context,
 	project string,
 	minecraft version.Version,
@@ -109,6 +109,22 @@ func (r *Router) IdentifyFillBuild(
 		}
 	}
 	return "", false, nil
+}
+
+func (r *Router) identifyPaperBuild(
+	ctx context.Context,
+	minecraft version.Version,
+	sha256 string,
+) (version.Version, bool, error) {
+	return r.identifyFillBuild(ctx, "paper", minecraft, sha256)
+}
+
+func (r *Router) identifyFoliaBuild(
+	ctx context.Context,
+	minecraft version.Version,
+	sha256 string,
+) (version.Version, bool, error) {
+	return r.identifyFillBuild(ctx, "folia", minecraft, sha256)
 }
 
 // resolvePaper selects a Paper build for one Minecraft version. A pinned build

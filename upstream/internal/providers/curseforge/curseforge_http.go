@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/mclucy/lucy/cache"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 	"github.com/mclucy/lucy/upstream/internal/providers/retry"
 )
 
@@ -19,38 +20,28 @@ const baseUrl = "https://api.curseforge.com"
 // response stays bounded even when a project carries many files.
 const maxLookupResponseBytes = 16 << 20
 
+// reader is one configured CurseForge metadata read.
+func (p *Provider) reader() providerapi.Reader {
+	headers := http.Header{}
+	headers.Set("x-api-key", p.apiKey)
+	headers.Set("Accept", "application/json")
+	return providerapi.Reader{
+		Network:   p.network,
+		Logger:    p.logger,
+		Name:      "curseforge",
+		LogPrefix: "curseforge api: GET ",
+		Headers:   headers,
+		Status:    ErrApiResponse,
+	}
+}
+
 // get performs an authenticated GET request to the CurseForge API and
 // unmarshals the JSON response into dest.
 func (p *Provider) get(ctx context.Context, url string, dest any) error {
 	if p.apiKey == "" {
 		return ErrNoApiKey
 	}
-
-	p.logger.Debug("curseforge api: GET " + url)
-
-	headers := http.Header{}
-	headers.Set("x-api-key", p.apiKey)
-	headers.Set("Accept", "application/json")
-	res, err := p.network.CachedGetRequest(
-		ctx,
-		url,
-		cache.BytesRequestOptions{
-			Kind:    cache.KindMetadata,
-			Headers: headers,
-		},
-	)
-	if attempt := lookupAttempt(res, err); attempt.Status != http.StatusOK {
-		return lookupOutcome(attempt)
-	}
-	if err != nil {
-		return fmt.Errorf("curseforge: request failed: %w", err)
-	}
-
-	if err := json.Unmarshal(res.Data, dest); err != nil {
-		return fmt.Errorf("curseforge: failed to parse response: %w", err)
-	}
-
-	return nil
+	return p.reader().GetJSON(ctx, url, dest, nil)
 }
 
 // readPost performs an authenticated read-only JSON POST lookup to the
@@ -122,7 +113,7 @@ func (p *Provider) readPost[T any](
 				),
 			)
 		}
-		return lookupAttempt(res, err)
+		return retry.AttemptFrom(res, err)
 	})
 	return lookupOutcome(outcome)
 }
@@ -130,17 +121,6 @@ func (p *Provider) readPost[T any](
 // errPartialLookupResponse prevents caching a decoded response while letting
 // its caller report outcomes for each input, including any usable matches.
 var errPartialLookupResponse = errors.New("curseforge: partial lookup response")
-
-// lookupAttempt retains the response status and retry headers even when
-// reading a non-2xx body failed, so the status still classifies the failure.
-func lookupAttempt(res *cache.BytesResponse, err error) retry.Attempt {
-	attempt := retry.Attempt{Err: err}
-	if res != nil {
-		attempt.Status = res.StatusCode
-		attempt.RetryAfter = retry.RetryAfter(res.Header)
-	}
-	return attempt
-}
 
 // lookupOutcome converts a finished lookup. A non-200 status that asked for a
 // delay becomes a ThrottledError so no smaller batch or later request is sent
@@ -155,15 +135,7 @@ func lookupOutcome(outcome retry.Attempt) error {
 		return fmt.Errorf("curseforge: request failed: %w", outcome.Err)
 	}
 	if outcome.Status != http.StatusOK {
-		var statusErr error
-		if retry.TransientStatus(outcome.Status) && outcome.RetryAfter > 0 {
-			statusErr = &retry.ThrottledError{
-				Status:     outcome.Status,
-				RetryAfter: outcome.RetryAfter,
-			}
-		} else {
-			statusErr = ErrApiResponse(outcome.Status)
-		}
+		statusErr := outcome.FinalError(ErrApiResponse)
 		if outcome.Err != nil {
 			return errors.Join(statusErr, outcome.Err)
 		}

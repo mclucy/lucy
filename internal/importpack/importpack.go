@@ -16,13 +16,20 @@ import (
 	"github.com/mclucy/lucy/server"
 )
 
-// Format identifies the source layout detected from archive contents.
-type Format string
+// Source describes the layout an import archive holds.
+//
+//sumtype:decl
+type Source interface{ isSource() }
 
-const (
-	FormatMrpack Format = "mrpack"
-	FormatTree   Format = "tree"
-)
+// Mrpack is a Modrinth modpack archive. The index supplies the downloads and
+// the declared loader.
+type Mrpack struct{ index *mrpackIndex }
+
+// ServerTree is a server installation archived as-is.
+type ServerTree struct{}
+
+func (Mrpack) isSource()     {}
+func (ServerTree) isSource() {}
 
 // Plan describes a source before or after materialization.
 //
@@ -31,7 +38,7 @@ const (
 // leave Minecraft, Product, and CoreVersion empty; discovery determines them
 // after materialization.
 type Plan struct {
-	Format        Format
+	Source        Source
 	Name          string
 	VersionID     string
 	Minecraft     string
@@ -65,48 +72,60 @@ func (r *Result) RecordClientOnlyRemoval(paths []string) {
 	}
 }
 
-// Progress receives facts about the downloads Materialize performs. Every hook
-// is optional: a nil hook reports nothing. ReportDone runs after the file is
-// verified and written, fromCache when no bytes crossed the network.
-// Materialize may transfer independent files at once. It calls the hooks one at
-// a time, and the events of one file keep their order, but events of different
-// files interleave.
-type Progress struct {
-	FileStarted  func(name string, size int64)
-	FileProgress func(name string, read, total int64)
-	FileDone     func(name string, fromCache bool)
+// Event reports one download fact.
+//
+//sumtype:decl
+type Event interface{ isEvent() }
+
+// FileStarted reports a file that begins transferring.
+type FileStarted struct {
+	Name string
+	Size int64
 }
 
-func (p Progress) ReportStarted(name string, size int64) {
-	if p.FileStarted != nil {
-		p.FileStarted(name, size)
-	}
+// FileProgress reports bytes read for a file.
+type FileProgress struct {
+	Name  string
+	Read  int64
+	Total int64
 }
 
-func (p Progress) ReportProgress(name string, read, total int64) {
-	if p.FileProgress != nil {
-		p.FileProgress(name, read, total)
-	}
+// FileDone reports a verified, written file. FromCache is true when no bytes
+// crossed the network.
+type FileDone struct {
+	Name      string
+	FromCache bool
 }
 
-func (p Progress) ReportDone(name string, fromCache bool) {
-	if p.FileDone != nil {
-		p.FileDone(name, fromCache)
+func (FileStarted) isEvent()  {}
+func (FileProgress) isEvent() {}
+func (FileDone) isEvent()     {}
+
+// Progress receives download events; nil reports nothing. Materialize may
+// transfer independent files at once. It sends events one at a time, and the
+// events of one file keep their order, but events of different files
+// interleave.
+type Progress func(Event)
+
+// Report sends event when a callback is set.
+func (p Progress) Report(event Event) {
+	if p != nil {
+		p(event)
 	}
 }
 
 // FormatError reports an archive whose contents are not a supported server
-// source. Reason is user-facing and should name the observed format.
+// source. Reason is user-facing and names the observed format.
 type FormatError struct {
-	Kind   string
+	Kind   Rejection
 	Reason string
 }
 
 func (e *FormatError) Error() string {
-	if e.Kind == "" {
-		return e.Reason
+	if kind := e.Kind.String(); kind != "" {
+		return fmt.Sprintf("%s: %s", kind, e.Reason)
 	}
-	return fmt.Sprintf("%s: %s", e.Kind, e.Reason)
+	return e.Reason
 }
 
 // Inspect detects the source format and reads declarative metadata without
@@ -118,7 +137,7 @@ func Inspect(ctx context.Context, path string) (*Plan, error) {
 // Materialize writes the server-side contents of path into dest. Unix file
 // modes are sanitized; symlinks, devices, and paths escaping dest are
 // rejected. network may be nil only when the source needs no downloads.
-// progress may be zero; its hooks stay silent.
+// progress may be nil; it reports nothing.
 func Materialize(
 	ctx context.Context,
 	path, dest string,
@@ -128,14 +147,36 @@ func Materialize(
 	return materialize(ctx, path, dest, network, progress)
 }
 
+// Rejection names why an archive is not an importable server source.
+type Rejection uint8
+
 const (
-	kindUnsupportedArchive = "unsupported archive"
-	kindClientPack         = "client pack"
-	kindLauncherInstance   = "launcher instance"
-	kindWorldOnly          = "world-only archive"
-	kindUnrecognized       = "unrecognized source"
-	kindInvalidModpack     = "invalid modpack"
+	RejectionUnsupportedArchive Rejection = iota + 1
+	RejectionClientPack
+	RejectionLauncherInstance
+	RejectionWorldOnly
+	RejectionUnrecognizedSource
+	RejectionInvalidModpack
 )
+
+// String returns the user-facing name of the rejection.
+func (r Rejection) String() string {
+	switch r {
+	case RejectionUnsupportedArchive:
+		return "unsupported archive"
+	case RejectionClientPack:
+		return "client pack"
+	case RejectionLauncherInstance:
+		return "launcher instance"
+	case RejectionWorldOnly:
+		return "world-only archive"
+	case RejectionUnrecognizedSource:
+		return "unrecognized source"
+	case RejectionInvalidModpack:
+		return "invalid modpack"
+	}
+	return ""
+}
 
 // Fixed import limits. A source beyond one of them is rejected before any
 // file past the limit is written.
@@ -342,8 +383,8 @@ func parentRel(rel string) string {
 	return ""
 }
 
-func newFormatError(kind, format string, args ...any) *FormatError {
-	return &FormatError{Kind: kind, Reason: fmt.Sprintf(format, args...)}
+func newFormatError(kind Rejection, reason string, args ...any) *FormatError {
+	return &FormatError{Kind: kind, Reason: fmt.Sprintf(reason, args...)}
 }
 
 func limitError(format string, args ...any) error {

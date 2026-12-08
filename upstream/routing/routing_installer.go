@@ -16,7 +16,6 @@ import (
 	"github.com/mclucy/lucy/server"
 
 	"github.com/mclucy/lucy/upstream"
-	"github.com/mclucy/lucy/upstream/internal/providers/mojang"
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
@@ -168,7 +167,7 @@ func (r *Router) resolveInstaller(ctx context.Context, req upstream.ServerProduc
 			URL string `json:"url"`
 		} `json:"versions"`
 	}
-	if err := r.Metadata(ctx, mojang.VersionManifestURL, &index); err != nil {
+	if err := r.Metadata(ctx, mojangVersionManifestURL, &index); err != nil {
 		return err
 	}
 	for _, v := range index.Versions {

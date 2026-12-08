@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,7 +23,7 @@ import (
 
 const versionFileURLPrefix = "https://api.modrinth.com/v2/version_file/"
 
-var _ upstream.ArtifactBatchReleaseMapper = (*Provider)(nil)
+var _ upstream.HashLookup = (*Provider)(nil)
 
 // ReleaseByHash identifies an installed artifact by its SHA-1 hash and
 // returns the release it was published as, in one lookup. An unrecognized hash
@@ -55,7 +54,7 @@ func (p *Provider) ReleaseByHash(
 			if res != nil && res.StatusCode == http.StatusOK {
 				data = res.Data
 			}
-			return lookupAttempt(res, err)
+			return retry.AttemptFrom(res, err)
 		},
 	)
 	if outcome.Status == 0 {
@@ -75,7 +74,7 @@ func (p *Provider) ReleaseByHash(
 	if outcome.Status != http.StatusOK {
 		statusErr := fmt.Errorf(
 			"modrinth: hash lookup: %w",
-			outcomeStatusError(outcome),
+			outcome.FinalError(nil),
 		)
 		if outcome.Err != nil {
 			return upstream.Release{}, false, errors.Join(
@@ -108,8 +107,21 @@ func (p *Provider) ReleaseByHash(
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
+	if project.Slug == "" {
+		return upstream.Release{}, false, fmt.Errorf(
+			"modrinth: project %s has no slug",
+			ver.ProjectId,
+		)
+	}
 
-	candidate, err := p.candidateFromVersion(ctx, &ver, file, true, true, nil)
+	candidate, err := p.candidateFromVersion(
+		ctx,
+		&ver,
+		file,
+		upstream.FilePrimary,
+		tolerateDependencyGaps,
+		nil,
+	)
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
@@ -134,8 +146,8 @@ func (p *Provider) releaseFromVersion(
 		Candidate:         candidate,
 		MinecraftVersions: ver.GameVersions,
 		Loaders:           ver.Loaders,
-		ServerSide:        upstream.ServerSide(project.ServerSide),
-		ClientSide:        project.ClientSide,
+		ServerSide:        sideLabel(project.ServerSide),
+		ClientSide:        sideLabel(project.ClientSide),
 	}
 }
 
@@ -146,8 +158,8 @@ func (p *Provider) releaseFromVersion(
 // API omits is a miss. Transient failures are retried with backoff and can
 // split into smaller batches. A throttle that asks for a delay ends the
 // lookup: no smaller batch, later batch, or follow-on fan-out is sent before
-// that delay passes. A returned entry without a project or a file carrying the
-// requested digest is an incomplete lookup, not a miss.
+// that delay passes. A returned entry without a project, a project slug, or a
+// file carrying the requested digest is an incomplete lookup, not a miss.
 func (p *Provider) ReleasesByHash(
 	ctx context.Context,
 	artifacts []upstream.ArtifactFingerprint,
@@ -188,25 +200,17 @@ func (p *Provider) ReleasesByHash(
 		unique = append(unique, hashes[i])
 	}
 
-	matches := make(map[string]versionFileMatch, len(unique))
-	versionErrors := make(map[string]error)
-	var throttle error
-	for batch := range slices.Chunk(batchIds(unique), batchSize) {
-		if throttle != nil {
-			for _, hash := range batch {
-				versionErrors[hash] = throttle
-			}
-			continue
-		}
-		found, batchErrors := p.versionFilesBatch(ctx, batch, 0)
-		for hash, err := range batchErrors {
-			versionErrors[hash] = err
-			if throttle == nil && retry.Throttled(err) {
-				throttle = err
-			}
-		}
-		maps.Copy(matches, found)
-	}
+	matches, versionErrors, throttle := retry.Batch[string, versionFileMatch]{
+		Size:  batchSize,
+		Split: retry.SplitBatches,
+		Resolve: func(
+			ctx context.Context,
+			hashes []string,
+		) (map[string]versionFileMatch, map[string]error, error) {
+			found, err := p.versionFilesByHash(ctx, hashes)
+			return found, nil, err
+		},
+	}.All(ctx, unique)
 	if throttle != nil {
 		// The project and dependency fan-outs need more requests. Stop here
 		// instead of reaching the provider before its delay passes.
@@ -277,7 +281,22 @@ func (p *Provider) ReleasesByHash(
 			)
 			continue
 		}
-		candidate, err := p.candidateFromVersion(ctx, ver, match.file, true, true, dependencies)
+		if project.Slug == "" {
+			lookups[i].Err = fmt.Errorf(
+				"modrinth: project %s (hash %s) has no slug",
+				ver.ProjectId,
+				hash,
+			)
+			continue
+		}
+		candidate, err := p.candidateFromVersion(
+			ctx,
+			ver,
+			match.file,
+			upstream.FilePrimary,
+			tolerateDependencyGaps,
+			dependencies,
+		)
 		if err != nil {
 			lookups[i].Err = fmt.Errorf(
 				"modrinth: release for hash %s: %w",
@@ -369,55 +388,6 @@ func requireVersionFile(
 		)
 	}
 	return file, nil
-}
-
-// versionFilesBatch resolves one batch of hashes. A batch that still fails
-// after its retry budget is split and retried per part while the failure is
-// transient, so one transient response cannot leave every hash unresolved.
-// A throttle that asked for a delay is not split, so no part reaches the
-// provider early. Errors stay attached to the hashes of the part that carried
-// them, and the caller stops the lookup when any error is a throttle.
-func (p *Provider) versionFilesBatch(
-	ctx context.Context,
-	hashes []string,
-	depth int,
-) (map[string]versionFileMatch, map[string]error) {
-	found, err := p.versionFilesByHash(ctx, hashes)
-	if err == nil {
-		return found, nil
-	}
-	if len(hashes) > 1 &&
-		depth < retry.MaxSplitDepth &&
-		ctx.Err() == nil &&
-		retry.Splittable(err) {
-		middle := len(hashes) / 2
-		leftFound, leftErrors := p.versionFilesBatch(ctx, hashes[:middle], depth+1)
-		if throttle := firstThrottled(leftErrors); throttle != nil {
-			for _, hash := range hashes[middle:] {
-				leftErrors[hash] = throttle
-			}
-			return leftFound, leftErrors
-		}
-		rightFound, rightErrors := p.versionFilesBatch(ctx, hashes[middle:], depth+1)
-		mergedFound := make(
-			map[string]versionFileMatch,
-			len(leftFound)+len(rightFound),
-		)
-		maps.Copy(mergedFound, leftFound)
-		maps.Copy(mergedFound, rightFound)
-		mergedErrors := make(
-			map[string]error,
-			len(leftErrors)+len(rightErrors),
-		)
-		maps.Copy(mergedErrors, leftErrors)
-		maps.Copy(mergedErrors, rightErrors)
-		return mergedFound, mergedErrors
-	}
-	errorsByHash := make(map[string]error, len(hashes))
-	for _, hash := range hashes {
-		errorsByHash[hash] = err
-	}
-	return nil, errorsByHash
 }
 
 // fileBySha1 picks the file whose sha1 equals hash, case-insensitive. The

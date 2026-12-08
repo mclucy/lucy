@@ -25,7 +25,6 @@ import (
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/internal/github"
 	"github.com/mclucy/lucy/log"
 )
 
@@ -485,7 +484,7 @@ func (s *downloadStore) downloadArtifact(
 	options := cache.DownloadOptions{
 		Kind:       cache.KindArtifact,
 		Filename:   a.Filename,
-		RequestURL: github.ProxiedDownloadURL(a.URL, s.githubProxy),
+		RequestURL: proxiedDownloadURL(a.URL, s.githubProxy),
 		FileMode:   0o600,
 	}
 	options.WrapReader = func(reader io.Reader, size int64) io.Reader {
@@ -562,4 +561,33 @@ func (r *fetchReader) Read(buffer []byte) (int, error) {
 	r.store.trace.fetchProgress(r.name, *r.read, r.total)
 	r.store.progressMu.Unlock()
 	return count, err
+}
+
+// proxiedDownloadURL prefixes a release asset URL with proxy. A proxy without
+// a trailing slash still separates the asset URL from its prefix. An unset
+// proxy, or a rawURL outside HTTPS github.com /owner/repository/releases/download/
+// paths, returns rawURL unchanged.
+func proxiedDownloadURL(rawURL, proxy string) string {
+	if proxy == "" || !isReleaseAssetURL(rawURL) {
+		return rawURL
+	}
+	if !strings.HasSuffix(proxy, "/") {
+		proxy += "/"
+	}
+	return proxy + rawURL
+}
+
+func isReleaseAssetURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "github.com") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	return len(parts) >= 6 &&
+		parts[0] != "" &&
+		parts[1] != "" &&
+		parts[2] == "releases" &&
+		parts[3] == "download" &&
+		parts[4] != "" &&
+		parts[5] != ""
 }

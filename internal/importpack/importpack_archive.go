@@ -24,18 +24,29 @@ import (
 
 const dirMode fs.FileMode = 0o755
 
-type containerKind uint8
+// container is the physical encoding of a source archive.
+//
+//sumtype:decl
+type container interface{ isContainer() }
 
-const (
-	containerZip containerKind = iota + 1
-	containerTarGzip
-)
+// zipContainer reads a zip archive through its central directory.
+type zipContainer struct{ reader *zip.Reader }
 
-func (k containerKind) String() string {
-	if k == containerZip {
+// tarGzipContainer streams a gzip-compressed tar archive.
+type tarGzipContainer struct{}
+
+func (zipContainer) isContainer()     {}
+func (tarGzipContainer) isContainer() {}
+
+// containerLabel names a container in user-facing messages.
+func containerLabel(c container) string {
+	switch c.(type) {
+	case zipContainer:
 		return "zip"
+	case tarGzipContainer:
+		return "tar.gz"
 	}
-	return "tar.gz"
+	return ""
 }
 
 // archive is an opened source container whose entries passed the safety and
@@ -43,10 +54,8 @@ func (k containerKind) String() string {
 type archive struct {
 	path      string
 	stem      string
-	container containerKind
-	mrpack    bool
+	container container
 	file      *os.File
-	zip       *zip.Reader
 	entries   []entry
 	// budget bounds the body bytes a tar scan may drain before it rejects.
 	budget int64
@@ -170,11 +179,11 @@ func openArchive(ctx context.Context, path string) (*archive, error) {
 	var suffix string
 	switch {
 	case strings.HasSuffix(lower, ".tar.gz"):
-		a.container, suffix = containerTarGzip, ".tar.gz"
+		a.container, suffix = tarGzipContainer{}, ".tar.gz"
 	case strings.HasSuffix(lower, ".mrpack"):
-		a.container, suffix, a.mrpack = containerZip, ".mrpack", true
+		a.container, suffix = zipContainer{}, ".mrpack"
 	case strings.HasSuffix(lower, ".zip"):
-		a.container, suffix = containerZip, ".zip"
+		a.container, suffix = zipContainer{}, ".zip"
 	default:
 		container, err := sniffContainer(path)
 		if err != nil {
@@ -214,18 +223,19 @@ func (a *archive) open(ctx context.Context) error {
 	magic := make([]byte, 4)
 	n, _ := io.ReadFull(a.file, magic)
 	if !a.matchesMagic(magic[:n]) {
+		label := containerLabel(a.container)
 		return newFormatError(
-			kindUnsupportedArchive,
+			RejectionUnsupportedArchive,
 			"%s has a %s extension but its contents are not a %s archive",
 			filepath.Base(a.path),
-			a.container,
-			a.container,
+			label,
+			label,
 		)
 	}
 	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if a.container == containerZip {
+	if _, isZip := a.container.(zipContainer); isZip {
 		// The archive reader allocates one structure per entry the central
 		// directory declares, so the entry limit applies before it parses.
 		if entries, ok := zipDirectoryEntries(a.file, info.Size()); ok &&
@@ -236,17 +246,17 @@ func (a *archive) open(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read zip archive %s: %w", a.path, err)
 		}
-		a.zip = reader
+		a.container = zipContainer{reader: reader}
 	}
 	return a.scan(ctx)
 }
 
 func (a *archive) matchesMagic(magic []byte) bool {
-	switch a.container {
-	case containerZip:
+	switch a.container.(type) {
+	case zipContainer:
 		return bytes.HasPrefix(magic, []byte("PK\x03\x04")) ||
 			bytes.HasPrefix(magic, []byte("PK\x05\x06"))
-	case containerTarGzip:
+	case tarGzipContainer:
 		return bytes.HasPrefix(magic, []byte{0x1f, 0x8b})
 	}
 	return false
@@ -442,14 +452,22 @@ func stripWrapper(name, wrapper string) string {
 // visit calls fn for every entry in container order. Bodies are readable only
 // while fn runs, and only when read is true.
 func (a *archive) visit(ctx context.Context, read bool, fn visitFunc) error {
-	if a.zip != nil {
-		return a.visitZip(ctx, read, fn)
+	switch container := a.container.(type) {
+	case zipContainer:
+		return a.visitZip(ctx, container.reader, read, fn)
+	case tarGzipContainer:
+		return a.visitTar(ctx, read, fn)
 	}
-	return a.visitTar(ctx, read, fn)
+	return nil
 }
 
-func (a *archive) visitZip(ctx context.Context, read bool, fn visitFunc) error {
-	for i, f := range a.zip.File {
+func (a *archive) visitZip(
+	ctx context.Context,
+	reader *zip.Reader,
+	read bool,
+	fn visitFunc,
+) error {
+	for i, f := range reader.File {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -590,10 +608,11 @@ func (c ctxReader) Read(p []byte) (int, error) {
 
 // readEntry returns the body of a zip entry no larger than limit.
 func (a *archive) readEntry(e entry, limit int64) ([]byte, error) {
-	if a.zip == nil {
+	container, ok := a.container.(zipContainer)
+	if !ok {
 		return nil, fmt.Errorf("%s: metadata is read only from zip archives", e.rel)
 	}
-	f := a.zip.File[e.ordinal]
+	f := container.reader.File[e.ordinal]
 	if f.UncompressedSize64 > uint64(limit) {
 		return nil, limitError("%s is %d bytes, above the %d byte metadata limit", e.rel, f.UncompressedSize64, limit)
 	}
@@ -613,7 +632,8 @@ func (a *archive) extract(
 	wanted map[int]*item,
 	write func(context.Context, *item, io.Reader) error,
 ) error {
-	if a.zip == nil {
+	switch container := a.container.(type) {
+	case tarGzipContainer:
 		found := 0
 		err := a.visit(ctx, true, func(ordinal int, _ visited, body io.Reader) error {
 			it, ok := wanted[ordinal]
@@ -630,26 +650,28 @@ func (a *archive) extract(
 			return fmt.Errorf("%s changed between scans: found %d of %d files", a.path, found, len(wanted))
 		}
 		return nil
-	}
-	ordered := make([]*item, 0, len(wanted))
-	for _, e := range a.entries {
-		if it, ok := wanted[e.ordinal]; ok {
-			ordered = append(ordered, it)
+	case zipContainer:
+		ordered := make([]*item, 0, len(wanted))
+		for _, e := range a.entries {
+			if it, ok := wanted[e.ordinal]; ok {
+				ordered = append(ordered, it)
+			}
 		}
-	}
-	if len(ordered) != len(wanted) {
-		return fmt.Errorf("%s changed between scans: found %d of %d files", a.path, len(ordered), len(wanted))
-	}
-	return runFileJobs(ctx, len(ordered), func(ctx context.Context, index int) error {
-		it := ordered[index]
-		f := a.zip.File[it.ordinal]
-		r, err := f.Open()
-		if err != nil {
-			return fmt.Errorf("open %q: %w", f.Name, err)
+		if len(ordered) != len(wanted) {
+			return fmt.Errorf("%s changed between scans: found %d of %d files", a.path, len(ordered), len(wanted))
 		}
-		writeErr := write(ctx, it, r)
-		return errors.Join(writeErr, r.Close())
-	})
+		return runFileJobs(ctx, len(ordered), func(ctx context.Context, index int) error {
+			it := ordered[index]
+			f := container.reader.File[it.ordinal]
+			r, err := f.Open()
+			if err != nil {
+				return fmt.Errorf("open %q: %w", f.Name, err)
+			}
+			writeErr := write(ctx, it, r)
+			return errors.Join(writeErr, r.Close())
+		})
+	}
+	return nil
 }
 
 func (a *archive) rootFile(name string) (entry, bool) {
@@ -703,62 +725,84 @@ func (a *archive) hasWorldFiles() bool {
 	return a.hasRootDir("region") || a.hasRootDir("playerdata")
 }
 
-func classify(a *archive) (Format, error) {
+// detectSource reads the entries and metadata that decide the source layout.
+func detectSource(a *archive) (Source, error) {
 	name := filepath.Base(a.path)
-	if _, ok := a.rootFile(modrinthIndexName); ok {
-		if a.container != containerZip {
-			return "", newFormatError(
-				kindInvalidModpack,
+	if entry, ok := a.rootFile(modrinthIndexName); ok {
+		if _, isZip := a.container.(zipContainer); !isZip {
+			return nil, newFormatError(
+				RejectionInvalidModpack,
 				"%s contains %s, but Modrinth modpacks must be .mrpack (zip) archives",
 				name,
 				modrinthIndexName,
 			)
 		}
-		return FormatMrpack, nil
+		data, err := a.readEntry(entry, maxMetadataBytes)
+		if err != nil {
+			return nil, err
+		}
+		index, err := parseMrpackIndex(data)
+		if err != nil {
+			return nil, err
+		}
+		return Mrpack{index: index}, nil
 	}
 	if err := a.rejectClientSource(); err != nil {
-		return "", err
+		return nil, err
 	}
-	if a.mrpack {
-		return "", newFormatError(kindInvalidModpack, "%s has no %s at its root", name, modrinthIndexName)
+	if a.mrpackNamed() {
+		return nil, newFormatError(
+			RejectionInvalidModpack,
+			"%s has no %s at its root",
+			name,
+			modrinthIndexName,
+		)
 	}
 	if a.hasServerFiles() {
-		return FormatTree, nil
+		return ServerTree{}, nil
 	}
 	if a.hasWorldFiles() {
-		return "", newFormatError(
-			kindWorldOnly,
+		return nil, newFormatError(
+			RejectionWorldOnly,
 			"%s holds world data but no server files; include the server jar, server.properties, or the mods, plugins, or config folders",
 			name,
 		)
 	}
-	return "", newFormatError(
-		kindUnrecognized,
+	return nil, newFormatError(
+		RejectionUnrecognizedSource,
 		"%s has no recognizable server files at its root; expected a server jar, server.properties, eula.txt, or a mods, plugins, or config folder",
 		name,
 	)
+}
+
+// mrpackNamed reports an .mrpack extension, which requires a Modrinth index
+// even when the contents would otherwise parse as a server tree.
+func (a *archive) mrpackNamed() bool {
+	return strings.HasSuffix(strings.ToLower(filepath.Base(a.path)), ".mrpack")
 }
 
 // rejectClientSource reports client modpacks, launcher instance exports, and
 // override folders that lack a Modrinth index.
 func (a *archive) rejectClientSource() error {
 	name := filepath.Base(a.path)
-	if e, ok := a.rootFile("manifest.json"); ok && a.zip != nil {
-		data, err := a.readEntry(e, maxMetadataBytes)
-		if err != nil {
-			return err
-		}
-		if isCurseForgeManifest(data) {
-			return newFormatError(
-				kindClientPack,
-				"%s is a CurseForge client pack (manifest.json). lucy imports server packs, not client packs. Export a server pack from the launcher, or archive the server folder itself",
-				name,
-			)
+	if _, isZip := a.container.(zipContainer); isZip {
+		if e, ok := a.rootFile("manifest.json"); ok {
+			data, err := a.readEntry(e, maxMetadataBytes)
+			if err != nil {
+				return err
+			}
+			if isCurseForgeManifest(data) {
+				return newFormatError(
+					RejectionClientPack,
+					"%s is a CurseForge client pack (manifest.json). lucy imports server packs, not client packs. Export a server pack from the launcher, or archive the server folder itself",
+					name,
+				)
+			}
 		}
 	}
 	if a.hasPrefix(mrpackOverridesPrefix) {
 		return newFormatError(
-			kindClientPack,
+			RejectionClientPack,
 			"%s has an overrides/ folder and no %s, which marks a client modpack. Export a server pack from the launcher, or archive the server folder itself",
 			name,
 			modrinthIndexName,
@@ -767,7 +811,7 @@ func (a *archive) rejectClientSource() error {
 	for _, marker := range []string{"mmc-pack.json", "instance.cfg"} {
 		if _, ok := a.rootFile(marker); ok {
 			return newFormatError(
-				kindLauncherInstance,
+				RejectionLauncherInstance,
 				"%s is a launcher instance export (%s). lucy cannot import instances. Export a server pack from the launcher, or archive the server folder itself",
 				name,
 				marker,
@@ -776,7 +820,7 @@ func (a *archive) rejectClientSource() error {
 	}
 	if a.hasPrefix(mrpackServerOverridesPrefix) || a.hasPrefix(mrpackClientOverridesPrefix) {
 		return newFormatError(
-			kindInvalidModpack,
+			RejectionInvalidModpack,
 			"%s has modpack override folders but no %s",
 			name,
 			modrinthIndexName,
@@ -799,14 +843,17 @@ func isCurseForgeManifest(data []byte) bool {
 }
 
 func buildLayout(a *archive) (*layout, error) {
-	format, err := classify(a)
+	source, err := detectSource(a)
 	if err != nil {
 		return nil, err
 	}
-	if format == FormatMrpack {
-		return buildMrpackLayout(a)
+	switch source := source.(type) {
+	case Mrpack:
+		return buildMrpackLayout(a, source.index)
+	case ServerTree:
+		return buildTreeLayout(a)
 	}
-	return buildTreeLayout(a)
+	return nil, fmt.Errorf("%s: unreadable import source %T", a.path, source)
 }
 
 // buildTreeLayout plans every entry of a server tree as written as-is.
@@ -823,12 +870,12 @@ func buildTreeLayout(a *archive) (*layout, error) {
 	}
 	if lay.plan.ServerFiles == 0 {
 		return nil, newFormatError(
-			kindUnrecognized,
+			RejectionUnrecognizedSource,
 			"%s contains no server files",
 			filepath.Base(a.path),
 		)
 	}
-	lay.plan.Format = FormatTree
+	lay.plan.Source = ServerTree{}
 	lay.plan.Name = a.stem
 	return lay, nil
 }
@@ -1017,22 +1064,10 @@ func (m *materializer) writeFile(ctx context.Context, it *item, body io.Reader) 
 	return nil
 }
 
-func (m *materializer) reportStarted(name string, size int64) {
+func (m *materializer) report(event Event) {
 	m.progressMu.Lock()
 	defer m.progressMu.Unlock()
-	m.progress.ReportStarted(name, size)
-}
-
-func (m *materializer) reportProgress(name string, read, total int64) {
-	m.progressMu.Lock()
-	defer m.progressMu.Unlock()
-	m.progress.ReportProgress(name, read, total)
-}
-
-func (m *materializer) reportDone(name string, fromCache bool) {
-	m.progressMu.Lock()
-	defer m.progressMu.Unlock()
-	m.progress.ReportDone(name, fromCache)
+	m.progress.Report(event)
 }
 
 // ensureStage creates the private staging directory that holds downloads
@@ -1116,26 +1151,26 @@ func (c *chargedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func sniffContainer(path string) (containerKind, error) {
+func sniffContainer(path string) (container, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer file.Close()
 	magic := make([]byte, 4)
 	n, err := io.ReadFull(file, magic)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return 0, err
+		return nil, err
 	}
 	magic = magic[:n]
 	switch {
 	case bytes.HasPrefix(magic, []byte("PK\x03\x04")) || bytes.HasPrefix(magic, []byte("PK\x05\x06")):
-		return containerZip, nil
+		return zipContainer{}, nil
 	case bytes.HasPrefix(magic, []byte{0x1f, 0x8b}):
-		return containerTarGzip, nil
+		return tarGzipContainer{}, nil
 	default:
-		return 0, newFormatError(
-			kindUnsupportedArchive,
+		return nil, newFormatError(
+			RejectionUnsupportedArchive,
 			"%s is not a zip, mrpack, or tar.gz archive",
 			filepath.Base(path),
 		)

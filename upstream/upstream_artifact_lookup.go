@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mclucy/lucy/catalog"
@@ -10,7 +11,7 @@ import (
 // ProviderError pairs a provider identity with the failure it reported.
 type ProviderError struct {
 	// Provider identifies the semantic upstream label for user-facing diagnostics.
-	// The failed runtime executor is a Provider implementation.
+	// The failed runtime executor is a Registry or HashLookup implementation.
 	Provider catalog.Provider
 	Err      error
 }
@@ -23,125 +24,159 @@ func (e ProviderError) Unwrap() error {
 	return e.Err
 }
 
-// ArtifactReleaseResolution records the outcome of identifying one fingerprint.
-// A match includes the release and provider so callers can reuse the result.
-// Errors records failed attempts even when a later mapper finds a match. An
-// unmatched result with errors is an incomplete lookup, not a clean miss.
-type ArtifactReleaseResolution struct {
+// HashLookup identifies artifact content. Implementations answer every
+// fingerprint in input order; a single lookup is a batch of one.
+type HashLookup interface {
+	Provider() catalog.Provider
+	ReleasesByHash(
+		ctx context.Context,
+		artifacts []ArtifactFingerprint,
+	) []ArtifactReleaseLookup
+	// ServerSideByName reports the dedicated-server label of a project name
+	// the artifact descriptor provides. Providers that publish no side labels
+	// answer found=false.
+	ServerSideByName(
+		ctx context.Context,
+		name string,
+	) (ProjectServerSide, bool, error)
+}
+
+// ArtifactReleaseLookup is one provider's batch answer for one fingerprint.
+type ArtifactReleaseLookup struct {
+	Release Release
+	Matched bool
+	Err     error
+}
+
+// Lookup is the outcome of resolving one artifact fingerprint.
+//
+//sumtype:decl
+type Lookup interface{ isLookup() }
+
+// Resolved names the release the artifact was published as. Errors holds the
+// provider attempts that failed before this one identified the artifact.
+type Resolved struct {
 	Release  Release
-	Matched  bool
 	Provider catalog.Provider
 	Errors   []ProviderError
 }
 
-// Complete reports whether every attempted mapper finished without failure.
-func (r ArtifactReleaseResolution) Complete() bool { return len(r.Errors) == 0 }
+func (Resolved) isLookup() {}
 
-// LookupArtifactReleases resolves fingerprints to published releases in input
-// order. It returns one resolution per input, or nil when there are none.
+// Miss reports that no configured provider identified the artifact.
+type Miss struct{}
+
+func (Miss) isLookup() {}
+
+// Failed reports the provider attempts that failed. When every attempt fails,
+// the artifact has no identification rather than a clean miss.
+type Failed struct {
+	Errors []ProviderError
+}
+
+func (Failed) isLookup() {}
+
+// errUnnamedMatch reports a provider that matched an artifact to a project it
+// cannot name.
+var errUnnamedMatch = errors.New("returned a match that names no project")
+
+// LookupArtifacts resolves fingerprints to published releases in input order.
+// It returns one outcome per input, or nil when there are none.
 //
-// Mappers run in policy order. After each mapper only the fingerprints it did
-// not resolve continue to the next mapper, so a provider is asked about an
-// artifact only while no earlier provider has identified it. A mapper failure
-// is recorded against just the fingerprints that mapper was asked about, and
-// resolution continues with later mappers.
-//
-// Mappers that implement ArtifactBatchReleaseMapper receive all pending
-// fingerprints in one call. Other mappers are asked one fingerprint at a time,
-// and a lone pending fingerprint also uses the single-fingerprint path.
-//
-// A mapper-reported match resolves the fingerprint. When accept is non-nil the
-// release also has to satisfy it; a rejected match leaves the fingerprint
-// unresolved for later mappers.
-func LookupArtifactReleases(
+// Lookups run in policy order. After each lookup only the fingerprints it did
+// not resolve continue to the next one, so a provider is asked about an
+// artifact only while no earlier provider has identified it. A lookup failure
+// is recorded against just the fingerprints that lookup was asked about, and
+// resolution continues with later lookups. A matched release must name its
+// project; an unnamed match leaves the fingerprint unresolved for later
+// lookups. accept further filters a named release, and a nil accept accepts
+// every named match.
+func LookupArtifacts(
 	ctx context.Context,
 	fingerprints []ArtifactFingerprint,
-	mappers []ArtifactReleaseMapper,
+	lookups []HashLookup,
 	accept func(Release) bool,
-) []ArtifactReleaseResolution {
+) []Lookup {
 	if len(fingerprints) == 0 {
 		return nil
 	}
 
-	resolutions := make([]ArtifactReleaseResolution, len(fingerprints))
+	releases := make([]Release, len(fingerprints))
+	providers := make([]catalog.Provider, len(fingerprints))
+	failures := make([][]ProviderError, len(fingerprints))
+	matched := make([]bool, len(fingerprints))
 	pending := len(fingerprints)
-	var scratch []ArtifactFingerprint
+	positions := make([]int, 0, len(fingerprints))
+	pendingArtifacts := make([]ArtifactFingerprint, 0, len(fingerprints))
 
-	for _, mapper := range mappers {
+	for _, lookup := range lookups {
 		if pending == 0 {
 			break
 		}
-		provider := mapper.Provider()
 		artifacts := fingerprints
 		if pending != len(fingerprints) {
-			if scratch == nil {
-				scratch = make([]ArtifactFingerprint, 0, len(fingerprints))
-			}
-			scratch = scratch[:0]
-			for i := range resolutions {
-				if !resolutions[i].Matched {
-					scratch = append(scratch, fingerprints[i])
+			positions = positions[:0]
+			pendingArtifacts = pendingArtifacts[:0]
+			for i := range fingerprints {
+				if matched[i] {
+					continue
 				}
+				positions = append(positions, i)
+				pendingArtifacts = append(pendingArtifacts, fingerprints[i])
 			}
-			artifacts = scratch
+			artifacts = pendingArtifacts
+		} else {
+			positions = positions[:0]
+			for i := range fingerprints {
+				positions = append(positions, i)
+			}
 		}
 
-		lookups := mapperReleasesByHash(ctx, mapper, artifacts)
-		next := 0
-		for i := range resolutions {
-			if resolutions[i].Matched {
-				continue
-			}
-			result := lookups[next]
-			next++
-			if result.Err != nil {
-				resolutions[i].Errors = append(
-					resolutions[i].Errors,
-					ProviderError{Provider: provider, Err: result.Err},
+		answers := lookup.ReleasesByHash(ctx, artifacts)
+		provider := lookup.Provider()
+		for k, answer := range answers {
+			position := positions[k]
+			switch {
+			case answer.Err != nil:
+				failures[position] = append(
+					failures[position],
+					ProviderError{Provider: provider, Err: answer.Err},
 				)
-				continue
+			case answer.Matched:
+				// A release that names no project cannot identify the
+				// artifact, so a later provider still gets a chance.
+				if answer.Release.Ref.Name == "" {
+					failures[position] = append(
+						failures[position],
+						ProviderError{Provider: provider, Err: errUnnamedMatch},
+					)
+					continue
+				}
+				if accept != nil && !accept(answer.Release) {
+					continue
+				}
+				releases[position] = answer.Release
+				providers[position] = provider
+				matched[position] = true
+				pending--
 			}
-			if !result.Matched {
-				continue
-			}
-			if accept != nil && !accept(result.Release) {
-				continue
-			}
-			resolutions[i].Release = result.Release
-			resolutions[i].Matched = true
-			resolutions[i].Provider = provider
-			pending--
 		}
 	}
-	return resolutions
-}
 
-// mapperReleasesByHash asks one mapper about artifacts in input order.
-// Batch-capable mappers answer in a single call; the rest are asked one
-// artifact at a time. A lone artifact takes the single-fingerprint path even
-// for a batch-capable mapper, where the query is identical and no batching is
-// possible.
-func mapperReleasesByHash(
-	ctx context.Context,
-	mapper ArtifactReleaseMapper,
-	artifacts []ArtifactFingerprint,
-) []ArtifactReleaseLookup {
-	if len(artifacts) == 1 {
-		release, matched, err := mapper.ReleaseByHash(ctx, artifacts[0])
-		return []ArtifactReleaseLookup{{
-			Release: release,
-			Matched: matched,
-			Err:     err,
-		}}
+	outcomes := make([]Lookup, len(fingerprints))
+	for i := range outcomes {
+		switch {
+		case matched[i]:
+			outcomes[i] = Resolved{
+				Release:  releases[i],
+				Provider: providers[i],
+				Errors:   failures[i],
+			}
+		case len(failures[i]) > 0:
+			outcomes[i] = Failed{Errors: failures[i]}
+		default:
+			outcomes[i] = Miss{}
+		}
 	}
-	if batch, ok := mapper.(ArtifactBatchReleaseMapper); ok {
-		return batch.ReleasesByHash(ctx, artifacts)
-	}
-	lookups := make([]ArtifactReleaseLookup, len(artifacts))
-	for i, artifact := range artifacts {
-		lookups[i].Release,
-			lookups[i].Matched,
-			lookups[i].Err = mapper.ReleaseByHash(ctx, artifact)
-	}
-	return lookups
+	return outcomes
 }

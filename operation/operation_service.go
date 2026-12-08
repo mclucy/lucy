@@ -7,14 +7,15 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/log"
+	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 )
 
 // Source is the configured routing capability that workspace operations
-// consume: catalogue builds, artifact release identification, and build
-// identification.
+// consume: catalogue builds, artifact release identification, build
+// identification, and server pack resolution.
 type Source interface {
 	Candidates(
 		ctx context.Context,
@@ -22,22 +23,22 @@ type Source interface {
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error)
-	GetArtifactReleaseMapper(provider catalog.Provider) (upstream.ArtifactReleaseMapper, bool, error)
-	IdentifyFillBuild(
+	HashLookups() []upstream.HashLookup
+	IdentifyBuild(
 		ctx context.Context,
-		project string,
+		product server.Product,
 		minecraft version.Version,
-		sha256 string,
-	) (version.Version, bool, error)
-	IdentifyPurpurBuild(
-		ctx context.Context,
-		minecraft version.Version,
-		md5 string,
+		digest string,
 	) (version.Version, bool, error)
 	ResolveArtifactsByHash(
 		ctx context.Context,
 		artifacts []upstream.ArtifactFingerprint,
-	) []upstream.ArtifactReleaseResolution
+	) []upstream.Lookup
+	ResolveImportPack(
+		ctx context.Context,
+		provider catalog.Provider,
+		project, version string,
+	) (upstream.ImportPack, error)
 }
 
 // Service executes workspace operations with dependencies supplied by its

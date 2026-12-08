@@ -52,7 +52,7 @@ type AdoptOptions struct {
 	PublishLock bool
 	// ManifestSnapshot encodes a fresh manifest. ManifestMerge merges into the
 	// bytes already on disk; nil replaces them, matching the configured
-	// document service (WithoutMerge/WithEncoder).
+	// document's canonical encoder.
 	ManifestSnapshot func() ([]byte, error)
 	ManifestMerge    func([]byte) ([]byte, error)
 	// Preconditions pins the document bytes the operation observed right after
@@ -191,8 +191,7 @@ func loadAdoptionReceipt(
 // claim records ownership without replacing an accepted baseline.
 func (l *adoptionLedger) claim(
 	path string,
-	origin string,
-	packageID string,
+	origin receipt.Origin,
 	observed *workspacewrite.InstallImage,
 ) error {
 	if observed.Mode == 0 {
@@ -203,21 +202,20 @@ func (l *adoptionLedger) claim(
 	}
 
 	if prior, exists := l.entries[path]; exists {
-		if prior.Origin != origin || prior.Package != packageID {
+		if prior.Origin != origin {
 			return fmt.Errorf(
-				"path %s has conflicting ownership: %s/%s vs %s/%s",
-				path, prior.Origin, prior.Package, origin, packageID,
+				"path %s has conflicting ownership: %v vs %v",
+				path, prior.Origin, origin,
 			)
 		}
 		return nil
 	}
 
 	l.entries[path] = receipt.Entry{
-		Path:    path,
-		SHA256:  observed.SHA256,
-		Mode:    observed.Mode,
-		Origin:  origin,
-		Package: packageID,
+		Path:   path,
+		SHA256: observed.SHA256,
+		Mode:   observed.Mode,
+		Origin: origin,
 	}
 	l.images[path] = observed
 	return nil

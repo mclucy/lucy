@@ -56,12 +56,12 @@ func TestPruneTargetsKeepsAbsentEntryAsPrecondition(t *testing.T) {
 		{
 			Path:   "mods/absent.jar",
 			SHA256: transactionTestDigest([]byte("removed output\n")),
-			Origin: receipt.OriginPackage,
+			Origin: receipt.Package{ID: "modrinth:example"},
 		},
 		{
 			Path:   "mods/present.jar",
 			SHA256: transactionTestDigest(ownedBytes),
-			Origin: receipt.OriginPackage,
+			Origin: receipt.Package{ID: "modrinth:example"},
 		},
 	}
 
@@ -133,7 +133,7 @@ func TestApplyCommitRetainedBootstrapDriftAborts(t *testing.T) {
 		Path:   "server/server.jar",
 		SHA256: transactionTestDigest(core),
 		Mode:   0o644,
-		Origin: receipt.OriginBootstrap,
+		Origin: receipt.Bootstrap{},
 	}}
 	ownedBytes, err := owned.Snapshot()
 	if err != nil {
@@ -550,7 +550,7 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 		Path:   "server/server.jar",
 		SHA256: transactionTestDigest(core),
 		Mode:   0o644,
-		Origin: receipt.OriginBootstrap,
+		Origin: receipt.Bootstrap{},
 	}
 
 	t.Run("retained output holds its baseline", func(t *testing.T) {
@@ -609,7 +609,7 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 			Path:   "plugins/wrapper.py",
 			SHA256: transactionTestDigest([]byte("stale wrapper\n")),
 			Mode:   0o644,
-			Origin: receipt.OriginBootstrap,
+			Origin: receipt.Bootstrap{},
 		}
 		if err := verifyInstallOutputs(
 			transactionTestRoot(t, root), nil, staged, nil,
@@ -626,7 +626,7 @@ func TestVerifyInstallOutputsChecksRetainedEntries(t *testing.T) {
 			Path:   "mods/removed.jar",
 			SHA256: transactionTestDigest(previous),
 			Mode:   0o644,
-			Origin: receipt.OriginPackage,
+			Origin: receipt.Package{ID: "modrinth:example"},
 		}
 		prunes := map[string]*workspacewrite.InstallImage{
 			removed.Path: transactionTestImage(previous, 0o644),

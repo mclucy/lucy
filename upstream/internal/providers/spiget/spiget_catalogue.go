@@ -37,11 +37,10 @@ var ErrAmbiguousProject = errors.New("spiget: project name is ambiguous")
 //
 // Spiget reports no hashes, release channel, dependency declarations, or
 // per-version game and loader compatibility. Candidates therefore assert none of
-// them: Channel stays unknown and both DependenciesUnknown and
-// CompatibilityUnknown are set. Resource-level testedVersions describe the
-// resource as a whole, not one published version, so they are not used as
-// compatibility evidence; the requested Minecraft version cannot be verified or
-// filtered here.
+// them: Channel stays unknown and both dependency and compatibility knowledge
+// stay unknown. Resource-level testedVersions describe the resource as a whole,
+// not one published version, so they are not used as compatibility evidence;
+// the requested Minecraft version cannot be verified or filtered here.
 func (p *Provider) Candidates(
 	ctx context.Context,
 	project, _ string,

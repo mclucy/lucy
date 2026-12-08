@@ -3,7 +3,6 @@ package modrinth
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
@@ -36,32 +35,25 @@ func (p *Provider) getProjectsByIds(
 	ctx context.Context,
 	ids []string,
 ) (map[string]*projectResponse, map[string]error) {
-	projects := make(map[string]*projectResponse, len(ids))
-	errs := make(map[string]error)
-	var throttle error
-	for batch := range slices.Chunk(batchIds(ids), batchSize) {
-		if throttle != nil {
-			for _, id := range batch {
-				errs[id] = throttle
+	projects, errs, _ := retry.Batch[string, *projectResponse]{
+		Size: batchSize,
+		Resolve: func(
+			ctx context.Context,
+			batch []string,
+		) (map[string]*projectResponse, map[string]error, error) {
+			var list []*projectResponse
+			if err := p.requestJSON(ctx, projectsByIdsUrl(batch), &list, nil); err != nil {
+				return nil, nil, err
 			}
-			continue
-		}
-		var list []*projectResponse
-		if err := p.requestJSON(ctx, projectsByIdsUrl(batch), &list, nil); err != nil {
-			for _, id := range batch {
-				errs[id] = err
+			found := make(map[string]*projectResponse, len(list))
+			for _, project := range list {
+				if project != nil {
+					found[project.ID] = project
+				}
 			}
-			if retry.Throttled(err) {
-				throttle = err
-			}
-			continue
-		}
-		for _, project := range list {
-			if project != nil {
-				projects[project.ID] = project
-			}
-		}
-	}
+			return found, nil, nil
+		},
+	}.All(ctx, ids)
 	return projects, errs
 }
 
@@ -79,10 +71,24 @@ func (p *Provider) ServerSideByName(
 		return upstream.ProjectServerSide{}, false, err
 	}
 	return upstream.ProjectServerSide{
-		ServerSide: upstream.ServerSide(project.ServerSide),
-		ClientSide: project.ClientSide,
+		ServerSide: sideLabel(project.ServerSide),
+		ClientSide: sideLabel(project.ClientSide),
 		Title:      project.Title,
 	}, true, nil
+}
+
+// sideLabel maps a Modrinth side label to the closed side enum.
+func sideLabel(label string) upstream.Side {
+	switch label {
+	case "required":
+		return upstream.SideRequired
+	case "optional":
+		return upstream.SideOptional
+	case "unsupported":
+		return upstream.SideUnsupported
+	default:
+		return upstream.SideUnknown
+	}
 }
 
 // withProjectNameFallback reads the project name as written, then its
