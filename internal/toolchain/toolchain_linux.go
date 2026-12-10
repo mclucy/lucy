@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 )
 
 const (
@@ -21,5 +22,13 @@ func systemJavaRoots() []string {
 }
 
 func probeCommand(ctx context.Context, executable string, arguments ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, executable, arguments...)
+	cmd := exec.CommandContext(ctx, executable, arguments...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return cmd
 }
