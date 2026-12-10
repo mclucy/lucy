@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/mclucy/lucy/config"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/internal/union"
 	"github.com/spf13/cobra"
@@ -55,6 +56,17 @@ func NewConfigCommand(contracts *JSONContracts, inv *Invocation) *cobra.Command 
 			Use:   "get [key]",
 			Short: help.ConfigGetShort,
 			Args:  cobra.MaximumNArgs(1),
+			ValidArgsFunction: func(
+				_ *cobra.Command,
+				args []string,
+				toComplete string,
+			) ([]string, cobra.ShellCompDirective) {
+				if len(args) >= 1 {
+					return completion.CompleteNothing()
+				}
+				return completion.CompleteNoFiles(completion.FilterByPrefix(
+					completion.ConfigKeyCandidates(false), toComplete))
+			},
 		},
 		Sink: Query,
 		Run: func(cmd *cobra.Command, _ *Output, args []string) (configValue, error) {
@@ -67,6 +79,28 @@ func NewConfigCommand(contracts *JSONContracts, inv *Invocation) *cobra.Command 
 		Use:   "set <key> <value>",
 		Short: help.ConfigSetShort,
 		Args:  cobra.ExactArgs(2),
+		ValidArgsFunction: func(
+			cmd *cobra.Command,
+			args []string,
+			toComplete string,
+		) ([]string, cobra.ShellCompDirective) {
+			switch len(args) {
+			case 0:
+				return completion.CompleteNoFiles(completion.FilterByPrefix(
+					completion.ConfigKeyCandidates(true), toComplete))
+			case 1:
+				key := args[0]
+				candidates := completion.FilterByPrefix(
+					completion.ConfigValueCandidates(
+						cmd.Context(), key, inv.Logger), toComplete)
+				if key == "java.home" {
+					return completion.CompleteFiles(candidates)
+				}
+				return completion.CompleteNoFiles(candidates)
+			default:
+				return completion.CompleteNothing()
+			}
+		},
 	}, Operation,
 		func(cmd *cobra.Command, _ *Output, args []string) (*config.WriteResult, error) {
 			return actionConfigSet(cmd, inv, args)

@@ -1,7 +1,10 @@
-package cli
+// Package completion builds shell completion candidates from workspace and
+// machine state. It depends only on model packages so command wiring can
+// import it without a cycle.
+package completion
 
 import (
-	"context"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -46,6 +49,52 @@ func ToCobraCompletions(candidates []CompletionCandidate) []string {
 	return out
 }
 
+// CompleteNoFiles offers candidates without shell file completion.
+func CompleteNoFiles(
+	candidates []CompletionCandidate,
+) ([]string, cobra.ShellCompDirective) {
+	return ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
+}
+
+// CompleteFiles offers candidates and keeps shell file completion, for flags
+// whose value may be a real path.
+func CompleteFiles(
+	candidates []CompletionCandidate,
+) ([]string, cobra.ShellCompDirective) {
+	return ToCobraCompletions(candidates), cobra.ShellCompDirectiveDefault
+}
+
+// CompleteNothing disables completion without offering any candidate.
+func CompleteNothing() ([]string, cobra.ShellCompDirective) {
+	return nil, cobra.ShellCompDirectiveNoFileComp
+}
+
+// sortedUniqueCandidates drops entries with an empty value, keeps the first
+// candidate for each value, and sorts the result by value.
+func sortedUniqueCandidates(
+	candidates []CompletionCandidate,
+) []CompletionCandidate {
+	unique := make(map[string]CompletionCandidate, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.Value == "" {
+			continue
+		}
+		if _, exists := unique[candidate.Value]; !exists {
+			unique[candidate.Value] = candidate
+		}
+	}
+	values := make([]string, 0, len(unique))
+	for value := range unique {
+		values = append(values, value)
+	}
+	slices.Sort(values)
+	sorted := make([]CompletionCandidate, 0, len(values))
+	for _, value := range values {
+		sorted = append(sorted, unique[value])
+	}
+	return sorted
+}
+
 func StaticStatusLogoCandidates() []CompletionCandidate {
 	return []CompletionCandidate{
 		{Value: "small", Description: "Compact logo (default)"},
@@ -86,25 +135,6 @@ func StaticVersionCandidates() []CompletionCandidate {
 	}
 }
 
-// LockCandidates lists the package references the current lock resolves, with
-// their versions.
-func LockCandidates(root string) []CompletionCandidate {
-	lock, err := document.LockFile(root).Read()
-	if err != nil {
-		return nil
-	}
-	out := make([]CompletionCandidate, 0, len(lock.Packages))
-	for _, pkg := range lock.Packages {
-		reference := pkg.Provider.String() + ":" + pkg.ProjectID
-		description := string(pkg.Environment) + "/" + pkg.Ecosystem.String() + " " + pkg.Version.String()
-		out = append(out, CompletionCandidate{
-			Value:       reference,
-			Description: description,
-		})
-	}
-	return out
-}
-
 // ResolveLockReference resolves a native module name to the single manifest
 // reference the current lock binds it to. An empty result means the lock
 // resolves no such package; an error means the name is ambiguous and the
@@ -115,49 +145,4 @@ func ResolveLockReference(root, name string) (string, error) {
 		return "", nil
 	}
 	return lock.LookupReference(name)
-}
-
-// CompletePackageIDSuggestions completes a "provider:project@version" token
-// for the invocation workspace.
-func CompletePackageIDSuggestions(
-	_ context.Context,
-	root string,
-	token string,
-) ([]string, cobra.ShellCompDirective) {
-	_, name, version, segment := ParseCompletionToken(token)
-	switch segment {
-	case "version":
-		candidates := FilterByPrefix(StaticVersionCandidates(), version)
-		return ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
-	case "name":
-		candidates := FilterByPrefix(LockCandidates(root), name)
-		return ToCobraCompletions(candidates), cobra.ShellCompDirectiveNoFileComp
-	default:
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-}
-
-// ParseCompletionToken parses a partial "provider:project@version" completion
-// token. Target ecosystem is selected by --ecosystem, not package syntax.
-func ParseCompletionToken(token string) (provider, name, version, segment string) {
-	provider = "auto"
-	beforeVersion := token
-	if before, after, ok := strings.Cut(token, "@"); ok {
-		beforeVersion = before
-		version = after
-		segment = "version"
-	}
-	if before, after, ok := strings.Cut(beforeVersion, ":"); ok {
-		provider = before
-		name = after
-		if segment == "" {
-			segment = "name"
-		}
-		return
-	}
-	name = beforeVersion
-	if segment == "" {
-		segment = "name"
-	}
-	return
 }

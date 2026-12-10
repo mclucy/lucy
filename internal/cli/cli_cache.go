@@ -20,6 +20,7 @@ func NewCacheCommand(
 		Use:     "ls",
 		Aliases: []string{"list"},
 		Short:   help.CacheLsShort,
+		Args:    cobra.NoArgs,
 	}, Query,
 		func(cmd *cobra.Command, _ *Output, args []string) ([]*cache.Entry, error) {
 			return actionCacheLs(cmd, inv, apps, args)
@@ -28,6 +29,7 @@ func NewCacheCommand(
 		Use:     "clear",
 		Aliases: []string{"rm"},
 		Short:   help.CacheClearShort,
+		Args:    cobra.NoArgs,
 	}, Operation,
 		func(cmd *cobra.Command, _ *Output, args []string) (cache.ResetReport, error) {
 			return actionCacheClear(cmd, inv, apps, args)

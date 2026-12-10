@@ -30,6 +30,7 @@ func NewInitCommand(
 		Args:  cobra.NoArgs,
 	}
 	addServerRecordFlags(cmd, initRecordText)
+	registerServerRecordCompletions(cmd, inv, false)
 	return (Command[*initResult]{
 		Cobra: cmd,
 		Sink:  Operation,

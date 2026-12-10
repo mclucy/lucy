@@ -15,10 +15,11 @@ import (
 func newHistoryCmd(contracts *cli.JSONContracts, inv *cli.Invocation) *cobra.Command {
 	return (cli.Command[[]filetrack.Event]{
 		Cobra: &cobra.Command{
-			Use:   "history [path]",
-			Short: HistoryShort,
-			Long:  HistoryLong,
-			Args:  cobra.MaximumNArgs(1),
+			Use:               "history [path]",
+			Short:             HistoryShort,
+			Long:              HistoryLong,
+			Args:              cobra.MaximumNArgs(1),
+			ValidArgsFunction: historyCompletion(inv),
 		},
 		Sink: cli.Query,
 		Run: func(_ *cobra.Command, _ *cli.Output, args []string) ([]filetrack.Event, error) {

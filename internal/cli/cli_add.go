@@ -6,6 +6,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/operation"
 	"github.com/spf13/cobra"
@@ -19,10 +20,30 @@ func NewAddCommand(
 	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "add",
+		Use:     "add <package>...",
 		Short:   help.AddShort,
 		Args:    cobra.MinimumNArgs(1),
 		Aliases: []string{"a"},
+		ValidArgsFunction: func(
+			cmd *cobra.Command,
+			_ []string,
+			toComplete string,
+		) ([]string, cobra.ShellCompDirective) {
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			candidates := completion.PackageRegistryPrefixCandidates()
+			candidates = append(
+				candidates, completion.LockPackageCandidates(root)...)
+			allowVersion := !cmd.Flags().Changed(flagDowngradeName)
+			offered := completion.CompletePackageToken(
+				toComplete, candidates, allowVersion)
+			completions, directive := completion.CompleteNoFiles(offered)
+			// A provider prefix keeps the cursor inside the reference so the
+			// user can complete the project after the colon.
+			if providerPrefixesOnly(offered) {
+				directive |= cobra.ShellCompDirectiveNoSpace
+			}
+			return completions, directive
+		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 			if ecosystem != "" && !catalog.Ecosystem(ecosystem).Valid() {
@@ -58,6 +79,12 @@ func NewAddCommand(
 		"Commit the downgrade despite package conflicts (requires --downgrade)",
 	)
 	AddEcosystemFlag(cmd)
+	completion.RegisterFlagCandidates(
+		cmd,
+		FlagEcosystem,
+		completion.StaticCandidateProvider(
+			completion.StaticPackageEcosystemCandidates()),
+	)
 	return (Command[*install.Result]{
 		Cobra: cmd,
 		Sink:  Operation,
@@ -66,6 +93,21 @@ func NewAddCommand(
 		},
 		Text: renderInstallResult,
 	}).Register(contracts, inv)
+}
+
+// providerPrefixesOnly reports whether the offered candidates are provider
+// prefixes and at least one exists. A package name in the set means the token
+// is a real reference, so no-space would be wrong there.
+func providerPrefixesOnly(candidates []completion.CompletionCandidate) bool {
+	if len(candidates) == 0 {
+		return false
+	}
+	for _, candidate := range candidates {
+		if !strings.HasSuffix(candidate.Value, ":") {
+			return false
+		}
+	}
+	return true
 }
 
 func validateAddDowngradeFlags(cmd *cobra.Command, args []string) error {

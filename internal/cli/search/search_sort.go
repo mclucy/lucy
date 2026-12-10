@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/mclucy/lucy/internal/cli"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/upstream"
 )
 
@@ -50,8 +50,8 @@ func applySearchSort(results []upstream.SearchResponse, s Sort) {
 	}
 }
 
-func StaticSortCandidates() []cli.CompletionCandidate {
-	return []cli.CompletionCandidate{
+func StaticSortCandidates() []completion.CompletionCandidate {
+	return []completion.CompletionCandidate{
 		{Value: string(SortRelevance), Description: "Sort by relevance"},
 		{Value: string(SortDownloads), Description: "Sort by download count"},
 		{Value: string(SortNewest), Description: "Sort by newest"},

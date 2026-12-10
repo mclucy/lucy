@@ -12,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2/table"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/cli"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/terminal/style"
 	"github.com/mclucy/lucy/upstream"
@@ -39,7 +40,7 @@ func NewCommand(
 	apps cli.AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:               "search",
+		Use:               "search <query>",
 		Short:             help.SearchShort,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: cobra.NoFileCompletions,
@@ -61,9 +62,9 @@ func NewCommand(
 	cli.AddLongFlag(cmd)
 	searchCompletion(cmd, flagSortName, StaticSortCandidates())
 	searchCompletion(cmd, flagEcosystemName,
-		cli.StaticSearchEcosystemCandidates())
+		completion.StaticSearchEcosystemCandidates())
 	searchCompletion(cmd, flagRegistryName,
-		cli.StaticSearchRegistryCandidates())
+		completion.StaticSearchRegistryCandidates())
 	return (cli.Command[[]upstream.SearchResponse]{
 		Cobra: cmd,
 		Sink:  cli.Query,
@@ -100,15 +101,15 @@ func NewCommand(
 func searchCompletion(
 	cmd *cobra.Command,
 	flag string,
-	candidates []cli.CompletionCandidate,
+	candidates []completion.CompletionCandidate,
 ) {
 	_ = cmd.RegisterFlagCompletionFunc(flag, func(
 		_ *cobra.Command,
 		_ []string,
 		toComplete string,
 	) ([]string, cobra.ShellCompDirective) {
-		filtered := cli.FilterByPrefix(candidates, toComplete)
-		return cli.ToCobraCompletions(filtered),
+		filtered := completion.FilterByPrefix(candidates, toComplete)
+		return completion.ToCobraCompletions(filtered),
 			cobra.ShellCompDirectiveNoFileComp
 	})
 }

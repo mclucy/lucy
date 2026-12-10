@@ -216,7 +216,23 @@ func HomesUnder(root string) []string {
 
 // Discover includes explicitly supplied homes in ordinary machine discovery.
 func Discover(ctx context.Context, logger *log.Logger, additionalHomes ...string) ([]Runtime, error) {
-	inventory, err := toolchain.DiscoverJava(ctx, additionalHomes...)
+	return discover(ctx, logger, toolchain.DiscoverJava, additionalHomes...)
+}
+
+// DiscoverReadOnly includes explicitly supplied homes in machine discovery
+// without reading or writing the Java probe cache. Completion uses it so
+// listing candidates never persists probes.
+func DiscoverReadOnly(ctx context.Context, logger *log.Logger, additionalHomes ...string) ([]Runtime, error) {
+	return discover(ctx, logger, toolchain.DiscoverJavaReadOnly, additionalHomes...)
+}
+
+func discover(
+	ctx context.Context,
+	logger *log.Logger,
+	discoverJava func(context.Context, ...string) (toolchain.Inventory, error),
+	additionalHomes ...string,
+) ([]Runtime, error) {
+	inventory, err := discoverJava(ctx, additionalHomes...)
 	if err != nil {
 		return nil, err
 	}

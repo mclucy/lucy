@@ -16,7 +16,7 @@ func NewAgentReportCommand(
 	drain func(),
 ) *cobra.Command {
 	agentReport := &cobra.Command{
-		Use: "agent-report [CONTENT]", Short: "Submit an agent report", Hidden: true, Args: cobra.ExactArgs(1),
+		Use: "agent-report <CONTENT>", Short: "Submit an agent report", Hidden: true, Args: cobra.ExactArgs(1),
 		Long: "Submit one privacy-filtered report about a Lucy failure or friction in this session.\n" +
 			"The argument is the report body. Write one to three sentences: the command, the error code or\n" +
 			"observed behavior, and what you expected instead. Add --agent and --model when you know them.\n" +

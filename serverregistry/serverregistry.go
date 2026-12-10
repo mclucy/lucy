@@ -389,6 +389,33 @@ func (r *Registry) lock() (*fsutil.FileLock, error) {
 	return fsutil.LockFile(filepath.Join(r.directory, registryLockName))
 }
 
+// readManifest rejects a non-regular manifest before opening it, so observing
+// a registered workspace cannot block on a FIFO.
+func readManifest(root string) (*document.Manifest, error) {
+	path := filepath.Join(root, document.ManifestFilename)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", document.ManifestFilename)
+	}
+	return document.ManifestFile(root).Read()
+}
+
+// readLock applies the same guard to the lockfile.
+func readLock(root string) (*document.Lock, error) {
+	path := filepath.Join(root, document.LockFilename)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", document.LockFilename)
+	}
+	return document.LockFile(root).Read()
+}
+
 func observe(root string) Entry {
 	entry := Entry{Path: root, State: StateAvailable}
 	info, err := os.Stat(root)
@@ -405,13 +432,13 @@ func observe(root string) Entry {
 		entry.Problem = "registered target is not a directory"
 		return entry
 	}
-	manifest, err := document.ManifestFile(root).Read()
+	manifest, err := readManifest(root)
 	if err == nil {
 		entry.Name = manifest.Name
 		return entry
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		if _, lockErr := document.LockFile(root).Read(); lockErr == nil {
+		if _, lockErr := readLock(root); lockErr == nil {
 			entry.State = StateLockOnly
 			return entry
 		} else if !errors.Is(lockErr, os.ErrNotExist) {

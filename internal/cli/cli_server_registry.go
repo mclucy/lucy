@@ -3,20 +3,17 @@ package cli
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 
-	"github.com/mclucy/lucy/app"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/spf13/cobra"
 )
 
-const FlagServer = "server"
-
 func RegisterServerSelection(root *cobra.Command) {
-	root.PersistentFlags().String(FlagServer, "", "Run the command in the registered server's directory")
-	_ = root.RegisterFlagCompletionFunc(FlagServer, completeServerNames)
+	root.PersistentFlags().String(completion.FlagServer, "", "Run the command in the registered server's directory")
+	_ = root.RegisterFlagCompletionFunc(completion.FlagServer, completeServerNames)
 }
 
 // ResolveServer applies the parsed --server selection to inv. It resolves the
@@ -31,10 +28,10 @@ func ResolveServer(
 		return nil
 	}
 	flags := cmd.Root().PersistentFlags()
-	if !flags.Changed(FlagServer) {
+	if !flags.Changed(completion.FlagServer) {
 		return nil
 	}
-	name, err := flags.GetString(FlagServer)
+	name, err := flags.GetString(completion.FlagServer)
 	if err != nil {
 		return err
 	}
@@ -51,25 +48,17 @@ func ResolveServer(
 	return nil
 }
 
-func completeServerNames(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
-	paths, err := (app.Paths{}).Resolve()
-	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	entries, err := serverregistry.NewAt(paths.Data).List()
-	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	seen := make(map[string]bool)
-	var names []string
-	for _, entry := range entries {
-		if entry.State != serverregistry.StateAvailable || entry.Name == "" || !strings.HasPrefix(entry.Name, prefix) || seen[entry.Name] {
-			continue
-		}
-		seen[entry.Name] = true
-		names = append(names, entry.Name+"\t"+entry.Path)
-	}
-	return names, cobra.ShellCompDirectiveNoFileComp
+func completeServerNames(
+	_ *cobra.Command,
+	_ []string,
+	prefix string,
+) ([]string, cobra.ShellCompDirective) {
+	return completion.CompleteNoFiles(
+		completion.FilterByPrefix(
+			completion.RegisteredServerCandidates(),
+			prefix,
+		),
+	)
 }
 
 func registerWorkspace(

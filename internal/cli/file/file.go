@@ -127,7 +127,7 @@ func NewCommand(
 	apps cli.AppProvider,
 ) *cobra.Command {
 	fileCmd := &cobra.Command{
-		Use:   "file <subcommand>",
+		Use:   "file",
 		Short: FileShort,
 		Long:  FileLong,
 		Args:  cobra.NoArgs,

@@ -19,6 +19,7 @@ import (
 	"github.com/mclucy/lucy/internal/cipher"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/compile"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	docscli "github.com/mclucy/lucy/internal/cli/docs"
 	"github.com/mclucy/lucy/internal/cli/file"
 	"github.com/mclucy/lucy/internal/cli/info"
@@ -135,10 +136,17 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, se
 		Use:   "lucy",
 		Short: "The Minecraft server package manager",
 	}
+	completion.DisableFileCompletionByDefault(root)
 	cli.RegisterServerSelection(root)
 	flags := root.PersistentFlags()
 	flags.String(cli.FlagLogLevel, "info", "Level mirrored by --print-logs; the log file always records debug")
 	flags.String(cli.FlagLogFile, log.DefaultFile(), "Write diagnostic logs to this file")
+	completion.RegisterFlagCandidates(
+		root,
+		cli.FlagLogLevel,
+		completion.StaticCandidateProvider(completion.StaticLogLevelCandidates()),
+	)
+	completion.RegisterPathFlag(root, cli.FlagLogFile)
 	for _, flag := range []struct{ name, usage string }{
 		{cli.FlagPrintLogs, "Mirror diagnostic logs to stderr; machine output keeps stderr clean"},
 		{cli.FlagJSON, "Print JSON indented with 2 spaces"},
@@ -193,6 +201,9 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 	if !filepath.IsAbs(r.directory) {
 		return fmt.Errorf("invocation directory must be absolute")
 	}
+	if isGuidanceCommand(cmd) {
+		return nil
+	}
 	if telemetrycli.IsCommand(cmd) {
 		return nil
 	}
@@ -203,7 +214,7 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 	paths, pathErr := (app.Paths{}).Resolve()
 	if pathErr != nil {
 		usesServer := cmd.Name() != "__complete" && cmd.Name() != "__completeNoDesc" &&
-			cmd.Root().PersistentFlags().Changed(cli.FlagServer)
+			cmd.Root().PersistentFlags().Changed(completion.FlagServer)
 		if usesServer || !toleratesUnreadableSettings(cmd) {
 			return pathErr
 		}
@@ -218,6 +229,20 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 		r.invocation.Logger.Info("action invoked", "action", cmd.CommandPath(), "directory", r.invocation.Directory)
 	}
 	return nil
+}
+
+// isGuidanceCommand reports whether cmd or one of its ancestors only renders
+// documentation or shell completion. Those surfaces need no workspace, server,
+// or services, so the invocation skips logging, path resolution, and
+// composition for them.
+func isGuidanceCommand(cmd *cobra.Command) bool {
+	for current := cmd; current != nil; current = current.Parent() {
+		switch current.Name() {
+		case "help", "man", "completion", "__complete", "__completeNoDesc":
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) configurePresentation(cmd *cobra.Command, mode cli.JSONRendering) {

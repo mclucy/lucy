@@ -6,6 +6,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/mclucy/lucy/install"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/internal/union"
 	"github.com/spf13/cobra"
@@ -47,6 +48,16 @@ func NewUpgradeCommand(
 		Short:   help.UpgradeShort,
 		Aliases: []string{"up", "update"},
 		Args:    cobra.ArbitraryArgs,
+		ValidArgsFunction: func(
+			cmd *cobra.Command,
+			_ []string,
+			toComplete string,
+		) ([]string, cobra.ShellCompDirective) {
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			candidates := completion.ManifestRootCandidates(root, "")
+			return completion.CompleteNoFiles(completion.CompletePackageToken(
+				toComplete, candidates, false))
+		},
 	}
 	cmd.Flags().Bool(
 		flagUpgradeDryRunName,
