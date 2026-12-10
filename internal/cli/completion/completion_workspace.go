@@ -218,7 +218,13 @@ func CompletePackageToken(
 		if !resolvable {
 			return nil
 		}
-		return FilterByPrefix(StaticVersionCandidates(), version)
+		versions := FilterByPrefix(StaticVersionCandidates(), version)
+		offered := make([]CompletionCandidate, 0, len(versions))
+		for _, candidate := range versions {
+			candidate.Value = base + "@" + candidate.Value
+			offered = append(offered, candidate)
+		}
+		return offered
 	}
 	offered := make([]CompletionCandidate, 0, len(candidates))
 	seen := make(map[string]bool, len(candidates))
