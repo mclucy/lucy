@@ -6,6 +6,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/operation"
 	"github.com/spf13/cobra"
@@ -19,10 +20,23 @@ func NewAddCommand(
 	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "add",
+		Use:     "add <package>...",
 		Short:   help.AddShort,
 		Args:    cobra.MinimumNArgs(1),
 		Aliases: []string{"a"},
+		ValidArgsFunction: func(
+			cmd *cobra.Command,
+			_ []string,
+			toComplete string,
+		) ([]string, cobra.ShellCompDirective) {
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			candidates := completion.PackageRegistryPrefixCandidates()
+			candidates = append(
+				candidates, completion.LockPackageCandidates(root)...)
+			allowVersion := !cmd.Flags().Changed(flagDowngradeName)
+			return completion.CompleteNoFiles(completion.CompletePackageToken(
+				toComplete, candidates, allowVersion))
+		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 			if ecosystem != "" && !catalog.Ecosystem(ecosystem).Valid() {
@@ -58,6 +72,12 @@ func NewAddCommand(
 		"Commit the downgrade despite package conflicts (requires --downgrade)",
 	)
 	AddEcosystemFlag(cmd)
+	completion.RegisterFlagCandidates(
+		cmd,
+		FlagEcosystem,
+		completion.StaticCandidateProvider(
+			completion.StaticPackageEcosystemCandidates()),
+	)
 	return (Command[*install.Result]{
 		Cobra: cmd,
 		Sink:  Operation,

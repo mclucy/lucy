@@ -5,6 +5,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/spf13/cobra"
 )
@@ -15,10 +16,21 @@ func NewRemoveCommand(
 	apps AppProvider,
 ) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "remove",
+		Use:     "remove <package>...",
 		Short:   help.RemoveShort,
 		Args:    cobra.MinimumNArgs(1),
 		Aliases: []string{"rm"},
+		ValidArgsFunction: func(
+			cmd *cobra.Command,
+			_ []string,
+			toComplete string,
+		) ([]string, cobra.ShellCompDirective) {
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
+			candidates := completion.ManifestRootCandidates(root, ecosystem)
+			return completion.CompleteNoFiles(completion.CompletePackageToken(
+				toComplete, candidates, false))
+		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
 			if ecosystem != "" && !catalog.Ecosystem(ecosystem).Valid() {
@@ -38,6 +50,12 @@ func NewRemoveCommand(
 		"Disallow network acquisition for any re-resolution this triggers",
 	)
 	AddEcosystemFlag(cmd)
+	completion.RegisterFlagCandidates(
+		cmd,
+		FlagEcosystem,
+		completion.StaticCandidateProvider(
+			completion.StaticPackageEcosystemCandidates()),
+	)
 	return (Command[*install.Result]{
 		Cobra: cmd,
 		Sink:  Operation,
