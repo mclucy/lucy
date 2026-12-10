@@ -3,6 +3,7 @@ package completion
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/catalog"
@@ -29,11 +30,38 @@ func CompletionDirectory(cmd *cobra.Command, fallback string) string {
 	if err != nil {
 		return fallback
 	}
-	entry, err := serverregistry.NewAt(paths.Data).Resolve(name)
-	if err != nil {
+	entry, ok := resolveServerForCompletion(
+		serverregistry.NewAt(paths.Data), name)
+	if !ok {
 		return fallback
 	}
 	return entry.Path
+}
+
+// serverResolutionBudget bounds registry observation during completion. A slow
+// unrelated workspace falls back to the invocation directory instead of
+// stalling Tab.
+const serverResolutionBudget = 300 * time.Millisecond
+
+func resolveServerForCompletion(
+	registry *serverregistry.Registry,
+	name string,
+) (serverregistry.Entry, bool) {
+	type result struct {
+		entry serverregistry.Entry
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		entry, err := registry.Resolve(name)
+		done <- result{entry: entry, err: err}
+	}()
+	select {
+	case resolved := <-done:
+		return resolved.entry, resolved.err == nil
+	case <-time.After(serverResolutionBudget):
+		return serverregistry.Entry{}, false
+	}
 }
 
 // RegisteredServerCandidates lists names that select exactly one available
