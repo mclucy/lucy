@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/input"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/operation"
 	"github.com/mclucy/lucy/workspace/discovery"
@@ -57,6 +59,25 @@ func NewImportCommand(
 	addServerExpectationFlags(cmd, importRecordText)
 	cmd.Flags().String(flagImportSHA256Name, "",
 		"Expected SHA-256 of the source archive, as 64 hexadecimal characters")
+	cmd.ValidArgsFunction = func(
+		cmd *cobra.Command,
+		args []string,
+		toComplete string,
+	) ([]string, cobra.ShellCompDirective) {
+		if len(args) >= 1 {
+			return completion.CompleteNothing()
+		}
+		// A local archive stays a real path, so file completion stays on.
+		return completion.CompleteFiles(completion.FilterByPrefix(
+			completion.PackageRegistryPrefixCandidates(
+				catalog.ProviderModrinth,
+				catalog.ProviderCurseForge,
+			),
+			toComplete,
+		))
+	}
+	registerServerRecordCompletions(cmd, inv, false)
+	completion.RegisterPathFlag(cmd, flagImportDirectoryName)
 	return (Command[operation.ImportResult]{
 		Cobra: cmd,
 		Sink:  Operation,

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/javainstall"
 	"github.com/mclucy/lucy/operation"
@@ -121,6 +122,40 @@ func addServerExpectationFlagAliases(
 	flags.String(flagServerMCDRVersionName, "", text.MCDRVersion)
 }
 
+// registerServerRecordCompletions completes the server name and the versions a
+// workspace records. Create restricts products to those that can install a new
+// server; init and import adopt an existing workspace and accept any observed
+// product.
+func registerServerRecordCompletions(
+	cmd *cobra.Command,
+	inv *Invocation,
+	create bool,
+) {
+	completion.RegisterFlagCandidates(cmd, flagServerNameName,
+		completion.StaticCandidateProvider(
+			completion.RegisteredServerCandidates()))
+	completion.RegisterFlagCandidates(cmd, flagServerCoreName,
+		completion.StaticCandidateProvider(
+			completion.ProductCandidates(create)))
+	if !create {
+		completion.RegisterFlagCandidates(cmd, flagServerCoreVersionName,
+			func(cmd *cobra.Command, _ []string, toComplete string) []completion.CompletionCandidate {
+				root := completion.CompletionDirectory(cmd, inv.Directory)
+				return completion.FilterByPrefix(completion.CoreVersionCandidates(root), toComplete)
+			})
+	}
+	completion.RegisterFlagCandidates(cmd, flagServerMinecraftName,
+		func(cmd *cobra.Command, _ []string, toComplete string) []completion.CompletionCandidate {
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			return completion.FilterByPrefix(completion.MinecraftVersionCandidates(root, create), toComplete)
+		})
+	completion.RegisterFlagCandidates(cmd, flagServerMCDRVersionName,
+		func(cmd *cobra.Command, _ []string, toComplete string) []completion.CompletionCandidate {
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			return completion.FilterByPrefix(completion.MCDRVersionCandidates(root), toComplete)
+		})
+}
+
 // createInstall records how the command was told to install the new server.
 //
 //sumtype:decl
@@ -208,6 +243,8 @@ func NewCreateCommand(
 	cmd.Flags().Bool(flagCreateNoInstallName, false, "Only write lucy.yaml and lucy-lock.yaml; install later")
 	cmd.Flags().Bool(flagCreateJavaName, false, "Also install the Java runtime the server asks for when no installed runtime meets it")
 	cmd.Flags().Bool(flagCreateJavaRepoName, false, "Let --java add the Java vendor's package repository to the system package manager")
+	registerServerRecordCompletions(cmd, inv, true)
+	completion.RegisterPathFlag(cmd, flagCreateDirectoryName)
 	return (Command[*operation.CreateResult]{
 		Cobra: cmd,
 		Sink:  Operation,

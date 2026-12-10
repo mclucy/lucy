@@ -11,6 +11,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/java"
 	"github.com/mclucy/lucy/javaruntime"
@@ -33,7 +34,7 @@ func NewJavaCommand(
 	apps AppProvider,
 ) *cobra.Command {
 	javaCmd := &cobra.Command{
-		Use:   "java <subcommand>",
+		Use:   "java",
 		Short: help.JavaShort,
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
@@ -57,8 +58,25 @@ func NewJavaCommand(
 		func(cmd *cobra.Command, _ *Output, args []string) (*operation.JavaChangeResult, error) {
 			return actionJavaUse(cmd, inv, apps, args)
 		}, renderJavaUse)
+	use.ValidArgsFunction = func(
+		cmd *cobra.Command,
+		args []string,
+		toComplete string,
+	) ([]string, cobra.ShellCompDirective) {
+		if len(args) >= 1 {
+			return completion.CompleteNothing()
+		}
+		root := completion.CompletionDirectory(cmd, inv.Directory)
+		return completion.CompleteNoFiles(completion.FilterByPrefix(
+			completion.JavaVersionCandidates(cmd.Context(), root, inv.Logger),
+			toComplete,
+		))
+	}
 	use.Flags().String(flagJavaDistributionName, "",
 		"Pin a Java distribution in lucy.yaml, or auto to accept any")
+	completion.RegisterFlagCandidates(use, flagJavaDistributionName,
+		completion.StaticCandidateProvider(
+			completion.JavaDistributionCandidates()))
 	javaCmd.AddCommand(list, use)
 	return javaCmd
 }
