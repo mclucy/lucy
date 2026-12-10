@@ -10,6 +10,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/cli"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/mclucy/lucy/terminal/style"
@@ -34,11 +35,12 @@ func NewCommand(
 			toComplete string,
 		) ([]string, cobra.ShellCompDirective) {
 			if len(args) >= 1 {
-				return nil, cobra.ShellCompDirectiveNoFileComp
+				return completion.CompleteNothing()
 			}
-			candidates, _ := cli.CompletePackageIDSuggestions(
-				cmd.Context(), inv.Directory, toComplete)
-			return candidates, cobra.ShellCompDirectiveDefault
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			candidates := completion.CompletePackageToken(
+				toComplete, completion.LockPackageCandidates(root), true)
+			return completion.CompleteFiles(candidates)
 		},
 	}
 	cli.AddLongFlag(cmd)
@@ -128,7 +130,7 @@ func resolveAgainstLock(
 		return request, nil
 	}
 	name := request.Name.String()
-	reference, err := cli.ResolveLockReference(root, name)
+	reference, err := completion.ResolveLockReference(root, name)
 	if err != nil {
 		return catalog.VersionedRef{}, infoAmbiguousReferenceFailure(name, err)
 	}

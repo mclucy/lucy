@@ -7,6 +7,7 @@ import (
 	"os"
 
 	documentpkg "github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/terminal/report"
 	"github.com/mclucy/lucy/terminal/style"
@@ -44,8 +45,8 @@ func NewStatusCommand(
 	)
 	_ = statusCmd.RegisterFlagCompletionFunc(FlagLogo,
 		func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return ToCobraCompletions(FilterByPrefix(StaticStatusLogoCandidates(), toComplete)),
-				cobra.ShellCompDirectiveNoFileComp
+			return completion.CompleteNoFiles(completion.FilterByPrefix(
+				completion.StaticStatusLogoCandidates(), toComplete))
 		})
 	MarkTelemetryExempt(statusCmd)
 	return (Command[statusDocument]{

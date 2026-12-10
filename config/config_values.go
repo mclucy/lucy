@@ -71,6 +71,21 @@ var settings = [...]setting{
 	},
 }
 
+// Keys returns every key Get accepts: the layer groups and every setting leaf.
+func Keys() []string {
+	keys := []string{"java", "github", "curseforge", "store"}
+	return append(keys, SettingKeys()...)
+}
+
+// SettingKeys returns every key Set accepts, in declaration order.
+func SettingKeys() []string {
+	keys := make([]string, 0, len(settings))
+	for _, item := range settings {
+		keys = append(keys, item.key)
+	}
+	return keys
+}
+
 func settingFor(key string) (setting, bool) {
 	for _, item := range settings {
 		if item.key == key {

@@ -116,6 +116,19 @@ func (e Ecosystem) String() string {
 	return string(e)
 }
 
+// Ecosystems lists every defined ecosystem in canonical name order.
+func Ecosystems() []Ecosystem {
+	ecosystems := make([]Ecosystem, 0, len(ecosystemDefinitions))
+	for ecosystem := range ecosystemDefinitions {
+		if ecosystem == EcosystemUnspecified {
+			continue
+		}
+		ecosystems = append(ecosystems, ecosystem)
+	}
+	slices.Sort(ecosystems)
+	return ecosystems
+}
+
 // Valid reports whether e is a defined ecosystem.
 func (e Ecosystem) Valid() bool {
 	_, ok := ecosystemDefinitions[e]

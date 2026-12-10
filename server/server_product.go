@@ -352,3 +352,16 @@ func IsProduct(request catalog.VersionedRef) bool {
 	_, ok := NormalizeProduct(request)
 	return ok
 }
+
+// Products lists every defined product in canonical name order.
+func Products() []Product {
+	products := make([]Product, 0, len(productDefinitions))
+	for product := range productDefinitions {
+		if product == ProductUnknown {
+			continue
+		}
+		products = append(products, product)
+	}
+	slices.Sort(products)
+	return products
+}
