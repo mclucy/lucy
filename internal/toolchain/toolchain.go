@@ -48,6 +48,16 @@ type Inventory struct {
 // compilers. Missing tools are inventory results; additional homes are local
 // JDK hints. Probe results are cached on disk.
 func DiscoverJava(ctx context.Context, homes ...string) (Inventory, error) {
+	return discoverJava(ctx, true, homes...)
+}
+
+// DiscoverJavaReadOnly discovers Java runtimes without reading or writing the
+// probe cache. Completion uses it so listing candidates never persists probes.
+func DiscoverJavaReadOnly(ctx context.Context, homes ...string) (Inventory, error) {
+	return discoverJava(ctx, false, homes...)
+}
+
+func discoverJava(ctx context.Context, persist bool, homes ...string) (Inventory, error) {
 	if err := ctx.Err(); err != nil {
 		return Inventory{}, err
 	}
@@ -55,7 +65,12 @@ func DiscoverJava(ctx context.Context, homes ...string) (Inventory, error) {
 	if err != nil {
 		return Inventory{}, err
 	}
-	return discover(ctx, environment, homes, false)
+	var cache *probeCache
+	if persist {
+		cache = loadProbeCache()
+		defer cache.save()
+	}
+	return discover(ctx, environment, homes, false, cache)
 }
 
 // DiscoverBuildTools also probes compilers and Gradle for build commands.
@@ -67,10 +82,14 @@ func DiscoverBuildTools(ctx context.Context, homes ...string) (Inventory, error)
 	if err != nil {
 		return Inventory{}, err
 	}
-	return discover(ctx, environment, homes, true)
+	cache := loadProbeCache()
+	defer cache.save()
+	return discover(ctx, environment, homes, true, cache)
 }
 
-func discover(ctx context.Context, environment envVars, homes []string, compilers bool) (Inventory, error) {
+// discover probes every candidate; a nil cache probes without reading or
+// writing probe cache state.
+func discover(ctx context.Context, environment envVars, homes []string, compilers bool, cache *probeCache) (Inventory, error) {
 	inventory := Inventory{
 		JavaHome: environment.javaHome, PathJava: environment.pathJava,
 		GradleUserHome: environment.gradleUserHome,
@@ -78,8 +97,6 @@ func discover(ctx context.Context, environment envVars, homes []string, compiler
 	candidates := javaCandidates(environment, homes)
 	results := make([]JavaInstallation, len(candidates))
 	problems := make([]error, len(candidates))
-	cache := loadProbeCache()
-	defer cache.save()
 	concurrency := make(chan struct{}, 4)
 	var workers sync.WaitGroup
 	for i, candidate := range candidates {

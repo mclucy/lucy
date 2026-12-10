@@ -71,8 +71,8 @@ func RegisteredServerCandidates() []CompletionCandidate {
 // "provider:project" references and as bare project names that resolve to one
 // reference.
 func LockPackageCandidates(root string) []CompletionCandidate {
-	lock, err := document.LockFile(root).Read()
-	if err != nil {
+	lock, ok := readLock(root)
+	if !ok {
 		return nil
 	}
 	references := make(map[string]map[string]struct{}, len(lock.Packages))
@@ -111,11 +111,11 @@ func LockPackageCandidates(root string) []CompletionCandidate {
 // unique among the selected requirements. Pass an empty ecosystem to select
 // every ecosystem.
 func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
-	manifest, err := document.ManifestFile(root).Read()
-	if err != nil {
+	manifest, ok := readManifest(root)
+	if !ok {
 		return nil
 	}
-	lock, _ := document.LockFile(root).Read()
+	lock, _ := readLock(root)
 	declared := make([]catalog.Ecosystem, 0, len(manifest.Server.Packages))
 	for candidate := range manifest.Server.Packages {
 		if ecosystem != "" && candidate.String() != ecosystem {

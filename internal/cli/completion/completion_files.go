@@ -4,20 +4,35 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
 )
 
 // DeclaredFileCandidates lists the paths the workspace currently tracks.
 func DeclaredFileCandidates(root string) []CompletionCandidate {
-	files, err := filetrack.DeclaredFiles(root)
-	if err != nil {
-		return nil
-	}
+	files := declaredTrackedFiles(root)
 	candidates := make([]CompletionCandidate, 0, len(files))
 	for _, file := range files {
 		candidates = append(candidates, CompletionCandidate{Value: file.Path})
 	}
 	return uniqueCandidates(candidates)
+}
+
+// declaredTrackedFiles prefers the manifest declarations and falls back to the
+// lock when only an installed workspace remains. A present but unusable
+// target yields no declarations, and completion never opens a non-regular
+// file.
+func declaredTrackedFiles(root string) []document.TrackedFile {
+	if manifest, ok := readManifest(root); ok {
+		return manifest.Files
+	}
+	if exists, _ := documentState(root, document.ManifestFilename); exists {
+		return nil
+	}
+	if lock, ok := readLock(root); ok {
+		return lock.Files
+	}
+	return nil
 }
 
 // FileHistoryCandidates lists declared paths first, then every path the

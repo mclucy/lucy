@@ -93,10 +93,10 @@ func MinecraftVersionCandidates(
 			add("snapshot", "Latest Minecraft snapshot")
 		}
 	}
-	if manifest, err := document.ManifestFile(root).Read(); err == nil {
+	if manifest, ok := readManifest(root); ok {
 		addConcreteMinecraft(add, manifest.Server.Minecraft)
 	}
-	if lock, err := document.LockFile(root).Read(); err == nil {
+	if lock, ok := readLock(root); ok {
 		addConcreteMinecraft(add, lock.Server.Minecraft)
 	}
 	return candidates
@@ -126,10 +126,10 @@ func CoreVersionCandidates(root string) []CompletionCandidate {
 			Description: "Current core version",
 		})
 	}
-	if manifest, err := document.ManifestFile(root).Read(); err == nil {
+	if manifest, ok := readManifest(root); ok {
 		add(manifest.Server.Core.ProductVersion)
 	}
-	if lock, err := document.LockFile(root).Read(); err == nil {
+	if lock, ok := readLock(root); ok {
 		add(lock.Server.CoreVersion)
 	}
 	return candidates
@@ -149,12 +149,12 @@ func MCDRVersionCandidates(root string) []CompletionCandidate {
 			Description: "Current MCDReforged version",
 		})
 	}
-	if manifest, err := document.ManifestFile(root).Read(); err == nil {
+	if manifest, ok := readManifest(root); ok {
 		if manifest.MCDR != nil {
 			add(manifest.MCDR.Version)
 		}
 	}
-	if lock, err := document.LockFile(root).Read(); err == nil {
+	if lock, ok := readLock(root); ok {
 		if lock.MCDR != nil {
 			add(lock.MCDR.Version)
 		}
@@ -194,7 +194,7 @@ func JavaVersionCandidates(
 		add(major, fmt.Sprintf("Java %d (LTS)", major))
 	}
 	discoveryContext, cancel := javaDiscoveryContext(ctx)
-	runtimes, err := javaruntime.Discover(discoveryContext, logger)
+	runtimes, err := javaruntime.DiscoverReadOnly(discoveryContext, logger)
 	cancel()
 	if err == nil {
 		discovered := make(map[int]bool, len(runtimes))
@@ -212,7 +212,7 @@ func JavaVersionCandidates(
 			add(major, "Installed on this machine")
 		}
 	}
-	if manifest, err := document.ManifestFile(root).Read(); err == nil {
+	if manifest, ok := readManifest(root); ok {
 		add(manifest.Server.Java.Major(),
 			"Declared in "+document.ManifestFilename)
 	}
@@ -275,7 +275,7 @@ func javaHomeCandidates(
 ) []CompletionCandidate {
 	discoveryContext, cancel := javaDiscoveryContext(ctx)
 	defer cancel()
-	runtimes, err := javaruntime.Discover(discoveryContext, logger)
+	runtimes, err := javaruntime.DiscoverReadOnly(discoveryContext, logger)
 	if err != nil {
 		return nil
 	}
