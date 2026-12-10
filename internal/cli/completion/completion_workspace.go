@@ -71,8 +71,9 @@ func RegisteredServerCandidates() []CompletionCandidate {
 	if err != nil {
 		return nil
 	}
-	entries, err := serverregistry.NewAt(paths.Data).List()
-	if err != nil {
+	entries, ok := listServersForCompletion(
+		serverregistry.NewAt(paths.Data))
+	if !ok {
 		return nil
 	}
 	counts := make(map[string]int, len(entries))
@@ -94,6 +95,28 @@ func RegisteredServerCandidates() []CompletionCandidate {
 		})
 	}
 	return sortedUniqueCandidates(candidates)
+}
+
+// listServersForCompletion bounds registry observation. A failed or incomplete
+// scan yields no suggestions because uniqueness cannot be inferred from it.
+func listServersForCompletion(
+	registry *serverregistry.Registry,
+) ([]serverregistry.Entry, bool) {
+	type result struct {
+		entries []serverregistry.Entry
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		entries, err := registry.List()
+		done <- result{entries: entries, err: err}
+	}()
+	select {
+	case listed := <-done:
+		return listed.entries, listed.err == nil
+	case <-time.After(serverResolutionBudget):
+		return nil, false
+	}
 }
 
 // LockPackageCandidates lists the packages the current lock resolves, both as
