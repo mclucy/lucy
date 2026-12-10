@@ -1,0 +1,116 @@
+package completion
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/mclucy/lucy/filetrack"
+)
+
+// DeclaredFileCandidates lists the paths the workspace currently tracks.
+func DeclaredFileCandidates(root string) []CompletionCandidate {
+	files, err := filetrack.DeclaredFiles(root)
+	if err != nil {
+		return nil
+	}
+	candidates := make([]CompletionCandidate, 0, len(files))
+	for _, file := range files {
+		candidates = append(candidates, CompletionCandidate{Value: file.Path})
+	}
+	return uniqueCandidates(candidates)
+}
+
+// FileHistoryCandidates lists declared paths first, then every path the
+// history mentions, so paths no longer tracked stay completable.
+func FileHistoryCandidates(root string) []CompletionCandidate {
+	declared := DeclaredFileCandidates(root)
+	events, err := filetrack.History(root, "")
+	if err != nil {
+		return declared
+	}
+	candidates := make([]CompletionCandidate, 0, len(declared)+len(events))
+	candidates = append(candidates, declared...)
+	for _, event := range events {
+		for _, change := range event.Changes {
+			candidates = append(candidates, CompletionCandidate{
+				Value: change.Path,
+			})
+		}
+	}
+	return uniqueCandidates(candidates)
+}
+
+// AcceptedHashCandidates lists the accepted revisions of one path with the
+// event that accepted each digest.
+func AcceptedHashCandidates(root, path string) []CompletionCandidate {
+	if path == "" {
+		return nil
+	}
+	events, err := filetrack.History(root, path)
+	if err != nil {
+		return nil
+	}
+	candidates := make([]CompletionCandidate, 0, len(events))
+	for _, event := range events {
+		for _, change := range event.Changes {
+			if !change.Accepted || change.After == nil {
+				continue
+			}
+			candidates = append(candidates, CompletionCandidate{
+				Value:       change.After.Hash(),
+				Description: fmt.Sprintf("Event #%d", event.Sequence),
+			})
+		}
+	}
+	return uniqueCandidates(candidates)
+}
+
+// RevisionSequenceCandidates lists the 1-based event sequences that accepted
+// a revision of one path.
+func RevisionSequenceCandidates(root, path string) []CompletionCandidate {
+	if path == "" {
+		return nil
+	}
+	events, err := filetrack.History(root, path)
+	if err != nil {
+		return nil
+	}
+	candidates := make([]CompletionCandidate, 0, len(events))
+	for _, event := range events {
+		accepted := false
+		for _, change := range event.Changes {
+			if change.Accepted {
+				accepted = true
+				break
+			}
+		}
+		if !accepted {
+			continue
+		}
+		candidates = append(candidates, CompletionCandidate{
+			Value:       strconv.FormatUint(event.Sequence, 10),
+			Description: fmt.Sprintf("Event #%d", event.Sequence),
+		})
+	}
+	return uniqueCandidates(candidates)
+}
+
+// uniqueCandidates drops empty values and keeps the first candidate for each
+// exact value, preserving insertion order.
+func uniqueCandidates(
+	candidates []CompletionCandidate,
+) []CompletionCandidate {
+	seen := make(map[string]bool, len(candidates))
+	unique := make([]CompletionCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.Value == "" {
+			continue
+		}
+		if seen[candidate.Value] {
+			continue
+		}
+		seen[candidate.Value] = true
+		unique = append(unique, candidate)
+	}
+	return unique
+}
