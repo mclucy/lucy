@@ -132,8 +132,10 @@ func registerServerRecordCompletions(
 	create bool,
 ) {
 	completion.RegisterFlagCandidates(cmd, flagServerNameName,
-		completion.StaticCandidateProvider(
-			completion.RegisteredServerCandidates()))
+		func(_ *cobra.Command, _ []string, toComplete string) []completion.CompletionCandidate {
+			return completion.FilterByPrefix(
+				completion.RegisteredServerCandidates(), toComplete)
+		})
 	completion.RegisterFlagCandidates(cmd, flagServerCoreName,
 		completion.StaticCandidateProvider(
 			completion.ProductCandidates(create)))
@@ -147,7 +149,16 @@ func registerServerRecordCompletions(
 	completion.RegisterFlagCandidates(cmd, flagServerMinecraftName,
 		func(cmd *cobra.Command, _ []string, toComplete string) []completion.CompletionCandidate {
 			root := completion.CompletionDirectory(cmd, inv.Directory)
-			return completion.FilterByPrefix(completion.MinecraftVersionCandidates(root, create), toComplete)
+			channels := false
+			if create {
+				core, _ := cmd.Flags().GetString(flagServerCoreName)
+				product, _ := parseCoreDistributionCreate(core)
+				channels = createProduct(product).TracksMinecraftChannels()
+			}
+			return completion.FilterByPrefix(
+				completion.MinecraftVersionCandidates(root, create, channels),
+				toComplete,
+			)
 		})
 	completion.RegisterFlagCandidates(cmd, flagServerMCDRVersionName,
 		func(cmd *cobra.Command, _ []string, toComplete string) []completion.CompletionCandidate {

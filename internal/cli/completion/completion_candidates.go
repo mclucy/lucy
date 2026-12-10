@@ -66,11 +66,13 @@ func ProductCandidates(createOnly bool) []CompletionCandidate {
 	return candidates
 }
 
-// MinecraftVersionCandidates lists channel keywords before the versions the
-// workspace currently records.
+// MinecraftVersionCandidates lists the latest keyword before the versions the
+// workspace currently records. keywords adds it; channels also adds release
+// and snapshot for products that track Minecraft's channels.
 func MinecraftVersionCandidates(
 	root string,
-	allowKeywords bool,
+	keywords bool,
+	channels bool,
 ) []CompletionCandidate {
 	candidates := make([]CompletionCandidate, 0, 5)
 	seen := make(map[string]bool, 5)
@@ -84,10 +86,12 @@ func MinecraftVersionCandidates(
 			Description: description,
 		})
 	}
-	if allowKeywords {
+	if keywords {
 		add("latest", "Version the selected product serves")
-		add("release", "Latest stable Minecraft release")
-		add("snapshot", "Latest Minecraft snapshot")
+		if channels {
+			add("release", "Latest stable Minecraft release")
+			add("snapshot", "Latest Minecraft snapshot")
+		}
 	}
 	if manifest, err := document.ManifestFile(root).Read(); err == nil {
 		addConcreteMinecraft(add, manifest.Server.Minecraft)
