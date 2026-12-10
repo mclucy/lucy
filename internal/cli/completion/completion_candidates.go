@@ -194,8 +194,8 @@ func JavaVersionCandidates(
 		add(major, fmt.Sprintf("Java %d (LTS)", major))
 	}
 	discoveryContext, cancel := javaDiscoveryContext(ctx)
-	runtimes, err := javaruntime.DiscoverReadOnly(discoveryContext, logger)
-	cancel()
+	defer cancel()
+	runtimes, err := javaRuntimesForCompletion(discoveryContext, logger)
 	if err == nil {
 		discovered := make(map[int]bool, len(runtimes))
 		for _, runtime := range runtimes {
@@ -275,7 +275,7 @@ func javaHomeCandidates(
 ) []CompletionCandidate {
 	discoveryContext, cancel := javaDiscoveryContext(ctx)
 	defer cancel()
-	runtimes, err := javaruntime.DiscoverReadOnly(discoveryContext, logger)
+	runtimes, err := javaRuntimesForCompletion(discoveryContext, logger)
 	if err != nil {
 		return nil
 	}
@@ -291,6 +291,29 @@ func javaHomeCandidates(
 		})
 	}
 	return sortedUniqueCandidates(candidates)
+}
+
+// javaRuntimesForCompletion returns discovery results within the context
+// deadline even while probe workers are still unwinding.
+func javaRuntimesForCompletion(
+	ctx context.Context,
+	logger *log.Logger,
+) ([]javaruntime.Runtime, error) {
+	type result struct {
+		runtimes []javaruntime.Runtime
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		runtimes, err := javaruntime.DiscoverReadOnly(ctx, logger)
+		done <- result{runtimes: runtimes, err: err}
+	}()
+	select {
+	case res := <-done:
+		return res.runtimes, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func javaDiscoveryContext(

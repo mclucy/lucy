@@ -8,10 +8,16 @@ import (
 	"github.com/mclucy/lucy/java"
 )
 
-// releaseProperties reads the release file; a missing file yields an empty map.
+// releaseProperties reads the release file; a missing or non-regular file
+// yields an empty map so a FIFO cannot block a probe.
 func releaseProperties(home string) map[string]string {
 	properties := make(map[string]string)
-	data, err := os.ReadFile(filepath.Join(home, "release"))
+	path := filepath.Join(home, "release")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return properties
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return properties
 	}
