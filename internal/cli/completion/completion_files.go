@@ -3,6 +3,7 @@ package completion
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/filetrack"
@@ -128,4 +129,36 @@ func uniqueCandidates(
 		unique = append(unique, candidate)
 	}
 	return unique
+}
+
+// FilterTrackedPathCandidates keeps candidates the completion protocol can
+// carry. It drops tabs and line breaks that would split a candidate. A path
+// that begins with an option marker is offered only after the user starts a
+// path with "./"; a bare suggestion would parse as an option instead.
+func FilterTrackedPathCandidates(
+	candidates []CompletionCandidate,
+	prefix string,
+) []CompletionCandidate {
+	pathForm := strings.HasPrefix(prefix, "./")
+	prefix = strings.TrimPrefix(prefix, "./")
+	filtered := FilterByPrefix(candidates, prefix)
+	offered := make([]CompletionCandidate, 0, len(filtered))
+	seen := make(map[string]bool, len(filtered))
+	for _, candidate := range filtered {
+		if strings.ContainsAny(candidate.Value, "\r\n\t") {
+			continue
+		}
+		switch {
+		case pathForm:
+			candidate.Value = "./" + candidate.Value
+		case strings.HasPrefix(candidate.Value, "-"):
+			continue
+		}
+		if seen[candidate.Value] {
+			continue
+		}
+		seen[candidate.Value] = true
+		offered = append(offered, candidate)
+	}
+	return offered
 }

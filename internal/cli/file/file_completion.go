@@ -43,7 +43,7 @@ func trackedPathCompletion(inv *cli.Invocation) cobra.CompletionFunc {
 		}
 		root := completion.CompletionDirectory(cmd, inv.Directory)
 		return completion.CompleteNoFiles(
-			completion.FilterByPrefix(completion.DeclaredFileCandidates(root), toComplete),
+			completion.FilterTrackedPathCandidates(completion.DeclaredFileCandidates(root), toComplete),
 		)
 	}
 }
@@ -72,7 +72,7 @@ func revertCompletion(inv *cli.Invocation) cobra.CompletionFunc {
 				return completion.CompleteNothing()
 			}
 			return completion.CompleteNoFiles(
-				completion.FilterByPrefix(completion.DeclaredFileCandidates(root), toComplete),
+				completion.FilterTrackedPathCandidates(completion.DeclaredFileCandidates(root), toComplete),
 			)
 		case 1:
 			return completion.CompleteNoFiles(
@@ -113,7 +113,7 @@ func historyCompletion(inv *cli.Invocation) cobra.CompletionFunc {
 		}
 		root := completion.CompletionDirectory(cmd, inv.Directory)
 		return completion.CompleteNoFiles(
-			completion.FilterByPrefix(completion.FileHistoryCandidates(root), toComplete),
+			completion.FilterTrackedPathCandidates(completion.FileHistoryCandidates(root), toComplete),
 		)
 	}
 }
