@@ -116,15 +116,27 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 		return nil
 	}
 	lock, _ := readLock(root)
-	declared := make([]catalog.Ecosystem, 0, len(manifest.Server.Packages))
-	for candidate := range manifest.Server.Packages {
-		if ecosystem != "" && candidate.String() != ecosystem {
+	type packageSet struct {
+		ecosystem catalog.Ecosystem
+		packages  map[string]document.Requirement
+	}
+	filter := ecosystem
+	sets := make([]packageSet, 0, len(manifest.Server.Packages)+1)
+	for candidate, packages := range manifest.Server.Packages {
+		if filter != "" && candidate.String() != filter {
 			continue
 		}
-		declared = append(declared, candidate)
+		sets = append(sets, packageSet{ecosystem: candidate, packages: packages})
 	}
-	slices.SortFunc(declared, func(a, b catalog.Ecosystem) int {
-		return strings.Compare(string(a), string(b))
+	if manifest.MCDR != nil &&
+		(filter == "" || filter == catalog.EcosystemMCDR.String()) {
+		sets = append(sets, packageSet{
+			ecosystem: catalog.EcosystemMCDR,
+			packages:  manifest.MCDR.Packages,
+		})
+	}
+	slices.SortFunc(sets, func(a, b packageSet) int {
+		return strings.Compare(a.ecosystem.String(), b.ecosystem.String())
 	})
 	type manifestRoot struct {
 		key         string
@@ -132,10 +144,10 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 		ecosystem   catalog.Ecosystem
 		requirement document.Requirement
 	}
-	roots := make([]manifestRoot, 0, len(manifest.Server.Packages))
+	roots := make([]manifestRoot, 0, len(manifest.Server.Packages)+1)
 	projectCounts := make(map[string]int)
-	for _, ecosystem := range declared {
-		packages := manifest.Server.Packages[ecosystem]
+	for _, set := range sets {
+		packages := set.packages
 		keys := make([]string, 0, len(packages))
 		for key := range packages {
 			keys = append(keys, key)
@@ -153,7 +165,7 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 			roots = append(roots, manifestRoot{
 				key:         key,
 				project:     project,
-				ecosystem:   ecosystem,
+				ecosystem:   set.ecosystem,
 				requirement: requirement,
 			})
 		}
