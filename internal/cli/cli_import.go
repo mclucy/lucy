@@ -68,13 +68,20 @@ func NewImportCommand(
 			return completion.CompleteNothing()
 		}
 		// A local archive stays a real path, so file completion stays on.
-		return completion.CompleteFiles(completion.FilterByPrefix(
+		candidates := completion.FilterByPrefix(
 			completion.PackageRegistryPrefixCandidates(
 				catalog.ProviderModrinth,
 				catalog.ProviderCurseForge,
 			),
 			toComplete,
-		))
+		)
+		completions, directive := completion.CompleteFiles(candidates)
+		if len(candidates) > 0 {
+			// Keep the cursor inside the source argument after a provider
+			// prefix rather than inserting a space.
+			directive |= cobra.ShellCompDirectiveNoSpace
+		}
+		return completions, directive
 	}
 	registerServerRecordCompletions(cmd, inv, false)
 	completion.RegisterPathFlag(cmd, flagImportDirectoryName)

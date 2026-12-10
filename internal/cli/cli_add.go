@@ -34,8 +34,15 @@ func NewAddCommand(
 			candidates = append(
 				candidates, completion.LockPackageCandidates(root)...)
 			allowVersion := !cmd.Flags().Changed(flagDowngradeName)
-			return completion.CompleteNoFiles(completion.CompletePackageToken(
-				toComplete, candidates, allowVersion))
+			offered := completion.CompletePackageToken(
+				toComplete, candidates, allowVersion)
+			completions, directive := completion.CompleteNoFiles(offered)
+			// A provider prefix keeps the cursor inside the reference so the
+			// user can complete the project after the colon.
+			if toComplete != "" && providerPrefixesOnly(offered) {
+				directive |= cobra.ShellCompDirectiveNoSpace
+			}
+			return completions, directive
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
@@ -86,6 +93,21 @@ func NewAddCommand(
 		},
 		Text: renderInstallResult,
 	}).Register(contracts, inv)
+}
+
+// providerPrefixesOnly reports whether the offered candidates are provider
+// prefixes and at least one exists. A package name in the set means the token
+// is a real reference, so no-space would be wrong there.
+func providerPrefixesOnly(candidates []completion.CompletionCandidate) bool {
+	if len(candidates) == 0 {
+		return false
+	}
+	for _, candidate := range candidates {
+		if !strings.HasSuffix(candidate.Value, ":") {
+			return false
+		}
+	}
+	return true
 }
 
 func validateAddDowngradeFlags(cmd *cobra.Command, args []string) error {
