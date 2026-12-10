@@ -145,7 +145,10 @@ func FilterTrackedPathCandidates(
 	offered := make([]CompletionCandidate, 0, len(filtered))
 	seen := make(map[string]bool, len(filtered))
 	for _, candidate := range filtered {
-		if strings.ContainsAny(candidate.Value, "\r\n\t") {
+		// The shell token is trimmed, so leading or trailing whitespace would
+		// complete a different path. Tabs and line breaks split candidates.
+		if strings.TrimSpace(candidate.Value) != candidate.Value ||
+			strings.ContainsAny(candidate.Value, "\r\n\t") {
 			continue
 		}
 		switch {
