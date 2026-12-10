@@ -3,6 +3,7 @@ package completion
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -299,6 +300,11 @@ func javaRuntimesForCompletion(
 	ctx context.Context,
 	logger *log.Logger,
 ) ([]javaruntime.Runtime, error) {
+	// Windows has no process-group equivalent here, so completion skips
+	// subprocess discovery instead of risking an uncontained launcher.
+	if runtime.GOOS == "windows" {
+		return nil, nil
+	}
 	type result struct {
 		runtimes []javaruntime.Runtime
 		err      error
