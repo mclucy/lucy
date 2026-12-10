@@ -11,15 +11,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// fileRun is one state-changing subcommand: its cobra surface and the request
-// its flags and arguments build.
+// fileRun is one state-changing subcommand: its cobra surface, the completion
+// hooks it installs, and the request its flags and arguments build.
 type fileRun struct {
-	use   string
-	short string
-	long  string
-	args  cobra.PositionalArgs
-	flags func(*cobra.Command)
-	build func(*cobra.Command, []string) (filetrack.Request, error)
+	use        string
+	short      string
+	long       string
+	args       cobra.PositionalArgs
+	flags      func(*cobra.Command)
+	completion func(*cobra.Command, *cli.Invocation)
+	build      func(*cobra.Command, []string) (filetrack.Request, error)
 }
 
 func newFileRunCommand(
@@ -36,6 +37,9 @@ func newFileRunCommand(
 	}
 	if spec.flags != nil {
 		spec.flags(cmd)
+	}
+	if spec.completion != nil {
+		spec.completion(cmd, inv)
 	}
 	return (cli.Command[filetrack.Result]{
 		Cobra: cmd,
@@ -71,13 +75,15 @@ var fileRuns = []fileRun{
 			cmd.MarkFlagsMutuallyExclusive(flagNoHash, flagImmutable)
 			cmd.MarkFlagsMutuallyExclusive(flagNoHash, flagRecoverURL)
 		},
-		build: trackRequest,
+		completion: completeTrackArguments,
+		build:      trackRequest,
 	},
 	{
-		use:   "untrack <path>...",
-		short: UntrackShort,
-		long:  UntrackLong,
-		args:  cobra.MinimumNArgs(1),
+		use:        "untrack <path>...",
+		short:      UntrackShort,
+		long:       UntrackLong,
+		args:       cobra.MinimumNArgs(1),
+		completion: completeDeclaredPathArguments,
 		build: func(_ *cobra.Command, args []string) (filetrack.Request, error) {
 			return filetrack.UntrackRequest{Paths: args}, nil
 		},
@@ -91,6 +97,7 @@ var fileRuns = []fileRun{
 			cmd.Flags().Bool(flagFromSource, false, "Fetch fresh bytes from recover_url instead of the working file")
 			cmd.Flags().Bool(flagAll, false, "Update every tracked file atomically")
 		},
+		completion: completeDeclaredPathArguments,
 		build: func(cmd *cobra.Command, args []string) (filetrack.Request, error) {
 			fromSource, _ := cmd.Flags().GetBool(flagFromSource)
 			all, _ := cmd.Flags().GetBool(flagAll)
@@ -108,6 +115,7 @@ var fileRuns = []fileRun{
 		flags: func(cmd *cobra.Command) {
 			cmd.Flags().Bool(flagAll, false, "Restore every tracked file with an accepted hash atomically")
 		},
+		completion: completeDeclaredPathArguments,
 		build: func(cmd *cobra.Command, args []string) (filetrack.Request, error) {
 			all, _ := cmd.Flags().GetBool(flagAll)
 			return filetrack.RecoverRequest{
@@ -123,22 +131,25 @@ var fileRuns = []fileRun{
 		flags: func(cmd *cobra.Command) {
 			cmd.Flags().Uint64(flagRevision, 0, "Restore one exact historical revision sequence")
 		},
-		build: revertRequest,
+		completion: completeRevertArguments,
+		build:      revertRequest,
 	},
 	{
-		use:   "lock <path>...",
-		short: LockShort,
-		long:  LockLong,
-		args:  cobra.MinimumNArgs(1),
+		use:        "lock <path>...",
+		short:      LockShort,
+		long:       LockLong,
+		args:       cobra.MinimumNArgs(1),
+		completion: completeDeclaredPathArguments,
 		build: func(_ *cobra.Command, args []string) (filetrack.Request, error) {
 			return filetrack.LockRequest{Paths: args}, nil
 		},
 	},
 	{
-		use:   "unlock <path>...",
-		short: UnlockShort,
-		long:  UnlockLong,
-		args:  cobra.MinimumNArgs(1),
+		use:        "unlock <path>...",
+		short:      UnlockShort,
+		long:       UnlockLong,
+		args:       cobra.MinimumNArgs(1),
+		completion: completeDeclaredPathArguments,
 		build: func(_ *cobra.Command, args []string) (filetrack.Request, error) {
 			return filetrack.UnlockRequest{Paths: args}, nil
 		},
