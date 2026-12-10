@@ -39,7 +39,7 @@ func NewAddCommand(
 			completions, directive := completion.CompleteNoFiles(offered)
 			// A provider prefix keeps the cursor inside the reference so the
 			// user can complete the project after the colon.
-			if toComplete != "" && providerPrefixesOnly(offered) {
+			if providerPrefixesOnly(offered) {
 				directive |= cobra.ShellCompDirectiveNoSpace
 			}
 			return completions, directive
