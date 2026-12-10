@@ -201,6 +201,9 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 	if !filepath.IsAbs(r.directory) {
 		return fmt.Errorf("invocation directory must be absolute")
 	}
+	if isGuidanceCommand(cmd) {
+		return nil
+	}
 	if telemetrycli.IsCommand(cmd) {
 		return nil
 	}
@@ -226,6 +229,20 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 		r.invocation.Logger.Info("action invoked", "action", cmd.CommandPath(), "directory", r.invocation.Directory)
 	}
 	return nil
+}
+
+// isGuidanceCommand reports whether cmd or one of its ancestors only renders
+// documentation or shell completion. Those surfaces need no workspace, server,
+// or services, so the invocation skips logging, path resolution, and
+// composition for them.
+func isGuidanceCommand(cmd *cobra.Command) bool {
+	for current := cmd; current != nil; current = current.Parent() {
+		switch current.Name() {
+		case "help", "man", "completion", "__complete", "__completeNoDesc":
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) configurePresentation(cmd *cobra.Command, mode cli.JSONRendering) {

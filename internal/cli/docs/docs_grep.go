@@ -33,7 +33,7 @@ type grepOptions struct {
 func newGrepCommand(inv *cli.Invocation) *cobra.Command {
 	var opts grepOptions
 	cmd := &cobra.Command{
-		Use:   "grep <pattern> [page...]",
+		Use:   "grep [pattern] [page...]",
 		Short: help.DocsGrepShort,
 		Long:  help.DocsGrepLong,
 		Args: func(_ *cobra.Command, args []string) error {
@@ -46,7 +46,12 @@ func newGrepCommand(inv *cli.Invocation) *cobra.Command {
 			return runGrep(cmd, inv, args, &opts)
 		},
 	}
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		if parent := c.Parent(); parent != nil {
+			if handle := parent.FlagErrorFunc(); handle != nil {
+				_ = handle(c, err)
+			}
+		}
 		return cli.ExitWith(2, err)
 	})
 	// Grep uses -h for --no-filename, so reserve the long flag for help.

@@ -103,14 +103,13 @@ func (t tag) names() (string, string) { return "", t.name }
 
 func (t tag) suffix() string { return " (tag " + t.name + ")" }
 
-// parseCheckout reads the mutually exclusive --branch and --tag flags. A ref
-// name that starts with '-' would be read by git as an option.
+// parseCheckout reads the --branch and --tag flags into the ref to check out.
+// Cobra rejects setting both, so at most one arrives here. A ref name that
+// starts with '-' would be read by git as an option.
 func parseCheckout(branchName, tagName string) (checkout, error) {
 	branchName = strings.TrimSpace(branchName)
 	tagName = strings.TrimSpace(tagName)
 	switch {
-	case branchName != "" && tagName != "":
-		return nil, errors.New("--branch and --tag are mutually exclusive")
 	case strings.HasPrefix(branchName, "-") || strings.HasPrefix(tagName, "-"):
 		return nil, errors.New("branch and tag names must not start with '-'")
 	case branchName != "":
