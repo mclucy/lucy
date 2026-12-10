@@ -77,7 +77,9 @@ func readHistory(root string, repair bool) (events []Event, resultErr error) {
 	}
 	historyPath := filepath.Join(root, historyName)
 	// A non-regular entry, such as a FIFO, cannot be opened without risking a
-	// blocking read, so it counts as empty history.
+	// blocking read. Report it as unusable so reclamation never treats it as
+	// an empty reference set; completion translates the error into no
+	// suggestions.
 	info, err := os.Lstat(historyPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Event{}, nil
@@ -86,7 +88,7 @@ func readHistory(root string, repair bool) (events []Event, resultErr error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return []Event{}, nil
+		return nil, fmt.Errorf("%s is not a regular file", historyName)
 	}
 	flag := os.O_RDONLY
 	if repair {
