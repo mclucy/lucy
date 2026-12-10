@@ -7,6 +7,7 @@ import (
 	"github.com/mclucy/lucy/app"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/resolve"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/version"
 	"github.com/spf13/cobra"
@@ -104,6 +105,27 @@ func LockPackageCandidates(root string) []CompletionCandidate {
 		}
 	}
 	return sortedUniqueCandidates(candidates)
+}
+
+// EffectivePackageEcosystem returns the ecosystem remove selects when the
+// caller does not name one. It mirrors servedEcosystem for an unobserved
+// workspace.
+func EffectivePackageEcosystem(root string) string {
+	manifest, ok := readManifest(root)
+	if !ok {
+		return ""
+	}
+	target := resolve.Target{Product: manifest.Server.Core.Product}
+	if runtime, ok := target.PackageRuntime(); ok {
+		return runtime.String()
+	}
+	if manifest.Server.Core.Repository != "" {
+		return catalog.EcosystemPaper.String()
+	}
+	if manifest.MCDR != nil {
+		return catalog.EcosystemMCDR.String()
+	}
+	return ""
 }
 
 // ManifestRootCandidates lists the package requirements declared in the

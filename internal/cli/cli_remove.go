@@ -27,6 +27,12 @@ func NewRemoveCommand(
 		) ([]string, cobra.ShellCompDirective) {
 			root := completion.CompletionDirectory(cmd, inv.Directory)
 			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
+			if ecosystem == "" {
+				ecosystem = completion.EffectivePackageEcosystem(root)
+				if ecosystem == "" {
+					return completion.CompleteNothing()
+				}
+			}
 			candidates := completion.ManifestRootCandidates(root, ecosystem)
 			return completion.CompleteNoFiles(completion.CompletePackageToken(
 				toComplete, candidates, false))
