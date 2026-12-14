@@ -6,7 +6,9 @@
 version: 2
 updates:
   - package-ecosystem: "gomod"
-    directory: "/"
+    directories:
+      - "/"
+      - "/scripts"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -16,6 +18,7 @@ updates:
       go:
         patterns:
           - "*"
+        group-by: dependency-name
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
