@@ -40,6 +40,10 @@ Lucy coordinates Minecraft server package management across distinct lifecycle b
 
 Mostly about package resolution, identification, and acquisition. See [MATH](./MATH.md).
 
+## Designing
+
+The goal is to handle 99% of the cases with a graceful architecture. Never scope-creep for the 1% of edge cases.
+
 ## Output Style Flags
 
 The output style flags are persistent on the root command, and every subcommand inherits them. A command must never register a local copy that shadows the root flags.
