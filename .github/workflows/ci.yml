@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
-    branches: [main, master]
+    branches: [main]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
@@ -201,7 +201,7 @@ jobs:
   manifest-schema:
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && (github.ref_name == 'main' || github.ref_name == 'master')
+      && github.ref_name == 'main'
     permissions:
       contents: write
     uses: ./.github/workflows/manifest-schema.yml

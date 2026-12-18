@@ -37,7 +37,7 @@ jobs:
       - name: Publish wiki mirror
         if: >-
           github.event_name == 'push'
-          || (github.event_name == 'workflow_dispatch' && (github.ref_name == 'main' || github.ref_name == 'master'))
+          || (github.event_name == 'workflow_dispatch' && github.ref_name == 'main')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci/publish-wiki.sh
