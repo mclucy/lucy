@@ -22,7 +22,18 @@ if nix build .#default --no-link --log-format raw >"$log" 2>&1; then
   exit 0
 fi
 
-got="$(sed -n -E 's/.*got:[[:space:]]*(sha256-[A-Za-z0-9+/=]+).*/\1/p' "$log" | head -n 1)"
+got="$(awk '
+  /hash mismatch in fixed-output derivation/ {
+    in_go_modules = ($0 ~ /-go-modules\.drv/)
+    next
+  }
+  in_go_modules && /got:/ {
+    if (match($0, /sha256-[A-Za-z0-9+\/=]+/)) {
+      print substr($0, RSTART, RLENGTH)
+      exit
+    }
+  }
+' "$log")"
 if [ -z "$got" ] || [ "$got" = "$current" ]; then
   cat "$log" >&2
   exit 1
