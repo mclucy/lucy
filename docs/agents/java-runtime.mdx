@@ -9,7 +9,7 @@ Lucy separates the Java requirement of a server from the runtime available on a 
 
 The advisory is treated as a minimum major version. A manifest version pin is an exact major version, and a named distribution requires that specific distribution. Required and incompatible Java constraints from enabled modules are interpreted using the descriptor's version dialect and become runtime constraints; other Java dependency kinds stay outside that set. An unparseable constraint is ignored for Java selection and logged at debug level.
 
-Requirement evaluation searches for the lowest major version satisfying all constraints. The provisioning target is the pinned major when present, otherwise the lowest satisfying major, or the advisory if no major satisfies all constraints. A conflict is reported as a problem and leaves Java compatibility advisory. A bootstrap step that requires a Java executable fails when none is usable.
+Requirement evaluation searches for the lowest major version satisfying all constraints. The provisioning target is the pinned major when present, otherwise the lowest satisfying major, or the advisory if no major satisfies all constraints. A conflict is reported as a problem. A bootstrap step that requires a Java executable fails when none is usable.
 
 ## Selecting an installed runtime
 
@@ -18,6 +18,14 @@ Configured Java home merges the global and workspace values. A present workspace
 Without a configured home, toolchain discovery locates installed runtimes and runtime selection ranks them by the number of unmet conditions. Ties prefer a runtime meeting the advisory, then the oldest major, then the newest update. A named distribution requires a build bearing that brand; unbranded builds fall outside it. Selection produces a check record containing the chosen runtime, its source, and problems; the check records evidence about this machine, while lock pins come from resolution.
 
 Runtime selection discovers Java runtimes only. It never runs a compiler or Gradle, which belong to the build discovery of the compilation command. Discovery records probe results in the per-user cache. A probe runs only when the cache has no entry for the candidate. An entry is reused only while the resolved Java executable, the `release` file of its installation home, and the `JAVA_HOME` value that selected it keep their recorded identities; any mismatch probes again. A missing, unreadable, or corrupt cache file is ignored and rewritten, and an entry whose executable is gone is pruned. A missing cache costs probes, never correctness.
+
+## Planning scripts and server startup
+
+`machine.Scripts.PlanRun` uses the same selection as `lucy java list` and rejects a missing or incompatible runtime. `script.RunOptions{Default: true}` bypasses `scripts.run` only. The Java and world session lock checks still apply. `machine.Scripts.Plan` applies the same checks for `run`, but an ordinary script can proceed without compatible Java.
+
+When Lucy invokes Java directly, the plan names the selected executable. For a compatible selection, the plan sets `JAVA_HOME` and prepends the runtime's `bin` directory to `PATH`. Apply these changes with `plan.Environ(base)` for each child, without changing the parent environment. A shell command can override the selection.
+
+Planning never provisions Java or starts the script or server. External callers can obtain the installed server's plan with `lucy run --default --dry-run --json`. Use `executable`, `args`, and `directory` directly and apply `env.set` and `env.prepend_path` to the child's environment. The caller is responsible for execution and isolation.
 
 ## Provisioning boundary
 
