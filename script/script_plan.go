@@ -10,6 +10,8 @@ import (
 
 // Plan describes a foreground process without starting it. Args excludes the
 // executable. The caller chooses the base environment and owns execution.
+// For cmd.exe /d /s /c on Windows, pass the final argument verbatim between
+// double quotes in SysProcAttr.CmdLine. Go's default escaping changes it.
 type Plan struct {
 	Executable string      `json:"executable"`
 	Args       []string    `json:"args"`

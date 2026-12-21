@@ -1,5 +1,7 @@
 // Package script plans workspace commands and server launches. The caller
 // owns execution, terminal I/O, and the lifetime of the resulting process.
+// Plan only trusted workspaces: Java selection can run a probe executable
+// specified by the workspace, even for a preview.
 package script
 
 import (
