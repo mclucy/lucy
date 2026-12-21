@@ -27,7 +27,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.27"
+          go-version: stable
+          check-latest: true
           cache: false
 
       # A cache key that carries the run identifier stores one entry per run, and a
@@ -97,7 +98,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.27"
+          go-version: stable
+          check-latest: true
           cache: false
 
       - name: Resolve cache generation
