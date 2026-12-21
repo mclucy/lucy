@@ -95,7 +95,15 @@ lucy status
 lucy install
 ```
 
-`lucy.yaml` records your server setup. `lucy-lock.yaml` records the exact artifact that satisfies it. With the lock, lucy can recreate any server, no matter how complicated it is.
+`lucy.yaml` records your server setup. `lucy-lock.yaml` pins the artifacts to install. To share the setup and tracked files, preview the export and check for private data before writing the archive:
+
+```bash
+lucy export --dry-run
+lucy export --output server.lucy
+lucy import server.lucy --directory copy
+```
+
+Worlds are excluded by default. To move the primary world too, stop the server and add `--world` to both export commands.
 
 ## Agent Support
 
@@ -113,12 +121,14 @@ Use `lucy` to host a Technical Minecraft server with Minecraft 26.2 for me.
 | ---------------------- | --------------------------------------------------------------------------------------------------- |
 | `lucy create`          | Create a new server in a directory and install it; `--no-install` writes only the manifest and lock |
 | `lucy init`            | Generate `lucy.yaml` and `lucy-lock.yaml` from an existing server directory                         |
+| `lucy import <source>` | Restore a `.lucy` project or adopt a server archive or modpack from disk or a URL                   |
+| `lucy export`          | Share a `.lucy` project or export installed files as ZIP or tar.gz                                 |
 | `lucy add <pkg>...`    | Record requirements, resolve the closure, update the lock, and sync                                 |
 | `lucy remove <pkg>...` | Drop requirements, re-resolve, and prune artifacts nothing needs                                    |
 | `lucy deinit`          | Remove lucy's manifest, lock, and local state from a server directory                               |
 | `lucy install`         | Converge the server with the lock; re-resolve when stale, with `--locked` and `--offline` controls  |
 | `lucy upgrade [pkg...]` | Move every enabled package, or the named ones, to the newest compatible version                     |
-| `lucy status`          | Show the live server identity, files, and packages; `--from-lock` renders the lock                  |
+| `lucy status`          | Show the live server, worlds, files, and packages; `--from-lock` renders the lock                   |
 | `lucy search <query>`  | Search Modrinth, CurseForge, Hangar, Spiget, and the MCDReforged catalogue                          |
 
 Full guides, configuration, and flags: **[lucy.lc/docs](https://lucy.lc/docs)**

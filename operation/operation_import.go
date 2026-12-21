@@ -202,42 +202,44 @@ func importSourceFormat(source importpack.Source) string {
 	return ""
 }
 
-// importSource adopts an external server archive as a new workspace. The
-// archive is materialized and initialized in a private staging directory
-// beside the target, so the target is untouched until every check that can
-// fail has passed.
+// importSource keeps the target untouched until the stage is ready to publish.
 func (s *Service) importSource(
 	ctx context.Context,
 	opts ImportOptions,
 	network *cache.Client,
 ) (result ImportResult, resultErr error) {
-	target, err := importTargetPath(opts.Directory)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s.registry == nil {
-		return nil, errors.New(
-			"server registry is unavailable; cannot record the imported workspace",
-		)
+	if _, pack := opts.Source.(Pack); pack && opts.DryRun {
+		return nil, errors.New("import --dry-run requires a local Lucy project or a direct archive URL")
 	}
-	lease, err := s.install.AcquireArtifactLease()
-	if err != nil {
-		return nil, err
+	target := opts.Directory
+	if !opts.DryRun {
+		validated, err := importTargetPath(target)
+		if err != nil {
+			return nil, err
+		}
+		target = validated
+		if s.registry == nil {
+			return nil, errors.New("server registry is unavailable; cannot record the imported workspace")
+		}
+		lease, err := s.install.AcquireArtifactLease()
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			closeErr := lease.Close()
+			if closeErr == nil {
+				return
+			}
+			if resultErr == nil && result != nil {
+				addImportWarning(result, fmt.Sprintf("release import operation lease: %v", closeErr))
+				return
+			}
+			resultErr = errors.Join(resultErr, closeErr)
+		}()
 	}
-	var warnings []error
-	defer func() {
-		closeErr := lease.Close()
-		if closeErr == nil {
-			return
-		}
-		if resultErr == nil && result != nil {
-			addImportWarning(result, fmt.Sprintf(
-				"release import operation lease: %v", closeErr,
-			))
-			return
-		}
-		resultErr = errors.Join(resultErr, closeErr)
-	}()
 
 	downloadPhase := importDownloadPhase(opts.Source)
 	downloadStarted := time.Now()
@@ -253,6 +255,13 @@ func (s *Service) importSource(
 	}
 	defer releaseSource()
 	source := opts.Source.String()
+	if remote, ok := opts.Source.(URL); ok {
+		request, err := archiveDownload(remote, opts.SHA256)
+		if err != nil {
+			return nil, err
+		}
+		source = request.Source
+	}
 	if downloadPhase != install.PhaseNone {
 		opts.Trace.ReportPhase(install.PhaseInfo{
 			Name:    downloadPhase,
@@ -261,23 +270,47 @@ func (s *Service) importSource(
 	}
 
 	name := opts.Name
-	if name == "" {
+	if name == "" && target != "" {
 		name = filepath.Base(target)
 	}
+	project, err := openProjectArchive(ctx, sourcePath, source)
+	if err != nil {
+		return nil, err
+	}
+	if project != nil {
+		defer func() {
+			if closeErr := project.close(); closeErr != nil {
+				if resultErr != nil {
+					resultErr = errors.Join(resultErr, closeErr)
+					return
+				}
+				addImportWarning(result, fmt.Sprintf("close Lucy project: %v", closeErr))
+			}
+		}()
+		opts.Directory, opts.Name = target, name
+		if err := project.inspect(opts, source); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if opts.DryRun {
+			return project.imported, nil
+		}
+	} else if opts.DryRun {
+		return nil, errors.New("import --dry-run requires a Lucy project archive")
+	}
+
 	parent := filepath.Dir(target)
 	rollbackParents, err := createImportParents(parent)
 	if err != nil {
 		return nil, err
 	}
 	stage := ""
-	stageRegistered := false
 	published := false
 	defer func() {
 		if published {
 			return
-		}
-		if stageRegistered {
-			resultErr = errors.Join(resultErr, s.unregisterWorkspace(stage))
 		}
 		if stage != "" {
 			resultErr = errors.Join(resultErr, os.RemoveAll(stage))
@@ -288,6 +321,18 @@ func (s *Service) importSource(
 	stage, err = os.MkdirTemp(parent, ".lucy-import-*")
 	if err != nil {
 		return nil, fmt.Errorf("create import staging directory: %w", err)
+	}
+	if project != nil {
+		if err := s.restoreProject(
+			ctx,
+			stage,
+			project,
+			opts.Trace,
+		); err != nil {
+			return nil, err
+		}
+		published, err = s.publishImported(stage, project.imported)
+		return project.imported, err
 	}
 	if err := os.Chmod(stage, 0o755); err != nil {
 		return nil, fmt.Errorf("prepare import staging directory: %w", err)
@@ -348,7 +393,6 @@ func (s *Service) importSource(
 		}
 	}
 
-	stageRegistered = true
 	initResult, initErr := s.initialize(ctx, stage, InitOptions{
 		Name:          name,
 		MCDRVersion:   opts.MCDRVersion,
@@ -358,13 +402,9 @@ func (s *Service) importSource(
 		Trace:         opts.Trace,
 	}, analyses, matches)
 	uninitialized := errors.Is(initErr, errNoServerDetected)
-	if initErr != nil && !uninitialized {
-		return nil, initErr
-	}
 	if uninitialized {
 		// applyRuntimeIdentity refuses before registration and document
 		// publication, so the stage was never registered.
-		stageRegistered = false
 		result, err = publishUninitializedImport(
 			ctx, stage, target, name, source,
 			materialized, loaderWarnings, initResult, analyses,
@@ -375,6 +415,15 @@ func (s *Service) importSource(
 		published = true
 		return result, nil
 	}
+	// Unregister while the stage still owns its writer lock path. Taking that
+	// lock after publication would recreate the stage and its .lucy directory.
+	// The operation lease protects the artifacts until target registration.
+	if err := s.unregisterWorkspace(stage); err != nil {
+		return nil, errors.Join(initErr, fmt.Errorf("remove import staging registration: %w", err))
+	}
+	if initErr != nil {
+		return nil, initErr
+	}
 	manifest := initResult.Document
 	lock := initResult.Lock
 	observed := workspace.Observe(ctx, stage, discovery.InferredRequest{}, analyses)
@@ -383,25 +432,6 @@ func (s *Service) importSource(
 		return nil, err
 	}
 	review := importReview(filepath.Join(stage, filepath.FromSlash(manifest.Server.Directory)))
-
-	// Hold the stage's writer lock across publication and registration. The
-	// rename moves the lock into the target, so another operation cannot enter
-	// between the workspace becoming visible and its registration.
-	writer, err := workspacewrite.Lock(stage, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	writerHeld := true
-	defer func() {
-		if writerHeld {
-			resultErr = errors.Join(resultErr, writer.Close())
-		}
-	}()
-	publication, err := publishImportStage(stage, target)
-	if err != nil {
-		return nil, err
-	}
-	published = true
 
 	imported := &Imported{
 		ImportFacts: ImportFacts{
@@ -426,54 +456,53 @@ func (s *Service) importSource(
 	if lock != nil {
 		imported.ManagedPackages = len(lock.Packages)
 	}
+	var warnings []error
 	warnings = append(warnings, initResult.Warnings...)
 	warnings = append(warnings, removalWarnings...)
 	warnings = append(warnings, loaderWarnings...)
-	result = imported
-	finalizeImportResult(result, warnings)
+	finalizeImportResult(imported, warnings)
+	published, err = s.publishImported(stage, imported)
+	return imported, err
+}
 
+// The stage's writer lock moves into the target. Hold it across registration
+// and any rollback so another operation cannot change a partially published tree.
+// A failed rollback leaves the stage intact for recovery.
+func (s *Service) publishImported(stage string, result *Imported) (bool, error) {
+	writer, err := workspacewrite.Lock(stage, s.logger)
+	if err != nil {
+		return false, err
+	}
+	target := result.Workspace
+	publication, err := publishImportStage(stage, target)
+	if err != nil {
+		return false, errors.Join(err, writer.Close())
+	}
 	duplicates, regErr := s.registerWorkspace(target)
 	if regErr != nil {
-		rollbackErr := publication.rollback()
-		closeErr := writer.Close()
-		writerHeld = false
-		if rollbackErr != nil {
-			return result, errors.Join(
-				fmt.Errorf("register imported workspace: %w", regErr),
+		regErr = fmt.Errorf("register imported workspace: %w", regErr)
+		if rollbackErr := publication.rollback(); rollbackErr != nil {
+			return true, errors.Join(
+				regErr,
 				fmt.Errorf("rollback published workspace: %w", rollbackErr),
+				writer.Close(),
 			)
 		}
-		published = false
-		return result, errors.Join(
-			fmt.Errorf("register imported workspace: %w", regErr),
-			closeErr,
-		)
+		return false, errors.Join(regErr, writer.Close())
 	}
 	closeErr := writer.Close()
-	writerHeld = false
-	if closeErr != nil {
-		return result, fmt.Errorf("release imported workspace lock: %w", closeErr)
-	}
-	if err := s.unregisterWorkspace(stage); err != nil {
-		warnings = append(warnings, fmt.Errorf(
-			"remove import staging registration: %w", err,
-		))
-	}
-	stageRegistered = false
-	if err := os.RemoveAll(stage); err != nil {
-		warnings = append(warnings, fmt.Errorf(
-			"remove import staging directory: %w", err,
-		))
-	}
+	publication.cleanup(result)
 	for _, duplicate := range duplicates {
-		warnings = append(warnings, fmt.Errorf(
+		addImportWarning(result, fmt.Sprintf(
 			"server name %q is already used by %s; --server cannot choose between them",
 			duplicate.Name,
 			duplicate.Path,
 		))
 	}
-	finalizeImportResult(result, warnings)
-	return result, nil
+	if closeErr != nil {
+		return true, fmt.Errorf("release imported workspace lock: %w", closeErr)
+	}
+	return true, nil
 }
 
 // publishUninitializedImport publishes the stage of a source that declares no
@@ -499,7 +528,8 @@ func publishUninitializedImport(
 	if err := removeGeneratedImportArtifacts(stage); err != nil {
 		return nil, err
 	}
-	if _, err := publishImportStage(stage, target); err != nil {
+	publication, err := publishImportStage(stage, target)
+	if err != nil {
 		return nil, err
 	}
 	result := &Extracted{ImportFacts: ImportFacts{
@@ -521,6 +551,7 @@ func publishUninitializedImport(
 	if initResult != nil {
 		result.Discovery = rebaseDiscovery(initResult.Discovery, stage, target)
 	}
+	publication.cleanup(result)
 	return result, nil
 }
 
@@ -837,6 +868,15 @@ type importPublication struct {
 	inPlace bool
 	// moved lists the top-level entry names moved into target, in move order.
 	moved []string
+}
+
+// Only in-place publication leaves an empty directory at the original path.
+func (p *importPublication) cleanup(result ImportResult) {
+	if p.inPlace {
+		if err := os.Remove(p.stage); err != nil {
+			addImportWarning(result, fmt.Sprintf("remove import staging directory: %v", err))
+		}
+	}
 }
 
 func (p *importPublication) rollback() error {

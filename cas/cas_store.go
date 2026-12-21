@@ -70,7 +70,7 @@ func (s *Store) Close() error {
 // Path reports the filesystem path of a published object. It does not check
 // that the object exists; callers open it through their own filesystem view.
 func (s *Store) Path(digest Digest) string {
-	return filepath.Join(s.directory, filepath.FromSlash(objectPath(digest)))
+	return filepath.Join(s.directory, filepath.FromSlash(ObjectPath(digest)))
 }
 
 func (s *Store) lock() (*fsutil.FileLock, error) {
@@ -86,7 +86,9 @@ func (s *Store) lock() (*fsutil.FileLock, error) {
 	return fsutil.LockOpenedFile(file, true)
 }
 
-func objectPath(digest Digest) string {
+// ObjectPath returns the slash-separated path relative to the store root.
+// Read-only callers can locate an object without creating the store.
+func ObjectPath(digest Digest) string {
 	hex := digest.Hex()
 	return "objects/sha256/" + hex[:2] + "/" + hex
 }
@@ -94,7 +96,7 @@ func objectPath(digest Digest) string {
 // Open verifies the digest as the stream reaches EOF. Discard copied bytes on
 // error.
 func (s *Store) Open(digest Digest) (io.ReadCloser, error) {
-	name := objectPath(digest)
+	name := ObjectPath(digest)
 	info, err := s.root.Lstat(name)
 	if err != nil {
 		return nil, fmt.Errorf("open cas object: %w", err)
@@ -133,7 +135,7 @@ func (s *Store) Walk(visit func(Object) error) error {
 			return nil
 		}
 		digest, err := ParseDigest("sha256:" + filepath.Base(name))
-		if err != nil || filepath.ToSlash(name) != objectPath(digest) {
+		if err != nil || filepath.ToSlash(name) != ObjectPath(digest) {
 			return nil
 		}
 		info, err := entry.Info()
@@ -166,7 +168,7 @@ func (s *Store) Remove(digest Digest) (size int64, resultErr error) {
 }
 
 func (s *Store) removeLocked(digest Digest) (int64, error) {
-	name := objectPath(digest)
+	name := ObjectPath(digest)
 	info, err := s.root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil

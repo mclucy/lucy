@@ -27,7 +27,7 @@ Locking accepts the current contents. After an intentional change, accept the ne
 Lucy keeps captured revisions in the workspace. These copies are not off-machine backups. A missing file can also be recovered from a configured recovery URL; see [Recover and revert files](/file-tracking/recovery).
 
 <Warning>
-  Local revisions can include unaccepted changes and secrets. Do not distribute the entire `.lucy/objects/` directory with a server pack. Lucy does not yet provide an export command.
+  Local revisions can include unaccepted changes and secrets. Do not distribute the entire `.lucy/objects/` directory with a server pack. Use [`lucy export --dry-run`](/commands/export) to review which files you will share.
 </Warning>
 
 Continue with [Track files and accept revisions](/file-tracking/tracking), or see [`lucy file`](/commands/file) for the available commands.

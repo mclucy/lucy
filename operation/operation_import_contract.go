@@ -11,8 +11,8 @@ import (
 	"github.com/mclucy/lucy/workspace/discovery"
 )
 
-// ImportOptions describes one external server source and its target workspace.
-// Directory must be an absolute path that is absent or empty.
+// ImportOptions describes one server source and its target workspace.
+// Publication requires an absolute Directory that is absent or empty.
 type ImportOptions struct {
 	// Source is the archive to import. Local.Path must be absolute; a value
 	// from ParseImportSource is unresolved, so join it with the caller's
@@ -25,6 +25,9 @@ type ImportOptions struct {
 	Expectation   *discovery.Expectation
 	PromptRuntime func(discovery.Result) (*discovery.Installation, error)
 	Trace         *install.Trace
+	// DryRun reads only a Lucy project's index, manifest and lock. It does
+	// not check payload contents, install artifacts or publish a workspace.
+	DryRun bool
 }
 
 // ImportFacts are the workspace facts both import outcomes report.
@@ -58,13 +61,15 @@ type Extracted struct {
 	ImportFacts
 }
 
-// Imported reports an imported tree adopted as a workspace.
+// Imported reports an adopted workspace or a preview of a Lucy project.
 type Imported struct {
 	ImportFacts
 	Minecraft       string             `json:"minecraft"`
 	Product         string             `json:"product"`
 	CoreVersion     string             `json:"core_version"`
 	ManagedPackages int                `json:"managed_packages"`
+	DryRun          bool               `json:"dry_run,omitzero"`
+	Worlds          []string           `json:"worlds,omitempty"`
 	Manifest        *document.Manifest `json:"-"`
 	Lock            *document.Lock     `json:"-"`
 }
@@ -97,11 +102,9 @@ func (r *Imported) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return union.MarshalVariant(enc, "imported", (*wire)(r))
 }
 
-// Import materializes source and publishes the workspace at Directory. A
-// source that declares a loader or ships an installer in its tree gets that
-// installer run in the stage. When a runtime is detected the imported tree is
-// initialized; otherwise the tree is extracted as-is and a warning asks the
-// operator to run `lucy init` once the modpack is set up.
+// Import restores a Lucy project from its lock, or adopts an external server
+// archive. Only external archives use runtime discovery and installer detection.
+// An external tree without a runtime is extracted as-is for later initialization.
 func (s *Service) Import(
 	ctx context.Context,
 	opts ImportOptions,

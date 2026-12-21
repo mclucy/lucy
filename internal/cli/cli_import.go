@@ -26,11 +26,12 @@ import (
 const (
 	flagImportDirectoryName = "directory"
 	flagImportSHA256Name    = "sha256"
+	flagImportDryRunName    = "dry-run"
 )
 
 // importArchiveSuffixes are removed from a source basename before it becomes
 // a directory name.
-var importArchiveSuffixes = []string{".mrpack", ".tar.gz", ".zip"}
+var importArchiveSuffixes = []string{".lucy", ".mrpack", ".tar.gz", ".zip"}
 
 func NewImportCommand(
 	contracts *JSONContracts,
@@ -41,12 +42,10 @@ func NewImportCommand(
 		Use:   "import <source>",
 		Short: help.ImportShort,
 		Args:  cobra.ExactArgs(1),
-		Long: "Create a workspace from a server archive, a direct archive URL, or a " +
-			"modpack on Modrinth or CurseForge. Modpacks are named by identifier " +
-			"(modrinth:<slug>[@<version>], curseforge:<slug-or-id>[@<file-id>]) or by " +
-			"project page URL. CurseForge sources need a CurseForge API key in the " +
-			"curseforge.api_key setting.",
-		Example: "  lucy import ./server-pack.zip\n" +
+		Long:  help.ImportLong,
+		Example: "  lucy import ./survival.lucy --dry-run\n" +
+			"  lucy import ./survival.lucy -d survival\n" +
+			"  lucy import ./server-pack.zip\n" +
 			"  lucy import https://example.com/packs/server.mrpack\n" +
 			"  lucy import modrinth:all-the-mods\n" +
 			"  lucy import modrinth:all-the-mods@1.2.0\n" +
@@ -59,6 +58,8 @@ func NewImportCommand(
 	addServerExpectationFlags(cmd, importRecordText)
 	cmd.Flags().String(flagImportSHA256Name, "",
 		"Expected SHA-256 of the source archive, as 64 hexadecimal characters")
+	cmd.Flags().Bool(flagImportDryRunName, false,
+		"Preview a .lucy project's index and documents without installing or creating a workspace")
 	cmd.ValidArgsFunction = func(
 		cmd *cobra.Command,
 		args []string,
@@ -187,6 +188,7 @@ func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operatio
 		MCDRVersion: mcdrVersion,
 		SHA256:      sha,
 		Expectation: expectation,
+		DryRun:      flagBool(cmd, flagImportDryRunName),
 	}, nil
 }
 
@@ -273,11 +275,22 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 		fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
 		writeImportFindings(w, result.ImportFacts)
 	case *operation.Imported:
-		fmt.Fprintf(w, "Imported %s into %s\n", result.Name,
-			displayCreatePath(result.Workspace, inv.Directory))
+		target := displayCreatePath(result.Workspace, inv.Directory)
+		if result.DryRun {
+			fmt.Fprintf(w, "Would import %s into %s\n", result.Name, target)
+			fmt.Fprintln(w, "  Preview only: read the index and project documents, not the file payloads.")
+			fmt.Fprintln(w, "  No workspace was created or installed.")
+		} else {
+			fmt.Fprintf(w, "Imported %s into %s\n", result.Name, target)
+		}
 		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
-		fmt.Fprintf(w, "  Files: %d server, %d client files skipped\n",
-			result.ServerFiles, result.SkippedClient)
+		if result.Format == "lucy" {
+			fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
+			fmt.Fprintf(w, "  Worlds: %s\n", archiveWorlds(result.Worlds))
+		} else {
+			fmt.Fprintf(w, "  Files: %d server, %d client files skipped\n",
+				result.ServerFiles, result.SkippedClient)
+		}
 		fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
 		writeImportFindings(w, result.ImportFacts)
 	}
