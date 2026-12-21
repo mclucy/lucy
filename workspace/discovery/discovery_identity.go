@@ -499,6 +499,15 @@ func (i *Installation) SetCore(path string) {
 	}
 }
 
+// AbsoluteCorePath resolves the core evidence against the observed workspace.
+// An entry point alone does not prove which file is the core.
+func (i *Installation) AbsoluteCorePath(root string) string {
+	if i.CorePath == "" || filepath.IsAbs(i.CorePath) {
+		return i.CorePath
+	}
+	return filepath.Join(root, i.CorePath)
+}
+
 // AddFile unions a member by path. A dependency member upgrades to an entry
 // point when the same identity explicitly launches it; an existing entry point
 // never downgrades.

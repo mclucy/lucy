@@ -11,11 +11,13 @@ func TestProjectSearchResponseToSearchResults(t *testing.T) {
 	resp := &projectSearchResponse{
 		Result: []hangarProject{
 			{
+				ID: 42,
 				Namespace: hangarProjectNamespace{
 					Owner: "HelpChat", Slug: "PlaceholderAPI",
 				},
 			},
 			{
+				ID: 43,
 				Namespace: hangarProjectNamespace{
 					Owner: "Alfie51m", Slug: "PronounsMC",
 				},
@@ -48,11 +50,8 @@ func TestProjectSearchResponseToSearchResults(t *testing.T) {
 	if ref.LookupPath() != "HelpChat/PlaceholderAPI" {
 		t.Fatalf("expected owner-aware lookup path, got %s", ref.LookupPath())
 	}
-	if ref.CanonicalName() != "placeholderapi" {
-		t.Fatalf(
-			"expected canonical project name placeholderapi, got %s",
-			ref.CanonicalName(),
-		)
+	if item := results.Items[0]; item.ProjectID != "42" || item.Reference != "hangar:HelpChat/PlaceholderAPI" {
+		t.Fatalf("expected the project ID and owner-qualified reference, got %+v", item)
 	}
 }
 

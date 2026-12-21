@@ -35,13 +35,6 @@ func (p *Provider) Candidates(
 	if err != nil {
 		return nil, err
 	}
-	if resolved.ID <= 0 {
-		return nil, fmt.Errorf(
-			"%w: project %s has no numeric identity",
-			ErrInvalidAPIResponse,
-			project,
-		)
-	}
 	versions, err := p.listProjectVersions(ctx, resolved)
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
 	documentpkg "github.com/mclucy/lucy/document"
@@ -1136,50 +1137,47 @@ func TestImportReviewPropertyMetadata(t *testing.T) {
 	}
 }
 
-// TestKeepRequiredModsKeepsProviderRequirements checks that a candidate stays
-// when a kept file requires its project through provider metadata, that a
-// promoted candidate keeps its own requirement, and that an incompatible
-// relation keeps nothing.
-func TestKeepRequiredModsKeepsProviderRequirements(t *testing.T) {
-	dependency := func(id string, kind catalog.DependencyRole) upstream.ProjectDependency {
-		return upstream.ProjectDependency{
-			Provider:  catalog.ProviderModrinth,
-			ProjectID: id,
-			Role:      kind,
-		}
+func TestImportRemovesOnlyModsExcludedByPackLoader(t *testing.T) {
+	service := newInitializeTestService(t)
+	stage := t.TempDir()
+	mods := filepath.Join(stage, "mods")
+	const client = `{"schemaVersion":1,"id":"client","version":"1.0.0","environment":"client"}`
+	writeInitializeTestJar(t, filepath.Join(mods, "client.jar"), map[string]string{
+		"fabric.mod.json": client,
+	})
+	writeInitializeTestJar(t, filepath.Join(mods, "server.jar"), map[string]string{
+		"fabric.mod.json": `{"schemaVersion":1,"id":"server","version":"1.0.0"}`,
+	})
+	writeInitializeTestJar(t, filepath.Join(mods, "unknown.jar"), map[string]string{
+		"data.txt": "no descriptor",
+	})
+	// Quilt selects its own descriptor first. A parse error does not give
+	// the Fabric descriptor authority to exclude the file.
+	writeInitializeTestJar(t, filepath.Join(mods, "broken.jar"), map[string]string{
+		"quilt.mod.json":  "{",
+		"fabric.mod.json": client,
+	})
+
+	removed, _, err := service.removeClientOnlyMods(
+		t.Context(),
+		stage,
+		catalog.EcosystemQuilt,
+		"1.21.1",
+		new(artifact.Analyses),
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
-	clientMod := projectKey(catalog.ProviderModrinth, "client-mod")
-	files := []importModFile{
-		{
-			path:    "mods/server.jar",
-			kept:    true,
-			project: projectKey(catalog.ProviderModrinth, "server"),
-			dependencies: []upstream.ProjectDependency{
-				dependency("library", catalog.DependencyRequired),
-				dependency("client-mod", catalog.DependencyIncompatible),
-			},
-		},
-		{
-			path:    "mods/library.jar",
-			project: projectKey(catalog.ProviderModrinth, "library"),
-			dependencies: []upstream.ProjectDependency{
-				dependency("nested", catalog.DependencyRequired),
-			},
-		},
-		{
-			path:    "mods/nested.jar",
-			project: projectKey(catalog.ProviderModrinth, "nested"),
-		},
-		{
-			path:    "mods/client-mod.jar",
-			project: clientMod,
-		},
+	if !slices.Equal(removed, []string{"mods/client.jar"}) {
+		t.Errorf("removed = %v, want only mods/client.jar", removed)
 	}
-	keepRequiredMods(files)
-	for _, file := range files {
-		want := file.project != clientMod
-		if file.kept != want {
-			t.Errorf("%s kept = %v, want %v", file.path, file.kept, want)
+	if _, err := os.Stat(filepath.Join(mods, "client.jar")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("client.jar should be absent, stat error: %v", err)
+	}
+	for _, name := range []string{"server.jar", "unknown.jar", "broken.jar"} {
+		if _, err := os.Stat(filepath.Join(mods, name)); err != nil {
+			t.Errorf("expected to keep %s: %v", name, err)
 		}
 	}
 }

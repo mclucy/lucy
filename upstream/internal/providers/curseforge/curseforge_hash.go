@@ -394,18 +394,6 @@ func (p *Provider) fillReleases(
 			))
 			continue
 		}
-		if mod.Slug == "" {
-			failFingerprint(
-				results,
-				indexByFingerprint,
-				fingerprint,
-				fmt.Errorf(
-					"curseforge: project %d has no slug",
-					file.ModId,
-				),
-			)
-			continue
-		}
 		release := p.releaseFromCurseForgeFile(&mod, &file)
 		for _, i := range indexByFingerprint[fingerprint] {
 			results[i] = upstream.ArtifactReleaseLookup{
@@ -478,8 +466,7 @@ func (p *Provider) releaseFromCurseForgeFile(
 	gameVersions, loaders := splitGameVersions(file.GameVersions)
 	return upstream.Release{
 		Ref: catalog.VersionedRef{
-			Name:      catalog.Name(mod.Slug),
-			Provider:  p.Provider(),
+			Ref:       mod.project(p.Provider()).Ref,
 			Ecosystem: platformFromCurseForgeFile(mod, file),
 			Version:   version.Version(file.DisplayName),
 		},

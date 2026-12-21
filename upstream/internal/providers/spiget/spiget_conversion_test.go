@@ -25,8 +25,8 @@ func TestSearchResponseToSearchResults(t *testing.T) {
 	if len(results.Items) != 2 {
 		t.Fatalf("expected 2 projects, got %d", len(results.Items))
 	}
-	if results.Items[0].ProjectName != "6245" {
-		t.Fatalf("expected numeric resource identity, got %q", results.Items[0].ProjectName)
+	if item := results.Items[0]; item.Reference != "spiget:6245" || item.ProjectID != "6245" {
+		t.Fatalf("expected numeric resource identity, got %+v", item)
 	}
 	if results.Items[0].Title != "PlaceholderAPI" {
 		t.Fatalf("expected display title PlaceholderAPI, got %q", results.Items[0].Title)

@@ -31,12 +31,7 @@ type serverProductRoute struct {
 		*upstream.ServerProductResolution,
 		string,
 	) error
-	// identify matches a core digest against the published builds.
-	identify func(
-		context.Context,
-		version.Version,
-		string,
-	) (version.Version, bool, error)
+	recognizer upstream.BuildRecognizer
 }
 
 // serverProductRoutes binds every supported server product to its resolution
@@ -61,15 +56,24 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 		server.ProductPaper: {
 			latestMinecraft: r.latestPaperMinecraft,
 			resolve:         r.resolvePaper,
-			identify:        r.identifyPaperBuild,
+			recognizer: upstream.BuildRecognizer{
+				Algorithm: "sha256",
+				Match:     r.identifyPaperBuild,
+			},
 		},
 		server.ProductFolia: {
-			identify: r.identifyFoliaBuild,
+			recognizer: upstream.BuildRecognizer{
+				Algorithm: "sha256",
+				Match:     r.identifyFoliaBuild,
+			},
 		},
 		server.ProductPurpur: {
 			latestMinecraft: r.latestPurpurMinecraft,
 			resolve:         r.resolvePurpur,
-			identify:        r.identifyPurpurBuild,
+			recognizer: upstream.BuildRecognizer{
+				Algorithm: "md5",
+				Match:     r.identifyPurpurBuild,
+			},
 		},
 	}
 	for product, metaProvider := range r.loaders {
@@ -105,22 +109,9 @@ func (r *Router) LatestMinecraftVersion(
 	return route.latestMinecraft(ctx)
 }
 
-// IdentifyBuild matches an installed core digest against the published builds
-// of its server product.
-func (r *Router) IdentifyBuild(
-	ctx context.Context,
-	product server.Product,
-	minecraft version.Version,
-	digest string,
-) (version.Version, bool, error) {
-	route, ok := r.routes[product]
-	if !ok || route.identify == nil {
-		return "", false, fmt.Errorf(
-			"server product %q has no build identification",
-			product,
-		)
-	}
-	return route.identify(ctx, minecraft, digest)
+// BuildRecognizer selects a capability without contacting the provider.
+func (r *Router) BuildRecognizer(product server.Product) upstream.BuildRecognizer {
+	return r.routes[product].recognizer
 }
 
 // CoreModules reports the descriptor modules the server core artifact ships.

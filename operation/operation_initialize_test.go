@@ -19,7 +19,6 @@ import (
 	logpkg "github.com/mclucy/lucy/log"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream"
-	versionpkg "github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
 	"go.yaml.in/yaml/v4"
@@ -44,13 +43,8 @@ func (initializeTestSource) HashLookups() []upstream.HashLookup {
 	return nil
 }
 
-func (initializeTestSource) IdentifyBuild(
-	context.Context,
-	serverpkg.Product,
-	versionpkg.Version,
-	string,
-) (versionpkg.Version, bool, error) {
-	return versionpkg.Unknown, false, nil
+func (initializeTestSource) BuildRecognizer(serverpkg.Product) upstream.BuildRecognizer {
+	return upstream.BuildRecognizer{}
 }
 
 func (initializeTestSource) ResolveArtifactsByHash(

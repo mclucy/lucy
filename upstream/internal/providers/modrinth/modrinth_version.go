@@ -6,23 +6,13 @@ import (
 	"fmt"
 
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/internal/providers/retry"
 )
 
-var (
-	ErrNoVersion = errors.New("modrinth version not found")
-	ErrNoProject = errors.New("modrinth project not found")
-)
+var ErrNoVersion = errors.New("modrinth version not found")
 
-// listVersions has a known crash risk: this path has caused segmentation faults.
 func (p *Provider) listVersions(
-	ctx context.Context,
-	slug catalog.Name,
-) ([]*versionResponse, error) {
-	return withProjectNameFallback(ctx, slug, p.fetchVersions)
-}
-
-func (p *Provider) fetchVersions(
 	ctx context.Context,
 	slug catalog.Name,
 ) ([]*versionResponse, error) {
@@ -31,7 +21,7 @@ func (p *Provider) fetchVersions(
 		ctx,
 		versionsUrl(slug),
 		&out,
-		ErrNoProject,
+		upstream.ErrProjectNotFound,
 	); err != nil {
 		return nil, err
 	}

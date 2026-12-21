@@ -211,9 +211,21 @@ func importTarget(inv *Invocation, explicit string, source operation.ImportSourc
 	return filepath.Join(inv.Directory, slug), nil
 }
 
-// importSlug derives a directory name from a source basename.
+// A provider project is a literal ID, not an archive filename.
 func importSlug(source operation.ImportSource) (string, error) {
-	base := importSourceBase(source)
+	var base string
+	switch source := source.(type) {
+	case operation.Pack:
+		if source.Project != "." && filepath.IsLocal(source.Project) && filepath.Base(source.Project) == source.Project {
+			return source.Project, nil
+		}
+	case operation.Local:
+		base = filepath.Base(source.Path)
+	case operation.URL:
+		if parsed, err := url.Parse(source.URL); err == nil {
+			base = path.Base(parsed.Path)
+		}
+	}
 	for _, suffix := range importArchiveSuffixes {
 		if len(base) > len(suffix) && strings.EqualFold(base[len(base)-len(suffix):], suffix) {
 			base = base[:len(base)-len(suffix)]
@@ -225,24 +237,6 @@ func importSlug(source operation.ImportSource) (string, error) {
 	}
 	return "", fmt.Errorf("cannot derive a directory name from %s; pass --%s",
 		source.String(), flagImportDirectoryName)
-}
-
-func importSourceBase(source operation.ImportSource) string {
-	switch source := source.(type) {
-	case operation.Local:
-		return filepath.Base(source.Path)
-	case operation.URL:
-		parsed, err := url.Parse(source.URL)
-		if err != nil {
-			return ""
-		}
-		if base := path.Base(parsed.Path); base != "/" && base != "." {
-			return base
-		}
-	case operation.Pack:
-		return source.Project
-	}
-	return ""
 }
 
 func validImportSHA256(value string) bool {

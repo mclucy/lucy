@@ -2,89 +2,22 @@ package spiget
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
+	"github.com/mclucy/lucy/upstream"
 )
 
-// resolveResourceByProjectName resolves a resource for identity lookups such
-// as info and build listing. It keeps the lenient single-search-hit fallback
-// that explicit installs do not use.
-func (p *Provider) resolveResourceByProjectName(
-	ctx context.Context,
-	name catalog.Name,
-) (*resourceResponse, error) {
-	resource, err := p.resolveCatalogueResource(ctx, name)
-	if err == nil {
-		return resource, nil
-	}
-	if !errors.Is(err, ErrNoProject) {
-		return nil, err
-	}
-	// A lone search hit is accepted even when its name differs slightly; one
-	// result cannot be confused with another project.
-	results, err := p.searchResources(ctx, name.String())
-	if err != nil {
-		return nil, err
-	}
-	if len(results) == 1 && results[0].ID > 0 {
-		return p.getResource(ctx, results[0].ID)
-	}
-	return nil, ErrNoProject
-}
-
-// resolveCatalogueResource resolves the explicit identity a package request
-// carries. A numeric resource ID is the only stable, installable identity. A
-// display name is accepted only when exactly one resource matches it, because
-// SpigotMC publishes distinct resources under identical names.
+// Spiget identifies resources by numeric ID. Resource titles are not unique.
 func (p *Provider) resolveCatalogueResource(
 	ctx context.Context,
 	name catalog.Name,
 ) (*resourceResponse, error) {
-	if id, ok := parseNumericResourceID(name); ok {
-		return p.getResource(ctx, id)
+	id, ok := parseNumericResourceID(name)
+	if !ok {
+		return nil, fmt.Errorf("spiget: %w: use a numeric resource ID", upstream.ErrProjectNotFound)
 	}
-	results, err := p.searchResources(ctx, name.String())
-	if err != nil {
-		return nil, err
-	}
-	wanted := input.UnicodeSlug(name.String())
-	matches := make([]resourceResponse, 0, 1)
-	seen := make(map[int64]struct{}, len(results))
-	for _, candidate := range results {
-		if candidate.ID <= 0 {
-			continue
-		}
-		if _, duplicate := seen[candidate.ID]; duplicate {
-			continue
-		}
-		if input.UnicodeSlug(candidate.Name) != wanted &&
-			!strings.EqualFold(candidate.Name, name.String()) {
-			continue
-		}
-		seen[candidate.ID] = struct{}{}
-		matches = append(matches, candidate)
-	}
-	switch len(matches) {
-	case 0:
-		return nil, ErrNoProject
-	case 1:
-		return p.getResource(ctx, matches[0].ID)
-	}
-	ids := make([]string, 0, len(matches))
-	for _, match := range matches {
-		ids = append(ids, strconv.FormatInt(match.ID, 10))
-	}
-	return nil, fmt.Errorf(
-		"%w: %q matches resources %s; use one Spiget resource ID",
-		ErrAmbiguousProject,
-		name,
-		strings.Join(ids, ", "),
-	)
+	return p.getResource(ctx, id)
 }
 
 // downloadCapabilityError reports why a resource cannot provide a pinned

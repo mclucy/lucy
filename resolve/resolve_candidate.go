@@ -72,7 +72,7 @@ func decideCandidate(
 				reject(RejectedFilePattern{Pattern: requirement.FilePattern})
 			}
 		} else if candidate.FileRole != upstream.FilePrimary &&
-			(request.previousFileID == "" || candidate.FileID != request.previousFileID) {
+			(request.previous == nil || !candidate.SamePublishedFile(&request.previous.Artifact)) {
 			// Only the primary file answers an unconstrained requirement. The
 			// lock records the file an earlier resolution or adoption chose,
 			// and that variant must stay eligible so a later resolution does
@@ -102,8 +102,9 @@ func orderCandidates(
 		return ordered[i].PublishedAt.After(ordered[j].PublishedAt)
 	})
 	if pin != nil {
-		for i, candidate := range ordered {
-			if candidate.ReleaseID == pin.ReleaseID && candidate.FileID == pin.FileID {
+		for i := range ordered {
+			if ordered[i].SamePublishedFile(&pin.Artifact) {
+				candidate := ordered[i]
 				copy(ordered[1:i+1], ordered[:i])
 				ordered[0] = candidate
 				break

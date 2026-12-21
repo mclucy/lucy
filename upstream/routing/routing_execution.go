@@ -29,12 +29,6 @@ func (r *Router) SearchMany(
 	for i, provider := range providers {
 		wg.Go(func() {
 			res, err := provider.Search(ctx, query)
-			if err == nil && len(res.Items) == 0 {
-				err = fmt.Errorf(
-					"no projects found for \"%s\"",
-					query.Keyword,
-				)
-			}
 			if err != nil {
 				failures[i] = upstream.ProviderError{
 					Provider: provider.Provider(),
@@ -62,9 +56,9 @@ func (r *Router) SearchMany(
 	return successful, providerErrors
 }
 
-// GetInfoFirstSuccess executes info on all providers in parallel and returns
-// the first successful result. Ref.Provider records the provider that answered.
-func (r *Router) GetInfoFirstSuccess(
+// LookupInfo accepts an unqualified reference only when exactly one provider
+// answers. A failed lookup cannot establish that the other hits are unique.
+func (r *Router) LookupInfo(
 	ctx context.Context,
 	providers []upstream.Registry,
 	ref catalog.Ref,
@@ -75,36 +69,55 @@ func (r *Router) GetInfoFirstSuccess(
 	if err := ctx.Err(); err != nil {
 		return upstream.Info{}, nil, err
 	}
-	infos := make(chan upstream.Info, len(providers))
-	failures := make(chan upstream.ProviderError, len(providers))
-	for _, provider := range providers {
-		go func(provider upstream.Registry) {
-			metadata, err := provider.Info(ctx, ref)
-			if err != nil {
-				failures <- upstream.ProviderError{
-					Provider: provider.Provider(),
-					Err:      fmt.Errorf("information failed: %w", err),
-				}
-				return
-			}
-			infos <- upstream.Info{
-				Ref:      catalog.Ref{Name: ref.Name, Provider: provider.Provider()},
-				Metadata: metadata,
-			}
-		}(provider)
+	type answer struct {
+		info upstream.Info
+		err  error
 	}
-	providerErrors := make([]upstream.ProviderError, 0, len(providers))
-	for pending := len(providers); pending > 0; pending-- {
-		select {
-		case info := <-infos:
-			return info, providerErrors, nil
-		case providerErr := <-failures:
-			providerErrors = append(providerErrors, providerErr)
-		case <-ctx.Done():
-			return upstream.Info{}, providerErrors, ctx.Err()
+	answers := make([]answer, len(providers))
+	var wg sync.WaitGroup
+	for i, provider := range providers {
+		wg.Go(func() {
+			answers[i].info, answers[i].err = provider.Info(ctx, ref)
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return upstream.Info{}, nil, err
+	}
+	var match upstream.Info
+	var failures []upstream.ProviderError
+	var references []string
+	for i, answer := range answers {
+		switch {
+		case errors.Is(answer.err, upstream.ErrProjectNotFound):
+			continue
+		case answer.err != nil:
+			failures = append(failures, upstream.ProviderError{
+				Provider: providers[i].Provider(),
+				Err:      answer.err,
+			})
+		case match.ProjectID == "":
+			match = answer.info
+		default:
+			if references == nil {
+				references = append(references, match.Ref.String())
+			}
+			references = append(references, answer.info.Ref.String())
 		}
 	}
-	return upstream.Info{}, providerErrors, joinProviderErrors(providerErrors)
+	switch {
+	case len(references) != 0:
+		return upstream.Info{}, failures, &upstream.AmbiguousProjectError{
+			Name:       ref.Name,
+			References: references,
+		}
+	case len(failures) != 0:
+		return upstream.Info{}, failures, joinProviderErrors(failures)
+	case match.ProjectID == "":
+		return upstream.Info{}, nil, fmt.Errorf("%w: %s", upstream.ErrProjectNotFound, ref)
+	default:
+		return match, nil, nil
+	}
 }
 
 // ResolveArtifactByHash resolves one artifact's canonical upstream release.
@@ -130,9 +143,6 @@ func (r *Router) ResolveArtifactsByHash(
 }
 
 func joinProviderErrors(providerErrors []upstream.ProviderError) error {
-	if len(providerErrors) == 0 {
-		return ErrNoProviderSucceeded
-	}
 	joined := make([]error, len(providerErrors))
 	for i, providerErr := range providerErrors {
 		joined[i] = providerErr

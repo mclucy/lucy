@@ -238,20 +238,26 @@ func (l *Lock) MergeBytes(existing []byte) ([]byte, error) {
 	return MergeYAML(existing, l)
 }
 
-// LookupReference expands a bare name against the package names in this lock.
-// It returns an empty string when no package matches and an error when the
-// name is ambiguous.
-func (l *Lock) LookupReference(input string) (string, error) {
-	var match string
-	for _, pkg := range l.Packages {
-		if pkg.Artifact.ProjectID != input {
-			continue
+// LookupReference qualifies a bare project name only when the selected scope
+// binds it to one project. An empty ref means the lock has no such name.
+func (l *Lock) LookupReference(name string, ecosystem catalog.Ecosystem) (catalog.Ref, error) {
+	var match *Package
+	for i := range l.Packages {
+		pkg := &l.Packages[i]
+		for ref := range pkg.ProjectReferences(ecosystem) {
+			if ref.Name.String() != name {
+				continue
+			}
+			if match != nil && !match.SameProject(pkg) {
+				return catalog.Ref{}, fmt.Errorf("ambiguous package name %q: %s/%s:%s and %s/%s:%s",
+					name, match.Ecosystem, match.Provider, match.ProjectID, pkg.Ecosystem, pkg.Provider, pkg.ProjectID)
+			}
+			match = pkg
+			break
 		}
-		ref := pkg.Artifact.Provider.String() + ":" + pkg.Artifact.ProjectID
-		if match != "" && match != ref {
-			return "", fmt.Errorf("ambiguous package name %q", input)
-		}
-		match = ref
 	}
-	return match, nil
+	if match == nil {
+		return catalog.Ref{}, nil
+	}
+	return catalog.Ref{Provider: match.Provider, Name: catalog.Name(name)}, nil
 }

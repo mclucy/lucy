@@ -69,27 +69,22 @@ func (p *Provider) Search(
 	return search.ToSearchResults(p.Provider()), nil
 }
 
-// ServerSideByName reports no side labels; CurseForge publishes none.
-func (p *Provider) ServerSideByName(
-	context.Context,
-	string,
-) (upstream.ProjectServerSide, bool, error) {
-	return upstream.ProjectServerSide{}, false, nil
-}
-
 func (p *Provider) Info(
 	ctx context.Context,
 	ref catalog.Ref,
-) (catalog.Metadata, error) {
-	mod, err := p.resolveSlug(ctx, ref.Name)
+) (upstream.Info, error) {
+	mod, err := p.resolveMod(ctx, ref.Name, modsClassId)
 	if err != nil {
-		return catalog.Metadata{}, err
+		return upstream.Info{}, err
 	}
 	description, err := p.getModDescription(ctx, mod.ID)
 	if err != nil {
-		return catalog.Metadata{}, err
+		return upstream.Info{}, err
 	}
-	return rawProjectInformation{
-		mod: mod, description: description,
-	}.ToProjectInformation(), nil
+	return upstream.Info{
+		Project: mod.project(p.Provider()),
+		Metadata: rawProjectInformation{
+			mod: mod, description: description,
+		}.ToProjectInformation(),
+	}, nil
 }

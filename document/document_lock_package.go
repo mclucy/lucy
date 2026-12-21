@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json/jsontext"
 	"fmt"
+	"iter"
 	"path/filepath"
 	"slices"
 
@@ -211,6 +212,39 @@ func (p Package) Requirements() []RequirementBinding {
 	case Ambient:
 	}
 	return nil
+}
+
+// ProjectReferences yields the provider ID and the literal requirements bound
+// to this pin. An unspecified ecosystem includes both server and wrapper pins.
+func (p *Package) ProjectReferences(ecosystem catalog.Ecosystem) iter.Seq[catalog.Ref] {
+	return func(yield func(catalog.Ref) bool) {
+		if ecosystem != catalog.EcosystemUnspecified &&
+			(p.Ecosystem != ecosystem || (p.Environment == server.EnvironmentMCDR) != (ecosystem == catalog.EcosystemMCDR)) {
+			return
+		}
+		if !p.Provider.IsPackageRegistry() {
+			return
+		}
+		if p.ProjectID != "" && !yield(catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)}) {
+			return
+		}
+		for _, binding := range p.Requirements() {
+			provider, name, err := ParseReference(binding.Reference)
+			if err != nil || provider != p.Provider || name == p.ProjectID {
+				continue
+			}
+			if !yield(catalog.Ref{Provider: provider, Name: catalog.Name(name)}) {
+				return
+			}
+		}
+	}
+}
+
+// SameProject distinguishes separate installations of one upstream project
+// while allowing several files from one project in the same environment.
+func (p *Package) SameProject(other *Package) bool {
+	return p.Environment == other.Environment && p.Ecosystem == other.Ecosystem &&
+		p.Provider == other.Provider && p.ProjectID == other.ProjectID
 }
 
 func (p Package) dependency() (Dependency, bool) {

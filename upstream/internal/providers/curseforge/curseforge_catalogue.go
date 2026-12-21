@@ -29,6 +29,9 @@ func (p *Provider) Candidates(ctx context.Context, project, minecraft string, lo
 			return nil, err
 		}
 		for _, f := range page {
+			if f.ModId != id {
+				return nil, fmt.Errorf("curseforge: project %d returned file %d for project %d", id, f.ID, f.ModId)
+			}
 			if seen[f.ID] {
 				continue
 			}

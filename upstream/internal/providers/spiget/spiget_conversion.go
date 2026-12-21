@@ -28,16 +28,19 @@ func (s searchResponse) ToSearchResults(source catalog.Provider) upstream.Search
 
 // SearchHit exposes one Spiget resource under its numeric identity.
 func (r resourceResponse) SearchHit(source catalog.Provider) (upstream.SearchResult, bool) {
-	if r.ID <= 0 || r.Name == "" {
+	if r.ID <= 0 {
 		return upstream.SearchResult{}, false
 	}
-	return upstream.SearchResult{
-		ProjectName: strconv.FormatInt(r.ID, 10),
-		Provider:    source,
-		Title:       r.Name,
-		Description: r.Tag,
-		Downloads:   r.Downloads,
-	}, true
+	item := upstream.NewSearchResult(r.project(source))
+	item.Title = r.Name
+	item.Description = r.Tag
+	item.Downloads = r.Downloads
+	return item, true
+}
+
+func (r *resourceResponse) project(source catalog.Provider) catalog.Project {
+	id := strconv.FormatInt(r.ID, 10)
+	return catalog.NewProject(source, id, id)
 }
 
 func (r resourceResponse) ToProjectInformation() catalog.Metadata {

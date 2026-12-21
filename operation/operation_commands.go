@@ -158,16 +158,11 @@ func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosy
 	provider, name := request.Provider, string(request.Name)
 	if provider == catalog.ProviderUnspecified {
 		if old != nil {
-			ref, err := old.LookupReference(name)
+			ref, err := old.LookupReference(name, ecosystem)
 			if err != nil {
 				return "", "", err
 			}
-			if ref != "" {
-				provider, name, err = documentpkg.ParseReference(ref)
-				if err != nil {
-					return "", "", err
-				}
-			}
+			provider = ref.Provider
 		}
 		if provider == catalog.ProviderUnspecified {
 			provider = catalog.ProviderModrinth

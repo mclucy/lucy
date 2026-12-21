@@ -2,11 +2,11 @@ package curseforge
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
+	"github.com/mclucy/lucy/upstream"
 )
 
 // lookupBatchSize bounds one array-lookup request. CurseForge documents no cap
@@ -21,56 +21,61 @@ func (p *Provider) resolveProjectID(
 	ctx context.Context,
 	project string,
 ) (int32, error) {
-	if id, err := strconv.ParseInt(project, 10, 32); err == nil {
-		return int32(id), nil
+	if id, ok := numericModID(project); ok {
+		return id, nil
 	}
-	mod, err := p.resolveSlug(ctx, catalog.Name(project))
+	mod, err := p.resolveSlugInClass(ctx, catalog.Name(project), modsClassId)
 	if err != nil {
 		return 0, err
 	}
 	return mod.ID, nil
 }
 
-// resolveSlug resolves a project slug to its mod data. CurseForge has no
-// get-by-slug endpoint, so it searches by slug and requires an exact match.
-// The written spelling is tried before its separator variants, so a project
-// whose slug itself contains underscores is not rewritten away.
-// Docs: https://docs.curseforge.com/rest-api/#search-mods
-func (p *Provider) resolveSlug(
-	ctx context.Context,
-	slug catalog.Name,
-) (*modResponse, error) {
-	return resolveProjectCandidates(ctx, slug, func(
-		ctx context.Context,
-		slug catalog.Name,
-	) (*modResponse, error) {
-		return p.resolveSlugInClass(ctx, slug, modsClassId)
-	})
+func numericModID(name string) (int32, bool) {
+	id, err := strconv.ParseUint(name, 10, 31)
+	return int32(id), err == nil && id > 0
 }
 
-// resolveProjectCandidates tries each spelling of a written slug until a
-// lookup answers. The exact spelling goes first; a provider error other than a
-// miss stops the search, and the written spelling's error reports the failure.
-func resolveProjectCandidates[T any](
+func (p *Provider) resolveMod(ctx context.Context, name catalog.Name, classID int) (*modResponse, error) {
+	if id, ok := numericModID(name.String()); ok {
+		return p.getModById(ctx, id)
+	}
+	return p.resolveSlugInClass(ctx, name, classID)
+}
+
+// CurseForge only exposes slug lookup through search. A single hit with
+// a different slug is still a miss.
+func (p *Provider) resolveSlugInClass(
 	ctx context.Context,
 	slug catalog.Name,
-	lookup func(context.Context, catalog.Name) (T, error),
-) (T, error) {
-	var zero T
-	var miss error
-	for i, candidate := range input.ProjectNameCandidates(slug.String()) {
-		value, err := lookup(ctx, candidate)
-		if err == nil {
-			return value, nil
-		}
-		if i == 0 {
-			miss = err
-		}
-		if !errors.Is(err, ErrProjectNotFound) {
-			return zero, err
-		}
+	classID int,
+) (*modResponse, error) {
+	var resp searchResponse
+	if err := p.get(ctx, slugSearchUrlForClass(slug, classID), &resp); err != nil {
+		return nil, err
 	}
-	return zero, miss
+	return resp.exactSlug(slug)
+}
+
+func (s *searchResponse) exactSlug(slug catalog.Name) (*modResponse, error) {
+	var match *modResponse
+	for i := range s.Data {
+		mod := &s.Data[i]
+		if mod.Slug != slug.String() {
+			continue
+		}
+		if mod.ID <= 0 {
+			return nil, fmt.Errorf("curseforge: project %q has no numeric ID", slug)
+		}
+		if match != nil && match.ID != mod.ID {
+			return nil, fmt.Errorf("curseforge: ambiguous slug %q; use a numeric project ID", slug)
+		}
+		match = mod
+	}
+	if match == nil {
+		return nil, fmt.Errorf("curseforge: %w: %s", upstream.ErrProjectNotFound, slug)
+	}
+	return match, nil
 }
 
 // Docs: https://docs.curseforge.com/rest-api/#get-mod
@@ -81,7 +86,13 @@ func (p *Provider) getModById(
 	u := modUrl(modId)
 	var resp modDataResponse
 	if err := p.get(ctx, u, &resp); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("curseforge: %w: %d", upstream.ErrProjectNotFound, modId)
+		}
 		return nil, err
+	}
+	if resp.Data.ID != modId {
+		return nil, fmt.Errorf("curseforge: expected project %d, got %d", modId, resp.Data.ID)
 	}
 	return &resp.Data, nil
 }

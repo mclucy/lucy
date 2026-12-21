@@ -17,6 +17,8 @@ Precedence follows that order. Coverage counts readable entry points, payloads, 
 
 Workspace observation assembles local observations of installations, environment wrappers, declarations, and package files. Reselection refreshes package observations; upstream identification must be repeated afterward.
 
+Runtime discovery and `status` use local evidence only. When adoption needs an exact build, initialization passes evidence from the selected installation to an injected build recognizer. The provider chooses the digest and matches it against its published builds. Local code reads the files. An unsupported product, a lookup with no matching build, and a provider failure are distinct outcomes. Package hash identification is a separate operation.
+
 Package descriptors provide local module metadata. Observation keeps distinct paths when two JARs declare one identity. Adoption selects one descriptor per file; a file stays unmanaged when descriptors conflict, are client-only or unreadable, name an ecosystem the server does not load, or have no upstream identity.
 
 ## Paper-family detection

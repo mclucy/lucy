@@ -7,10 +7,9 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/log"
-	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream"
-	"github.com/mclucy/lucy/version"
+	"github.com/mclucy/lucy/workspace/identify"
 )
 
 // Source is the configured routing capability that workspace operations
@@ -24,12 +23,7 @@ type Source interface {
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error)
 	HashLookups() []upstream.HashLookup
-	IdentifyBuild(
-		ctx context.Context,
-		product server.Product,
-		minecraft version.Version,
-		digest string,
-	) (version.Version, bool, error)
+	identify.BuildSource
 	ResolveArtifactsByHash(
 		ctx context.Context,
 		artifacts []upstream.ArtifactFingerprint,

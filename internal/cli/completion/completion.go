@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/document"
 	"github.com/spf13/cobra"
 )
 
@@ -133,16 +132,4 @@ func StaticVersionCandidates() []CompletionCandidate {
 		{Value: "stable", Description: "Latest stable release, no betas"},
 		{Value: "beta", Description: "Latest version, allow pre-releases"},
 	}
-}
-
-// ResolveLockReference resolves a native module name to the single manifest
-// reference the current lock binds it to. An empty result means the lock
-// resolves no such package; an error means the name is ambiguous and the
-// caller must supply an explicit "provider:project".
-func ResolveLockReference(root, name string) (string, error) {
-	lock, err := document.LockFile(root).Read()
-	if err != nil {
-		return "", nil
-	}
-	return lock.LookupReference(name)
 }
