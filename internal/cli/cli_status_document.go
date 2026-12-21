@@ -49,9 +49,10 @@ type statusSource interface{ isStatusSource() }
 
 // statusLive reports a server observed on disk.
 type statusLive struct {
-	Server   statusServer    `json:"server"`
-	Packages []statusPackage `json:"packages"`
-	MCDR     statusMCDR      `json:"mcdr,omitzero"`
+	Server   statusServer      `json:"server"`
+	Packages []statusPackage   `json:"packages"`
+	Worlds   []workspace.World `json:"worlds,omitzero"`
+	MCDR     statusMCDR        `json:"mcdr,omitzero"`
 }
 
 // statusLocked reports the facts lucy-lock.yaml persists.
@@ -62,10 +63,11 @@ type statusLocked struct {
 }
 
 // statusEmpty reports a workspace where no server was found. Discovered
-// packages and MCDReforged may still exist without a selected runtime.
+// packages, worlds and MCDReforged may still exist without a selected runtime.
 type statusEmpty struct {
-	Packages []statusPackage `json:"packages"`
-	MCDR     statusMCDR      `json:"mcdr,omitzero"`
+	Packages []statusPackage   `json:"packages"`
+	Worlds   []workspace.World `json:"worlds,omitzero"`
+	MCDR     statusMCDR        `json:"mcdr,omitzero"`
 }
 
 func (statusLive) isStatusSource()   {}
@@ -120,34 +122,41 @@ type statusMCDR struct {
 }
 
 // unpack projects the selected source onto the facts every renderer reads.
-func (d statusDocument) unpack() (server *statusServer, packages []statusPackage, mcdr *statusMCDR) {
+func (d statusDocument) unpack() (
+	server *statusServer,
+	packages []statusPackage,
+	mcdr *statusMCDR,
+	worlds []workspace.World,
+) {
 	var source statusMCDR
 	switch value := d.Source.(type) {
 	case statusLive:
 		server, packages, source = &value.Server, value.Packages, value.MCDR
+		worlds = value.Worlds
 	case statusLocked:
 		server, packages, source = &value.Server, value.Packages, value.MCDR
 	case statusEmpty:
 		packages, source = value.Packages, value.MCDR
+		worlds = value.Worlds
 	}
 	if source != (statusMCDR{}) {
 		mcdr = &source
 	}
-	return server, packages, mcdr
+	return server, packages, mcdr, worlds
 }
 
 func (d statusDocument) server() *statusServer {
-	server, _, _ := d.unpack()
+	server, _, _, _ := d.unpack()
 	return server
 }
 
 func (d statusDocument) packages() []statusPackage {
-	_, packages, _ := d.unpack()
+	_, packages, _, _ := d.unpack()
 	return packages
 }
 
 func (d statusDocument) mcdr() *statusMCDR {
-	_, _, mcdr := d.unpack()
+	_, _, mcdr, _ := d.unpack()
 	return mcdr
 }
 
@@ -173,26 +182,63 @@ func statusNameFromManifest(root string) string {
 func newLiveStatusDocument(
 	observed *workspace.Workspace,
 	root string,
+	worlds []workspace.World,
 ) statusDocument {
 	document := newStatusDocument(root)
 	if observed == nil {
 		document.Source = statusEmpty{Packages: statusPackages(root, nil)}
 		return document
 	}
+	// Discovery returns server-relative paths. Status uses the workspace
+	// root, which may be above a wrapper's working directory.
+	if observed.ServerDir != root {
+		for _, world := range worlds {
+			for i, dir := range world.Directories {
+				world.Directories[i] = statusRelativePath(root, filepath.Join(observed.ServerDir, dir))
+			}
+		}
+	}
 	selection := observed.Runtime()
 	if selection == nil {
 		document.Source = statusEmpty{
 			Packages: statusPackagesFromObservation(observed.Packages, nil, root),
+			Worlds:   worlds,
 			MCDR:     statusMCDRObserved(observed, root),
 		}
 		return document
 	}
 	document.Source = statusLive{
-		Server:   statusServerObserved(observed, selection, root),
+		Server: statusServerObserved(
+			observed,
+			selection,
+			root,
+			worlds,
+		),
 		Packages: statusPackagesFromObservation(observed.Packages, selection, root),
+		Worlds:   worlds,
 		MCDR:     statusMCDRObserved(observed, root),
 	}
 	return document
+}
+
+func statusObservedActivity(observed *workspace.Workspace, worlds []workspace.World) string {
+	if worlds == nil {
+		return statusActivityUnknown
+	}
+	for _, world := range worlds {
+		if !world.Primary {
+			continue
+		}
+		if world.Running {
+			return statusActivityRunning
+		}
+		return statusActivityStopped
+	}
+	// A new server can hold the primary session lock before its first save.
+	if observed.Running() {
+		return statusActivityRunning
+	}
+	return statusActivityStopped
 }
 
 // statusServerObserved maps a live selection onto the wire server facts.
@@ -200,15 +246,12 @@ func statusServerObserved(
 	observed *workspace.Workspace,
 	selection *discovery.Selected,
 	root string,
+	worlds []workspace.World,
 ) statusServer {
-	activity := statusActivityStopped
-	if observed.Running() {
-		activity = statusActivityRunning
-	}
 	return statusServer{
 		Product:              statusProductObserved(selection, observed.ApplicableLock()),
 		Minecraft:            selection.MinecraftVersion().String(),
-		Activity:             activity,
+		Activity:             statusObservedActivity(observed, worlds),
 		Components:           statusComponents(statusRuntimeComponents(selection)),
 		CompatibleEcosystems: statusCompatibleEcosystems(observed.ServedEcosystems()),
 		PackageDirectories:   statusRelativePaths(root, observed.PackageDirs()),

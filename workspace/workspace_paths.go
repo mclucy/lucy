@@ -1,12 +1,18 @@
 package workspace
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"unicode"
 
-	"github.com/mclucy/lucy/internal/fileschema"
+	"github.com/mclucy/lucy/internal/javaproperties"
 	"github.com/mclucy/lucy/workspace/discovery"
-	"unknwon.dev/ini/v2"
 )
 
 // PackageDirs lists the directories that hold content packages for this
@@ -49,39 +55,72 @@ func packageSearchPaths(
 	return paths
 }
 
-// SaveDir returns the world save directory from server.properties. The path
-// is ServerDir joined with the level-name property. SaveDir returns an empty
-// string when no usable properties file exists. A missing level-name
-// degrades to ServerDir. This matches the runtime default of storing the
-// world beside the server.
+// SaveDir returns the configured primary save location, even before generation.
+// An unsafe or unreadable location has no usable path.
 func (ws *Workspace) SaveDir() string {
-	if ws == nil {
+	if ws == nil || ws.ServerDir == "" {
 		return ""
 	}
-	properties := parseServerProperties(ws.ServerDir)
-	if properties == nil {
+	root, err := openWorldRoot(ws.ServerDir)
+	if err != nil {
 		return ""
 	}
-	return filepath.Join(ws.ServerDir, properties["level-name"])
+	defer root.Close()
+	name, err := serverLevelName(root)
+	if err != nil {
+		return ""
+	}
+	if _, err := worldDirectory(root, name); err != nil {
+		return ""
+	}
+	return filepath.Join(ws.ServerDir, filepath.FromSlash(name))
 }
 
-// parseServerProperties reads root/server.properties into a flat map of key
-// and value pairs. It returns nil after any read error or parse error. A
-// missing file is normal for new server directories.
-func parseServerProperties(
-	root string,
-) fileschema.FileMinecraftServerProperties {
-	file, err := ini.Load(filepath.Join(root, "server.properties"))
+// LevelName returns the server-relative save path from server.properties.
+// Minecraft defaults to world when the key is absent. An explicit empty
+// value would select the whole server directory and is unsafe.
+func LevelName(data []byte) (string, error) {
+	properties, err := javaproperties.Parse(string(data))
 	if err != nil {
-		return nil
+		return "", fmt.Errorf("parse server.properties: %w", err)
 	}
-
-	properties := make(map[string]string, len(file.Sections())*8)
-	for _, section := range file.Sections() {
-		for _, key := range section.Keys() {
-			properties[key.Name()] = key.String()
-		}
+	name, ok := properties["level-name"]
+	if !ok {
+		return "world", nil
 	}
+	if !validWorldName(name) {
+		return "", errors.New("unsafe level-name in server.properties: expected a server-relative save directory")
+	}
+	return name, nil
+}
 
-	return properties
+func validWorldName(name string) bool {
+	return name != "." && fs.ValidPath(name) && filepath.IsLocal(filepath.FromSlash(name)) &&
+		!strings.ContainsAny(name, `\:`) && strings.IndexFunc(name, unicode.IsControl) < 0 &&
+		strings.TrimSpace(name) == name
+}
+
+func serverLevelName(root *os.Root) (string, error) {
+	const file = "server.properties"
+	exists, err := worldFile(root, file)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "world", nil
+	}
+	f, err := root.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > limit {
+		return "", errors.New("server.properties exceeds 1 MiB")
+	}
+	return LevelName(data)
 }

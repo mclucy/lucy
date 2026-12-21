@@ -72,8 +72,8 @@ func validLogo(value string) bool {
 	return ok
 }
 
-// actionStatusLive observes the working directory and reports the runtime and
-// packages found there. Selection uncertainty is part of the document, not a
+// actionStatusLive observes the runtime, packages and worlds in the working
+// directory. Selection uncertainty is part of the document, not a
 // command failure: an empty, ambiguous, or declared-missing workspace still
 // prints a useful status.
 func actionStatusLive(
@@ -106,7 +106,18 @@ func actionStatusLive(
 		return statusDocument{}, failure
 	}
 
-	document := newLiveStatusDocument(observed, root)
+	worlds, err := observed.Worlds(ctx)
+	if err := ctx.Err(); err != nil {
+		return statusDocument{}, err
+	}
+	if err != nil {
+		output.Warn(fmt.Errorf("cannot list worlds: %w", err))
+		worlds = nil
+	} else if worlds == nil {
+		// Only an observed, empty list means no worlds were found.
+		worlds = []workspace.World{}
+	}
+	document := newLiveStatusDocument(observed, root, worlds)
 	document.Name = statusNameFromManifest(root)
 	document.Warnings = append(document.Warnings, output.Warnings()...)
 	return document, ctx.Err()

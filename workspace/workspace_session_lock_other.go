@@ -2,6 +2,11 @@
 
 package workspace
 
-// checkSessionLock has no implementation on platforms without a supported
-// locking primitive; activity is simply unobservable there.
-func checkSessionLock(string) bool { return false }
+import (
+	"errors"
+	"os"
+)
+
+func checkSessionLock(*os.File) (bool, error) {
+	return false, errors.ErrUnsupported
+}

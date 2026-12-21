@@ -1,4 +1,5 @@
-package buildrepo
+// Package javaproperties decodes Java properties files.
+package javaproperties
 
 import (
 	"fmt"
@@ -7,8 +8,8 @@ import (
 	"unicode/utf16"
 )
 
-// ParseProperties decodes Java-properties escapes and continued logical lines.
-func ParseProperties(content string) (map[string]string, error) {
+// Parse decodes Java-properties escapes and continued logical lines.
+func Parse(content string) (map[string]string, error) {
 	properties := make(map[string]string)
 	pending := ""
 	parse := func(line string) error {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/internal/javaproperties"
 )
 
 func (p *prober) analyzeBuilds() error {
@@ -47,7 +48,7 @@ func (p *prober) applyDaemonSettings(build *GradleBuild) {
 		p.findings.add(criteria, 0, "daemon JVM criteria file could not be read")
 		return
 	}
-	properties, err := ParseProperties(content)
+	properties, err := javaproperties.Parse(content)
 	if err != nil {
 		p.findings.add(criteria, 0, "daemon JVM criteria could not be decoded: "+err.Error())
 		return
@@ -95,7 +96,7 @@ func (p *prober) parseWrapper(dir string) *Wrapper {
 		p.findings.add(properties, 0, "wrapper properties could not be read; no Gradle version is pinned")
 		return wrapper
 	}
-	values, err := ParseProperties(content)
+	values, err := javaproperties.Parse(content)
 	if err != nil {
 		p.findings.add(properties, 0, "wrapper properties could not be decoded: "+err.Error())
 		return wrapper

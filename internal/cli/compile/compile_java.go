@@ -11,6 +11,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/mclucy/lucy/internal/buildrepo"
+	"github.com/mclucy/lucy/internal/javaproperties"
 	"github.com/mclucy/lucy/internal/toolchain"
 )
 
@@ -101,7 +102,7 @@ func configuredGradleJavaHome(build buildrepo.GradleBuild, userHome string) (str
 	if err != nil {
 		return "", fmt.Errorf("read user Gradle properties: %w", err)
 	}
-	properties, err := buildrepo.ParseProperties(string(data))
+	properties, err := javaproperties.Parse(string(data))
 	if err != nil {
 		return "", fmt.Errorf("decode user Gradle properties: %w", err)
 	}

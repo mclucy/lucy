@@ -262,17 +262,12 @@ func (ws *Workspace) Runtime() *discovery.Selected {
 	return ws.Discovery.Selected()
 }
 
-// Running reports whether the server runs at this moment. The check probes
-// an exclusive lock on the session file. Running performs I/O on every call,
-// because activity changes over time. Running returns false when no single
-// runtime exists, or when the save location is unknown.
+// Running reports observed session locks for the selected runtime. It returns
+// false if activity cannot be determined. Use Worlds for per-save probe errors.
 func (ws *Workspace) Running() bool {
 	if ws == nil || ws.Runtime() == nil {
 		return false
 	}
-	saveDir := ws.SaveDir()
-	if saveDir == "" {
-		return false
-	}
-	return checkSessionLock(filepath.Join(saveDir, sessionLockName))
+	_, running, err := scanWorlds(context.Background(), ws.ServerDir)
+	return err == nil && running
 }
