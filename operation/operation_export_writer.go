@@ -162,7 +162,7 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 		if len(index) > projectMaxMetadataBytes {
 			return errors.New("project index exceeds the import metadata limit")
 		}
-		if err := a.writeBytes("index.json", index, ""); err != nil {
+		if err := a.writeBytes("index.json", index, "", 0o644); err != nil {
 			return fmt.Errorf("write index.json: %w", err)
 		}
 	}
@@ -171,20 +171,24 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 			return err
 		}
 		e := &p.entries[i]
-		if err := a.writeEntry(ctx, e); err != nil {
+		mode := fs.FileMode(0o644)
+		if p.Format != "lucy" && e.info != nil {
+			mode |= e.info.Mode() & 0o111
+		}
+		if err := a.writeEntry(ctx, e, mode); err != nil {
 			return fmt.Errorf("export %q: %w", e.path, err)
 		}
 	}
 	return ctx.Err()
 }
 
-func (a *exportArchive) create(name string, size int64) (io.Writer, error) {
+func (a *exportArchive) create(name string, size int64, mode fs.FileMode) (io.Writer, error) {
 	if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:\x00") {
 		return nil, fmt.Errorf("unsafe archive path %q", name)
 	}
 	if a.zip != nil {
 		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
-		h.SetMode(0o644)
+		h.SetMode(mode)
 		h.Modified = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 		// Package archives, region chunks and common media are already compressed.
 		switch strings.ToLower(path.Ext(name)) {
@@ -195,19 +199,19 @@ func (a *exportArchive) create(name string, size int64) (io.Writer, error) {
 		return a.zip.CreateHeader(h)
 	}
 	err := a.tar.WriteHeader(&tar.Header{
-		Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: size, Format: tar.FormatPAX,
+		Name: name, Typeflag: tar.TypeReg, Mode: int64(mode), Size: size, Format: tar.FormatPAX,
 	})
 	return a.tar, err
 }
 
-func (a *exportArchive) writeBytes(name string, data []byte, expected string) error {
+func (a *exportArchive) writeBytes(name string, data []byte, expected string, mode fs.FileMode) error {
 	if expected != "" {
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != expected {
 			return errors.New("content does not match the planned SHA-256")
 		}
 	}
-	dst, err := a.create(name, int64(len(data)))
+	dst, err := a.create(name, int64(len(data)), mode)
 	if err != nil {
 		return err
 	}
@@ -215,9 +219,9 @@ func (a *exportArchive) writeBytes(name string, data []byte, expected string) er
 	return err
 }
 
-func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry) (resultErr error) {
+func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry, mode fs.FileMode) (resultErr error) {
 	if e.source == "" {
-		return a.writeBytes(e.path, e.data, e.hash)
+		return a.writeBytes(e.path, e.data, e.hash, mode)
 	}
 	// Verify reviewed text before sending any of it to a caller-owned stream.
 	size := e.size()
@@ -226,7 +230,7 @@ func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry) (resultE
 		if err != nil {
 			return err
 		}
-		return a.writeBytes(e.path, data, "")
+		return a.writeBytes(e.path, data, "", mode)
 	}
 	file, err := openExportEntry(a.root, *e)
 	if err != nil {
@@ -234,7 +238,7 @@ func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry) (resultE
 	}
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
 
-	dst, err := a.create(e.path, size)
+	dst, err := a.create(e.path, size, mode)
 	if err != nil {
 		return err
 	}
