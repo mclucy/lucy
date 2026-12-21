@@ -12,8 +12,10 @@ import (
 
 	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/javaruntime"
+	"github.com/mclucy/lucy/receipt"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
 )
@@ -42,7 +44,7 @@ func defaultPlan(root string, locked *document.Lock, java javaruntime.Runtime) (
 			return nil, err
 		}
 	}
-	jar, err := installedJar(dir, &locked.Server, launch.Jar)
+	jar, err := installedJar(root, dir, locked, launch.Jar)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"locate %s launcher %q: %w; run `lucy install`",
@@ -97,18 +99,50 @@ func shLauncher(dir, script string) *Plan {
 	return &Plan{Executable: "/bin/sh", Args: []string{script}, Directory: dir}
 }
 
-func installedJar(dir string, server *document.LockedServer, jar string) (string, error) {
-	if jar != "" {
-		if err := launchFile(dir, jar); !errors.Is(err, os.ErrNotExist) {
+// A bootstrap-owned direct launcher is the unchanged core artifact. An
+// adopted directory can also contain an unrelated server.jar.
+func managedCoreJar(root string, locked *document.Lock, jar string) (bool, error) {
+	current, err := receipt.Read(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	relative := filepath.ToSlash(filepath.Join(locked.Server.Directory, jar))
+	for _, entry := range current.Entries {
+		if entry.Path != relative || entry.Origin != (receipt.Bootstrap{}) {
+			continue
+		}
+		if digest := locked.Server.Hashes["sha256"]; digest != "" {
+			if !strings.EqualFold(entry.SHA256, digest) {
+				return false, nil
+			}
+		} else {
+			if current.BootstrapFingerprint == "" {
+				return false, nil
+			}
+			expected, err := receipt.BootstrapFingerprint(locked)
+			if err != nil || current.BootstrapFingerprint != expected {
+				return false, err
+			}
+		}
+		var memo *fileidentity.Memo
+		file, err := memo.ObservePath(filepath.Join(root, filepath.FromSlash(relative)), nil)
+		return file.Regular && file.Hashes["sha256"] == entry.SHA256, err
+	}
+	return false, nil
+}
+
+func installedJar(root, dir string, locked *document.Lock, jar string) (string, error) {
+	server := &locked.Server
+	if jar == "server.jar" {
+		if managed, err := managedCoreJar(root, locked, jar); err != nil || managed {
 			return jar, err
 		}
-	}
-	// Directly installed cores can retain the published name after adoption.
-	// Loader artifacts, in contrast, can be libraries or installers.
-	publishedJar := server.Filename != jar && strings.EqualFold(filepath.Ext(server.Filename), ".jar")
-	if jar == "server.jar" && publishedJar {
-		if err := launchFile(dir, server.Filename); !errors.Is(err, os.ErrNotExist) {
-			return server.Filename, err
+	} else if jar != "" {
+		if err := launchFile(dir, jar); !errors.Is(err, os.ErrNotExist) {
+			return jar, err
 		}
 	}
 
