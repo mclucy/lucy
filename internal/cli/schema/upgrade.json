@@ -286,6 +286,12 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "retained_by": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,

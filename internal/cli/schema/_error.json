@@ -274,6 +274,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "duplicate_module": {
+          "type": "string"
+        },
+        "conflicting_roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,
