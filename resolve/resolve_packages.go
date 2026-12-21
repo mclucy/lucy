@@ -585,6 +585,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				ledger.setCandidates(r.key, r.display, 1)
 			}
 		}
+		// eligible records that a candidate passed every check that depends
+		// on the candidate alone (its filters, download, and descriptor), or
+		// was rejected for a conflict with another selection. Without one, a
+		// manifest request cannot settle under any other selection, so the
+		// search stops instead of backtracking.
 		eligible := false
 		explained := r.origin == originManifest
 		var causes map[projectKey]bool
@@ -668,9 +673,9 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				logRejected(r, candidate, decision.reason())
 				continue
 			}
-			eligible = true
 			if detail, conflicting := metadataConflict(candidate, r, state.chosen, state.conflicts); conflicting {
 				if !acceptPackageConflicts {
+					eligible = true
 					explained = false
 					rejection := RejectedMetadataConflict{Conflict: detail}
 					reason := rejection.Reason()
@@ -733,8 +738,10 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					RejectedModules{Problem: ModuleProblem{Message: message}},
 				)
 				trace.rejected(r.display, string(candidate.Version), message)
+				logRejected(r, candidate, message)
 				continue
 			}
+			eligible = true
 			a.Modules = modules
 			requirements := r.requirements
 			if replacingArtifactless {
