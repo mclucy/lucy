@@ -27,6 +27,8 @@ type moduleScope struct {
 	clientOnly map[ModuleIdentity][]versionpkg.Version
 	packages   []document.Package
 	dependents [][]catalog.Ref
+	// Search needs exact package indexes. Persisted parent references omit the ecosystem.
+	required [][]int
 }
 
 // requirementOutcome is the state of the selected graph that one dependency
@@ -297,6 +299,9 @@ func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule
 		dep.ModuleID = owner.module.ID
 		if outcome.role != catalog.DependencyRequired || owner.packageIndex == pi || p.ProjectID == "" {
 			continue
+		}
+		if s.required != nil {
+			s.required[pi] = append(s.required[pi], owner.packageIndex)
 		}
 		ref := catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)}
 		dependents := s.dependents[owner.packageIndex]

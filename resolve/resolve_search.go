@@ -37,8 +37,7 @@ type packageSearch struct {
 type selection struct {
 	pkg  document.Package
 	role upstream.FileRole
-	// A file acquired for a missing module must still have a path to a
-	// declaration after later choices change nested module precedence.
+	// The original requester supplies context for backtracking diagnostics.
 	parent projectKey
 }
 
@@ -373,16 +372,49 @@ func (s *packageSearch) visit(
 type projectedGraph struct {
 	packages []document.Package
 	problems []ModuleProblem
+	required [][]int
 }
 
 func (s *packageSearch) project() (projectedGraph, error) {
 	packages := make([]document.Package, 0, len(s.chosen))
+	var required [][]int
 	for _, selected := range s.chosen {
 		packages = append(packages, selected.pkg)
+		if selected.parent.project != "" && required == nil {
+			required = make([][]int, len(s.chosen))
+		}
 	}
 	sortPackages(packages)
-	projected, problems, err := EvaluateModules(packages, s.request.Target)
-	return projectedGraph{packages: projected, problems: problems}, err
+	projected, problems, err := evaluateModules(packages, s.request.Target, required)
+	return projectedGraph{packages: projected, problems: problems, required: required}, err
+}
+
+// A native module can displace a bundled one. Keep the earlier supplier only
+// if an enabled declaration still reaches it through required loader edges.
+func (g projectedGraph) allReachable() bool {
+	if g.required == nil {
+		return true
+	}
+	seen := make([]bool, len(g.packages))
+	queue := make([]int, 0, len(g.packages))
+	for i := range g.packages {
+		for _, r := range g.packages[i].Requirements() {
+			if r.State == document.RequirementEnabled {
+				seen[i] = true
+				queue = append(queue, i)
+				break
+			}
+		}
+	}
+	for i := 0; i < len(queue); i++ {
+		for _, supplier := range g.required[queue[i]] {
+			if !seen[supplier] {
+				seen[supplier] = true
+				queue = append(queue, supplier)
+			}
+		}
+	}
+	return len(queue) == len(g.packages)
 }
 
 // A hint is not a requirement. Only a binding of a previously unsatisfied
@@ -424,14 +456,8 @@ func (s *packageSearch) resolveGraph(ctx context.Context, graph projectedGraph) 
 	if err := ctx.Err(); err != nil {
 		return abortSearch(err)
 	}
-	for i := range graph.packages {
-		p := &graph.packages[i]
-		parent := s.chosen[packageKey(p)].parent
-		if parent.project != "" && !slices.Contains(p.Dependents(), parent.ref()) {
-			// A later supplier displaced this acquisition. Try that supplier
-			// first instead of locking an orphan or its dependency subtree.
-			return &searchFailure{}
-		}
+	if !graph.allReachable() {
+		return &searchFailure{}
 	}
 	rejected := graph.problems
 	if s.request.Strictness == StrictnessAcceptPackageConflicts {

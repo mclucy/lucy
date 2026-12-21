@@ -63,6 +63,14 @@ func EvaluateModules(
 	packages []document.Package,
 	target Target,
 ) ([]document.Package, []ModuleProblem, error) {
+	return evaluateModules(packages, target, nil)
+}
+
+func evaluateModules(
+	packages []document.Package,
+	target Target,
+	required [][]int,
+) ([]document.Package, []ModuleProblem, error) {
 	runtime := runtimeModules(target)
 	index, err := buildModuleIndex(packages, target, runtime)
 	if err != nil {
@@ -98,6 +106,7 @@ func EvaluateModules(
 		clientOnly: clientOnlyVersions(projected, target),
 		packages:   projected,
 		dependents: make([][]catalog.Ref, len(projected)),
+		required:   required,
 	}
 	var problems []ModuleProblem
 	for pi := range projected {
