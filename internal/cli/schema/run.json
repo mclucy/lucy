@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.script.Environment": {
+      "properties": {
+        "set": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "prepend_path": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "properties": {
+    "executable": {
+      "type": "string"
+    },
+    "args": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "directory": {
+      "type": "string"
+    },
+    "env": {
+      "$ref": "#/$defs/github.com.mclucy.lucy.script.Environment"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "executable",
+    "args",
+    "directory",
+    "env"
+  ],
+  "title": "lucy run JSON result"
+}
