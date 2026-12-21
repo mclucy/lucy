@@ -128,17 +128,16 @@ func (s *Service) resolveInstall(
 	}
 	basis.Trace.phaseStarted(PhaseResolvePackages)
 	start := time.Now()
-	coreModules, moduleErr := routing.CoreModules(
+	coreModules, err := routing.CoreModules(
 		ctx,
 		resolved.Server.Product,
 		resolved.Server.Artifact,
 		acquire,
 	)
-	if moduleErr != nil {
-		s.logger.Warn(fmt.Errorf("read server core modules: %w", moduleErr))
-	} else {
-		resolved.Server.Artifact.Modules = coreModules
+	if err != nil {
+		return nil, fmt.Errorf("read server core modules: %w", err)
 	}
+	resolved.Server.Artifact.Modules = coreModules
 	// A metadata resolver can pin the core and its inputs without acquiring
 	// them. Import any of those bytes the observed runtime proves anyway, so
 	// the lock stays replayable from the store and later staging needs no
@@ -235,7 +234,7 @@ func (s *Service) resolveInstall(
 		Count:   len(packages),
 		Total:   countDeclared(d),
 	})
-	result.Warnings = append(result.Warnings, warningStrings(moduleWarnings)...)
+	result.Warnings = append(result.Warnings, moduleWarnings...)
 	resolved.Packages = packages
 	if dependencies == resolve.DependenciesOptional {
 		for _, p := range packages {

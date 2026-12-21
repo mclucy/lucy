@@ -2,6 +2,9 @@ package resolve
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"slices"
 	"sync"
 
@@ -361,6 +364,14 @@ func (p *prefetcher) analyzeSerial(
 	if err := ctx.Err(); err != nil {
 		return analysisResult{fatal: err}
 	}
+	if p.materialize == nil {
+		return analysisResult{fatal: fmt.Errorf(
+			"cannot inspect %s:%s (%s): supply a materializer or verified descriptor analysis",
+			a.Provider,
+			a.ProjectID,
+			a.Filename,
+		)}
+	}
 	materialized, err := p.materialize(ctx, &a)
 	if err != nil {
 		return analysisResult{fatal: err}
@@ -376,6 +387,9 @@ func (p *prefetcher) analyzeSerial(
 		string(p.target.Minecraft),
 	)
 	if err != nil {
+		if _, unavailable := errors.AsType[*fs.PathError](err); unavailable {
+			return analysisResult{fatal: fmt.Errorf("read %s: %w", a.Filename, err)}
+		}
 		return analysisResult{descriptor: err, hashes: a.Hashes}
 	}
 	p.cache.put(key, analysisEntry{modules: modules, hashes: a.Hashes})

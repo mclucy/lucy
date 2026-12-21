@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/version"
 	"go.yaml.in/yaml/v4"
 )
@@ -16,22 +15,19 @@ const (
 )
 
 type bukkitPluginDescriptor struct {
-	Name              string   `yaml:"name"`
-	Version           string   `yaml:"version"`
-	Main              string   `yaml:"main"`
-	Description       string   `yaml:"description"`
-	Author            string   `yaml:"author"`
-	Authors           []string `yaml:"authors"`
-	Website           string   `yaml:"website"`
-	APIVersion        string   `yaml:"api-version"`
-	API               []string `yaml:"api"`
-	Provides          []string `yaml:"provides"`
-	Depend            []string `yaml:"depend"`
-	SoftDepend        []string `yaml:"softdepend"`
-	LoadBefore        []string `yaml:"loadbefore"`
-	Libraries         []string `yaml:"libraries"`
-	PaperPluginLoader string   `yaml:"paper-plugin-loader"`
-	Dependencies      map[string]map[string]struct {
+	Name         string   `yaml:"name"`
+	Version      string   `yaml:"version"`
+	Main         string   `yaml:"main"`
+	Description  string   `yaml:"description"`
+	Author       string   `yaml:"author"`
+	Authors      []string `yaml:"authors"`
+	Website      string   `yaml:"website"`
+	APIVersion   string   `yaml:"api-version"`
+	Provides     []string `yaml:"provides"`
+	Depend       []string `yaml:"depend"`
+	SoftDepend   []string `yaml:"softdepend"`
+	LoadBefore   []string `yaml:"loadbefore"`
+	Dependencies map[string]map[string]struct {
 		Required      *bool  `yaml:"required"`
 		Load          string `yaml:"load"`
 		JoinClasspath *bool  `yaml:"join-classpath"`
@@ -117,11 +113,9 @@ func bukkitDecodedDescriptor(
 			Modules: []decodedModule{moduleOnly{Module: module}},
 		}, nil
 	}
-	platform := detectBukkitPluginPlatform(descriptor)
 	return &decodedDescriptor{Modules: []decodedModule{packageView{
-		Module:    module,
-		Ecosystem: platform,
-		Version:   version.Version(strings.TrimSpace(descriptor.Version)),
+		Module:  module,
+		Version: version.Version(strings.TrimSpace(descriptor.Version)),
 		Metadata: catalog.Metadata{
 			Title:       strings.TrimSpace(descriptor.Name),
 			Description: strings.TrimSpace(descriptor.Description),
@@ -130,7 +124,7 @@ func bukkitDecodedDescriptor(
 			),
 			URLs: bukkitDescriptorURLs(descriptor.Website),
 		},
-		Dependencies: bukkitPackageDependencies(descriptor, platform),
+		Dependencies: bukkitPackageDependencies(descriptor),
 	}}}, nil
 }
 
@@ -185,7 +179,6 @@ func bukkitModuleDependencies(
 // softdepend lists.
 func bukkitPackageDependencies(
 	descriptor *bukkitPluginDescriptor,
-	platform catalog.Ecosystem,
 ) []catalog.Dependency {
 	dependencies := make(
 		[]catalog.Dependency,
@@ -206,37 +199,16 @@ func bukkitPackageDependencies(
 			dependencies = append(dependencies, catalog.Dependency{
 				Ref: catalog.VersionedRef{
 					Ref: catalog.Ref{
-						Name:     input.ToProjectName(name),
+						Name:     catalog.Name(name),
 						Provider: catalog.ProviderUnknown,
 					},
-					Ecosystem: platform,
+					Ecosystem: catalog.EcosystemBukkit,
 				},
 				Role: group.role,
 			})
 		}
 	}
 	return dependencies
-}
-
-func detectBukkitPluginPlatform(
-	descriptor *bukkitPluginDescriptor,
-) catalog.Ecosystem {
-	if descriptor.PaperPluginLoader != "" || len(descriptor.Libraries) > 0 {
-		return catalog.EcosystemPaper
-	}
-	for _, list := range [][]string{
-		descriptor.API,
-		descriptor.Depend,
-		descriptor.SoftDepend,
-	} {
-		for _, entry := range list {
-			switch strings.ToLower(strings.TrimSpace(entry)) {
-			case "paper", "folia", "leaves":
-				return catalog.EcosystemPaper
-			}
-		}
-	}
-	return catalog.EcosystemBukkit
 }
 
 func bukkitDescriptorURLs(website string) []catalog.URL {

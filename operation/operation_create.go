@@ -273,7 +273,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 		result.PublishedLock = publishedLock
 		if manifest != nil {
 			if count := declaredPackageCount(manifest); count > 0 {
-				result.Warnings = append(result.Warnings, fmt.Sprintf(
+				result.Warnings = append(result.Warnings, fmt.Errorf(
 					"replaced an existing manifest that declared %s",
 					packageCountLabel(count),
 				))
@@ -288,7 +288,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOptions) (result *Creat
 			}
 		}
 		for _, duplicate := range duplicates {
-			result.Warnings = append(result.Warnings, fmt.Sprintf(
+			result.Warnings = append(result.Warnings, fmt.Errorf(
 				"server name %q is already used by %s; --server cannot choose between them",
 				duplicate.Name,
 				duplicate.Path,
@@ -347,17 +347,18 @@ func (r *CreateResult) finalizeWarnings() {
 	seen := make(map[string]struct{}, len(r.Warnings))
 	unique := r.Warnings[:0]
 	for _, warning := range r.Warnings {
-		if _, duplicate := seen[warning]; duplicate {
+		message := warning.Error()
+		if _, duplicate := seen[message]; duplicate {
 			continue
 		}
-		seen[warning] = struct{}{}
+		seen[message] = struct{}{}
 		unique = append(unique, warning)
 	}
 	r.Warnings = unique
 	if r.NonEmpty {
 		r.Warnings = append(
 			r.Warnings,
-			"the target directory was not empty; existing files are left in place",
+			errors.New("the target directory was not empty; existing files are left in place"),
 		)
 	}
 }

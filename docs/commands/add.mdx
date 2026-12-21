@@ -3,7 +3,7 @@ title: "lucy add"
 description: "Add mods and plugins to a server"
 ---
 
-Add a package by its source-qualified reference. Lucy records it in `lucy.yaml` and installs it with its required dependencies.
+Add a mod or plugin by its source-qualified reference. Lucy records it in `lucy.yaml`, updates the lock, and installs the selected files.
 
 ```bash
 lucy add modrinth:lithium
@@ -22,21 +22,31 @@ Lucy normally infers the mod or plugin type from the server. Use `--ecosystem` w
 lucy add mcdr:synced --ecosystem mcdr
 ```
 
+## How lucy finds dependencies
+
+Lucy reads the loader descriptors inside the files to check required modules, versions, and conflicts. A module may already come from the server, another package, or a bundled JAR. A project marked as required or incompatible on a download page does not by itself cause an installation or a rejection.
+
+For a missing module, lucy can try projects listed as required by the requesting release or linked to it in the previous lock. Lucy checks what each file actually provides and can try a different build if the first choice fails. Passing these checks does not guarantee startup. Add any extra packages the author requires but the loader cannot check.
+
+If resolution still reports a missing module, check the requesting package's documentation for the project that supplies the module and the version it needs. Include that project's `source:project` reference in the same `lucy add` command. The module ID may differ from the project name. If a lookup or download failed, fix that problem before changing versions.
+
+During resolution, lucy can report why it rejected a build and which version it selected instead. A search that stops at its backtracking limit is incomplete. To narrow the choices, pin a known build with `@version` and retry.
+
+Use `--with-optional` to request optional projects listed by the source. Lucy records the selected projects as explicit packages for future installs. Remove them with [`lucy remove`](/commands/remove).
+
 ## Hangar and Spiget
 
 For Hangar, use a project coordinate such as `hangar:HelpChat/PlaceholderAPI` or the numeric Hangar project ID. For Spiget, use the numeric SpigotMC resource ID, such as `spiget:6245`. To search Spiget by name, run `lucy search worldedit --registry spiget`.
 
 Both sources publish Bukkit-lineage plugins. Lucy installs them only on targets that load Bukkit or Paper plugins: Paper, Purpur, and Paperclip-based forks. Fabric, Quilt, Forge, NeoForge, and proxy (BungeeCord, Waterfall, or Velocity) targets are rejected. Lucy installs only Hangar's Paper builds; Waterfall and Velocity projects are not package targets.
 
-Hangar versions are filtered against the Minecraft versions declared for the Paper platform. When a version declares no platform compatibility, lucy keeps the build but warns that compatibility is unverified. Spiget publishes no per-version Minecraft version or loader data, so lucy cannot verify Spiget compatibility and warns when it selects a Spiget version. Spiget also publishes no release channel, so `@stable` cannot be satisfied and a Spiget package on `stable` is not upgraded.
+Lucy filters Hangar builds by the Minecraft versions listed for Paper. A missing platform declaration leaves support unverified. Spiget publishes no per-version Minecraft version, loader, or release channel. A Spiget package cannot satisfy `@stable` and is not upgraded on `stable`.
 
-Hangar declares plugin dependencies, and lucy resolves those that identify a Hangar project. An entry that links outside Hangar, or names no Hangar project, makes the dependency list incomplete; lucy warns rather than assuming it is complete. Spiget reports no dependency metadata, so lucy does not expand Spigot plugin dependencies and warns that they were not expanded; install required Spigot plugins yourself. Spiget premium resources have no public download.
+Hangar can suggest another Hangar project by ID. An external link is not enough. Spiget supplies no dependency list. If a required plugin is missing and lucy has no project to try, add that plugin explicitly. Spiget premium resources have no public download.
 
 Only the version currently published by a Spiget resource has a fetchable download. Its version-specific download endpoint is not fetchable by lucy, while the resource-level download always serves the newest file, so `spiget:<id>@<older-version>` cannot be resolved by add or install, and `lucy info` may list versions that cannot be installed. `lucy upgrade` moves the package to the current version and rewrites an exact pin. When the resource publishes no newer build, the locked build stays and the manifest is unchanged. Externally hosted resources are also limited to the current version, and only when their single external URL points at a `.jar` file. The current-version URL can later serve different bytes; the lock pins the SHA-256 of the bytes lucy fetched, so replay fails verification instead of installing changed content under the same version.
 
 When Hangar reports a SHA-256 digest for a download, the lock verifies it; otherwise lucy pins the digest of the bytes it downloaded. Spiget publishes no checksum, so lucy always pins the digest of the bytes it downloaded: it can verify its own copy but cannot compare it with an upstream checksum. Neither source identifies an existing local jar by hash.
-
-Add `--with-optional` to include optional dependencies; they are recorded as explicit packages for future installations. See [`lucy remove`](/commands/remove) to remove a package.
 
 ## Downgrade
 
@@ -51,7 +61,7 @@ Lucy records the older version exactly, replacing the package's previous selecto
 
 The package must be an enabled direct entry in `lucy.yaml`, and the lock must match the manifest. A step past the oldest available version fails without changes, as does a version that cannot be ordered (such as a Bukkit or Paper plugin). If the selected version is incompatible, Lucy fails rather than trying an older one. `--downgrade` cannot be combined with `--locked`, `--offline`, or a target written with `@version`.
 
-`--force` commits the same older version when package metadata reports a compatibility conflict, turning the failure into a warning. It does not waive runtime, Minecraft, or loader requirements, and it cannot overwrite files lucy does not manage.
+With `--downgrade`, `--force` lets you keep the chosen version despite a dependency or conflict between packages. Review the warnings before starting the server. Runtime requirements, including Minecraft and loader versions, still apply. The flag does not authorize overwriting unmanaged files.
 
 ## Flags
 
@@ -72,7 +82,7 @@ The package must be an enabled direct entry in `lucy.yaml`, and the lock must ma
 </ParamField>
 
 <ParamField query="--with-optional" type="boolean" default="false">
-  Also pull in optional dependencies that would otherwise be skipped. Anything selected this way is written back into `lucy.yaml` as an explicit package, so it is included when the server is reconstructed later — not just for this run.
+  Also request projects the source lists as optional. Lucy saves the selected projects in `lucy.yaml` without replacing existing package rules.
 </ParamField>
 
 <ParamField query="--locked" type="boolean" default="false">
@@ -88,7 +98,7 @@ The package must be an enabled direct entry in `lucy.yaml`, and the lock must ma
 </ParamField>
 
 <ParamField query="--force" type="boolean" default="false">
-  Requires `--downgrade`. Commit the selected older version even when package metadata reports a compatibility conflict, recording the conflict as a warning. Runtime, Minecraft, and loader requirements remain fatal, and unmanaged files are not overwritten.
+  Requires `--downgrade`. Treat package dependency and conflict errors as warnings. Runtime requirements and file ownership checks still apply.
 </ParamField>
 
 See also [Global Flags](/commands/global-flags) and [`lucy remove`](/commands/remove).

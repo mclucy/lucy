@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/internal/fn"
 	"github.com/mclucy/lucy/internal/fsutil"
@@ -27,14 +26,15 @@ func decodeFabricDescriptor(
 		return nil, err
 	}
 	module := catalog.DescriptorModule{
-		ID:             modInfo.ID,
-		Version:        version.Version(modInfo.Version),
-		Ecosystem:      catalog.EcosystemFabric,
-		VersionDialect: version.DialectFabric,
-		NestedPath:     request.member,
-		DescriptorPath: "fabric.mod.json",
-		Provides:       modInfo.Provides,
-		ClientSideOnly: clientSideOnly(string(modInfo.Environment)),
+		FabricSchemaVersion: modInfo.SchemaVersion,
+		ID:                  modInfo.ID,
+		Version:             version.Version(modInfo.Version),
+		Ecosystem:           catalog.EcosystemFabric,
+		VersionDialect:      version.DialectFabric,
+		NestedPath:          request.member,
+		DescriptorPath:      "fabric.mod.json",
+		Provides:            modInfo.Provides,
+		ClientSideOnly:      clientSideOnly(string(modInfo.Environment)),
 	}
 	if request.inputs != nil {
 		module.Provides = slices.Clone(module.Provides)
@@ -66,7 +66,7 @@ func decodeFabricDescriptor(
 	}
 	var decoded decodedModule = moduleOnly{Module: module}
 	if request.view == packageDescriptors {
-		embeddedNames, err := fabricEmbeddedModNames(zipRdr, modInfo)
+		embeddedNames, err := fabricEmbeddedModNames(zipRdr, nested)
 		if err != nil {
 			return nil, err
 		}
@@ -74,7 +74,6 @@ func decodeFabricDescriptor(
 			module,
 			catalog.EcosystemFabric,
 			fabricPackageRoles(module.Dependencies, embeddedNames),
-			nil,
 		)
 		if err != nil {
 			return nil, err
@@ -138,7 +137,7 @@ func fabricPackageRole(
 	case "minecraft", "java", "fabricloader":
 		return catalog.DependencyServerProvided
 	}
-	if _, embedded := embeddedNames[string(input.ToProjectName(id))]; embedded {
+	if _, embedded := embeddedNames[id]; embedded {
 		return catalog.DependencyEmbedded
 	}
 	return catalog.DependencyUnknown
@@ -146,50 +145,36 @@ func fabricPackageRole(
 
 func fabricEmbeddedModNames(
 	zipRdr *zip.Reader,
-	modInfo *fileschema.FileFabricModIdentifier,
+	paths []string,
 ) (map[string]struct{}, error) {
-	depNames := make([]string, 0, len(modInfo.Depends))
-	for id := range modInfo.Depends {
-		depNames = append(depNames, id)
+	if len(paths) == 0 {
+		return nil, nil
 	}
-	names := make(map[string]struct{}, len(modInfo.Jars))
-	paths := make([]string, 0, len(modInfo.Jars))
-	for _, jar := range modInfo.Jars {
-		paths = append(paths, jar.File)
-	}
+	names := make(map[string]struct{}, len(paths))
 	err := nestedArchives(
 		zipRdr,
 		paths,
 		fsutil.MaxZipEntryBytes,
-		func(path string, nested *zip.Reader, err error) error {
-			if err != nil {
+		func(_ string, nested *zip.Reader, err error) error {
+			if err != nil || nested == nil {
 				return err
 			}
-			if nested != nil {
-				nestedInfo, err := readFabricDescriptor(nested)
-				if err != nil {
-					return err
-				}
-				if nestedInfo != nil {
-					fabricRecordEmbeddedName(names, nestedInfo.ID)
-					for _, provided := range nestedInfo.Provides {
-						fabricRecordEmbeddedName(names, provided)
-					}
-					return nil
-				}
-			}
-			if name := nestedFilenameName(path, depNames); name != "" {
-				names[name] = struct{}{}
-			}
-			return nil
+			return recordFabricEmbeddedNames(nested, names)
 		},
 	)
 	return names, err
 }
 
-func fabricRecordEmbeddedName(names map[string]struct{}, id string) {
-	if id == "" {
-		return
+func recordFabricEmbeddedNames(nested *zip.Reader, names map[string]struct{}) error {
+	descriptor, err := readFabricDescriptor(nested)
+	if err != nil || descriptor == nil || descriptor.ID == "" {
+		return err
 	}
-	names[string(input.ToProjectName(id))] = struct{}{}
+	names[descriptor.ID] = struct{}{}
+	for _, id := range descriptor.Provides {
+		if id != "" {
+			names[id] = struct{}{}
+		}
+	}
+	return nil
 }

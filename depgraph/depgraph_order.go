@@ -4,36 +4,30 @@ import (
 	"slices"
 )
 
-// Leaves returns artifact nodes that declare no dependencies. An artifact is
-// a leaf when neither a module it ships nor the artifact itself depends on
-// another artifact. Being selected by a manifest requirement does not
-// disqualify a package: leaves describe the dependency graph, not
-// removability.
+// Leaves returns artifacts with no dependency on another artifact. Being
+// selected by a manifest requirement does not disqualify a package.
 func (g *Graph) Leaves() []*ArtifactNode {
 	artifacts, owner := g.artifactOwners()
-	dependent := make(map[string]bool)
+	dependent := make(map[*ArtifactNode]bool)
 	for _, node := range g.Nodes {
 		module, ok := node.(*ModuleNode)
 		if !ok || len(module.Children) == 0 {
 			continue
 		}
-		artifact, ok := g.Nodes[nodeKey(
-			module.Environment,
-			module.Ecosystem,
-			module.Artifact,
-		)].(*ArtifactNode)
-		if !ok {
+		artifact := owner[module]
+		if artifact == nil {
 			continue
 		}
 		for _, child := range module.Children {
-			if owner[child.Key()] != artifact {
-				dependent[artifact.Key()] = true
+			if owner[child] != artifact {
+				dependent[artifact] = true
+				break
 			}
 		}
 	}
 	leaves := make([]*ArtifactNode, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		if dependent[artifact.Key()] {
+		if dependent[artifact] {
 			continue
 		}
 		if slices.ContainsFunc(artifact.Children, func(child Node) bool {
@@ -60,41 +54,37 @@ func (g *Graph) OrderedArtifacts() []*ArtifactNode {
 
 	// Lift edges onto owning artifacts, dropping the tree-only
 	// artifact-to-own-module self edges.
-	dependencies := make(map[string]map[string]bool, len(artifacts))
-	dependents := make(map[string][]*ArtifactNode, len(artifacts))
+	dependencies := make(map[*ArtifactNode]map[*ArtifactNode]bool, len(artifacts))
+	dependents := make(map[*ArtifactNode][]*ArtifactNode, len(artifacts))
 	for _, node := range g.Nodes {
-		dependent := owner[node.Key()]
+		dependent := owner[node]
 		if dependent == nil {
 			continue
 		}
-		dependentKey := dependent.Key()
 		for _, child := range nodeChildren(node) {
-			dependency := owner[child.Key()]
+			dependency := owner[child]
 			if dependency == nil || dependency == dependent {
 				continue
 			}
-			dependencyKey := dependency.Key()
-			if dependencies[dependentKey] == nil {
-				dependencies[dependentKey] = make(map[string]bool)
+			if dependencies[dependent] == nil {
+				dependencies[dependent] = make(map[*ArtifactNode]bool)
 			}
-			if dependencies[dependentKey][dependencyKey] {
+			if dependencies[dependent][dependency] {
 				continue
 			}
-			dependencies[dependentKey][dependencyKey] = true
-			dependents[dependencyKey] = append(dependents[dependencyKey], dependent)
+			dependencies[dependent][dependency] = true
+			dependents[dependency] = append(dependents[dependency], dependent)
 		}
 	}
 
-	remaining := make(map[string]int, len(artifacts))
+	remaining := make(map[*ArtifactNode]int, len(artifacts))
 	queue := make([]*ArtifactNode, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		key := artifact.Key()
-		remaining[key] = len(dependencies[key])
-		if remaining[key] == 0 {
+		remaining[artifact] = len(dependencies[artifact])
+		if remaining[artifact] == 0 {
 			queue = append(queue, artifact)
 		}
 	}
-	sortArtifacts(queue)
 
 	// Each artifact enters the queue at most once, so insertion reuses the
 	// preallocated capacity.
@@ -102,10 +92,9 @@ func (g *Graph) OrderedArtifacts() []*ArtifactNode {
 	for head := 0; head < len(queue); head++ {
 		artifact := queue[head]
 		ordered = append(ordered, artifact)
-		for _, dependent := range dependents[artifact.Key()] {
-			dependentKey := dependent.Key()
-			remaining[dependentKey]--
-			if remaining[dependentKey] != 0 {
+		for _, dependent := range dependents[artifact] {
+			remaining[dependent]--
+			if remaining[dependent] != 0 {
 				continue
 			}
 			index, _ := slices.BinarySearchFunc(
@@ -117,35 +106,27 @@ func (g *Graph) OrderedArtifacts() []*ArtifactNode {
 		}
 	}
 	if len(ordered) != len(artifacts) {
-		sortArtifacts(artifacts)
 		return artifacts
 	}
 	return ordered
 }
 
-// artifactOwners returns every artifact and maps each node key to the artifact
-// it belongs to. A module belongs to the artifact that ships it.
-func (g *Graph) artifactOwners() ([]*ArtifactNode, map[string]*ArtifactNode) {
+// Ownership is an explicit shipping edge. A project can pin several files,
+// and a file can ship modules from more than one ecosystem.
+func (g *Graph) artifactOwners() ([]*ArtifactNode, map[Node]*ArtifactNode) {
 	artifacts := make([]*ArtifactNode, 0, len(g.Nodes))
-	owner := make(map[string]*ArtifactNode, len(g.Nodes))
-	for key, node := range g.Nodes {
-		if artifact, ok := node.(*ArtifactNode); ok {
-			artifacts = append(artifacts, artifact)
-			owner[key] = artifact
-		}
-	}
-	for key, node := range g.Nodes {
-		module, ok := node.(*ModuleNode)
+	owner := make(map[Node]*ArtifactNode, len(g.Nodes))
+	for _, node := range g.Nodes {
+		artifact, ok := node.(*ArtifactNode)
 		if !ok {
 			continue
 		}
-		artifact, ok := g.Nodes[nodeKey(
-			module.Environment,
-			module.Ecosystem,
-			module.Artifact,
-		)].(*ArtifactNode)
-		if ok {
-			owner[key] = artifact
+		artifacts = append(artifacts, artifact)
+		owner[artifact] = artifact
+		for _, child := range artifact.Children {
+			if module, ok := child.(*ModuleNode); ok {
+				owner[module] = artifact
+			}
 		}
 	}
 	return artifacts, owner

@@ -42,15 +42,16 @@ type ResolveFact struct {
 }
 
 type RejectionFact struct {
-	Kind         string `json:"kind"`
-	Detail       string `json:"detail,omitempty"`
-	Count        int    `json:"count,omitzero"`
-	FirstVersion string `json:"first_version,omitempty"`
-	LastVersion  string `json:"last_version,omitempty"`
-	RequiredBy   string `json:"required_by,omitempty"`
-	Dependency   string `json:"dependency,omitempty"`
-	Constraint   string `json:"constraint,omitempty"`
-	Selected     string `json:"selected,omitempty"`
+	Kind         string   `json:"kind"`
+	Detail       string   `json:"detail,omitempty"`
+	Count        int      `json:"count,omitzero"`
+	FirstVersion string   `json:"first_version,omitempty"`
+	LastVersion  string   `json:"last_version,omitempty"`
+	RequiredBy   string   `json:"required_by,omitempty"`
+	Dependency   string   `json:"dependency,omitempty"`
+	Constraint   string   `json:"constraint,omitempty"`
+	Selected     string   `json:"selected,omitempty"`
+	Missing      []string `json:"missing,omitempty"`
 }
 
 func collectFacts(err error) Facts {
@@ -132,6 +133,9 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 			facts.Dependency = factText(problem.Dependency)
 			facts.Constraint = factText(problem.Constraint)
 			facts.Selected = factText(problem.Selected)
+			for _, id := range problem.Missing {
+				facts.Missing = append(facts.Missing, factText(id))
+			}
 		}
 		entry.Rejections = append(entry.Rejections, facts)
 	}
@@ -140,7 +144,10 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 }
 
 func failureKey(failure *resolve.Failure) string {
-	parts := []string{failure.Project, failure.ProjectID, fmt.Sprint(failure.Aborted)}
+	parts := []string{
+		string(failure.Provider), failure.ProjectID, string(failure.Ecosystem),
+		failure.Project, string(failure.Minecraft), fmt.Sprint(failure.Aborted),
+	}
 	for _, group := range failure.Groups {
 		parts = append(parts, group.Rejection.Kind(), group.Rejection.Describe())
 	}

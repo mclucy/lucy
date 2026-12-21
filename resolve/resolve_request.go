@@ -30,7 +30,10 @@ type (
 		display      string
 		origin       requestOrigin
 		requirements []document.RequirementBinding
-		dependencyOf catalog.Ref
+		// Optional requests and acquisition hints exist only for this parent.
+		parent projectKey
+		// A hint must satisfy a missing requirement of the effective parent.
+		missing []ModuleProblem
 		// A locked variant can answer a request that would otherwise
 		// require the release's primary file.
 		previous *document.Package
@@ -165,20 +168,19 @@ type Strictness uint8
 
 const (
 	StrictnessStrict Strictness = iota
-	// StrictnessAcceptPackageConflicts accepts package module and metadata conflicts, but not runtime module problems.
+	// StrictnessAcceptPackageConflicts accepts package module problems, but not runtime module problems.
 	StrictnessAcceptPackageConflicts
 	// StrictnessAcceptBroken prefers a clean graph but can report module problems as warnings.
-	// Explicit metadata conflicts still reject a candidate.
 	StrictnessAcceptBroken
 )
 
-// DependencyMode controls which catalogue dependencies join the graph.
+// DependencyMode controls acquisition. Every mode validates the descriptor graph.
 type DependencyMode uint8
 
 const (
-	DependenciesDeclaredOnly DependencyMode = iota
-	DependenciesRequired
-	DependenciesOptional // includes required dependencies
+	DependenciesDeclaredOnly DependencyMode = iota // Only declared packages.
+	DependenciesRequired                           // Acquire missing required modules.
+	DependenciesOptional                           // Also request optional projects.
 )
 
 // PackagesRequest describes one package resolution. Trace, Logger, and Context

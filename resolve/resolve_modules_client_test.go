@@ -6,6 +6,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	serverpkg "github.com/mclucy/lucy/server"
+	versionpkg "github.com/mclucy/lucy/version"
 )
 
 // quiltClientOnlyPackages declares shared_id as client-only on a Quilt server
@@ -20,7 +21,7 @@ func quiltClientOnlyPackages(
 		"1.0.0",
 		catalog.EcosystemQuilt,
 	)
-	declared.ClientOnly = []string{"shared_id"}
+	declared.ClientOnlyVersions = map[string][]versionpkg.Version{"shared_id": {"1.0.0"}}
 
 	dependent := quiltTestPackage(
 		dependentEcosystem,
@@ -48,11 +49,11 @@ func quiltClientOnlyPackages(
 	}
 }
 
-// TestFinalizeModulesClientOnlyIsScopedByEnvironmentAndEcosystem checks that a
+// TestEvaluateModulesClientOnlyIsScopedByEnvironmentAndEcosystem checks that a
 // client-only identity waives only requirements in its own environment and
 // ecosystem namespace. A Quilt-declared client-only identity must not hide a
 // missing MCDR plugin requirement that happens to share the identifier.
-func TestFinalizeModulesClientOnlyIsScopedByEnvironmentAndEcosystem(t *testing.T) {
+func TestEvaluateModulesClientOnlyIsScopedByEnvironmentAndEcosystem(t *testing.T) {
 	tests := []struct {
 		name        string
 		environment serverpkg.Environment
@@ -89,12 +90,12 @@ func TestFinalizeModulesClientOnlyIsScopedByEnvironmentAndEcosystem(t *testing.T
 			target := quiltTestTarget()
 			target.MCDRVersion = "2.4.0"
 
-			problems, err := finalizeModules(
+			_, problems, err := EvaluateModules(
 				quiltClientOnlyPackages(tt.environment, tt.ecosystem),
 				target,
 			)
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			if len(problems) != tt.want {
 				t.Fatalf("problems = %+v, want %d", problems, tt.want)

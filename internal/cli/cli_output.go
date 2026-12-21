@@ -32,6 +32,7 @@ type installOutput struct {
 	pending         int
 	rejected        int
 	rejectedProject string
+	backtracking    bool
 	fetchedBytes    int64
 	// activeFetches keeps received bytes per transfer name. Archive workers
 	// may start and finish several transfers interleaved, so one current
@@ -62,8 +63,10 @@ func (o *installOutput) Trace() *install.Trace {
 		FetchDone:     o.fetchDone,
 		ProcessOutput: processTee{area: processLog{o}, spool: o.spool},
 		Resolve: resolve.Trace{
-			State:    o.resolveState,
-			Rejected: o.resolveRejected,
+			State:            o.resolveState,
+			Rejected:         o.resolveRejected,
+			ModuleRejected:   o.moduleRejected,
+			SelectionChanged: o.selectionChanged,
 		},
 	}
 }
@@ -73,6 +76,7 @@ func (o *installOutput) phaseStarted(name install.PhaseKind) {
 	o.phaseCount, o.phaseTotal = 0, 0
 	o.resolved, o.pending = 0, 0
 	o.rejected, o.rejectedProject = 0, ""
+	o.backtracking = false
 	o.fetchedFiles = 0
 	o.renderer.PhaseStarted(phaseStyles[name].label)
 }
@@ -141,6 +145,38 @@ func (o *installOutput) resolveRejected(project string, _, _ string) {
 	o.updateStatus()
 }
 
+func (o *installOutput) moduleRejected(project, version string, problem resolve.ModuleProblem) {
+	// Status updates are throttled. Print the first reason immediately, even
+	// if the search completes before the first status line is due.
+	if o.JSON() {
+		return
+	}
+	o.resolveRejected(project, version, problem.Message)
+	if o.backtracking {
+		return
+	}
+	o.backtracking = true
+	o.renderer.Println("  Backtracking from " + project + "@" + version + ": " + problem.Message)
+}
+
+func (o *installOutput) selectionChanged(
+	project, rejectedVersion, selectedVersion string,
+	problem resolve.ModuleProblem,
+) {
+	message := fmt.Sprintf(
+		"Selected %s@%s instead of %s: %s",
+		project,
+		selectedVersion,
+		rejectedVersion,
+		problem.Message,
+	)
+	if o.JSON() {
+		o.Warn(errors.New(message))
+		return
+	}
+	o.renderer.Println("  " + message)
+}
+
 func (o *installOutput) updateStatus() {
 	if o.phase != install.PhaseNone {
 		o.renderer.Status(o.statusText())
@@ -176,7 +212,7 @@ func (o *installOutput) statusText() string {
 		parts = append(parts, style.FormatBytesDecimal(fetched)+" fetched")
 	}
 	if o.rejectedProject != "" {
-		parts = append(parts, fmt.Sprintf("%d builds of %s rejected", o.rejected, o.rejectedProject))
+		parts = append(parts, countLabel(o.rejected, "rejection")+", last: "+o.rejectedProject)
 	}
 	return strings.Join(parts, ", ")
 }
@@ -193,9 +229,9 @@ func (o *installOutput) activeBytes() int64 {
 
 func (o *installOutput) prepareResult(result *install.Result) *install.Result {
 	if result != nil {
-		result.Warnings = append(result.Warnings, warningMessages(javaWarnings(result.Java))...)
+		result.Warnings = append(result.Warnings, javaWarnings(result.Java)...)
 		if o.JSON() {
-			result.Warnings = append(result.Warnings, o.Warnings()...)
+			result.Warnings = append(result.Warnings, o.warnings...)
 		}
 	}
 	return result
@@ -240,7 +276,7 @@ func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *instal
 	// Flush the summary before warnings so the two surfaces cannot interleave.
 	o.renderer.Close()
 	for _, warning := range result.Warnings {
-		o.Warn(errors.New(warning))
+		o.Warn(warning)
 	}
 	for _, diagnostic := range result.Diagnostics {
 		o.Warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))
@@ -256,14 +292,14 @@ func (o *installOutput) Failure(err error) error {
 		return nil
 	}
 	note := o.processLogNote()
-	var failure *resolve.Failure
-	if errors.As(err, &failure) {
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if failure, ok := errors.AsType[*resolve.Failure](err); ok && !interrupted {
 		detail := resolutionDetail(failure)
+		detail.Cause = err
 		detail.Lines = append(detail.Lines, "Resolution did not change the manifest or lock.")
 		return detail
 	}
 	var committed *install.CommittedError
-	interrupted := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	if interrupted {
 		lines := []string{"The installation stopped before it committed; staged files were rolled back."}
 		title := "interrupted"
@@ -607,10 +643,13 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 	detail := &report.Detail{Cause: failure}
 	if failure.Aborted {
 		detail.Title = failure.Error()
-		if failure.Project != "" {
+		if len(failure.Groups) > 0 {
 			detail.Lines = append(detail.Lines, fmt.Sprintf(
-				"%s rejected %d builds for Minecraft %s on %s before the search stopped",
-				failure.Project, failure.Candidates, failure.Minecraft, failure.Ecosystem))
+				"Earlier rejections for %s on Minecraft %s (%s):",
+				failure.Project,
+				failure.Minecraft,
+				failure.Ecosystem,
+			))
 			appendRejectionGroups(detail, failure)
 		}
 		return detail
@@ -636,16 +675,6 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 		}
 		return detail
 	}
-	if constraint, ok := serverConstraint(failure.Groups); ok {
-		detail.Title = fmt.Sprintf(
-			"%s requires %s %s, but this server runs %s",
-			constraint.RequiredBy, constraint.Dependency, constraint.Constraint, constraint.Selected)
-		detail.Lines = append(detail.Lines, fmt.Sprintf(
-			"no build of %s for Minecraft %s on %s can change it",
-			failure.Project, failure.Minecraft, failure.Ecosystem))
-		appendRejectionGroups(detail, failure)
-		return detail
-	}
 	detail.Title = fmt.Sprintf("no build of %s works on this server", failure.Project)
 	if failure.Candidates > 0 {
 		detail.Lines = append(detail.Lines, fmt.Sprintf(
@@ -656,32 +685,27 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 	return detail
 }
 
-// serverConstraint returns the requirement the server itself fails to satisfy.
-// No candidate can change it, so it is the cause of the failure.
-func serverConstraint(groups []resolve.RejectionGroup) (resolve.ModuleProblem, bool) {
-	for _, group := range groups {
-		if server, ok := group.Rejection.(resolve.RejectedServer); ok {
-			return server.Problem, true
-		}
-	}
-	return resolve.ModuleProblem{}, false
-}
-
 // appendRejectionGroups reports each aggregated rejection on its own line.
 func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 	for _, group := range failure.Groups {
 		text := group.Rejection.Describe()
 		prefix := pluralBuilds(group.Count) + ": "
+		if rejection, ok := group.Rejection.(resolve.RejectedModules); ok && !failure.Aborted {
+			if missing := rejection.Problem.Missing; len(missing) > 0 && detail.Hint == "" {
+				detail.Title = "cannot resolve " + failure.Project
+				detail.Hint = "Run lucy add <provider>:<project> with a compatible project that provides " +
+					strings.Join(missing, " or ") + "."
+			}
+		}
 		switch group.Rejection.(type) {
 		case resolve.RejectedEmpty:
 			prefix = ""
 		case resolve.RejectedModules, resolve.RejectedServer:
-			if group.Count == failure.Candidates {
+			if !failure.Aborted && group.Count == failure.Candidates {
 				prefix = fmt.Sprintf("all %d: ", group.Count)
 			}
 		case resolve.RejectedChannel, resolve.RejectedFilePattern,
-			resolve.RejectedMetadataConflict, resolve.RejectedNested,
-			resolve.RejectedPrimaryFile, resolve.RejectedVersionMismatch:
+			resolve.RejectedNested, resolve.RejectedPrimaryFile, resolve.RejectedVersionMismatch:
 		}
 		detail.Lines = append(detail.Lines, prefix+text)
 	}

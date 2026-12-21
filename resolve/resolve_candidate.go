@@ -1,7 +1,6 @@
 package resolve
 
 import (
-	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -20,13 +19,6 @@ import (
 type candidateDecision struct {
 	eligible  bool
 	rejection Rejection
-}
-
-func (d candidateDecision) reason() string {
-	if d.rejection == nil {
-		return ""
-	}
-	return d.rejection.Reason()
 }
 
 // decideCandidate applies the request's hard filters to one candidate.
@@ -167,181 +159,6 @@ func preferCandidates(
 		}
 	}
 	return ordered
-}
-
-// packageReference prefers the declared reference, which keeps a provider's
-// canonical project ID from replacing the identity the user wrote.
-func packageReference(p document.Package) string {
-	for _, requirement := range p.Requirements() {
-		if requirement.Reference != "" {
-			return requirement.Reference
-		}
-	}
-	return p.Provider.String() + ":" + p.ProjectID
-}
-
-// provenanceWarnings reports the metadata gaps of the selected builds. A
-// provider that cannot answer must be distinguishable from one that answered
-// "none".
-func provenanceWarnings(
-	packages []document.Package,
-	target Target,
-	expandDependencies bool,
-) []error {
-	var warnings []error
-	for _, p := range packages {
-		if p.Knowledge == upstream.KnowledgeKnown {
-			continue
-		}
-		reference := packageReference(p)
-		if p.Knowledge&upstream.KnowledgeDependenciesUnknown != 0 && expandDependencies {
-			warnings = append(warnings, fmt.Errorf(
-				"%s %s: %s does not report the dependencies of this build; Lucy did not add them",
-				reference,
-				p.Version,
-				p.Provider.Title(),
-			))
-		}
-		if p.Knowledge&upstream.KnowledgeCompatibilityUnknown != 0 {
-			warnings = append(warnings, fmt.Errorf(
-				"%s %s: %s has no compatibility data for Minecraft %s (%s); Lucy selected it anyway",
-				reference,
-				p.Version,
-				p.Provider.Title(),
-				target.Minecraft,
-				p.Ecosystem,
-			))
-		}
-	}
-	return warnings
-}
-
-// conflictDependencies returns the candidate's incompatibility declarations.
-func conflictDependencies(candidate upstream.Candidate) []upstream.ProjectDependency {
-	var out []upstream.ProjectDependency
-	for _, dep := range candidate.Dependencies {
-		switch dep.Role {
-		case catalog.DependencyIncompatible, catalog.DependencyConflict:
-			out = append(out, dep)
-		case catalog.DependencyUnknown, catalog.DependencyRequired,
-			catalog.DependencyOptional, catalog.DependencyRecommended,
-			catalog.DependencySuggested, catalog.DependencyEmbedded,
-			catalog.DependencyServerProvided, catalog.DependencyPython:
-		}
-	}
-	return out
-}
-
-// metadataConflict reports the first metadata-declared incompatibility between
-// candidate and the selected packages. It checks both directions so a one-sided
-// declaration behaves the same in either selection order.
-func metadataConflict(
-	candidate upstream.Candidate,
-	request projectRequest,
-	chosen map[projectKey]document.Package,
-	conflicts map[projectKey][]upstream.ProjectDependency,
-) (string, bool) {
-	best := ""
-	note := func(detail string) {
-		if best == "" || strings.Compare(detail, best) < 0 {
-			best = detail
-		}
-	}
-	for _, dep := range conflictDependencies(candidate) {
-		if dep.Provider == candidate.Provider && dep.ProjectID == candidate.ProjectID {
-			continue
-		}
-		for key, selected := range chosen {
-			if key.environment != request.key.environment || key.ecosystem != request.key.ecosystem {
-				continue
-			}
-			if selected.Artifact.Filename == "" ||
-				selected.Provider != dep.Provider ||
-				selected.ProjectID != dep.ProjectID {
-				continue
-			}
-			if dep.ReleaseID != "" && selected.ReleaseID != dep.ReleaseID {
-				continue
-			}
-			note(conflictDetail(dep))
-		}
-	}
-	for key, selectedConflicts := range conflicts {
-		if key.environment != request.key.environment || key.ecosystem != request.key.ecosystem {
-			continue
-		}
-		for _, dep := range selectedConflicts {
-			if dep.Provider != candidate.Provider || dep.ProjectID != candidate.ProjectID {
-				continue
-			}
-			if dep.ReleaseID != "" && candidate.ReleaseID != dep.ReleaseID {
-				continue
-			}
-			note(conflictDetail(dep))
-		}
-	}
-	return best, best != ""
-}
-
-func conflictDetail(dep upstream.ProjectDependency) string {
-	detail := dep.Provider.String() + ":" + dep.ProjectID
-	if dep.ReleaseID != "" {
-		detail += "@" + dep.ReleaseID
-	}
-	return detail
-}
-
-// packageConflictWarnings reports the metadata-declared incompatibilities
-// among the packages a resolution finally selected. It scans every selected
-// package's declarations against every other selection, so a conflict declared
-// by either side is reported whichever package the search selected first.
-// Findings are deduplicated as unordered pairs and sorted, so repeated
-// resolutions report the same warnings in the same order.
-func packageConflictWarnings(
-	packages []document.Package,
-	declared map[projectKey][]upstream.ProjectDependency,
-) []error {
-	selected := make(map[projectKey]document.Package, len(packages))
-	for _, p := range packages {
-		selected[projectKey{p.Environment, p.Ecosystem, p.Provider, p.ProjectID}] = p
-	}
-	seen := make(map[string]struct{})
-	var details []string
-	for key, conflicts := range declared {
-		owner, ok := selected[key]
-		if !ok || owner.Artifact.Filename == "" {
-			continue
-		}
-		ownerRef := owner.Provider.String() + ":" + owner.ProjectID
-		for _, dep := range conflicts {
-			if dep.Provider == owner.Provider && dep.ProjectID == owner.ProjectID {
-				continue
-			}
-			target, ok := selected[projectKey{key.environment, key.ecosystem, dep.Provider, dep.ProjectID}]
-			if !ok || target.Artifact.Filename == "" {
-				continue
-			}
-			if dep.ReleaseID != "" && target.ReleaseID != dep.ReleaseID {
-				continue
-			}
-			left, right := ownerRef, conflictDetail(dep)
-			if strings.Compare(left, right) > 0 {
-				left, right = right, left
-			}
-			pair := left + "\x00" + right
-			if _, ok := seen[pair]; ok {
-				continue
-			}
-			seen[pair] = struct{}{}
-			details = append(details, left+" conflicts with "+right)
-		}
-	}
-	slices.Sort(details)
-	warnings := make([]error, 0, len(details))
-	for _, detail := range details {
-		warnings = append(warnings, fmt.Errorf("package conflict: %s", detail))
-	}
-	return warnings
 }
 
 type analysisEntry struct {

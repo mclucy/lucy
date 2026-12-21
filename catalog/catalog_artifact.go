@@ -59,14 +59,14 @@ type DescriptorModule struct {
 	// it differs from this module's version. Providers that omit an entry
 	// expose Version, matching the descriptor default.
 	ProvidedVersions map[string]version.Version `yaml:"provided_versions,omitempty" json:"provided_versions,omitempty"`
-	// ClientOnly lists module identities this artifact declares for the
-	// client environment only. Loaders do not enforce a dependency whose only
-	// candidate is excluded from the dedicated server, so the resolver ignores
-	// such a requirement instead of reporting it missing.
-	ClientOnly     []string               `yaml:"client_only,omitempty" json:"client_only,omitempty"`
-	ClientSideOnly bool                   `yaml:"client_side_only,omitempty" json:"client_side_only,omitzero"`
-	APIVersion     string                 `yaml:"api_version,omitempty" json:"api_version,omitempty"`
-	Dependencies   []DescriptorDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
+	// ClientOnlyVersions records the versions excluded by the loader, keyed
+	// by the identities it checks when filtering server dependencies.
+	ClientOnlyVersions map[string][]version.Version `yaml:"client_only_versions,omitempty" json:"client_only_versions,omitempty"`
+	// Fabric applies its environment compatibility rule to schema 0 and 1.
+	FabricSchemaVersion int                    `yaml:"fabric_schema_version,omitempty" json:"fabric_schema_version,omitzero"`
+	ClientSideOnly      bool                   `yaml:"client_side_only,omitempty" json:"client_side_only,omitzero"`
+	APIVersion          string                 `yaml:"api_version,omitempty" json:"api_version,omitempty"`
+	Dependencies        []DescriptorDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 }
 
 // ProvidedVersion returns the version this module exposes for the provided

@@ -90,7 +90,6 @@ func mcdrDecodedDescriptor(
 			module,
 			catalog.EcosystemMCDR,
 			nil,
-			nil,
 		)
 		if err != nil {
 			return nil, err

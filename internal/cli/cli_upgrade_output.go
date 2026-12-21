@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/mclucy/lucy/install"
@@ -14,7 +13,7 @@ func renderUpgradePreview(output *Output, result *install.Result) {
 	// The confirmation decides on these warnings, so render them before the
 	// prompt instead of after the upgrade.
 	for _, warning := range result.Warnings {
-		output.Warn(errors.New(warning))
+		output.Warn(warning)
 	}
 }
 
@@ -27,7 +26,7 @@ func renderUpgradePlan(output *Output, result *install.Result) error {
 		fmt.Fprintln(output.Human(), output.inv.Theme.Muted("No files were changed."))
 	}
 	for _, warning := range result.Warnings {
-		output.Warn(errors.New(warning))
+		output.Warn(warning)
 	}
 	return nil
 }

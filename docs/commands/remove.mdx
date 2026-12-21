@@ -10,7 +10,7 @@ lucy remove modrinth:lithium
 lucy remove modrinth:fabric-api modrinth:lithium
 ```
 
-A dependency stays installed while another package needs it. Lucy removes files it installed that are no longer needed, but leaves your manually placed files, worlds, and server configuration alone. If removal fails, the manifest and lock remain unchanged.
+Removing a declaration can leave its file installed if it still supplies a module another package requires. A dependency listed only on a download page does not keep a file installed. Lucy removes managed files that are no longer needed but leaves your manually placed files, worlds, and server configuration alone. If removal fails, the manifest and lock remain unchanged.
 
 Lucy normally infers the mod or plugin type from the server; use `--ecosystem` to select it explicitly. `--locked` prevents new version resolution, and `--offline` prevents network access. See [`lucy add`](/commands/add) to add a package again; specify a version if you want to pin it.
 
@@ -19,7 +19,7 @@ Lucy normally infers the mod or plugin type from the server; use `--ecosystem` t
 ### Arguments
 
 <ParamField path="package" type="string" required>
-  Use the source-qualified references recorded in `lucy.yaml`, such as `modrinth:lithium` or `spiget:6245`. A bare name must identify one local package. You can remove only packages declared directly in the manifest. Dependencies remain installed while another package still needs them.
+  Use the source-qualified references recorded in `lucy.yaml`, such as `modrinth:lithium` or `spiget:6245`. A bare name must identify one local package. You can remove only packages declared directly in the manifest, including those added with `--with-optional`.
 </ParamField>
 
 <ParamField query="--ecosystem" type="string">

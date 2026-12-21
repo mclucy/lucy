@@ -16,14 +16,17 @@ import (
 // a graph selects. Identities are scoped by the environment of the declaring
 // package and by the target's module namespace for the module's ecosystem.
 type moduleScope struct {
-	target      Target
-	environment serverpkg.Environment
-	ecosystem   catalog.Ecosystem
-	dialect     versionpkg.Dialect
-	runtime     map[string]catalog.DescriptorModule
-	// index is nil when only the modules of the server runtime count.
-	index      map[moduleKey]moduleProvider
-	clientOnly map[moduleKey]struct{}
+	target       Target
+	environment  serverpkg.Environment
+	ecosystem    catalog.Ecosystem
+	dialect      versionpkg.Dialect
+	runtime      map[string]catalog.DescriptorModule
+	fabricSchema int
+	// The package graph is absent when comparing variants against the runtime.
+	index      map[ModuleIdentity]moduleProvider
+	clientOnly map[ModuleIdentity][]versionpkg.Version
+	packages   []document.Package
+	dependents [][]catalog.Ref
 }
 
 // requirementOutcome is the state of the selected graph that one dependency
@@ -35,32 +38,28 @@ type requirementOutcome struct {
 	matched bool
 	// waived reports a node that holds without a module to bind: an unless
 	// condition holds, an any-of group has an absent optional alternative, or
-	// the only candidate is client-only.
+	// a matching candidate was disabled for this environment.
 	waived    bool
 	value     string
-	owner     *moduleProvider
+	owner     moduleProvider
 	matchedID string
+	role      catalog.DependencyRole
+	missing   []string
 }
 
-func (s moduleScope) key(id string) moduleKey {
-	return moduleKey{
-		s.environment,
-		s.target.moduleNamespace(s.ecosystem),
-		normalizeModuleID(s.ecosystem, id),
-	}
+func (s moduleScope) key(id string) ModuleIdentity {
+	return s.target.ModuleIdentity(s.environment, s.ecosystem, id)
 }
 
 // lookup returns the selected version of an identity and the package module
 // that answers it. A runtime module answers before any package and has no
 // owner.
-func (s moduleScope) lookup(id string) (string, *moduleProvider) {
+func (s moduleScope) lookup(id string) (string, moduleProvider, bool) {
 	if module, ok := s.runtime[normalizeModuleID(s.ecosystem, id)]; ok {
-		return string(module.Version), nil
+		return string(module.Version), moduleProvider{}, true
 	}
-	if provider, ok := s.index[s.key(id)]; ok {
-		return string(provider.module.Version), &provider
-	}
-	return "", nil
+	provider, ok := s.index[s.key(id)]
+	return string(provider.version), provider, ok
 }
 
 // evaluate decides one dependency node. A node holds when its own identity or
@@ -88,13 +87,15 @@ func (s moduleScope) evaluate(
 		if err != nil {
 			return outcome, err
 		}
-		switch {
-		case alternative.matched:
-			alternative.present = alternative.present || outcome.present
+		if alternative.matched {
 			outcome = alternative
-		case !outcome.present && alternative.present:
+			break
+		}
+		outcome.missing = append(outcome.missing, alternative.missing...)
+		if !outcome.present && alternative.present {
 			outcome.present = true
 			outcome.value = alternative.value
+			outcome.owner = alternative.owner
 		}
 	}
 	if !outcome.matched || outcome.waived {
@@ -106,8 +107,7 @@ func (s moduleScope) evaluate(
 			return outcome, err
 		}
 		if !condition.matched {
-			outcome.matched = false
-			return outcome, nil
+			return condition, nil
 		}
 	}
 	return outcome, nil
@@ -118,8 +118,8 @@ func (s moduleScope) leaf(
 	dep *catalog.DescriptorDependency,
 	grouped bool,
 ) (requirementOutcome, error) {
-	value, owner := s.lookup(dep.ID)
-	outcome := requirementOutcome{present: value != "", value: value, owner: owner}
+	value, owner, present := s.lookup(dep.ID)
+	outcome := requirementOutcome{present: present, value: value, owner: owner, role: dep.Role}
 	var err error
 	switch {
 	case value != "":
@@ -140,14 +140,28 @@ func (s moduleScope) leaf(
 		outcome.matchedID = dep.ID
 		return outcome, nil
 	}
-	if value != "" || dep.Role == catalog.DependencyIncompatible {
+	if dep.Role != catalog.DependencyRequired && dep.Role != catalog.DependencyOptional {
 		return outcome, nil
 	}
-	if _, clientOnly := s.clientOnly[s.key(dep.ID)]; clientOnly ||
-		(grouped && dep.Role == catalog.DependencyOptional) {
-		// The loader filters a client-only candidate out of a dedicated
-		// server, and an absent optional alternative satisfies its group.
+	if !present && grouped && dep.Role == catalog.DependencyOptional {
 		return requirementOutcome{matched: true, waived: true}, nil
+	}
+	// Fabric softens positive dependencies on disabled mods only for legacy
+	// schemas. Quilt ignores valid options excluded by the environment.
+	fabric := s.target.Product == serverpkg.ProductFabric && !present && s.fabricSchema < 2
+	if s.clientOnly != nil && (fabric || s.target.Product == serverpkg.ProductQuilt) {
+		for _, disabled := range s.clientOnly[s.key(dep.ID)] {
+			matched, err := matchModuleConstraint(dep, string(disabled), s.target, s.dialect)
+			if err != nil {
+				return outcome, err
+			}
+			if matched {
+				return requirementOutcome{matched: true, waived: true}, nil
+			}
+		}
+	}
+	if !present && s.index != nil && dep.Role == catalog.DependencyRequired {
+		outcome.missing = []string{dep.ID}
 	}
 	return outcome, nil
 }
@@ -199,9 +213,11 @@ func (s moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
 	if s.runtime[normalizeModuleID(s.ecosystem, dep.ID)].Version == "" {
 		return false
 	}
-	for _, conditions := range slices.Concat(dep.AnyOf, dep.AllOf, dep.Unless) {
-		if !s.fixedByRuntime(&conditions) {
-			return false
+	for _, group := range [][]catalog.DescriptorDependency{dep.AnyOf, dep.AllOf, dep.Unless} {
+		for i := range group {
+			if !s.fixedByRuntime(&group[i]) {
+				return false
+			}
 		}
 	}
 	return true
@@ -209,27 +225,29 @@ func (s moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
 
 // checkModuleDependencies reports the problems of one module's dependencies
 // and binds each holding dependency to the package module that answers it.
-func checkModuleDependencies(
-	p *document.Package,
-	m catalog.DescriptorModule,
-	scope moduleScope,
-) []ModuleProblem {
+func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule) []ModuleProblem {
+	p := &s.packages[pi]
 	var problems []ModuleProblem
 	for di := range m.Dependencies {
 		dep := &m.Dependencies[di]
-		if !scope.checks(dep) {
+		// A lock may supply descriptor analysis, never an answer from a prior graph.
+		dep.Provider, dep.ProjectID, dep.ModuleID = catalog.ProviderUnspecified, "", ""
+		if !s.checks(dep) {
 			continue
 		}
-		outcome, err := scope.evaluate(dep, false)
+		outcome, err := s.evaluate(dep, false)
 		if err != nil {
-			problems = append(problems, moduleProblem(
+			entry := moduleProblem(
 				p,
 				m.ID,
 				*dep,
 				outcome.value,
 				false,
 				fmt.Sprintf("module %s requires %s: %v", m.ID, dep.ID, err),
-			))
+			)
+			entry.dependencyIndex = di
+			entry.cause = err
+			problems = append(problems, entry)
 			continue
 		}
 		if problem := dependencyProblem(m.ID, dep, outcome); problem != nil {
@@ -238,26 +256,52 @@ func checkModuleDependencies(
 				m.ID,
 				*dep,
 				outcome.value,
-				outcome.owner == nil && outcome.value != "",
+				outcome.owner.module == nil && outcome.present && len(outcome.missing) == 0,
 				problem.Error(),
 			)
 			entry.cause = problem
-			// A nested module may lose its identity to another package.
-			entry.fixedRuntime = m.NestedPath == "" && scope.fixedByRuntime(dep)
+			entry.dependencyIndex = di
+			entry.Missing = outcome.missing
+			// Only native modules are guaranteed to survive later additions.
+			if m.NestedPath == "" {
+				simple := len(dep.AnyOf)+len(dep.AllOf)+len(dep.Unless) == 0
+				owner := outcome.owner
+				// Quilt can waive a positive mismatch if a matching client-only
+				// option appears later. A break is never waived this way.
+				fixed := s.target.Product != serverpkg.ProductQuilt || dep.Role == catalog.DependencyIncompatible
+				entry.fixedRuntime = fixed && s.fixedByRuntime(dep)
+				nativeSupplier := owner.module != nil && owner.module.NestedPath == ""
+				if simple && fixed && nativeSupplier {
+					supplier := &s.packages[owner.packageIndex]
+					entry.fixedProvider = &projectKey{
+						environment: supplier.Environment,
+						ecosystem:   supplier.Ecosystem,
+						provider:    supplier.Provider,
+						project:     supplier.ProjectID,
+					}
+				}
+			}
 			problems = append(problems, entry)
 		}
 		if !outcome.matched || outcome.waived {
 			continue
 		}
-		switch {
-		case outcome.owner != nil && !outcome.owner.source.runtime():
-			dep.Provider = outcome.owner.provider
-			dep.ProjectID = outcome.owner.projectID
-			dep.ModuleID = outcome.owner.module.ID
-		case outcome.matchedID != "":
+		owner := outcome.owner
+		if owner.module == nil {
 			dep.ModuleID = outcome.matchedID
-		default:
-			dep.ModuleID = dep.ID
+			continue
+		}
+		supplier := &s.packages[owner.packageIndex]
+		dep.Provider = supplier.Provider
+		dep.ProjectID = supplier.ProjectID
+		dep.ModuleID = owner.module.ID
+		if outcome.role != catalog.DependencyRequired || owner.packageIndex == pi || p.ProjectID == "" {
+			continue
+		}
+		ref := catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)}
+		dependents := s.dependents[owner.packageIndex]
+		if !slices.Contains(dependents, ref) {
+			s.dependents[owner.packageIndex] = append(dependents, ref)
 		}
 	}
 	return problems
@@ -271,7 +315,6 @@ func dependencyProblem(
 	dep *catalog.DescriptorDependency,
 	outcome requirementOutcome,
 ) error {
-	requirement := dependencyRequirementText(dep)
 	switch {
 	case dep.Role == catalog.DependencyIncompatible:
 		if outcome.matched {
@@ -286,6 +329,7 @@ func dependencyProblem(
 		if outcome.matched {
 			return nil
 		}
+		requirement := dependencyRequirementText(dep)
 		if outcome.value == "" {
 			return fmt.Errorf(
 				"module %s requires %s, but no package provides it",
@@ -304,7 +348,7 @@ func dependencyProblem(
 			return fmt.Errorf(
 				"module %s optionally requires %s (selected %s)",
 				requiredBy,
-				requirement,
+				dependencyRequirementText(dep),
 				outcome.value,
 			)
 		}

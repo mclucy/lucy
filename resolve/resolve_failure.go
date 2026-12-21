@@ -22,23 +22,37 @@ type ModuleProblem struct {
 	Ecosystem   catalog.Ecosystem
 	Provider    catalog.Provider
 	ProjectID   string
+	Filename    string
 	// RequiredBy names the module that states the requirement, Dependency the
 	// module it requires, and Constraint the range that Selected fails.
 	RequiredBy string
 	Dependency string
 	Constraint string
 	Selected   string
+	// Missing lists absent alternatives of a required dependency. These are
+	// module IDs from the descriptor, not upstream project references.
+	Missing []string
 	// Server marks a requirement the server itself answers.
 	Server  bool
 	Message string
 	// fixedRuntime rules out this native module regardless of other modules.
 	fixedRuntime bool
+	// fixedProvider identifies the other native package in a conflict that
+	// cannot change while both selected builds remain in the graph.
+	fixedProvider *projectKey
+	// dependencyIndex identifies the declaration within RequiredBy.
+	dependencyIndex int
 	// cause keeps the typed cause, so callers can tell an absent module from
 	// a version mismatch without reading Message.
 	cause error
 }
 
-func (p ModuleProblem) Error() string { return p.Message }
+func (p ModuleProblem) Error() string {
+	if len(p.Missing) == 0 {
+		return p.Message
+	}
+	return p.Message + "; add a compatible package that provides " + strings.Join(p.Missing, " or ")
+}
 
 func (p ModuleProblem) Unwrap() error { return p.cause }
 
@@ -55,6 +69,7 @@ func moduleProblem(
 		Ecosystem:   owner.Ecosystem,
 		Provider:    owner.Provider,
 		ProjectID:   owner.ProjectID,
+		Filename:    owner.Filename,
 		RequiredBy:  requiredBy,
 		Dependency:  dependency.ID,
 		Constraint:  dependency.Constraint,
@@ -113,10 +128,6 @@ type RejectedPrimaryFile struct{}
 // RejectedChannel reports a prerelease that a stable selector excludes.
 type RejectedChannel struct{}
 
-// RejectedMetadataConflict reports a build that conflicts with a selected
-// package.
-type RejectedMetadataConflict struct{ Conflict string }
-
 // RejectedModules reports a build the module graph rejects.
 type RejectedModules struct{ Problem ModuleProblem }
 
@@ -129,37 +140,32 @@ type RejectedNested struct{}
 // RejectedEmpty reports a project with no published build for the target.
 type RejectedEmpty struct{}
 
-func (RejectedVersionMismatch) isRejection()  {}
-func (RejectedFilePattern) isRejection()      {}
-func (RejectedPrimaryFile) isRejection()      {}
-func (RejectedChannel) isRejection()          {}
-func (RejectedMetadataConflict) isRejection() {}
-func (RejectedModules) isRejection()          {}
-func (RejectedServer) isRejection()           {}
-func (RejectedNested) isRejection()           {}
-func (RejectedEmpty) isRejection()            {}
+func (RejectedVersionMismatch) isRejection() {}
+func (RejectedFilePattern) isRejection()     {}
+func (RejectedPrimaryFile) isRejection()     {}
+func (RejectedChannel) isRejection()         {}
+func (RejectedModules) isRejection()         {}
+func (RejectedServer) isRejection()          {}
+func (RejectedNested) isRejection()          {}
+func (RejectedEmpty) isRejection()           {}
 
-func (RejectedVersionMismatch) Kind() string  { return "version-mismatch" }
-func (RejectedFilePattern) Kind() string      { return "file-pattern" }
-func (RejectedPrimaryFile) Kind() string      { return "not-primary-file" }
-func (RejectedChannel) Kind() string          { return "not-a-release" }
-func (RejectedMetadataConflict) Kind() string { return "metadata-conflict" }
-func (RejectedModules) Kind() string          { return "modules" }
-func (RejectedServer) Kind() string           { return "server" }
-func (RejectedNested) Kind() string           { return "nested" }
-func (RejectedEmpty) Kind() string            { return "empty" }
+func (RejectedVersionMismatch) Kind() string { return "version-mismatch" }
+func (RejectedFilePattern) Kind() string     { return "file-pattern" }
+func (RejectedPrimaryFile) Kind() string     { return "not-primary-file" }
+func (RejectedChannel) Kind() string         { return "not-a-release" }
+func (RejectedModules) Kind() string         { return "modules" }
+func (RejectedServer) Kind() string          { return "server" }
+func (RejectedNested) Kind() string          { return "nested" }
+func (RejectedEmpty) Kind() string           { return "empty" }
 
 func (r RejectedVersionMismatch) Describe() string { return r.Selector }
 func (r RejectedFilePattern) Describe() string     { return r.Pattern }
 func (RejectedPrimaryFile) Describe() string       { return "" }
 func (RejectedChannel) Describe() string           { return "requested a release build" }
-func (r RejectedMetadataConflict) Describe() string {
-	return r.Conflict
-}
-func (r RejectedModules) Describe() string { return r.Problem.Message }
-func (r RejectedServer) Describe() string  { return r.Problem.Message }
-func (RejectedNested) Describe() string    { return nestedReason }
-func (RejectedEmpty) Describe() string     { return emptyReason }
+func (r RejectedModules) Describe() string         { return r.Problem.Message }
+func (r RejectedServer) Describe() string          { return r.Problem.Message }
+func (RejectedNested) Describe() string            { return nestedReason }
+func (RejectedEmpty) Describe() string             { return emptyReason }
 
 const (
 	nestedReason = "a required dependency could not be resolved"
@@ -170,23 +176,27 @@ func (r RejectedVersionMismatch) Reason() string { return "does not match " + r.
 func (r RejectedFilePattern) Reason() string     { return "filename does not match " + r.Pattern }
 func (RejectedPrimaryFile) Reason() string       { return "not the primary file" }
 func (RejectedChannel) Reason() string           { return "not a release build" }
-func (r RejectedMetadataConflict) Reason() string {
-	return "conflicts with " + r.Conflict
-}
-func (r RejectedModules) Reason() string { return r.Problem.Message }
-func (r RejectedServer) Reason() string  { return r.Problem.Message }
-func (RejectedNested) Reason() string    { return nestedReason }
-func (RejectedEmpty) Reason() string     { return emptyReason }
+func (r RejectedModules) Reason() string         { return r.Problem.Message }
+func (r RejectedServer) Reason() string          { return r.Problem.Message }
+func (RejectedNested) Reason() string            { return nestedReason }
+func (RejectedEmpty) Reason() string             { return emptyReason }
 
-func (RejectedVersionMismatch) priority() int  { return 1 }
-func (RejectedFilePattern) priority() int      { return 1 }
-func (RejectedPrimaryFile) priority() int      { return 1 }
-func (RejectedChannel) priority() int          { return 1 }
-func (RejectedMetadataConflict) priority() int { return 2 }
-func (RejectedModules) priority() int          { return 2 }
-func (RejectedServer) priority() int           { return 3 }
-func (RejectedNested) priority() int           { return 0 }
-func (RejectedEmpty) priority() int            { return 2 }
+func (RejectedVersionMismatch) priority() int { return 1 }
+func (RejectedFilePattern) priority() int     { return 1 }
+func (RejectedPrimaryFile) priority() int     { return 1 }
+func (RejectedChannel) priority() int         { return 1 }
+func (RejectedServer) priority() int          { return 4 }
+func (RejectedNested) priority() int          { return 0 }
+func (RejectedEmpty) priority() int           { return 2 }
+
+func (r RejectedModules) priority() int {
+	// A declared requirement explains more than an empty listing or an
+	// unreadable descriptor encountered while looking for a provider.
+	if r.Problem.RequiredBy != "" {
+		return 3
+	}
+	return 2
+}
 
 func (r RejectedModules) ModuleProblem() ModuleProblem { return r.Problem }
 func (r RejectedServer) ModuleProblem() ModuleProblem  { return r.Problem }
@@ -226,21 +236,12 @@ func (f *Failure) Error() string {
 		}
 		return "package resolution stopped before it settled"
 	}
-	if len(f.Groups) > 0 {
-		if server, ok := f.Groups[0].Rejection.(RejectedServer); ok {
-			problem := server.Problem
-			return fmt.Sprintf(
-				"%s requires %s %s, but this server runs %s",
-				problem.RequiredBy,
-				problem.Dependency,
-				problem.Constraint,
-				problem.Selected,
-			)
-		}
-	}
 	var parts []string
 	for _, group := range f.Groups {
 		text := group.Rejection.Describe()
+		if module, ok := group.Rejection.(ModuleRejection); ok {
+			text = module.ModuleProblem().Error()
+		}
 		if group.Count > 1 {
 			text = fmt.Sprintf("%s (%d builds)", text, group.Count)
 		}

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/version"
 )
 
@@ -27,8 +26,6 @@ type moduleOnly struct {
 // packageView is the reader view of one descriptor module.
 type packageView struct {
 	Module catalog.DescriptorModule
-	// Ecosystem is the identity ReadInfo reports. Empty keeps the module's.
-	Ecosystem catalog.Ecosystem
 	// Version overrides the version ReadInfo reports. Empty keeps the module's.
 	Version      version.Version
 	Metadata     catalog.Metadata
@@ -67,10 +64,10 @@ func (view packageView) packageInfo(filePath string) PackageInfo {
 	return PackageInfo{
 		Ref: catalog.VersionedRef{
 			Ref: catalog.Ref{
-				Name:     input.ToProjectName(view.Module.ID),
+				Name:     catalog.Name(view.Module.ID),
 				Provider: catalog.ProviderUnknown,
 			},
-			Ecosystem: cmp.Or(view.Ecosystem, view.Module.Ecosystem),
+			Ecosystem: view.Module.Ecosystem,
 			Version:   cmp.Or(view.Version, view.Module.Version),
 		},
 		FilePath:     filePath,
@@ -80,13 +77,11 @@ func (view packageView) packageInfo(filePath string) PackageInfo {
 }
 
 // packageDependenciesFromModule converts module dependencies into the reader
-// view. roles and names override the module reading for the dependencies the
-// loader satisfies locally or identifies differently; both may be nil.
+// view. Roles override delivery for dependencies the loader satisfies locally.
 func packageDependenciesFromModule(
 	module catalog.DescriptorModule,
 	ecosystem catalog.Ecosystem,
 	roles map[string]catalog.DependencyRole,
-	names map[string]string,
 ) ([]catalog.Dependency, error) {
 	dependencies := make([]catalog.Dependency, 0, len(module.Dependencies))
 	for _, dependency := range module.Dependencies {
@@ -111,14 +106,10 @@ func packageDependenciesFromModule(
 		default:
 			role = cmp.Or(delivery, role)
 		}
-		name := dependency.ID
-		if mapped, ok := names[dependency.ID]; ok {
-			name = mapped
-		}
 		dependencies = append(dependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
-					Name:     input.ToProjectName(name),
+					Name:     catalog.Name(dependency.ID),
 					Provider: catalog.ProviderUnknown,
 				},
 				Ecosystem: ecosystem,

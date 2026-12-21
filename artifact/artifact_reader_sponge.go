@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/version"
 )
@@ -154,7 +153,7 @@ func spongeDependencies(
 		dependencies = append(dependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
-					Name:     input.ToProjectName(id),
+					Name:     catalog.Name(id),
 					Provider: catalog.ProviderUnknown,
 				},
 				Ecosystem: catalog.EcosystemSponge,

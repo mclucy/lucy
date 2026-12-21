@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/server"
+	"github.com/mclucy/lucy/upstream"
 )
 
 func TestOrderedArtifacts(t *testing.T) {
@@ -17,14 +19,6 @@ func TestOrderedArtifacts(t *testing.T) {
 		return &ArtifactNode{
 			Provider:    catalog.ProviderModrinth,
 			ProjectID:   id,
-			Environment: environment,
-			Ecosystem:   ecosystem,
-		}
-	}
-	module := func(owner *ArtifactNode, id string) *ModuleNode {
-		return &ModuleNode{
-			ID:          id,
-			Artifact:    owner.Coordinate(),
 			Environment: environment,
 			Ecosystem:   ecosystem,
 		}
@@ -89,29 +83,46 @@ func TestOrderedArtifacts(t *testing.T) {
 	}
 
 	t.Run("module provider precedes its dependent", func(t *testing.T) {
-		provider := artifact("provider")
-		providerAPI := module(provider, "provider-api")
-		providerDeep := module(provider, "provider-deep")
-		dependent := artifact("dependent")
-		dependentModule := module(dependent, "dependent")
-
-		// The provider ships a second module, so the provider artifact is not
-		// ready until that module's own dependencies resolve. The dependent
-		// only needs the API module and must still follow the provider.
-		link(provider, providerAPI)
-		link(provider, providerDeep)
-		link(providerDeep, providerAPI)
-		link(dependent, dependentModule)
-		link(dependentModule, providerAPI)
-
-		order := stableArtifacts(t, buildGraph(
-			provider,
-			providerAPI,
-			providerDeep,
-			dependent,
-			dependentModule,
-		))
-		requireBefore(t, order, provider.Identifier(), dependent.Identifier())
+		bound := catalog.DescriptorDependency{
+			ID:        "alias",
+			Role:      catalog.DependencyRequired,
+			Provider:  catalog.ProviderModrinth,
+			ProjectID: "provider",
+			ModuleID:  "provider-api",
+		}
+		graph := Build(&document.Lock{Packages: []document.Package{
+			{
+				Environment: environment,
+				Ecosystem:   catalog.EcosystemQuilt,
+				Provider:    catalog.ProviderModrinth,
+				ProjectID:   "dependent",
+				Modules: []catalog.DescriptorModule{
+					{ID: "dependent", Dependencies: []catalog.DescriptorDependency{bound}},
+				},
+			},
+			{
+				Environment: environment,
+				Ecosystem:   ecosystem,
+				Provider:    catalog.ProviderModrinth,
+				ProjectID:   "provider",
+				Modules: []catalog.DescriptorModule{
+					{ID: "provider-api", Provides: []string{"alias"}},
+					{ID: "provider-deep", Dependencies: []catalog.DescriptorDependency{bound}},
+				},
+				// The upstream relationship would make a cycle, but neither
+				// descriptor binds to the dependent.
+				Dependencies: []upstream.ProjectDependency{{
+					Provider:  catalog.ProviderModrinth,
+					ProjectID: "dependent",
+					Role:      catalog.DependencyRequired,
+				}},
+			},
+		}})
+		order := stableArtifacts(t, graph)
+		requireBefore(t, order, "modrinth:provider", "modrinth:dependent")
+		if got := ids(graph.Leaves()); !slices.Equal(got, []string{"modrinth:provider"}) {
+			t.Fatalf("Leaves() = %v, want just the provider", got)
+		}
 	})
 
 	t.Run("direct artifact edge is preserved", func(t *testing.T) {

@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -11,26 +12,24 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-// clientOnlyIdentities collects module identities that only client-only
-// declarations answer. A loader filters those candidates out of a dedicated
-// server, so requirements they alone would answer are not failures.
-func clientOnlyIdentities(
+// Only descriptors excluded by the loader can soften a server requirement.
+// The spelling alone is insufficient: a disabled candidate must also match.
+func clientOnlyVersions(
 	packages []document.Package,
 	target Target,
-) map[moduleKey]struct{} {
-	identities := map[moduleKey]struct{}{}
+) map[ModuleIdentity][]versionpkg.Version {
+	if target.Product != serverpkg.ProductFabric && target.Product != serverpkg.ProductQuilt {
+		return nil
+	}
+	identities := map[ModuleIdentity][]versionpkg.Version{}
 	add := func(
 		environment serverpkg.Environment,
-		module catalog.DescriptorModule,
+		module *catalog.DescriptorModule,
 	) {
-		for _, name := range module.ClientOnly {
-			id := normalizeModuleID(module.Ecosystem, name)
-			if id != "" {
-				identities[moduleKey{
-					environment,
-					target.moduleNamespace(module.Ecosystem),
-					id,
-				}] = struct{}{}
+		for name, versions := range module.ClientOnlyVersions {
+			key := target.ModuleIdentity(environment, module.Ecosystem, name)
+			if key.ID != "" {
+				identities[key] = append(identities[key], versions...)
 			}
 		}
 	}
@@ -39,103 +38,91 @@ func clientOnlyIdentities(
 		if !p.Enabled() {
 			continue
 		}
-		for _, module := range p.Modules {
-			add(p.Environment, module)
+		for i := range p.Modules {
+			add(p.Environment, &p.Modules[i])
 		}
 	}
-	for _, module := range target.CoreModules {
-		add(serverpkg.EnvironmentServer, module)
+	for i := range target.CoreModules {
+		add(serverpkg.EnvironmentServer, &target.CoreModules[i])
 	}
 	return identities
 }
 
-// moduleKey scopes a module identity so identically named modules in
-// different environments or module namespaces stay distinct.
-type moduleKey struct {
-	environment serverpkg.Environment
-	ecosystem   catalog.Ecosystem
-	id          string
-}
-
-// moduleSource names the artifact a module came from. The offsets identify the
-// declaration inside its package; runtime modules have no package.
-type moduleSource struct {
-	packageIndex int
-	moduleIndex  int
-}
-
-func (s moduleSource) owns(packageIndex, moduleIndex int) bool {
-	return s.packageIndex == packageIndex && s.moduleIndex == moduleIndex
-}
-
-func (s moduleSource) runtime() bool {
-	return s.packageIndex < 0
-}
-
-// moduleProvider is the module that answers one identity, together with the
-// coordinates a dependency binds to.
+// A provided name may expose a different version from its declaring module.
 type moduleProvider struct {
-	source    moduleSource
-	module    catalog.DescriptorModule
-	provider  catalog.Provider
-	projectID string
+	packageIndex int
+	module       *catalog.DescriptorModule
+	version      versionpkg.Version
 }
 
-// finalizeModules checks module requirements against the target and drops
-// modules that lose to another selected module with the same identity. Only an
-// unparsable or ambiguous module identity is an error.
-func finalizeModules(packages []document.Package, target Target) ([]ModuleProblem, error) {
+// EvaluateModules projects enabled packages onto the target's effective
+// modules, binds their dependencies and reports unsatisfied loader checks.
+// It preserves package order and never modifies the input. The projection
+// shares unchanged descriptor data with the input; treat both as read-only.
+func EvaluateModules(
+	packages []document.Package,
+	target Target,
+) ([]document.Package, []ModuleProblem, error) {
 	runtime := runtimeModules(target)
-	clientOnly := clientOnlyIdentities(packages, target)
 	index, err := buildModuleIndex(packages, target, runtime)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var problems []ModuleProblem
-	surviving := make([][]catalog.DescriptorModule, len(packages))
+	projected := slices.Clone(packages)
 	for pi := range packages {
-		p := &packages[pi]
+		p := &projected[pi]
 		if !p.Enabled() {
 			continue
 		}
+		modules := make([]catalog.DescriptorModule, 0, len(p.Modules))
 		for mi := range p.Modules {
-			m := p.Modules[mi]
-			key := moduleKey{
-				p.Environment,
-				target.moduleNamespace(m.Ecosystem),
-				normalizeModuleID(m.Ecosystem, m.ID),
-			}
-			if owner, ok := index[key]; !ok || !owner.source.owns(pi, mi) {
+			m := &p.Modules[mi]
+			owner := index[target.ModuleIdentity(p.Environment, m.Ecosystem, m.ID)]
+			if owner.packageIndex != pi || owner.module != m {
 				continue
 			}
-			problems = append(
-				problems,
-				checkModuleDependencies(p, m, moduleScope{
-					target:      target,
-					environment: p.Environment,
-					ecosystem:   m.Ecosystem,
-					dialect:     m.VersionDialect,
-					runtime:     runtime,
-					index:       index,
-					clientOnly:  clientOnly,
-				})...,
-			)
-			surviving[pi] = append(surviving[pi], m)
+			selected := *m
+			selected.Dependencies = slices.Clone(m.Dependencies)
+			modules = append(modules, selected)
 		}
+		if len(modules) < len(p.Modules) {
+			p.ModuleCoverage = document.ModuleCoverageFiltered
+		}
+		p.Modules = modules
 	}
-	// Assignment happens only after every package has been checked, so a
-	// lookup never observes a compacted module list.
-	for pi := range packages {
-		if !packages[pi].Enabled() {
+
+	scope := moduleScope{
+		target:     target,
+		runtime:    runtime,
+		index:      index,
+		clientOnly: clientOnlyVersions(projected, target),
+		packages:   projected,
+		dependents: make([][]catalog.Ref, len(projected)),
+	}
+	var problems []ModuleProblem
+	for pi := range projected {
+		p := &projected[pi]
+		if !p.Enabled() {
 			continue
 		}
-		dropped := len(surviving[pi]) < len(packages[pi].Modules)
-		if dropped {
-			packages[pi].ModuleCoverage = document.ModuleCoverageFiltered
+		scope.environment = p.Environment
+		for mi := range p.Modules {
+			m := &p.Modules[mi]
+			scope.ecosystem = m.Ecosystem
+			scope.dialect = m.VersionDialect
+			scope.fabricSchema = m.FabricSchemaVersion
+			problems = append(problems, scope.checkModuleDependencies(pi, m)...)
 		}
-		packages[pi].Modules = surviving[pi]
 	}
-	return problems, nil
+	// A provisional demand can enable a disabled root during search. Replace
+	// it only after checking all modules, and only with actual loader edges.
+	for pi, dependents := range scope.dependents {
+		p := &projected[pi]
+		if p.Enabled() && (len(dependents) != 0 || len(p.Dependents()) != 0) {
+			p.Binding = document.BindPackage(p.Requirements(), dependents, document.DependencyRequired)
+		}
+	}
+	return projected, problems, nil
 }
 
 // moduleIdentities lists every identity a module answers: its ID, the
@@ -150,6 +137,19 @@ func moduleIdentities(m catalog.DescriptorModule) []string {
 	return names
 }
 
+// ModuleIdentity scopes a descriptor name to the loader's module namespace.
+func (t Target) ModuleIdentity(
+	environment serverpkg.Environment,
+	ecosystem catalog.Ecosystem,
+	id string,
+) ModuleIdentity {
+	return ModuleIdentity{
+		Environment: environment,
+		Namespace:   t.moduleNamespace(ecosystem),
+		ID:          normalizeModuleID(ecosystem, id),
+	}
+}
+
 // ModuleIdentityKeys returns every scoped identity a module answers.
 func (t Target) ModuleIdentityKeys(
 	environment serverpkg.Environment,
@@ -158,13 +158,8 @@ func (t Target) ModuleIdentityKeys(
 ) []ModuleIdentity {
 	names := moduleIdentities(m)
 	identities := make([]ModuleIdentity, 0, len(names))
-	namespace := t.moduleNamespace(ecosystem)
 	for _, name := range names {
-		identities = append(identities, ModuleIdentity{
-			Environment: environment,
-			Namespace:   namespace,
-			ID:          normalizeModuleID(ecosystem, name),
-		})
+		identities = append(identities, t.ModuleIdentity(environment, ecosystem, name))
 	}
 	return identities
 }
@@ -196,61 +191,105 @@ func ModuleOrder(a, b catalog.DescriptorModule) int {
 	return comparison
 }
 
-// buildModuleIndex resolves every module identity to the declaration that
-// answers it. A native module outranks a bundled copy. Bundled copies from
-// different packages compare versions; bundled copies from the same package are
-// loader-selected variants, so the one whose requirements the server satisfies
-// wins first. Two native modules in different packages are ambiguous.
+// Choose primary declarations before publishing any aliases. A losing
+// bundled variant cannot provide a different name, a version, or a group.
 func buildModuleIndex(
 	packages []document.Package,
 	target Target,
 	runtime map[string]catalog.DescriptorModule,
-) (map[moduleKey]moduleProvider, error) {
-	index := map[moduleKey]moduleProvider{}
-	for pi := range packages {
-		p := &packages[pi]
-		if !p.Enabled() {
-			continue
+) (map[ModuleIdentity]moduleProvider, error) {
+	index := make(map[ModuleIdentity]moduleProvider, len(packages))
+	claim := func(owners map[ModuleIdentity]moduleProvider, key ModuleIdentity, candidate moduleProvider) error {
+		if previous, ok := owners[key]; ok {
+			keep, err := moduleWins(
+				previous,
+				candidate,
+				packages[previous.packageIndex].Filename,
+				packages[candidate.packageIndex].Filename,
+				key.ID,
+				target,
+				runtime,
+			)
+			if err != nil || keep {
+				return err
+			}
 		}
-		for mi, m := range p.Modules {
-			for _, name := range moduleIdentities(m) {
-				module := m
-				if name != m.ID {
-					module.Version = m.ProvidedVersion(name)
-				}
-				candidate := moduleProvider{
-					source: moduleSource{
-						packageIndex: pi,
-						moduleIndex:  mi,
-					},
-					module:    module,
-					provider:  p.Provider,
-					projectID: p.ProjectID,
-				}
-				key := moduleKey{
-					p.Environment,
-					target.moduleNamespace(m.Ecosystem),
-					normalizeModuleID(m.Ecosystem, name),
-				}
-				previous, ok := index[key]
-				if !ok {
-					index[key] = candidate
+		owners[key] = candidate
+		return nil
+	}
+	// Resolve variants within each package before comparing versions between
+	// packages. Otherwise a third copy can hide the compatible variant during
+	// the comparison. Keep declaration order for deterministic errors and ties.
+	local := make(map[ModuleIdentity]moduleProvider)
+	var order []ModuleIdentity
+	for _, nested := range []bool{false, true} {
+		for pi := range packages {
+			p := &packages[pi]
+			if !p.Enabled() {
+				continue
+			}
+			clear(local)
+			order = order[:0]
+			for mi := range p.Modules {
+				m := &p.Modules[mi]
+				if (m.NestedPath != "") != nested {
 					continue
 				}
-				keep, err := moduleWins(
-					previous,
-					candidate,
-					packages[previous.source.packageIndex].Filename,
-					p.Filename,
-					name,
-					target,
-					runtime,
-				)
-				if err != nil {
+				key := target.ModuleIdentity(p.Environment, m.Ecosystem, m.ID)
+				candidate := moduleProvider{packageIndex: pi, module: m, version: m.Version}
+				if !nested {
+					if err := claim(index, key, candidate); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if winner := index[key].module; winner != nil && winner.NestedPath == "" {
+					continue
+				}
+				if _, seen := local[key]; !seen {
+					order = append(order, key)
+				}
+				if err := claim(local, key, candidate); err != nil {
 					return nil, err
 				}
-				if !keep {
-					index[key] = candidate
+			}
+			for _, key := range order {
+				if err := claim(index, key, local[key]); err != nil {
+					return nil, err
+				}
+			}
+		}
+		// Native aliases outrank bundled modules. Within the nested tier
+		// a primary declaration owns its ID ahead of an alias.
+		for pi := range packages {
+			p := &packages[pi]
+			if !p.Enabled() {
+				continue
+			}
+			for mi := range p.Modules {
+				m := &p.Modules[mi]
+				hasAliases := len(m.Provides) != 0 || m.Group != ""
+				if (m.NestedPath != "") != nested || !hasAliases {
+					continue
+				}
+				key := target.ModuleIdentity(p.Environment, m.Ecosystem, m.ID)
+				owner := index[key]
+				if owner.packageIndex != pi || owner.module != m {
+					continue
+				}
+				for _, name := range moduleIdentities(*m)[1:] {
+					alias := target.ModuleIdentity(p.Environment, m.Ecosystem, name)
+					if alias == key {
+						continue
+					}
+					if existing := index[alias].module; nested && existing != nil &&
+						normalizeModuleID(existing.Ecosystem, existing.ID) == alias.ID {
+						continue
+					}
+					owner.version = m.ProvidedVersion(name)
+					if err := claim(index, alias, owner); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -265,15 +304,27 @@ type nativeOwner struct {
 
 // claimNativeModules reserves identities for a direct requirement only after
 // every identity is free. The caller releases the returned keys on backtrack.
-func claimNativeModules(owners map[moduleKey]nativeOwner, owner projectKey, p document.Package, target Target) ([]moduleKey, projectKey, error) {
-	var keys []moduleKey
+func claimNativeModules(
+	owners map[ModuleIdentity]nativeOwner,
+	owner projectKey,
+	p document.Package,
+	target Target,
+) ([]ModuleIdentity, projectKey, error) {
+	var keys []ModuleIdentity
+	var primaries []ModuleIdentity
 	for _, module := range p.Modules {
 		if module.NestedPath != "" {
 			continue
 		}
-		namespace := target.moduleNamespace(module.Ecosystem)
+		if len(p.Modules) > 1 {
+			primary := target.ModuleIdentity(p.Environment, module.Ecosystem, module.ID)
+			if slices.Contains(primaries, primary) {
+				continue
+			}
+			primaries = append(primaries, primary)
+		}
 		for _, name := range moduleIdentities(module) {
-			key := moduleKey{p.Environment, namespace, normalizeModuleID(module.Ecosystem, name)}
+			key := target.ModuleIdentity(p.Environment, module.Ecosystem, name)
 			if other, ok := owners[key]; ok {
 				return nil, other.project, duplicateNativeModule(name, p.Filename, other.file)
 			}
@@ -303,7 +354,7 @@ func moduleWins(
 	previousNative := previous.module.NestedPath == ""
 	candidateNative := candidate.module.NestedPath == ""
 	if previousNative && candidateNative {
-		if previous.source.packageIndex == candidate.source.packageIndex {
+		if previous.packageIndex == candidate.packageIndex {
 			return true, nil
 		}
 		return false, duplicateNativeModule(name, candidateFile, previousFile)
@@ -314,22 +365,22 @@ func moduleWins(
 	if candidateNative {
 		return false, nil
 	}
-	if previous.source.packageIndex == candidate.source.packageIndex {
-		previousServes, previousKnown := servesTarget(previous.module, target, runtime)
-		candidateServes, candidateKnown := servesTarget(candidate.module, target, runtime)
+	if previous.packageIndex == candidate.packageIndex {
+		previousServes, previousKnown := servesTarget(*previous.module, target, runtime)
+		candidateServes, candidateKnown := servesTarget(*candidate.module, target, runtime)
 		if previousKnown && candidateKnown && previousServes != candidateServes {
 			return previousServes, nil
 		}
 	}
 	a, err := versionpkg.ParseVersion(
-		previous.module.Version,
+		previous.version,
 		previous.module.VersionDialect,
 	)
 	if err != nil {
 		return false, err
 	}
 	b, err := versionpkg.ParseVersion(
-		candidate.module.Version,
+		candidate.version,
 		candidate.module.VersionDialect,
 	)
 	if err != nil {
@@ -339,8 +390,8 @@ func moduleWins(
 	if !canCompare {
 		return false, fmt.Errorf(
 			"incomparable nested module versions %s and %s",
-			previous.module.Version,
-			candidate.module.Version,
+			previous.version,
+			candidate.version,
 		)
 	}
 	return comparison >= 0, nil

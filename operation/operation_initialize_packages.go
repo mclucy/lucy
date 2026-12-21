@@ -2,8 +2,8 @@ package operation
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,10 +94,8 @@ type adoptionProposal struct {
 
 // adoptInstalledPackages adds requirements for the packages discovery
 // identified and returns the ownership claims installation must record,
-// together with the releases resolution selects for them and the absent
-// modules the adoption report already named. known holds the lookup outcomes
-// an earlier identification pass obtained for these paths, so adoption never
-// resends them to the provider chain.
+// together with the releases to select and the probes for the adoption report.
+// Reuse earlier lookup outcomes so each file enters the provider chain once.
 func (s *Service) adoptInstalledPackages(
 	ctx context.Context,
 	root string,
@@ -107,8 +105,7 @@ func (s *Service) adoptInstalledPackages(
 ) (
 	packages []install.AdoptedPackage,
 	releases []install.AdoptedRelease,
-	reportedMissing map[string]struct{},
-	inspected int,
+	proposals []adoptionProposal,
 	err error,
 ) {
 	mcdrVersion := ""
@@ -133,33 +130,33 @@ func (s *Service) adoptInstalledPackages(
 		moduleClaims: map[resolve.ModuleIdentity]moduleClaim{},
 	}
 	unique := uniquePackages(observed.Packages, adopter.served)
-	proposals := make([]adoptionProposal, len(unique))
+	proposals = make([]adoptionProposal, len(unique))
 	parallelPackageProbes(ctx, len(unique), func(i int) {
 		proposals[i] = adopter.prepare(unique[i])
 	})
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, err
 	}
 	// Unreadable local evidence invalidates the whole adoption, so this
 	// check precedes every provider lookup.
 	for _, proposal := range proposals {
 		if proposal.fatal != nil {
-			return nil, nil, nil, 0, proposal.fatal
+			return nil, nil, nil, proposal.fatal
 		}
 	}
 	resolutions := adopter.lookupReleases(ctx, proposals, known)
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, err
 	}
 	parallelPackageProbes(ctx, len(proposals), func(i int) {
 		adopter.complete(ctx, &proposals[i], resolutions[i])
 	})
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, err
 	}
 	for i := range proposals {
 		if err := proposals[i].fatal; err != nil {
-			return nil, nil, nil, 0, err
+			return nil, nil, nil, err
 		}
 	}
 	for _, proposal := range proposals {
@@ -170,7 +167,6 @@ func (s *Service) adoptInstalledPackages(
 			adopter.warn(importWarningNone, "", "%v", incompleteHashLookupWarning("package", path, lookupErrors))
 		}
 	}
-	reportedMissing = adopter.reportMissingModules(proposals)
 	// Derive the receipt entries and the resolver input from the accepted
 	// records in one pass; an invalidated record contributes to neither.
 	packages = make([]install.AdoptedPackage, 0, len(adopter.accepted))
@@ -192,7 +188,7 @@ func (s *Service) adoptInstalledPackages(
 		"count", len(packages),
 		"present", len(observed.Packages),
 	)
-	return packages, releases, reportedMissing, len(unique), nil
+	return packages, releases, proposals, nil
 }
 
 // uniquePackages keeps one entry per file, preferring an ecosystem the server
@@ -430,6 +426,7 @@ func (a *packageAdopter) probeMCDR(
 	p := proposal.pkg
 	moduleID := proposal.modules[0].ID
 	if a.manifest.MCDR == nil {
+		proposal.modules = nil
 		proposal.warnings = append(proposal.warnings, a.warning(
 			importWarningNone, p.Path,
 			"plugin %s is not managed by Lucy: MCDReforged is not configured",
@@ -439,6 +436,7 @@ func (a *packageAdopter) probeMCDR(
 	}
 	pluginDirectory := filepath.Join(a.root, a.manifest.MCDR.Directory, "plugins")
 	if filepath.Clean(filepath.Dir(p.Path)) != filepath.Clean(pluginDirectory) {
+		proposal.modules = nil
 		proposal.warnings = append(proposal.warnings, a.warning(
 			importWarningNone, p.Path,
 			"plugin %s is not managed by Lucy: MCDReforged loads it outside its plugins directory",
@@ -558,6 +556,7 @@ func (a *packageAdopter) adoptMapped(
 		))
 		return
 	}
+	proposal.ecosystem = ecosystem
 	proposal.modules = view.Modules
 	if release.Candidate.ProjectID == "" {
 		proposal.warnings = append(proposal.warnings, a.warning(
@@ -588,7 +587,6 @@ func (a *packageAdopter) adoptMapped(
 		candidate.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	}
 	providerName := string(provider)
-	proposal.ecosystem = ecosystem
 	proposal.reference = providerName + ":" + release.Ref.Name.String()
 	proposal.packageID = providerName + ":" + candidate.ProjectID
 	proposal.key = packageKey(ecosystem, proposal.packageID)
@@ -886,86 +884,109 @@ func packageKey(ecosystem catalog.Ecosystem, packageID string) string {
 	return string(ecosystem) + "\x00" + packageID
 }
 
-// reportMissingModules warns about required descriptor modules that no
-// installed file provides and returns the identities it reported. It reads only
-// the descriptors the probes already parsed, so it adds no provider lookups.
-func (a *packageAdopter) reportMissingModules(
+// The installed graph includes files that no provider identified. Evaluate it
+// with the resolved core and loader, even when a replay supplied no warnings.
+func reportAdoptionWarnings(
+	root string,
+	observed *workspace.Workspace,
 	proposals []adoptionProposal,
-) map[string]struct{} {
-	provided := map[string]struct{}{}
-	clientOnly := map[string]struct{}{}
-	for _, proposal := range proposals {
-		for _, module := range proposal.modules {
-			addProvidedIdentity(provided, module)
-			for _, id := range module.ClientOnly {
-				clientOnly[id] = struct{}{}
+	resolution *install.Result,
+) {
+	installed := make([]documentpkg.Package, 0, len(proposals))
+	for i := range proposals {
+		proposal := &proposals[i]
+		if len(proposal.modules) == 0 {
+			continue
+		}
+		installed = append(installed, documentpkg.Package{
+			Environment: proposalEnvironment(*proposal),
+			Ecosystem:   proposal.ecosystem,
+			Filename:    displayPath(root, proposal.pkg.Path),
+			Provider:    proposal.candidate.Provider,
+			ProjectID:   proposal.candidate.ProjectID,
+			Modules:     proposal.modules,
+		})
+	}
+	target := targetFromLock(resolution.Resolved)
+	_, problems, err := resolve.EvaluateModules(installed, target)
+	if err != nil {
+		// An ambiguous installed graph cannot establish that a module is absent.
+		observed.Warnings = append(observed.Warnings, fmt.Errorf("check installed modules: %w", err))
+		observed.Warnings = append(observed.Warnings, resolution.Warnings...)
+		return
+	}
+	reported := make(map[resolve.ModuleIdentity][]*missingModuleWarning)
+	for _, problem := range problems {
+		if len(problem.Missing) == 0 || problem.Selected != "" {
+			continue
+		}
+		key, ids := missingIdentities(target, problem)
+		group := findMissingGroup(reported[key], ids)
+		if group == nil {
+			group = &missingModuleWarning{ids: ids}
+			reported[key] = append(reported[key], group)
+			observed.Warnings = append(observed.Warnings, group)
+		}
+		if !slices.Contains(group.paths, problem.Filename) {
+			group.paths = append(group.paths, problem.Filename)
+		}
+		group.problems = append(group.problems, problem)
+	}
+	for _, warning := range resolution.Warnings {
+		if problem, ok := errors.AsType[resolve.ModuleProblem](warning); ok &&
+			len(problem.Missing) != 0 && problem.Selected == "" {
+			key, ids := missingIdentities(target, problem)
+			if findMissingGroup(reported[key], ids) != nil {
+				continue
 			}
 		}
-	}
-	required := map[string][]string{}
-	for _, proposal := range proposals {
-		path := a.displayPath(proposal.pkg.Path)
-		for _, module := range proposal.modules {
-			for _, dependency := range module.Dependencies {
-				if dependency.Role != catalog.DependencyRequired {
-					continue
-				}
-				id := dependency.ID
-				if id == "" || resolve.IsRuntimeModule(id) {
-					continue
-				}
-				if _, skip := clientOnly[id]; skip {
-					continue
-				}
-				if _, ok := provided[id]; ok {
-					continue
-				}
-				required[id] = appendUniqueString(required[id], path)
-			}
-		}
-	}
-	reported := make(map[string]struct{}, len(required))
-	for _, id := range slices.Sorted(maps.Keys(required)) {
-		paths := required[id]
-		reported[id] = struct{}{}
-		noun, verb := "files", "require"
-		if len(paths) == 1 {
-			noun, verb = "file", "requires"
-		}
-		a.warn(
-			importWarningNone, "",
-			"%d installed %s %s module %s, but no installed file provides it (%s)",
-			len(paths), noun, verb, id, strings.Join(firstExamples(paths, 3), ", "),
-		)
-	}
-	return reported
-}
-
-// addProvidedIdentity records every module identity an installed file
-// provides to the server.
-func addProvidedIdentity(provided map[string]struct{}, module catalog.DescriptorModule) {
-	add := func(id string) {
-		if id != "" {
-			provided[id] = struct{}{}
-		}
-	}
-	add(module.ID)
-	if module.Group != "" {
-		add(module.Group + ":" + module.ID)
-	}
-	for _, id := range module.Provides {
-		add(id)
-		if module.Group != "" {
-			add(module.Group + ":" + id)
-		}
+		observed.Warnings = append(observed.Warnings, warning)
 	}
 }
 
-func appendUniqueString(values []string, value string) []string {
-	if slices.Contains(values, value) {
-		return values
+// Alternatives form one requirement. A separate requirement for just one
+// of them must not hide the others.
+func missingIdentities(target resolve.Target, problem resolve.ModuleProblem) (resolve.ModuleIdentity, []string) {
+	key := target.ModuleIdentity(problem.Environment, problem.Ecosystem, problem.Missing[0])
+	if len(problem.Missing) == 1 && key.ID == problem.Missing[0] {
+		return key, problem.Missing
 	}
-	return append(values, value)
+	ids := make([]string, len(problem.Missing))
+	ids[0] = key.ID
+	for i, id := range problem.Missing[1:] {
+		ids[i+1] = target.ModuleIdentity(problem.Environment, problem.Ecosystem, id).ID
+	}
+	slices.Sort(ids)
+	key.ID = ids[0]
+	return key, slices.Compact(ids)
+}
+
+func findMissingGroup(groups []*missingModuleWarning, ids []string) *missingModuleWarning {
+	for _, group := range groups {
+		if slices.Equal(group.ids, ids) {
+			return group
+		}
+	}
+	return nil
+}
+
+type missingModuleWarning struct {
+	ids      []string
+	paths    []string
+	problems []error
+}
+
+func (w *missingModuleWarning) Unwrap() []error { return w.problems }
+
+func (w *missingModuleWarning) Error() string {
+	noun, verb := "files", "require"
+	if len(w.paths) == 1 {
+		noun, verb = "file", "requires"
+	}
+	return fmt.Sprintf(
+		"%d installed %s %s module %s, but no installed file provides it (%s)",
+		len(w.paths), noun, verb, strings.Join(w.ids, " or "), strings.Join(w.paths[:min(len(w.paths), 3)], ", "),
+	)
 }
 
 // firstExamples keeps at most limit distinct paths for a summarized warning.
@@ -985,11 +1006,11 @@ func firstExamples(paths []string, limit int) []string {
 
 // displayPath reports a path relative to the workspace, so warnings never leak
 // the staging directory.
-func (a *packageAdopter) displayPath(path string) string {
+func displayPath(root, path string) string {
 	if path == "" {
 		return ""
 	}
-	relative, err := filepath.Rel(a.root, path)
+	relative, err := filepath.Rel(root, path)
 	if err != nil {
 		return filepath.ToSlash(path)
 	}
@@ -1004,7 +1025,7 @@ func (a *packageAdopter) warning(kind importWarningKind, path, format string, ar
 	if a.root != "" {
 		message = strings.ReplaceAll(message, a.root+string(filepath.Separator), "")
 	}
-	return &importWarning{kind: kind, path: a.displayPath(path), message: message}
+	return &importWarning{kind: kind, path: displayPath(a.root, path), message: message}
 }
 
 // warn records one adoption warning on the observed workspace.

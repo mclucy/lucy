@@ -5,7 +5,6 @@ import (
 	"cmp"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/version"
@@ -312,7 +311,7 @@ func forgeDependencies(
 		packageDependencies = append(packageDependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
-					Name:     input.ToProjectName(dep.ModID),
+					Name:     catalog.Name(dep.ModID),
 					Provider: catalog.ProviderUnknown,
 				},
 				Ecosystem: ecosystem,
@@ -327,7 +326,7 @@ func forgeDependencies(
 
 func isLoaderDependencyID(id string) bool {
 	switch id {
-	case "neoforge", "forge", "minecraft", "java":
+	case "neoforge", "minecraft", "java":
 		return true
 	default:
 		return false

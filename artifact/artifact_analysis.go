@@ -98,7 +98,7 @@ func (a *Analysis) Descriptor(ctx context.Context, loader catalog.Ecosystem, min
 			return DescriptorView{}, err
 		}
 		clientOnly, known := descriptorSideResult(modules)
-		return DescriptorView{Modules: normalizeModules(modules), ClientOnly: clientOnly, Known: known}, nil
+		return DescriptorView{Modules: normalizeModules(modules, loader), ClientOnly: clientOnly, Known: known}, nil
 	})
 	view, _ := a.views.LoadOrStore(key, read)
 	return view.(func() (DescriptorView, error))()

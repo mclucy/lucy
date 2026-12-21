@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/version"
@@ -85,6 +84,9 @@ func jarjarEmbeddedDependencies(
 	}
 	dependencies := make([]catalog.Dependency, 0, len(meta.Jars))
 	for _, entry := range meta.Jars {
+		if entry.Identifier.Group == "" || entry.Identifier.Artifact == "" {
+			continue
+		}
 		constraint, err := version.ParseConstraint(
 			entry.Version.Range,
 			version.DialectMaven,
@@ -95,9 +97,7 @@ func jarjarEmbeddedDependencies(
 		dependencies = append(dependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
-					Name: input.ToProjectName(
-						entry.Identifier.Group + ":" + entry.Identifier.Artifact,
-					),
+					Name:     catalog.Name(entry.Identifier.Group + ":" + entry.Identifier.Artifact),
 					Provider: catalog.ProviderUnknown,
 				},
 				Ecosystem: catalog.EcosystemUnspecified,

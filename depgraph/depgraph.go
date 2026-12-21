@@ -4,12 +4,13 @@ package depgraph
 
 import (
 	"cmp"
+	"iter"
 	"slices"
+	"strconv"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/upstream"
 )
 
 // Node is one node of a resolved package graph: an upstream artifact or a
@@ -27,6 +28,7 @@ type Node interface {
 
 // ArtifactNode is one upstream artifact the lock pins.
 type ArtifactNode struct {
+	position    int
 	Version     string
 	Filename    string
 	Environment server.Environment
@@ -49,6 +51,7 @@ type ArtifactNode struct {
 
 // ModuleNode is one descriptor module shipped by an artifact.
 type ModuleNode struct {
+	position int
 	ID       string
 	Version  string
 	Filename string
@@ -67,7 +70,7 @@ func (*ModuleNode) isNode()   {}
 
 // Key returns the scoped identity used to address the node within a graph.
 func (n *ArtifactNode) Key() string {
-	return nodeKey(n.Environment, n.Ecosystem, n.Coordinate())
+	return nodeKey(n.Environment, n.Ecosystem, n.Coordinate(), n.position)
 }
 
 // Identifier returns the artifact's provider:project coordinate.
@@ -80,7 +83,7 @@ func (n *ArtifactNode) Coordinate() string {
 
 // Key returns the scoped identity used to address the node within a graph.
 func (n *ModuleNode) Key() string {
-	return nodeKey(n.Environment, n.Ecosystem, n.ID)
+	return nodeKey(n.Environment, n.Ecosystem, n.ID, n.position)
 }
 
 // Identifier returns the native module ID.
@@ -97,260 +100,148 @@ type Graph struct {
 	Roots []*ArtifactNode
 }
 
-// nodeKey scopes an identity so edges never cross environments or
-// ecosystems.
+// The position in the lock projection distinguishes files of one project,
+// repeated module declarations and module IDs that look like coordinates.
 func nodeKey(
 	environment server.Environment,
 	ecosystem catalog.Ecosystem,
 	id string,
+	position int,
 ) string {
-	return string(environment) + "|" + string(ecosystem) + "|" + id
+	return string(environment) + "|" + string(ecosystem) + "|" + id + "|" + strconv.Itoa(position)
 }
 
 func artifactCoordinate(provider catalog.Provider, projectID string) string {
 	return provider.String() + ":" + projectID
 }
 
-// normalizedPackage is one lock package reduced to the facts the graph
-// builder consumes.
-type normalizedPackage struct {
-	environment  server.Environment
-	ecosystem    catalog.Ecosystem
-	provider     catalog.Provider
-	projectID    string
-	version      string
-	filename     string
-	modules      []catalog.DescriptorModule
-	dependencies []upstream.ProjectDependency
-	requirements []string
-	root         bool
+// ModuleIndex locates a descriptor in packages[Package].Modules[Module].
+type ModuleIndex struct {
+	Package int
+	Module  int
 }
 
-// Build builds the graph from a lock's resolved packages.
-//
-// Roots are the artifacts selected by an enabled manifest requirement. Edges
-// come from each artifact's native module descriptors and from the project
-// relationships the lock records. The server core and bootstrap inputs are
-// lock inputs, not packages, so they never become graph nodes.
-func Build(lock *document.Lock) *Graph {
-	packages := normalizePackages(lock)
-	return buildGraph(packages)
+type bindingKey struct {
+	environment server.Environment
+	provider    catalog.Provider
+	projectID   string
+	moduleID    string
 }
 
-func normalizePackages(lock *document.Lock) []normalizedPackage {
-	packs := make([]normalizedPackage, 0, len(lock.Packages))
-	for _, pkg := range lock.Packages {
-		p := normalizedPackage{
-			environment:  pkg.Environment,
-			ecosystem:    pkg.Ecosystem,
-			provider:     pkg.Provider,
-			projectID:    pkg.ProjectID,
-			version:      pkg.Version.String(),
-			filename:     pkg.Filename,
-			modules:      pkg.Modules,
-			dependencies: pkg.Dependencies,
+// Bindings yields the source and target of each positive descriptor binding
+// between selected package modules. The lock names the answering module, not
+// necessarily the alias or alternative the descriptor requested. It omits the
+// target ecosystem, so the binding must be unique across the environment.
+func Bindings(packages []document.Package) iter.Seq2[ModuleIndex, ModuleIndex] {
+	return func(yield func(ModuleIndex, ModuleIndex) bool) {
+		targets := make(map[bindingKey]ModuleIndex, len(packages))
+		for pi := range packages {
+			p := &packages[pi]
+			if !p.Enabled() || p.Provider == catalog.ProviderUnspecified ||
+				p.Provider == catalog.ProviderUnknown || p.ProjectID == "" {
+				continue
+			}
+			for mi := range p.Modules {
+				m := &p.Modules[mi]
+				if m.ID == "" || m.ClientSideOnly {
+					continue
+				}
+				key := bindingKey{p.Environment, p.Provider, p.ProjectID, m.ID}
+				if _, exists := targets[key]; exists {
+					targets[key] = ModuleIndex{Package: -1}
+				} else {
+					targets[key] = ModuleIndex{pi, mi}
+				}
+			}
 		}
-		for _, binding := range pkg.Requirements() {
+		for pi := range packages {
+			p := &packages[pi]
+			if !p.Enabled() {
+				continue
+			}
+			for mi := range p.Modules {
+				m := &p.Modules[mi]
+				if m.ClientSideOnly {
+					continue
+				}
+				source := ModuleIndex{pi, mi}
+				for di := range m.Dependencies {
+					dep := &m.Dependencies[di]
+					if dep.Role == catalog.DependencyIncompatible || dep.Role == catalog.DependencyConflict ||
+						dep.Role == catalog.DependencyPython {
+						continue
+					}
+					key := bindingKey{p.Environment, dep.Provider, dep.ProjectID, dep.ModuleID}
+					target, ok := targets[key]
+					if ok && target.Package >= 0 && target != source && !yield(source, target) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// Build projects pinned artifacts, the modules each ships and their locked
+// bindings. Upstream project relationships are not module dependencies.
+func Build(lock *document.Lock) *Graph {
+	graph := &Graph{Nodes: make(map[string]Node, len(lock.Packages))}
+	artifacts := make([]*ArtifactNode, len(lock.Packages))
+	for pi := range lock.Packages {
+		p := &lock.Packages[pi]
+		artifact := &ArtifactNode{
+			position:    len(graph.Nodes),
+			Version:     p.Version.String(),
+			Filename:    p.Filename,
+			Environment: p.Environment,
+			Ecosystem:   p.Ecosystem,
+			Provider:    p.Provider,
+			ProjectID:   p.ProjectID,
+		}
+		artifacts[pi] = artifact
+		graph.Nodes[artifact.Key()] = artifact
+		for _, binding := range p.Requirements() {
 			if binding.Reference == "" {
 				continue
 			}
-			if !slices.Contains(p.requirements, binding.Reference) {
-				p.requirements = append(p.requirements, binding.Reference)
+			if !slices.Contains(artifact.Requirements, binding.Reference) {
+				artifact.Requirements = append(artifact.Requirements, binding.Reference)
 			}
 			if binding.State == document.RequirementEnabled {
-				p.root = true
+				artifact.Root = true
 			}
 		}
-		packs = append(packs, p)
-	}
-	return packs
-}
-
-func buildGraph(packages []normalizedPackage) *Graph {
-	graph := &Graph{
-		Nodes: make(map[string]Node, len(packages)),
-	}
-	// artifacts keeps package order so children come out the same on every
-	// build.
-	artifacts := make([]*ArtifactNode, 0, len(packages))
-	moduleDependencies := make(map[string][]catalog.DescriptorDependency)
-	projectDependencies := make(map[string][]upstream.ProjectDependency)
-	// shipped maps an artifact key to the module nodes it introduced.
-	shipped := make(map[string][]*ModuleNode)
-
-	for _, pkg := range packages {
-		coordinate := artifactCoordinate(pkg.provider, pkg.projectID)
-		key := nodeKey(pkg.environment, pkg.ecosystem, coordinate)
-		artifact, ok := graph.Nodes[key].(*ArtifactNode)
-		if !ok {
-			artifact = &ArtifactNode{
-				Version:     pkg.version,
-				Filename:    pkg.filename,
-				Environment: pkg.environment,
-				Ecosystem:   pkg.ecosystem,
-				Provider:    pkg.provider,
-				ProjectID:   pkg.projectID,
-			}
-			graph.Nodes[key] = artifact
-			artifacts = append(artifacts, artifact)
-		}
-		for _, reference := range pkg.requirements {
-			if !slices.Contains(artifact.Requirements, reference) {
-				artifact.Requirements = append(artifact.Requirements, reference)
-			}
-		}
-		if pkg.root && !artifact.Root {
-			artifact.Root = true
+		if artifact.Root {
 			graph.Roots = append(graph.Roots, artifact)
 		}
-
-		for _, module := range pkg.modules {
-			moduleKey := nodeKey(pkg.environment, pkg.ecosystem, module.ID)
-			if _, occupied := graph.Nodes[moduleKey]; !occupied {
-				moduleNode := &ModuleNode{
-					ID:          module.ID,
-					Version:     module.Version.String(),
-					Filename:    pkg.filename,
-					Artifact:    coordinate,
-					Environment: pkg.environment,
-					Ecosystem:   pkg.ecosystem,
-				}
-				graph.Nodes[moduleKey] = moduleNode
-				shipped[key] = append(shipped[key], moduleNode)
+		coordinate := artifact.Coordinate()
+		artifact.Children = make([]Node, len(p.Modules))
+		for mi := range p.Modules {
+			m := &p.Modules[mi]
+			module := &ModuleNode{
+				position:    len(graph.Nodes),
+				ID:          m.ID,
+				Version:     m.Version.String(),
+				Filename:    p.Filename,
+				Artifact:    coordinate,
+				Environment: p.Environment,
+				Ecosystem:   cmp.Or(m.Ecosystem, p.Ecosystem),
+				Parents:     []Node{artifact},
 			}
-			moduleDependencies[moduleKey] = module.Dependencies
-		}
-		projectDependencies[key] = append(
-			projectDependencies[key],
-			pkg.dependencies...,
-		)
-	}
-
-	// Every artifact hangs the modules it ships, so a tree that reaches an
-	// artifact below the roots still shows what that artifact ships.
-	for _, artifact := range artifacts {
-		for _, module := range shipped[artifact.Key()] {
-			artifact.Children = append(artifact.Children, module)
-			module.Parents = append(module.Parents, artifact)
+			graph.Nodes[module.Key()] = module
+			artifact.Children[mi] = module
 		}
 	}
-
-	// A release also records project-level dependencies outside its module
-	// descriptors, and the lock keeps them.
-	for _, artifact := range artifacts {
-		for _, dep := range projectDependencies[artifact.Key()] {
-			if negativeDependency(dep.Role) {
-				continue
-			}
-			child := resolveProjectDependency(graph, artifact, dep)
-			if child == nil || child == artifact ||
-				slices.Contains(artifact.Children, Node(child)) {
-				continue
-			}
-			artifact.Children = append(artifact.Children, child)
-			child.Parents = append(child.Parents, artifact)
+	for source, target := range Bindings(lock.Packages) {
+		parent := artifacts[source.Package].Children[source.Module].(*ModuleNode)
+		child := artifacts[target.Package].Children[target.Module].(*ModuleNode)
+		if !slices.Contains(parent.Children, Node(child)) {
+			parent.Children = append(parent.Children, child)
+			child.Parents = append(child.Parents, parent)
 		}
 	}
-
-	// Dependency edges stay inside one environment/ecosystem scope.
-	for key, deps := range moduleDependencies {
-		node, ok := graph.Nodes[key].(*ModuleNode)
-		if !ok {
-			continue
-		}
-		for _, dep := range deps {
-			if negativeDependency(dep.Role) {
-				continue
-			}
-			child := resolveDependencyNode(graph, node, dep)
-			if child == nil || child == Node(node) || slices.Contains(node.Children, child) {
-				continue
-			}
-			node.Children = append(node.Children, child)
-			switch child := child.(type) {
-			case *ArtifactNode:
-				child.Parents = append(child.Parents, node)
-			case *ModuleNode:
-				child.Parents = append(child.Parents, node)
-			}
-		}
-	}
-
 	sortArtifacts(graph.Roots)
 	return graph
-}
-
-// resolveProjectDependency maps a recorded project relationship onto the
-// artifact that provides it in the declaring artifact's scope.
-func resolveProjectDependency(
-	graph *Graph,
-	artifact *ArtifactNode,
-	dep upstream.ProjectDependency,
-) *ArtifactNode {
-	if dep.Provider == catalog.ProviderUnspecified || dep.ProjectID == "" {
-		return nil
-	}
-	node, _ := graph.Nodes[nodeKey(
-		artifact.Environment,
-		artifact.Ecosystem,
-		artifactCoordinate(dep.Provider, dep.ProjectID),
-	)].(*ArtifactNode)
-	if node == artifact {
-		return nil
-	}
-	return node
-}
-
-// negativeDependency reports a relationship that forbids another package
-// instead of requiring it, so the graph draws no edge for it.
-func negativeDependency(role catalog.DependencyRole) bool {
-	return role == catalog.DependencyIncompatible ||
-		role == catalog.DependencyConflict
-}
-
-// resolveDependencyNode maps a declared dependency onto a graph node. A native
-// dependency names a module ID; when it instead carries upstream project
-// coordinates, it resolves to the artifact that ships them. An any-of group
-// resolves through the first alternative the graph holds, as the resolver
-// accepts any one alternative.
-func resolveDependencyNode(
-	graph *Graph,
-	module *ModuleNode,
-	dep catalog.DescriptorDependency,
-) Node {
-	if node := resolveDependencyIdentity(graph, module, dep); node != nil {
-		return node
-	}
-	for _, alternative := range dep.AnyOf {
-		if node := resolveDependencyNode(graph, module, alternative); node != nil {
-			return node
-		}
-	}
-	return nil
-}
-
-func resolveDependencyIdentity(
-	graph *Graph,
-	module *ModuleNode,
-	dep catalog.DescriptorDependency,
-) Node {
-	lookup := func(id string) Node {
-		return graph.Nodes[nodeKey(module.Environment, module.Ecosystem, id)]
-	}
-	if dep.ModuleID != "" {
-		if node := lookup(dep.ModuleID); node != nil {
-			return node
-		}
-	}
-	if dep.Provider != catalog.ProviderUnspecified && dep.ProjectID != "" {
-		if node := lookup(artifactCoordinate(dep.Provider, dep.ProjectID)); node != nil {
-			return node
-		}
-	}
-	if dep.ModuleID == "" && dep.ID != "" {
-		return lookup(dep.ID)
-	}
-	return nil
 }
 
 // sortArtifacts orders artifacts by identifier, then by scoped identity.

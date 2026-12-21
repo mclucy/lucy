@@ -120,6 +120,8 @@ func reflectContract(types []reflect.Type, tables []union.Definition) *jsonschem
 			return &jsonschema.Schema{Ref: jsonschema.Version}
 		}
 		switch typ {
+		case reflect.TypeFor[install.Warnings]():
+			return &jsonschema.Schema{Type: "array", Items: &jsonschema.Schema{Type: "string"}}
 		case reflect.TypeFor[document.JavaSelection]():
 			typ = reflect.TypeFor[document.JavaPolicy]()
 		case reflect.TypeFor[document.Binding]():

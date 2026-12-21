@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/version"
 )
@@ -39,7 +38,6 @@ func decodeQuiltDescriptor(
 			module,
 			catalog.EcosystemQuilt,
 			quiltPackageRoles(module.Dependencies, embeddedNames),
-			quiltDependencyPackageNames(module.Dependencies),
 		)
 		if err != nil {
 			return nil, err
@@ -76,18 +74,20 @@ func quiltModule(
 	member string,
 ) (catalog.DescriptorModule, error) {
 	loader := &descriptor.Loader
-	provides := make([]string, 0, len(loader.Provides))
+	provides := make([]string, 0, 2*len(loader.Provides))
 	var providedVersions map[string]version.Version
 	for _, provided := range loader.Provides {
-		if provided.ID == "" {
-			continue
-		}
-		provides = append(provides, provided.ID)
-		if provided.Version != "" {
-			if providedVersions == nil {
-				providedVersions = map[string]version.Version{}
+		for _, id := range quiltIdentityNames(loader.Group, provided.ID) {
+			if id == "" {
+				continue
 			}
-			providedVersions[provided.ID] = provided.Version
+			provides = append(provides, id)
+			if provided.Version != "" {
+				if providedVersions == nil {
+					providedVersions = map[string]version.Version{}
+				}
+				providedVersions[id] = provided.Version
+			}
 		}
 	}
 	dependencies, err := quiltDescriptorDependencies(loader)
@@ -203,53 +203,36 @@ func quiltPackageRoles(
 ) map[string]catalog.DependencyRole {
 	roles := make(map[string]catalog.DependencyRole, len(dependencies))
 	for _, dependency := range dependencies {
+		_, embedded := embeddedNames[dependency.ID]
 		switch {
-		case quiltDependencyServerID(quiltDependencyName(dependency.ID)):
+		case quiltDependencyServerID(dependency.ID):
 			roles[dependency.ID] = catalog.DependencyServerProvided
-		case quiltEmbeddedName(embeddedNames, dependency.ID):
+		case embedded:
 			roles[dependency.ID] = catalog.DependencyEmbedded
 		}
 	}
 	return roles
 }
 
-func quiltDependencyPackageNames(
-	dependencies []catalog.DescriptorDependency,
-) map[string]string {
-	names := make(map[string]string, len(dependencies))
-	for _, dependency := range dependencies {
-		names[dependency.ID] = quiltDependencyName(dependency.ID)
+// A Quilt provides entry inherits the module's group unless it specifies
+// its own. Dependencies can require the exact group or omit it.
+func quiltIdentityNames(group, id string) [2]string {
+	if explicit, name, ok := strings.Cut(id, ":"); ok && explicit != "" {
+		return [2]string{name, id}
 	}
-	return names
-}
-
-// quiltDependencyName returns the project identity a dependency names. Quilt
-// allows a maven group prefix, but upstream projects and package identities
-// are keyed by the mod id alone.
-func quiltDependencyName(id string) string {
-	if _, name, ok := strings.Cut(id, ":"); ok && name != "" {
-		return name
+	if group == "" || id == "" {
+		return [2]string{id}
 	}
-	return id
+	return [2]string{id, group + ":" + id}
 }
 
 func quiltDependencyServerID(name string) bool {
 	switch name {
-	case "minecraft", "java", "quilt_loader", "fabricloader":
+	case "minecraft", "java", "quilt_loader":
 		return true
 	default:
 		return false
 	}
-}
-
-// quiltEmbeddedName reports whether a nested jar declares the dependency
-// identity. The raw id and its group-free project name are both recorded.
-func quiltEmbeddedName(names map[string]struct{}, id string) bool {
-	if _, ok := names[id]; ok {
-		return true
-	}
-	_, ok := names[quiltDependencyName(id)]
-	return ok
 }
 
 func quiltArtifactMetadata(metadata *quiltMetadata) catalog.Metadata {
@@ -294,18 +277,13 @@ func quiltRole(value any) string {
 	}
 }
 
-// quiltEmbeddedNames lists the identities the jars field bundles. Nested jars
-// carry their own descriptor, and a jar without one falls back to the filename
-// convention used by Fabric wrappers.
+// quiltEmbeddedNames uses the nested Quilt descriptor in preference to Fabric.
 func quiltEmbeddedNames(
 	zipRdr *zip.Reader,
 	loader *quiltLoader,
 ) (map[string]struct{}, error) {
-	var dependencyNames []string
-	for _, entry := range loader.Depends {
-		for _, alternative := range entry.serverAlternatives() {
-			dependencyNames = append(dependencyNames, quiltDependencyName(alternative.ID))
-		}
+	if len(loader.Jars) == 0 {
+		return nil, nil
 	}
 	names := make(map[string]struct{}, len(loader.Jars))
 	err := nestedArchives(
@@ -319,56 +297,27 @@ func quiltEmbeddedNames(
 			if nested == nil {
 				return fmt.Errorf("missing nested Quilt JAR %s", jar)
 			}
-			recorded, err := quiltRecordNestedNames(nested, names)
+			descriptor, err := readQuiltDescriptor(nested)
 			if err != nil {
 				return err
 			}
-			if recorded {
-				return nil
+			if descriptor == nil {
+				return recordFabricEmbeddedNames(nested, names)
 			}
-			if name := nestedFilenameName(jar, dependencyNames); name != "" {
-				names[name] = struct{}{}
+			child := &descriptor.Loader
+			record := func(id string) {
+				for _, name := range quiltIdentityNames(child.Group, id) {
+					if name != "" {
+						names[name] = struct{}{}
+					}
+				}
+			}
+			record(child.ID)
+			for _, provided := range child.Provides {
+				record(provided.ID)
 			}
 			return nil
 		},
 	)
 	return names, err
-}
-
-func quiltRecordNestedNames(
-	nested *zip.Reader,
-	names map[string]struct{},
-) (bool, error) {
-	descriptor, err := readQuiltDescriptor(nested)
-	if err != nil {
-		return false, err
-	}
-	if descriptor != nil {
-		quiltRecordNames(names, descriptor.Loader.ID)
-		for _, provided := range descriptor.Loader.Provides {
-			quiltRecordNames(names, provided.ID)
-		}
-		return true, nil
-	}
-	raw, err := readZipEntryBytes(nested, "fabric.mod.json")
-	if err != nil || raw == nil {
-		return false, err
-	}
-	fabric := &fileschema.FileFabricModIdentifier{}
-	if err := unmarshalDescriptor(raw, fabric); err != nil {
-		return false, err
-	}
-	quiltRecordNames(names, fabric.ID)
-	for _, provided := range fabric.Provides {
-		quiltRecordNames(names, provided)
-	}
-	return true, nil
-}
-
-func quiltRecordNames(names map[string]struct{}, id string) {
-	if id == "" {
-		return
-	}
-	names[id] = struct{}{}
-	names[quiltDependencyName(id)] = struct{}{}
 }
