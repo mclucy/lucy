@@ -55,7 +55,13 @@ func (s *Service) runtime(
 		}
 	}
 	check, err := s.checkJava(ctx, root, locked)
+	if ctx.Err() != nil {
+		return nil, javaruntime.Runtime{}, ctx.Err()
+	}
 	if err != nil {
+		if !required && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			return nil, javaruntime.Runtime{}, nil
+		}
 		return nil, javaruntime.Runtime{}, fmt.Errorf("select Java: %w", err)
 	}
 	if !check.Satisfied() {
