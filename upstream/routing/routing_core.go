@@ -16,6 +16,7 @@ import (
 
 // serverProductRoute is the per-product resolution behavior the router binds.
 type serverProductRoute struct {
+	builds func(context.Context, version.Version) (upstream.ServerProductBuilds, error)
 	// latestMinecraft reports the newest Minecraft version the product builds.
 	latestMinecraft func(context.Context) (version.Version, error)
 	// resolve selects the core artifact, bootstrap, and product version.
@@ -49,16 +50,19 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 			},
 		},
 		server.ProductForge: {
+			builds:          r.forgeBuilds,
 			latestMinecraft: r.latestForgeMinecraft,
 			resolve:         r.resolveForge,
 			install:         r.resolveInstaller,
 		},
 		server.ProductNeoForge: {
+			builds:          r.neoForgeBuilds,
 			latestMinecraft: r.latestNeoForgeMinecraft,
 			resolve:         r.resolveNeoForge,
 			install:         r.resolveInstaller,
 		},
 		server.ProductPaper: {
+			builds:          r.paperBuilds,
 			latestMinecraft: r.latestPaperMinecraft,
 			resolve:         r.resolvePaper,
 			identify:        r.identifyPaperBuild,
@@ -67,6 +71,7 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 			identify: r.identifyFoliaBuild,
 		},
 		server.ProductPurpur: {
+			builds:          r.purpurProductBuilds,
 			latestMinecraft: r.latestPurpurMinecraft,
 			resolve:         r.resolvePurpur,
 			identify:        r.identifyPurpurBuild,
@@ -75,6 +80,7 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 	for product, metaProvider := range r.loaders {
 		definition := loaderRuntimes[product]
 		routes[product] = serverProductRoute{
+			builds:          metaProvider.Builds,
 			latestMinecraft: metaProvider.LatestGameVersion,
 			resolve: func(
 				ctx context.Context,

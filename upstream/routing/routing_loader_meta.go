@@ -97,7 +97,11 @@ func (r *Router) resolveLoaderProduct(
 			"no loader meta provider for product %q", req.Product,
 		)
 	}
-	selected, err := provider.ResolveLoaderVersion(ctx, req.ProductVersion)
+	selected, err := provider.ResolveLoaderVersion(
+		ctx,
+		req.Minecraft,
+		req.ProductVersion,
+	)
 	if err != nil {
 		return err
 	}

@@ -30,9 +30,9 @@ func TestSelectLoaderVersionStableRejectsPrereleases(t *testing.T) {
 
 func TestSelectLoaderVersionStableUsesStableFlag(t *testing.T) {
 	versions := []loaderVersionEntry{
-		{Version: "0.17.0-beta.1", Stable: false},
-		{Version: "0.16.9", Stable: true},
-		{Version: "0.16.8", Stable: true},
+		{Version: "0.17.0-beta.1", Stable: new(false)},
+		{Version: "0.16.9", Stable: new(true)},
+		{Version: "0.16.8", Stable: new(true)},
 	}
 
 	got, err := selectLoaderVersion(versions, true, version.Stable)

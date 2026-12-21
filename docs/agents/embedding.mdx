@@ -54,6 +54,14 @@ defer machine.Close()
 
 The managed Java root is `<Data>/java` unless a consumer constructs its own `javainstall.Host` with another root. `store.link`, the GitHub proxy, and the CurseForge key are machine-scoped values the CLI reads from settings and passes to `app.Options`; a library consumer can supply them directly. Workspace-scoped configuration stays in each workspace and is never read by `app.New`.
 
+## Choose a server build
+
+For a product that supports creation, pass an exact release from `machine.Router.MinecraftReleases(ctx)` to `machine.Router.ServerProductBuilds(ctx, product, release)`. This reads provider metadata through the machine cache without a workspace or artifact download. Installation can still fail.
+
+Check the error first. On success, `RequiresSelector` is false for vanilla Minecraft. Otherwise an empty `Builds` means the provider lists no selectable build for that release. Set `operation.CreateOptions.ProductVersion` to `string(chosen.Version)` for the selected entry.
+
+`Recommended` is the stable choice. `Default` is what an omitted selector would choose and can be experimental or have unknown stability. Test each against `""` before displaying it: the zero version formats as `any`.
+
 ## Operations and roots
 
 Call operations on `machine.Operations`. Every workspace operation takes an absolute workspace root; a relative root is rejected before any file is touched. `Create` and `Import` name their target directory in their option struct instead. The process working directory is never read or changed.

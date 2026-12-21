@@ -32,31 +32,42 @@ func (r *Router) fillMetadata(
 	endpoint string,
 	target any,
 ) error {
-	res, err := r.fillMetadataResponse(ctx, endpoint)
+	found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, target)
 	if err != nil {
 		return err
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Errorf("fetch failed: status %d", res.StatusCode)
+	if !found {
+		return fmt.Errorf("fetch failed: status %d", http.StatusNotFound)
 	}
-	return json.Unmarshal(res.Data, target)
+	return nil
 }
 
-func (r *Router) fillMetadataResponse(
+// A 404 on a version or build endpoint means the provider does not publish
+// that version or build. Other failures leave availability unknown.
+func (r *Router) buildMetadata(
 	ctx context.Context,
-	endpoint string,
-) (*cache.BytesResponse, error) {
+	endpoint, userAgent string,
+	target any,
+) (bool, error) {
 	r.logger.Debug("routing: metadata request", "endpoint", endpoint)
-	headers := http.Header{}
-	headers.Set("User-Agent", fillUserAgent)
-	return r.network.CachedGetRequest(
-		ctx,
-		endpoint,
-		cache.BytesRequestOptions{
-			Kind:    cache.KindMetadata,
-			Headers: headers,
-		},
-	)
+	opts := cache.BytesRequestOptions{Kind: cache.KindMetadata}
+	if userAgent != "" {
+		opts.Headers = http.Header{"User-Agent": {userAgent}}
+	}
+	res, err := r.network.CachedGetRequest(ctx, endpoint, opts)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case res.StatusCode == http.StatusNotFound:
+		return false, nil
+	case res.StatusCode < 200 || res.StatusCode >= 300:
+		return false, fmt.Errorf("fetch failed: status %d", res.StatusCode)
+	}
+	if err := json.Unmarshal(res.Data, target); err != nil {
+		return false, fmt.Errorf("decode %s: %w", endpoint, err)
+	}
+	return true, nil
 }
 
 // fillBuildsEndpoint builds a Fill v3 build-list URL. An empty channel keeps
@@ -71,13 +82,36 @@ func fillBuildsEndpoint(project, minecraft, channel string) string {
 
 // paperBuild is one build entry from the PaperMC fill API.
 type paperBuild struct {
-	ID        int    `json:"id"`
+	ID        *int   `json:"id"`
 	Channel   string `json:"channel"`
-	Downloads map[string]struct {
-		Name      string            `json:"name"`
-		URL       string            `json:"url"`
-		Checksums map[string]string `json:"checksums"`
+	Downloads struct {
+		Server *struct {
+			Name      string            `json:"name"`
+			URL       string            `json:"url"`
+			Checksums map[string]string `json:"checksums"`
+		} `json:"server:default"`
 	} `json:"downloads"`
+}
+
+func (b paperBuild) stability() upstream.BuildStability {
+	switch b.Channel {
+	case "STABLE":
+		return upstream.BuildStable
+	case "ALPHA", "BETA", "EXPERIMENTAL":
+		return upstream.BuildPrerelease
+	default:
+		return upstream.BuildUnknown
+	}
+}
+
+func (b paperBuild) selectable(selector version.Version) bool {
+	return b.Downloads.Server != nil &&
+		(selector != version.Stable || b.stability() == upstream.BuildStable)
+}
+
+func buildNumber(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 0 && strconv.Itoa(n) == s
 }
 
 // identifyFillBuild matches a server jar digest against the published builds
@@ -98,12 +132,12 @@ func (r *Router) identifyFillBuild(
 		return "", false, err
 	}
 	for _, build := range builds {
-		asset, ok := build.Downloads["server:default"]
-		if !ok {
+		asset := build.Downloads.Server
+		if asset == nil || build.ID == nil {
 			continue
 		}
 		if strings.EqualFold(asset.Checksums["sha256"], sha256) {
-			return version.Version(strconv.Itoa(build.ID)), true, nil
+			return version.Version(strconv.Itoa(*build.ID)), true, nil
 		}
 	}
 	return "", false, nil
@@ -125,94 +159,102 @@ func (r *Router) identifyFoliaBuild(
 	return r.identifyFillBuild(ctx, "folia", minecraft, sha256)
 }
 
-// resolvePaper selects a Paper build for one Minecraft version. A pinned build
-// uses Fill's single-build document, and a stable floating request filters the
-// build list by channel. A channel-agnostic floating request keeps the full
-// list: /builds/latest could name a build without a server download.
+func (r *Router) paperBuilds(
+	ctx context.Context,
+	minecraft version.Version,
+) (upstream.ServerProductBuilds, error) {
+	var result upstream.ServerProductBuilds
+	builds, err := r.paperCandidates(ctx, minecraft, version.Any)
+	if err != nil {
+		return result, err
+	}
+	result.Builds = make([]upstream.ServerProductBuild, 0, len(builds))
+	for _, build := range builds {
+		v := version.Version(strconv.Itoa(*build.ID))
+		stability := build.stability()
+		result.Builds = append(result.Builds, upstream.ServerProductBuild{
+			Version:   v,
+			Stability: stability,
+		})
+		if result.Default == "" {
+			result.Default = v
+		}
+		if result.Recommended == "" && stability == upstream.BuildStable {
+			result.Recommended = v
+		}
+	}
+	return result, nil
+}
+
+// Fill's /builds/latest can name a build without a server download.
+func (r *Router) paperCandidates(
+	ctx context.Context,
+	minecraft, selector version.Version,
+) ([]paperBuild, error) {
+	channel := ""
+	if selector == version.Stable {
+		channel = "STABLE"
+	}
+	var builds []paperBuild
+	endpoint := fillBuildsEndpoint("paper", minecraft.String(), channel)
+	found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, &builds)
+	if err != nil || !found {
+		return nil, err
+	}
+	if builds == nil {
+		return nil, fmt.Errorf("missing Paper build list for Minecraft %s", minecraft)
+	}
+	candidates := builds[:0]
+	for _, build := range builds {
+		if build.ID == nil || *build.ID < 0 {
+			return nil, fmt.Errorf("invalid Paper build ID for Minecraft %s", minecraft)
+		}
+		if build.selectable(selector) {
+			candidates = append(candidates, build)
+		}
+	}
+	slices.SortFunc(candidates, func(a, b paperBuild) int {
+		return cmp.Compare(*b.ID, *a.ID)
+	})
+	return slices.CompactFunc(candidates, func(a, b paperBuild) bool {
+		return *a.ID == *b.ID
+	}), nil
+}
+
 func (r *Router) resolvePaper(
 	ctx context.Context,
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
-	if !floating(req.ProductVersion) {
-		requested := req.ProductVersion.String()
-		id, err := strconv.Atoi(requested)
-		if err != nil || id < 0 || strconv.Itoa(id) != requested {
-			return noPaperBuildError(req)
-		}
-		build, found, err := r.paperBuildByID(ctx, req.Minecraft.String(), id)
+	var build paperBuild
+	if floating(req.ProductVersion) {
+		builds, err := r.paperCandidates(ctx, req.Minecraft, req.ProductVersion)
 		if err != nil {
 			return err
 		}
-		if !found || !r.adoptPaperBuild(req, out, build) {
+		if len(builds) == 0 {
 			return noPaperBuildError(req)
 		}
-		return nil
-	}
-	channel := ""
-	if req.ProductVersion == version.Stable {
-		channel = "STABLE"
-	}
-	var builds []paperBuild
-	endpoint := fillBuildsEndpoint("paper", req.Minecraft.String(), channel)
-	if err := r.fillMetadata(ctx, endpoint, &builds); err != nil {
-		return err
-	}
-	slices.SortFunc(builds, func(a, b paperBuild) int {
-		return cmp.Compare(b.ID, a.ID)
-	})
-	for _, build := range builds {
-		if req.ProductVersion == version.Stable && build.Channel != "STABLE" {
-			continue
+		build = builds[0]
+	} else {
+		requested := req.ProductVersion.String()
+		id, ok := buildNumber(requested)
+		if !ok {
+			return noPaperBuildError(req)
 		}
-		if r.adoptPaperBuild(req, out, build) {
-			return nil
+		endpoint := fillBuildsEndpoint("paper", req.Minecraft.String(), "") +
+			"/" + requested
+		found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, &build)
+		if err != nil {
+			return err
+		}
+		if !found || build.ID == nil || *build.ID != id ||
+			!build.selectable(req.ProductVersion) {
+			return noPaperBuildError(req)
 		}
 	}
-	return noPaperBuildError(req)
-}
-
-// paperBuildByID reads one build document. Fill answers 404 for an unknown
-// build; reading the status directly keeps that absence distinct from
-// transport and cache failures.
-func (r *Router) paperBuildByID(
-	ctx context.Context,
-	minecraft string,
-	id int,
-) (paperBuild, bool, error) {
-	endpoint := fillBuildsEndpoint("paper", minecraft, "") + "/" + strconv.Itoa(id)
-	res, err := r.fillMetadataResponse(ctx, endpoint)
-	if err != nil {
-		return paperBuild{}, false, err
-	}
-	switch {
-	case res.StatusCode == http.StatusNotFound:
-		return paperBuild{}, false, nil
-	case res.StatusCode < 200 || res.StatusCode >= 300:
-		return paperBuild{}, false, fmt.Errorf(
-			"fetch failed: status %d",
-			res.StatusCode,
-		)
-	}
-	var build paperBuild
-	if err := json.Unmarshal(res.Data, &build); err != nil {
-		return paperBuild{}, false, err
-	}
-	return build, true, nil
-}
-
-// adoptPaperBuild records a candidate whose server download is published. It
-// reports whether the build is usable.
-func (r *Router) adoptPaperBuild(
-	req upstream.ServerProductRequest,
-	out *upstream.ServerProductResolution,
-	build paperBuild,
-) bool {
-	asset, ok := build.Downloads["server:default"]
-	if !ok {
-		return false
-	}
-	v := strconv.Itoa(build.ID)
+	asset := build.Downloads.Server
+	v := strconv.Itoa(*build.ID)
 	out.ProductVersion = version.Version(v)
 	out.Bootstrap = server.BootstrapMethodPaperclip
 	out.Artifact = catalog.Artifact{
@@ -232,7 +274,7 @@ func (r *Router) adoptPaperBuild(
 		"channel", build.Channel,
 		"requested", req.ProductVersion,
 	)
-	return true
+	return nil
 }
 
 func noPaperBuildError(req upstream.ServerProductRequest) error {

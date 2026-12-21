@@ -59,9 +59,18 @@ type LoaderVersion struct {
 // definition.
 type loaderVersionEntry struct {
 	Version string            `json:"version"`
-	Stable  bool              `json:"stable"`
+	Stable  *bool             `json:"stable"`
 	Maven   string            `json:"maven"`
 	Hashes  map[string]string `json:"hashes"`
+}
+
+type gameLoader struct {
+	Loader struct {
+		Version string `json:"version"`
+	} `json:"loader"`
+	Intermediary struct {
+		Version version.Version `json:"version"`
+	} `json:"intermediary"`
 }
 
 type gameVersionEntry struct {

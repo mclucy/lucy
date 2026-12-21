@@ -1,10 +1,13 @@
 package routing
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
+	"encoding/xml"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/mclucy/lucy/cache"
@@ -16,11 +19,63 @@ const (
 	forgeDocsURL          = "https://files.minecraftforge.net/"
 	forgePromotionsURL    = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
 	forgeMavenBaseURL     = "https://maven.minecraftforge.net/net/minecraftforge/forge"
+	forgeMetadataURL      = forgeMavenBaseURL + "/maven-metadata.xml"
 	neoForgeComparisonURL = "https://docs.neoforged.net/user/docs/server"
 )
 
 type forgePromotions struct {
 	Promos map[string]string `json:"promos"`
+}
+
+// Forge names the channels in promotions. NeoForge publishes builds in
+// release order, with prerelease markers on the versions.
+type forgeBuildCatalog struct {
+	builds      []upstream.ServerProductBuild
+	recommended version.Version
+	latest      version.Version
+}
+
+func (c forgeBuildCatalog) selectVersion(selector version.Version) version.Version {
+	switch selector {
+	case version.Stable:
+		return c.recommended
+	case version.Beta:
+		return cmp.Or(c.latest, c.recommended)
+	default:
+		return cmp.Or(c.recommended, c.latest)
+	}
+}
+
+func (c forgeBuildCatalog) list() upstream.ServerProductBuilds {
+	return upstream.ServerProductBuilds{
+		Builds:      c.builds,
+		Recommended: c.recommended,
+		Default:     c.selectVersion(version.Any),
+	}
+}
+
+func (r *Router) mavenVersions(ctx context.Context, endpoint string) ([]string, error) {
+	body, err := r.network.CachedGetBytes(
+		ctx,
+		endpoint,
+		cache.BytesRequestOptions{Kind: cache.KindMetadata},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("fetch Maven metadata from %s: %w", endpoint, err)
+	}
+	var metadata struct {
+		XMLName  xml.Name `xml:"metadata"`
+		Versions *struct {
+			List []string `xml:"version"`
+		} `xml:"versioning>versions"`
+	}
+	if err := xml.Unmarshal(body, &metadata); err != nil {
+		return nil, fmt.Errorf("parse Maven metadata from %s: %w", endpoint, err)
+	}
+	if metadata.Versions == nil {
+		return nil, fmt.Errorf("Maven metadata from %s has no versions element", endpoint)
+	}
+	return metadata.Versions.List, nil
 }
 
 // latestForgeMinecraft reports the newest Minecraft version the promotions
@@ -57,7 +112,62 @@ func (r *Router) forgePromotions(
 	if err := json.Unmarshal(body, &data); err != nil {
 		return nil, fmt.Errorf("parse forge promotions failed: %w", err)
 	}
+	if data.Promos == nil {
+		return nil, fmt.Errorf("forge promotions has no promos map; see %s", forgeDocsURL)
+	}
 	return &data, nil
+}
+
+var forgeBuildVersion = regexp.MustCompile(`^\d+(\.\d+)*(-[a-zA-Z0-9._+-]+)?$`)
+
+func (r *Router) forgeBuilds(
+	ctx context.Context,
+	minecraft version.Version,
+) (upstream.ServerProductBuilds, error) {
+	catalog, err := r.forgeCatalog(ctx, minecraft)
+	return catalog.list(), err
+}
+
+func (r *Router) forgeCatalog(
+	ctx context.Context,
+	minecraft version.Version,
+) (forgeBuildCatalog, error) {
+	versions, err := r.mavenVersions(ctx, forgeMetadataURL)
+	if err != nil {
+		return forgeBuildCatalog{}, err
+	}
+	var catalog forgeBuildCatalog
+	prefix := minecraft.String() + "-"
+	for _, coordinate := range versions {
+		build, ok := strings.CutPrefix(coordinate, prefix)
+		if !ok || !forgeBuildVersion.MatchString(build) {
+			continue
+		}
+		catalog.builds = append(catalog.builds, upstream.ServerProductBuild{
+			Version:   version.Version(build),
+			Stability: upstream.BuildUnknown,
+		})
+	}
+	if len(catalog.builds) == 0 {
+		return catalog, nil
+	}
+	promotions, err := r.forgePromotions(ctx)
+	if err != nil {
+		return forgeBuildCatalog{}, err
+	}
+	// A promotion can lag Maven. Only an exact published coordinate is selectable.
+	recommended := version.Version(promotions.Promos[prefix+"recommended"])
+	latest := version.Version(promotions.Promos[prefix+"latest"])
+	for i, build := range catalog.builds {
+		if build.Version == recommended {
+			catalog.builds[i].Stability = upstream.BuildStable
+			catalog.recommended = recommended
+		}
+		if build.Version == latest {
+			catalog.latest = latest
+		}
+	}
+	return catalog, nil
 }
 
 func (r *Router) forgePackage(
@@ -71,8 +181,25 @@ func (r *Router) forgePackage(
 	}
 	forgeVersion := selector.String()
 	if floatingSelector(selector) {
-		if forgeVersion, err = r.forgeVersion(ctx, gameVersion, selector); err != nil {
+		catalog, err := r.forgeCatalog(ctx, gameVersion)
+		if err != nil {
 			return upstream.ResolvedPackage{}, err
+		}
+		forgeVersion = string(catalog.selectVersion(selector))
+		if forgeVersion == "" && selector == version.Stable {
+			return upstream.ResolvedPackage{}, fmt.Errorf(
+				"no recommended Forge build published for Minecraft %s; see %s",
+				gameVersion,
+				forgeDocsURL,
+			)
+		}
+		if forgeVersion == "" {
+			return upstream.ResolvedPackage{}, fmt.Errorf(
+				"no promoted Forge build published for Minecraft %s; see %s (Forge) and %s (NeoForge comparison)",
+				gameVersion,
+				forgeDocsURL,
+				neoForgeComparisonURL,
+			)
 		}
 	}
 	return upstream.ResolvedPackage{
@@ -88,10 +215,7 @@ func (r *Router) forgePackage(
 // floatingSelector reports whether a selector names a channel instead of an
 // exact version. This set intentionally differs from floating().
 func floatingSelector(selector version.Version) bool {
-	return selector == version.Beta ||
-		selector == version.Stable ||
-		selector == version.Any ||
-		selector == version.Unknown
+	return selector == "" || selector.CanInfer() || selector == version.Unknown
 }
 
 func minecraftVersionForInstall(
@@ -105,52 +229,6 @@ func minecraftVersionForInstall(
 		)
 	}
 	return minecraft, nil
-}
-
-// forgeVersion selects a Forge version from the promotions data. stable
-// accepts the recommended promotion only; beta accepts the latest promotion;
-// any prefers the recommended release and falls back to the latest.
-func (r *Router) forgeVersion(
-	ctx context.Context,
-	gameVersion version.Version,
-	selector version.Version,
-) (string, error) {
-	promotions, err := r.forgePromotions(ctx)
-	if err != nil {
-		return "", err
-	}
-	if len(promotions.Promos) == 0 {
-		return "", fmt.Errorf("forge promotions is empty; see %s", forgeDocsURL)
-	}
-	keyBase := gameVersion.String()
-	recommended := promotions.Promos[keyBase+"-recommended"]
-	latest := promotions.Promos[keyBase+"-latest"]
-	switch selector {
-	case version.Stable:
-		if recommended != "" {
-			return recommended, nil
-		}
-	case version.Beta:
-		if latest != "" {
-			return latest, nil
-		}
-		if recommended != "" {
-			return recommended, nil
-		}
-	default:
-		if recommended != "" {
-			return recommended, nil
-		}
-		if latest != "" {
-			return latest, nil
-		}
-	}
-	return "", fmt.Errorf(
-		"no forge version found for minecraft %s in promotions data; see %s (Forge) and %s (NeoForge comparison)",
-		gameVersion,
-		forgeDocsURL,
-		neoForgeComparisonURL,
-	)
 }
 
 func forgeInstallerURL(

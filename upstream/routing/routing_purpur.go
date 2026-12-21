@@ -1,8 +1,10 @@
 package routing
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -12,16 +14,27 @@ import (
 )
 
 type purpurBuildInfo struct {
+	Project string `json:"project"`
 	Build   string `json:"build"`
 	Version string `json:"version"`
+	Result  string `json:"result"`
 	MD5     string `json:"md5"`
 }
 
 type purpurVersionInfo struct {
-	Builds struct {
+	Project string `json:"project"`
+	Version string `json:"version"`
+	Builds  struct {
 		Latest purpurBuildInfo   `json:"latest"`
 		All    []purpurBuildInfo `json:"all"`
 	} `json:"builds"`
+}
+
+func (b purpurBuildInfo) selectable(minecraft version.Version) bool {
+	_, numeric := buildNumber(b.Build)
+	return numeric && (b.Project == "" || b.Project == "purpur") &&
+		(b.Version == "" || b.Version == minecraft.String()) &&
+		(b.Result == "" || b.Result == "SUCCESS") && strings.TrimSpace(b.MD5) != ""
 }
 
 // purpurBuild reads one build document. A floating selector asks for the
@@ -33,6 +46,8 @@ func (r *Router) purpurBuild(
 	build := selector
 	if floating(build) {
 		build = "latest"
+	} else if _, ok := buildNumber(build.String()); !ok {
+		return purpurBuildInfo{}, fmt.Errorf("invalid Purpur build %q", build)
 	}
 	var info purpurBuildInfo
 	endpoint := purpurProjectURL + "/" + minecraft.String() + "/" + build.String()
@@ -45,6 +60,10 @@ func (r *Router) purpurBuild(
 			info.Version,
 			minecraft,
 		)
+	}
+	if !info.selectable(minecraft) ||
+		(!floating(selector) && info.Build != selector.String()) {
+		return info, fmt.Errorf("no Purpur build %s for Minecraft %s", selector, minecraft)
 	}
 	return info, nil
 }
@@ -82,16 +101,63 @@ func (r *Router) resolvePurpur(
 func (r *Router) purpurBuilds(
 	ctx context.Context,
 	minecraft version.Version,
-) ([]purpurBuildInfo, error) {
+) (purpurVersionInfo, error) {
 	var listed purpurVersionInfo
 	endpoint := purpurProjectURL + "/" + minecraft.String() + "?detailed=true"
-	if err := r.Metadata(ctx, endpoint, &listed); err != nil {
-		return nil, err
+	found, err := r.buildMetadata(ctx, endpoint, "", &listed)
+	if err != nil || !found {
+		return purpurVersionInfo{}, err
 	}
-	if len(listed.Builds.All) == 0 {
-		return []purpurBuildInfo{listed.Builds.Latest}, nil
+	if (listed.Project != "" && listed.Project != "purpur") ||
+		(listed.Version != "" && listed.Version != minecraft.String()) {
+		return purpurVersionInfo{}, fmt.Errorf(
+			"unexpected Purpur metadata for Minecraft %s", minecraft,
+		)
 	}
-	return listed.Builds.All, nil
+	if listed.Builds.All == nil {
+		if listed.Builds.Latest.Build == "" {
+			return purpurVersionInfo{}, fmt.Errorf(
+				"missing Purpur build list for Minecraft %s", minecraft,
+			)
+		}
+		listed.Builds.All = []purpurBuildInfo{listed.Builds.Latest}
+	}
+	return listed, nil
+}
+
+func (r *Router) purpurProductBuilds(
+	ctx context.Context,
+	minecraft version.Version,
+) (upstream.ServerProductBuilds, error) {
+	var result upstream.ServerProductBuilds
+	listed, err := r.purpurBuilds(ctx, minecraft)
+	if err != nil {
+		return result, err
+	}
+	latest := listed.Builds.Latest
+	result.Builds = make([]upstream.ServerProductBuild, 0, len(listed.Builds.All))
+	for _, build := range listed.Builds.All {
+		if !build.selectable(minecraft) {
+			continue
+		}
+		v := version.Version(build.Build)
+		result.Builds = append(result.Builds, upstream.ServerProductBuild{
+			Version:   v,
+			Stability: upstream.BuildUnknown,
+		})
+		if build.Build == latest.Build && latest.selectable(minecraft) {
+			result.Default = v
+		}
+	}
+	slices.SortFunc(result.Builds, func(a, b upstream.ServerProductBuild) int {
+		// Canonical decimal build numbers sort by digit count, then by value.
+		return cmp.Or(
+			cmp.Compare(len(b.Version), len(a.Version)),
+			cmp.Compare(b.Version, a.Version),
+		)
+	})
+	result.Builds = slices.Compact(result.Builds)
+	return result, nil
 }
 
 // identifyPurpurBuild matches a Purpur jar digest against the published builds
@@ -105,16 +171,14 @@ func (r *Router) identifyPurpurBuild(
 	if md5 == "" {
 		return "", false, nil
 	}
-	builds, err := r.purpurBuilds(ctx, minecraft)
+	listed, err := r.purpurBuilds(ctx, minecraft)
 	if err != nil {
 		return "", false, err
 	}
+	builds := listed.Builds.All
 	for index := len(builds) - 1; index >= 0; index-- {
 		build := builds[index]
-		if build.Build == "" || build.MD5 == "" {
-			continue
-		}
-		if build.Version != "" && build.Version != minecraft.String() {
+		if !build.selectable(minecraft) {
 			continue
 		}
 		if strings.EqualFold(build.MD5, md5) {
