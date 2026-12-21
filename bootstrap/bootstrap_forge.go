@@ -182,23 +182,23 @@ func runForgeProcessor(
 // profile processors generate, keeping any file they already wrote.
 func writeForgeLaunchScripts(root string, server document.LockedServer) error {
 	argsPath := forgeArgsPath(server.Product, server.Minecraft.String(), server.CoreVersion.String())
-	if _, err := os.Stat(filepath.Join(root, "run.sh")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, unixLaunchScript)); err != nil {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(argsPath))); err != nil {
 			return fmt.Errorf("installer did not generate server launch arguments: %w", err)
 		}
 		script := "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec java @user_jvm_args.txt @" + argsPath + " \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(root, "run.sh"), []byte(script), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(root, unixLaunchScript), []byte(script), 0o755); err != nil {
 			return err
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "run.bat")); os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, windowsLaunchScript)); os.IsNotExist(err) {
 		winArgsPath := forgeWinArgsPath(server.Product, server.Minecraft.String(), server.CoreVersion.String())
 		argsForBat := winArgsPath
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(winArgsPath))); err != nil {
 			argsForBat = argsPath
 		}
 		script := "@echo off\r\ncd /d %~dp0\r\njava @user_jvm_args.txt @" + argsForBat + " %*\r\n"
-		if err := os.WriteFile(filepath.Join(root, "run.bat"), []byte(script), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, windowsLaunchScript), []byte(script), 0o644); err != nil {
 			return err
 		}
 	}

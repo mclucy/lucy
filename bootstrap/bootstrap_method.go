@@ -19,7 +19,12 @@ import (
 
 // Launch describes how a prepared server tree starts.
 type Launch struct {
-	// Command runs the server from its directory.
+	// Script is the native launcher, relative to the server directory.
+	Script string
+	// Jar starts directly with Java when there is no launch script. An
+	// adopted Fabric installation can have the launcher JAR alone.
+	Jar string
+	// Command is the start_command to seed in MCDReforged's configuration.
 	Command string
 	// Handler is the MCDReforged log handler that parses the server stream.
 	Handler string
@@ -122,43 +127,43 @@ func managedScope(scope string) OutputSpec { return OutputSpec{Scope: scope, Zon
 // bootstrapMethods is the single descriptor table of bootstrap behavior.
 var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 	serverpkg.BootstrapMethodVanilla: {
-		launch: Launch{Command: "java -jar server.jar nogui", Handler: "vanilla_handler"},
+		launch: jarLaunch("server.jar", "vanilla_handler"),
 		core:   "server.jar",
 		exact:  []OutputSpec{managed("server.jar")},
 	},
 	serverpkg.BootstrapMethodPaperclip: {
-		launch: Launch{Command: "java -jar server.jar nogui", Handler: "bukkit_handler"},
+		launch: jarLaunch("server.jar", "bukkit_handler"),
 		core:   "server.jar",
 		exact:  []OutputSpec{managed("server.jar")},
 		scopes: []OutputSpec{managedScope("versions/"), managedScope("libraries/"), managedScope("cache/")},
 	},
 	serverpkg.BootstrapMethodFabric: {
-		launch: Launch{Command: "sh run.sh", Handler: "vanilla_handler"},
+		launch: scriptLaunch(fabricLayout.launcherJar, "vanilla_handler"),
 		loader: "net.fabricmc:fabric-loader",
 		label:  "Fabric",
 		exact: []OutputSpec{
-			managed("run.sh"),
-			managed("run.bat"),
-			managed("fabric-server-launch.jar"),
-			managed("fabric-server-launcher.properties"),
+			managed(unixLaunchScript),
+			managed(windowsLaunchScript),
+			managed(fabricLayout.launcherJar),
+			managed(fabricLayout.launcherProperty),
 		},
 		scopes: []OutputSpec{managedScope("libraries/")},
 	},
 	serverpkg.BootstrapMethodQuilt: {
-		launch: Launch{Command: "java -jar quilt-server-launch.jar nogui", Handler: "vanilla_handler"},
+		launch: jarLaunch(quiltLayout.launcherJar, "vanilla_handler"),
 		loader: "org.quiltmc:quilt-loader",
 		label:  "Quilt",
 		exact: []OutputSpec{
-			managed("quilt-server-launch.jar"),
-			managed("quilt-server-launcher.properties"),
+			managed(quiltLayout.launcherJar),
+			managed(quiltLayout.launcherProperty),
 		},
 		scopes: []OutputSpec{managedScope("libraries/")},
 	},
 	serverpkg.BootstrapMethodForge: {
-		launch: Launch{Command: "sh run.sh", Handler: "forge_handler"},
+		launch: scriptLaunch("", "forge_handler"),
 		exact: []OutputSpec{
-			managed("run.sh"),
-			managed("run.bat"),
+			managed(unixLaunchScript),
+			managed(windowsLaunchScript),
 			{Path: "user_jvm_args.txt", Zone: ZoneSeed},
 			{Path: "README.txt", Zone: ZoneSeed},
 		},
@@ -192,14 +197,10 @@ func methodContractFor(method serverpkg.BootstrapMethod) (methodContract, error)
 	return contract, nil
 }
 
-// LaunchFor reports the start command and log handler of a bootstrap method.
-// Methods that generate no launcher of their own start server.jar directly.
+// LaunchFor returns the host's launcher and log handler, or a zero Launch
+// for an unsupported method.
 func LaunchFor(method serverpkg.BootstrapMethod) Launch {
-	contract, ok := bootstrapMethods[method]
-	if !ok {
-		return bootstrapMethods[serverpkg.BootstrapMethodVanilla].launch
-	}
-	return contract.launch
+	return bootstrapMethods[method].launch
 }
 
 // Outputs reports the known server-relative managed paths of a method.

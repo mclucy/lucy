@@ -3,12 +3,40 @@ package bootstrap
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/maven"
 	serverpkg "github.com/mclucy/lucy/server"
 )
+
+const (
+	unixLaunchScript    = "run.sh"
+	windowsLaunchScript = "run.bat"
+)
+
+func jarLaunch(jar, handler string) Launch {
+	return Launch{
+		Jar:     jar,
+		Command: "java -jar " + jar + " nogui",
+		Handler: handler,
+	}
+}
+
+func scriptLaunch(jar, handler string) Launch {
+	launch := Launch{
+		Script:  unixLaunchScript,
+		Jar:     jar,
+		Command: "sh " + unixLaunchScript,
+		Handler: handler,
+	}
+	if runtime.GOOS == "windows" {
+		launch.Script = windowsLaunchScript
+		launch.Command = `.\` + windowsLaunchScript
+	}
+	return launch
+}
 
 // fabricLoaderPath returns the library path the Fabric method installs the
 // locked loader to.
