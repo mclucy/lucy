@@ -90,4 +90,6 @@ lucy exec saveworld --dry-run
 lucy run --default --dry-run --json
 ```
 
-`--dry-run` shows the plan without executing the command or installing Java. It makes the same checks first, so it fails wherever the command would fail before starting. For scripts and server startup, `--json` and `--json-compact` require `--dry-run`. The plan lists the executable, arguments, working directory, and environment changes, not your full environment.
+`--dry-run` shows the plan without starting the command or installing Java. **Preview only workspaces you trust.** To check the Java version, Lucy may run the Java executable selected by the workspace.
+
+For scripts and server startup, `--json` and `--json-compact` require `--dry-run`. The plan lists the executable, arguments, working directory, and environment changes, not your full environment.

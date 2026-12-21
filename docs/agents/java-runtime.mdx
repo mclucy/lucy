@@ -23,9 +23,11 @@ Runtime selection discovers Java runtimes only. It never runs a compiler or Grad
 
 `machine.Scripts.PlanRun` uses the same selection as `lucy java list` and rejects a missing or incompatible runtime. `script.RunOptions{Default: true}` bypasses `scripts.run` only. The Java and world session lock checks still apply. `machine.Scripts.Plan` applies the same checks for `run`, but an ordinary script can proceed without compatible Java.
 
-When Lucy invokes Java directly, the plan names the selected executable. For a compatible selection, the plan sets `JAVA_HOME` and prepends the runtime's `bin` directory to `PATH`. Apply these changes with `plan.Environ(base)` for each child, without changing the parent environment. A shell command can override the selection.
+When Lucy invokes Java directly, the plan names the selected executable. For a compatible selection, the plan sets `JAVA_HOME` and prepends the runtime's `bin` directory to `PATH`. Apply these changes with `plan.Environ(base)` for each child, without changing the parent environment. If the runtime must match exactly, check the script or MCDReforged `start_command` for an explicit Java path or an environment override.
 
-Planning never provisions Java or starts the script or server. External callers can obtain the installed server's plan with `lucy run --default --dry-run --json`. Use `executable`, `args`, and `directory` directly and apply `env.set` and `env.prepend_path` to the child's environment. The caller is responsible for execution and isolation.
+Trust the workspace before planning. Selection can run the Java executable specified by workspace settings, even for an ordinary script or a dry run. Planning never provisions Java or starts the script or server.
+
+External callers can obtain the installed server's plan with `lucy run --default --dry-run --json`. Start `executable` in `directory` with `args` and apply `env.set` and `env.prepend_path` to the child's environment. For Windows `cmd.exe` plans, pass the final argument verbatim inside the outer quotes of `cmd.exe /d /s /c "..."`. In Go, use `SysProcAttr.CmdLine` to prevent automatic argument escaping from changing embedded quotes.
 
 ## Provisioning boundary
 
