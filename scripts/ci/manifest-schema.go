@@ -170,6 +170,11 @@ func main() {
 		},
 	}
 	schema := r.Reflect(&document.Manifest{})
+	scripts := schema.Properties.Value("scripts")
+	scripts.PropertyNames = &jsonschema.Schema{Pattern: `^[A-Za-z0-9_][A-Za-z0-9_.:-]*$`}
+	command := scripts.AdditionalProperties.Properties.Value("command")
+	command.Pattern = `\S`
+	command.Not = &jsonschema.Schema{Pattern: `\u0000`}
 	schema.Version = jsonschema.Version
 	schema.ID = schemaURL
 	schema.Title = "Lucy manifest"

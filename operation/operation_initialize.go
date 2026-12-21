@@ -204,8 +204,7 @@ func verifyCoreVersionExpectation(
 	)
 }
 
-// initialManifest builds the declaration initialization will write, keeping
-// the name an existing declaration already chose when --force replaces it.
+// Rebuilding the runtime declaration preserves user scripts and the workspace name.
 func initialManifest(w *workspaceSession, opts InitOptions) (*documentpkg.Manifest, error) {
 	existing, err := w.manifestDocument()
 	if err != nil && !opts.Force {
@@ -215,9 +214,12 @@ func initialManifest(w *workspaceSession, opts InitOptions) (*documentpkg.Manife
 		return nil, fmt.Errorf("lucy.yaml exists; use --force to replace declared intent")
 	}
 	name := strings.TrimSpace(opts.Name)
-	if name == "" && opts.Force && existing != nil {
-		// Replacing a declaration keeps the name the user already chose.
-		name = existing.Name
+	var scripts map[string]documentpkg.Script
+	if existing != nil {
+		scripts = existing.Scripts
+		if name == "" {
+			name = existing.Name
+		}
 	}
 	if name == "" {
 		name = filepath.Base(w.Root)
@@ -225,6 +227,7 @@ func initialManifest(w *workspaceSession, opts InitOptions) (*documentpkg.Manife
 	return &documentpkg.Manifest{
 		SchemaVersion: documentpkg.ManifestSchemaVersion,
 		Name:          name,
+		Scripts:       scripts,
 		Server: documentpkg.ManifestServer{
 			Packages: map[catalog.Ecosystem]map[string]documentpkg.Requirement{},
 		},

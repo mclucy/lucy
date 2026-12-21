@@ -343,9 +343,8 @@ func manifestResolutionFingerprint(doc *document.Manifest) (string, error) {
 	return fingerprint, nil
 }
 
-// manifestDigest covers every persisted manifest field, including name
-// metadata that resolution intentionally ignores. reset and verdicts use it to
-// distinguish a manifest the session published from one edited outside it.
+// manifestDigest includes the name and scripts that resolution ignores so
+// reset and verdicts can detect external changes to the full manifest.
 func manifestDigest(doc *document.Manifest) (string, error) {
 	if err := doc.Normalize(); err != nil {
 		return "", fmt.Errorf("normalize manifest: %w", err)
@@ -393,16 +392,13 @@ type manifestRelation int
 const (
 	manifestForeign manifestRelation = iota
 	manifestOwned
-	// manifestRenamed means the manifest matches the pending target in every
-	// field the resolution fingerprint covers, but differs in a field it
-	// intentionally ignores, currently the server name.
-	manifestRenamed
+	// The pending target still matches, except for fields resolution ignores.
+	manifestMetadataChanged
 )
 
 // classifyManifest reports how doc relates to the states this session
-// published. Without a pending transition, a changed manifest is foreign even
-// when only its name differs; that edit happened after a committed step and
-// reset must not discard it silently.
+// published. Outside a pending transition even metadata changes are foreign:
+// reset must not discard edits made after a committed step.
 func classifyManifest(session Session, doc *document.Manifest) (manifestRelation, error) {
 	common := sessionCommon(session)
 	digest, err := manifestDigest(doc)
@@ -430,17 +426,19 @@ func classifyManifest(session Session, doc *document.Manifest) (manifestRelation
 		return manifestForeign, err
 	}
 	if resolution == common.Pending.target().Resolution {
-		return manifestRenamed, nil
+		return manifestMetadataChanged, nil
 	}
 	return manifestForeign, nil
 }
 
-func adoptRename(session Session, doc *document.Manifest) {
-	sessionCommon(session).Original.Name = doc.Name
+func adoptManifestMetadata(session Session, doc *document.Manifest) {
+	original := sessionCommon(session).Original
+	original.Name = doc.Name
+	original.Scripts = doc.Scripts
 }
 
-// checkManifest classifies doc and refuses a foreign manifest. A rename that
-// cannot affect installation is adopted instead.
+// checkManifest refuses a foreign manifest but preserves metadata changed
+// while a transition was pending.
 func checkManifest(session Session, doc *document.Manifest) error {
 	relation, err := classifyManifest(session, doc)
 	if err != nil {
@@ -449,8 +447,8 @@ func checkManifest(session Session, doc *document.Manifest) error {
 	switch relation {
 	case manifestForeign:
 		return errManifestChanged
-	case manifestRenamed:
-		adoptRename(session, doc)
+	case manifestMetadataChanged:
+		adoptManifestMetadata(session, doc)
 	case manifestOwned:
 	}
 	return nil
