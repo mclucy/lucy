@@ -18,7 +18,7 @@ updates:
       go:
         patterns:
           - "*"
-        group-by: dependency-name
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -30,6 +30,7 @@ updates:
       actions:
         patterns:
           - "*"
+
   - package-ecosystem: "npm"
     directory: "assets"
     schedule:
