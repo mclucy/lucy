@@ -47,7 +47,7 @@ type (
 	Changed struct {
 		Previous versionpkg.Version `json:"previous,omitempty"`
 	}
-	// Unchanged records a server core the operation left alone.
+	// Unchanged records an unchanged server core or a retained package build.
 	Unchanged struct{}
 )
 
@@ -124,6 +124,7 @@ type PackageChange struct {
 	Change     Change             `json:"change"`
 	Direct     bool               `json:"direct"`
 	RequiredBy []string           `json:"required_by,omitempty"`
+	RetainedBy []string           `json:"retained_by,omitempty"`
 }
 
 // ManifestChange records a declared selector that the operation rewrites.

@@ -546,7 +546,11 @@ func packageChangeLines(changes []install.PackageChange, theme style.Theme) []st
 		line := fmt.Sprintf("  %s %-*s  %s",
 			changeGlyph(change.Change, theme), width, change.Name,
 			changeVersion(change))
-		if _, added := change.Change.(install.Added); added && !change.Direct && len(change.RequiredBy) > 0 {
+		_, added := change.Change.(install.Added)
+		switch {
+		case len(change.RetainedBy) > 0:
+			line += "   " + theme.Muted("still installed as a dependency of "+joinLimited(change.RetainedBy, 2))
+		case added && !change.Direct && len(change.RequiredBy) > 0:
 			line += "   " + theme.Muted("dependency of "+joinLimited(change.RequiredBy, 2))
 		}
 		lines = append(lines, line)
