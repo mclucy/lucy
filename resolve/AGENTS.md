@@ -4,6 +4,7 @@ Resolves manifest and dependency requirements through candidate search, then val
 
 ## Responsibilities & Boundaries
 
+- **Runtime dependency rule**: Match the target loader's preflight checks. Derive runtime requirements from the artifact descriptors the loader reads. Use provider metadata to find and acquire artifacts, never to add or override runtime requirements. Do not compensate for undeclared dependencies that the loader cannot detect before startup.
 - `Packages` runs candidate search, hard filtering, backtracking (`backtrack`), and module finalization (`finalizeModules`).
 - Callers inject candidate listing (`CandidateSource`) and artifact materialization (`Materialize`). The package performs no network access and does not own routing, the network cache, or provider clients.
 - `AnalysisCache` reuses verified descriptor analysis by artifact identity, filename, loader and Minecraft version. Incoming hash expectations must agree. Without an injected cache, reuse ends with the current search. The cache is safe for concurrent use and is seeded from `Previous` only when `PreviousTarget` has the same Minecraft version and descriptor loader as `Target`, because a descriptor reader selects its files by both: a pinned package whose recorded key and hashes match then needs no materialization. A package with `ModuleCoverageFiltered` is never seeded, because finalization removed modules from its recorded list.
