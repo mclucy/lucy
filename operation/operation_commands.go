@@ -190,13 +190,16 @@ func prepareRequirementChange(
 	requested catalog.Ecosystem,
 	mode *install.Converge,
 ) (*documentpkg.Manifest, *documentpkg.Lock, catalog.Ecosystem, error) {
-	d, err := w.manifestRequired()
+	documents, err := w.pin()
 	if err != nil {
 		return nil, nil, "", err
 	}
-	old, err := w.previousDocument()
+	d, old, err := documents.Decode()
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if d == nil {
+		return nil, nil, "", fmt.Errorf("lucy.yaml is required; run lucy init first")
 	}
 	ecosystem, err := servedEcosystem(d, requested)
 	if err != nil {
@@ -204,9 +207,7 @@ func prepareRequirementChange(
 	}
 	mode.Basis.Manifest = d
 	mode.Basis.Previous = old
-	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
-		return nil, nil, "", err
-	}
+	mode.Preconditions = documents
 	mode.RequirementChange = true
 	return d, old, ecosystem, nil
 }

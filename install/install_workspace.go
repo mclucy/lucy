@@ -76,6 +76,11 @@ func (s *Service) syncInstall(
 	if err != nil {
 		return nil, err
 	}
+	if m.Preconditions.documents != nil {
+		if err := m.Preconditions.matches(documents); err != nil {
+			return nil, err
+		}
+	}
 	if m.Registration == RegisterWorkspace {
 		if err := s.registerServer(root, result); err != nil {
 			return nil, err
