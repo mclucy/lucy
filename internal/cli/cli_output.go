@@ -678,8 +678,8 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 	detail.Title = fmt.Sprintf("no build of %s works on this server", failure.Project)
 	if failure.Candidates > 0 {
 		detail.Lines = append(detail.Lines, fmt.Sprintf(
-			"checked %d builds for Minecraft %s on %s",
-			failure.Candidates, failure.Minecraft, failure.Ecosystem))
+			"checked %s for Minecraft %s on %s",
+			pluralBuilds(failure.Candidates), failure.Minecraft, failure.Ecosystem))
 	}
 	appendRejectionGroups(detail, failure)
 	return detail
@@ -687,23 +687,32 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 
 // appendRejectionGroups reports each aggregated rejection on its own line.
 func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
-	for _, group := range failure.Groups {
-		text := group.Rejection.Describe()
+	for i, group := range failure.Groups {
+		text := group.Rejection.Reason()
 		prefix := pluralBuilds(group.Count) + ": "
-		switch rejection := group.Rejection.(type) {
-		case resolve.RejectedEmpty:
-			prefix = ""
-		case resolve.RejectedModules:
-			if failure.Aborted {
-				break
+		if rejection, ok := group.Rejection.(resolve.RejectedModules); ok && !failure.Aborted {
+			duplicate := rejection.Problem.Duplicate
+			if i == 0 && duplicate != nil && len(duplicate.Roots) > 1 {
+				detail.Title = "conflicting packages: " + strings.Join(duplicate.Roots, ", ")
+				detail.Hint = "Remove or disable conflicting packages in lucy.yaml so only one provides " +
+					duplicate.ID + "."
+				text = "duplicate native module " + duplicate.ID
 			}
 			if missing := rejection.Problem.Missing; len(missing) > 0 && detail.Hint == "" {
 				detail.Title = "cannot resolve " + failure.Project
 				detail.Hint = "Run lucy add <provider>:<project> with a compatible project that provides " +
 					strings.Join(missing, " or ") + "."
 			}
-			if group.Count == failure.Candidates {
-				prefix = fmt.Sprintf("all %d: ", group.Count)
+		}
+		switch group.Rejection.(type) {
+		case resolve.RejectedEmpty:
+			prefix = ""
+		case resolve.RejectedModules, resolve.RejectedServer:
+			if !failure.Aborted && group.Count == failure.Candidates {
+				prefix = ""
+				if group.Count > 1 {
+					prefix = fmt.Sprintf("all %d: ", group.Count)
+				}
 			}
 		case resolve.RejectedChannel, resolve.RejectedFilePattern,
 			resolve.RejectedNested, resolve.RejectedPrimaryFile, resolve.RejectedVersionMismatch:

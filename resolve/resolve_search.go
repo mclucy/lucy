@@ -29,7 +29,7 @@ type packageSearch struct {
 
 	// Only these two indexes change on descent and roll back on return.
 	chosen map[projectKey]*selection
-	native map[ModuleIdentity]nativeOwner
+	native map[ModuleIdentity]projectKey
 
 	settled  []document.Package
 	warnings []error
@@ -297,18 +297,11 @@ func (s *packageSearch) place(r projectRequest, candidate upstream.Candidate) *s
 		Knowledge:    candidate.Knowledge,
 		Channel:      candidate.Channel,
 	}
-	claims, other, duplicate := claimNativeModules(s.native, r.key, pkg, s.request.Target)
-	if duplicate != nil {
-		problem := ModuleProblem{
-			Environment: pkg.Environment,
-			Ecosystem:   pkg.Ecosystem,
-			Provider:    pkg.Provider,
-			ProjectID:   pkg.ProjectID,
-			Filename:    pkg.Filename,
-			Message:     duplicate.Error(),
-			cause:       duplicate,
-		}
-		if !implicit {
+	claims, conflict := claimNativeModules(s.native, r.key, pkg, s.request.Target)
+	if conflict != nil {
+		other := conflict.key.other
+		problem := duplicateNativeModule(conflict, &pkg, &s.chosen[other].pkg)
+		if len(r.missing) == 0 {
 			s.recordProblem(r.key, string(pkg.Version), problem)
 			s.remember(other, string(s.chosen[other].pkg.Version), problem)
 		}

@@ -209,7 +209,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		candidates: make(map[projectKey][]upstream.Candidate),
 		ledger:     newRejectionLedger(),
 		chosen:     make(map[projectKey]*selection, len(requests)),
-		native:     make(map[ModuleIdentity]nativeOwner, len(requests)),
+		native:     make(map[ModuleIdentity]projectKey, len(requests)),
 		disabled:   make(map[projectKey][]document.RequirementBinding),
 	}
 	if request.Dependencies != DependenciesDeclaredOnly {

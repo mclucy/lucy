@@ -13,6 +13,27 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
+// DuplicateModule identifies a native identity claimed by two packages.
+type DuplicateModule struct {
+	ID string
+	// Roots lists enabled manifest references when both owners are direct.
+	Roots []string
+
+	key   duplicateKey
+	build buildKey
+}
+
+// The ledger and trace already scope rejections to the candidate project.
+type duplicateKey struct {
+	module ModuleIdentity
+	other  projectKey
+}
+
+type buildKey struct {
+	release string
+	file    string
+}
+
 // ModuleProblem names the module requirement that a candidate cannot satisfy,
 // together with the package that ships the module. The owner lets the failure
 // ledger attribute the problem to the package that caused it instead of the
@@ -23,6 +44,7 @@ type ModuleProblem struct {
 	Provider    catalog.Provider
 	ProjectID   string
 	Filename    string
+	Duplicate   *DuplicateModule
 	// RequiredBy names the module that states the requirement, Dependency the
 	// module it requires, and Constraint the range that Selected fails.
 	RequiredBy string
@@ -251,8 +273,9 @@ func (f *Failure) Error() string {
 func (f *Failure) Unwrap() error { return f.Cause }
 
 type rejectionKey struct {
-	kind   string
-	detail string
+	kind      string
+	detail    string
+	duplicate duplicateKey
 }
 
 type rejectionGroup struct {

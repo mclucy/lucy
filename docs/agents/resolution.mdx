@@ -34,6 +34,8 @@ Backtracking restores selections, requests, and hints together. A fixed runtime 
 
 Typed rejections preserve the module requirement, requester, constraint, and selected version when available. Tracing distinguishes a rejected choice from a change that affects the final selection. If no usable alternative resolves the graph, a failed listing or materialization retains its operational cause. An aborted search does not establish incompatibility. Cancellation stops the search.
 
+When two direct packages supply the same native module, the failure groups rejected builds by module and package pair. `duplicate_module` identifies the collision and `conflicting_roots` names the enabled manifest references for both owners. The conflict applies to the inspected builds, not every release of either project.
+
 Strict resolution rejects unsatisfied module requirements and conflicts. Forced downgrade can report package-only problems as warnings, but runtime requirements still apply. Broken-graph acceptance keeps a usable selection while looking for a clean one. A later acquisition failure or retry limit returns that selection with an incomplete-search warning. Cancellation still aborts. All selected files must pass hard filters and integrity checks.
 
 Upstream interfaces separate repository candidates and build listing, search, project metadata, and hash identification. Workspace identification and initialization use the release returned by hash identification instead of listing releases. Workflows submit fingerprints in input order and receive one result per input. Duplicate digests share one upstream lookup, but each input keeps its result. Files that fail local hashing are never sent upstream.
