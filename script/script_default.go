@@ -150,7 +150,7 @@ func mcdrPlan(root, relative, serverDir string) (*Plan, error) {
 	if err := launchFile(dir, "config.yml"); err != nil {
 		return nil, fmt.Errorf("locate MCDReforged configuration: %w", err)
 	}
-	if workspace.ServerDirectory(dir) != serverDir {
+	if filepath.Clean(workspace.ServerDirectory(dir)) != serverDir {
 		return nil, fmt.Errorf("MCDReforged working_directory in %s does not match the locked server directory %s",
 			filepath.Join(dir, "config.yml"), serverDir)
 	}
