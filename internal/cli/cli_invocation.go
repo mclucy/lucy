@@ -2,6 +2,7 @@ package cli
 
 import (
 	"github.com/mclucy/lucy/log"
+	"github.com/mclucy/lucy/script"
 	"github.com/mclucy/lucy/terminal/style"
 )
 
@@ -31,6 +32,9 @@ type Invocation struct {
 	// TelemetryEnabled reports whether this invocation may record and upload
 	// telemetry.
 	TelemetryEnabled bool
+	// ScriptPlan is the foreground launch to perform after cleanup. It stays
+	// nil for dry runs.
+	ScriptPlan *script.Plan
 }
 
 // NewInvocation prepares the per-run state for directory. Presentation

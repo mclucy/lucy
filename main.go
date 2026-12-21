@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/mclucy/lucy/cmd"
@@ -21,8 +21,29 @@ func main() {
 		stop()
 		os.Exit(1)
 	}
-	code := run(ctx, os.Args[1:], directory, os.Stdin, os.Stdout, os.Stderr)
+	runner := cmd.NewRunner(os.Args[1:], cmd.RunnerOptions{
+		Directory: directory,
+		Stdin:     os.Stdin,
+		Stdout:    os.Stdout,
+		Stderr:    os.Stderr,
+	})
+	code := run(ctx, runner)
 	stop()
+	if code != 0 {
+		os.Exit(code)
+	}
+	plan := runner.ScriptPlan()
+	if plan == nil {
+		return
+	}
+	if errors.Is(context.Cause(ctx), signalCancelCause{}) {
+		os.Exit(130)
+	}
+	code, err = execScript(plan)
+	if err != nil {
+		runner.WriteError(fmt.Errorf("start script: %w", err))
+		os.Exit(1)
+	}
 	os.Exit(code)
 }
 
@@ -45,32 +66,27 @@ func signalContext() (context.Context, context.CancelFunc) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		select {
-		case <-signals:
+		if _, received := <-signals; received {
 			cancel(signalCancelCause{})
-		case <-ctx.Done():
+			return
 		}
-	}()
-	return ctx, func() {
-		signal.Stop(signals)
 		cancel(nil)
-	}
+	}()
+	return ctx, sync.OnceFunc(func() {
+		signal.Stop(signals)
+		// Account for a signal queued during cleanup before starting a script.
+		close(signals)
+		<-ctx.Done()
+	})
 }
 
-func run(ctx context.Context, args []string, directory string, stdin io.Reader, stdout, stderr io.Writer) (exitCode int) {
-	runner := cmd.NewRunner(args, cmd.RunnerOptions{
-		Directory: directory,
-		Stdin:     stdin,
-		Stdout:    stdout,
-		Stderr:    stderr,
-	})
+func run(ctx context.Context, runner *cmd.Runner) int {
 	executeErr := runner.Execute(ctx)
 	closeErr := runner.Close()
 	if executeErr == nil && closeErr == nil {
 		executeErr = runner.FlushOutput()
 	}
-	var exitErr *cli.ExitError
-	if errors.As(executeErr, &exitErr) {
+	if exitErr, ok := errors.AsType[*cli.ExitError](executeErr); ok {
 		if closeErr != nil {
 			if runner.JSONSelected() {
 				runner.WriteError(errors.Join(exitErr.Err, closeErr))
