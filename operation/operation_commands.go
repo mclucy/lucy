@@ -3,8 +3,10 @@ package operation
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
@@ -199,7 +201,12 @@ func prepareRequirementChange(
 		return nil, nil, "", err
 	}
 	if d == nil {
-		return nil, nil, "", fmt.Errorf("lucy.yaml is required; run lucy init first")
+		missing := &os.PathError{
+			Op:   "open",
+			Path: documentpkg.ManifestFile(w.Root).Path(),
+			Err:  syscall.ENOENT,
+		}
+		return nil, nil, "", fmt.Errorf("%w; run lucy init first", missing)
 	}
 	ecosystem, err := servedEcosystem(d, requested)
 	if err != nil {
