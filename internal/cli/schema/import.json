@@ -127,6 +127,15 @@
             "managed_packages": {
               "type": "integer"
             },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "worlds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "kind": {
               "const": "imported"
             }
