@@ -96,10 +96,22 @@ func (f *exportFlags) resolve(cmd *cobra.Command, root string) error {
 		}
 		f.output = resolveInvocationPath(root, f.output)
 		lower := strings.ToLower(f.output)
-		for _, format := range []string{"lucy", "zip", "tar.gz"} {
-			if !strings.HasSuffix(lower, "."+format) {
-				continue
+		var format string
+		switch {
+		case strings.HasSuffix(lower, ".lucy"):
+			format = "lucy"
+		case strings.HasSuffix(lower, ".zip"):
+			format = "zip"
+		case strings.HasSuffix(lower, ".tgz"), strings.HasSuffix(lower, ".tar.gz"):
+			format = "tar.gz"
+		case filepath.Ext(lower) != "" && f.opts.Format == "":
+			return &report.Detail{
+				Code:  CodeInvalidInvocation,
+				Title: "unknown archive extension",
+				Hint:  "Choose --format lucy, zip or tar.gz.",
 			}
+		}
+		if format != "" {
 			if f.opts.Format != "" && f.opts.Format != format {
 				return &report.Detail{
 					Code:  CodeInvalidInvocation,
@@ -108,7 +120,6 @@ func (f *exportFlags) resolve(cmd *cobra.Command, root string) error {
 				}
 			}
 			f.opts.Format = format
-			break
 		}
 	}
 	if len(f.replacements) > 0 {
@@ -176,7 +187,7 @@ func (f exportFlags) run(cmd *cobra.Command, out *Output, apps AppProvider) (*op
 }
 
 func promptExportFiles(ctx context.Context, gate PromptGate, paths []string) (string, error) {
-	var choice string
+	choice := "accepted"
 	form := huh.NewForm(huh.NewGroup(huh.NewSelect[string]().
 		Title("Which revisions should the archive contain?").
 		Description("Changed tracked files: "+joinLimited(paths, 10)).
