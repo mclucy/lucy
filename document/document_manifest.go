@@ -27,8 +27,9 @@ type Manifest struct {
 	Server        ManifestServer `yaml:"server" json:"server"`
 	// MCDR wraps the server runtime instead of replacing it, so the layer
 	// stays an optional field rather than a runtime union variant.
-	MCDR  *ManifestMCDR `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
-	Files []TrackedFile `yaml:"files,omitempty" json:"files,omitempty"`
+	MCDR    *ManifestMCDR     `yaml:"mcdr,omitempty" json:"mcdr,omitempty"`
+	Files   []TrackedFile     `yaml:"files,omitempty" json:"files,omitempty"`
+	Scripts map[string]Script `yaml:"scripts,omitempty" json:"scripts,omitempty"`
 }
 
 type ManifestCore struct {
@@ -214,7 +215,7 @@ func (m *Manifest) Normalize() error {
 	if err := NormalizeTrackedFiles(m.Files); err != nil {
 		return err
 	}
-	return nil
+	return validateScripts(m.Scripts)
 }
 
 func normalizeRequirements(requirements map[string]Requirement) error {
@@ -259,10 +260,10 @@ func (m *Manifest) Fingerprint() (string, error) {
 	if err := m.Normalize(); err != nil {
 		return "", err
 	}
-	// Name is user-facing metadata: renaming a workspace must not force a
-	// dependency resolution. Copy shallowly so normalization still applies.
+	// Neither the workspace name nor shell commands affect dependency resolution.
 	canonical := *m
 	canonical.Name = ""
+	canonical.Scripts = nil
 	return fingerprint(&canonical)
 }
 

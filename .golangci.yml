@@ -130,8 +130,8 @@ linters:
         backend-presentation:
           list-mode: lax
           files:
-            - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,serverregistry,upstream,workspace}/*.go"
-            - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,serverregistry,upstream,workspace}/**/*.go"
+            - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,script,serverregistry,upstream,workspace}/*.go"
+            - "**/{artifact,artifactstore,bootstrap,cache,config,document,filetrack,install,javaruntime,operation,receipt,resolve,script,serverregistry,upstream,workspace}/**/*.go"
             - "**/internal/{bisect,buildrepo,github,toolchain,workspaceguard,workspacewrite}/*.go"
             - "**/internal/{bisect,buildrepo,github,toolchain,workspaceguard,workspacewrite}/**/*.go"
             - "**/depgraph/*.go"

@@ -3,8 +3,10 @@ package operation
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
@@ -190,13 +192,21 @@ func prepareRequirementChange(
 	requested catalog.Ecosystem,
 	mode *install.Converge,
 ) (*documentpkg.Manifest, *documentpkg.Lock, catalog.Ecosystem, error) {
-	d, err := w.manifestRequired()
+	documents, err := w.pin()
 	if err != nil {
 		return nil, nil, "", err
 	}
-	old, err := w.previousDocument()
+	d, old, err := documents.Decode()
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if d == nil {
+		missing := &os.PathError{
+			Op:   "open",
+			Path: documentpkg.ManifestFile(w.Root).Path(),
+			Err:  syscall.ENOENT,
+		}
+		return nil, nil, "", fmt.Errorf("%w; run lucy init first", missing)
 	}
 	ecosystem, err := servedEcosystem(d, requested)
 	if err != nil {
@@ -204,9 +214,7 @@ func prepareRequirementChange(
 	}
 	mode.Basis.Manifest = d
 	mode.Basis.Previous = old
-	if err := pinWorkspaceDocuments(&mode.Basis, d, old); err != nil {
-		return nil, nil, "", err
-	}
+	mode.Preconditions = documents
 	mode.RequirementChange = true
 	return d, old, ecosystem, nil
 }

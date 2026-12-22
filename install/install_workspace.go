@@ -76,6 +76,11 @@ func (s *Service) syncInstall(
 	if err != nil {
 		return nil, err
 	}
+	if m.Preconditions.documents != nil {
+		if err := m.Preconditions.matches(documents); err != nil {
+			return nil, err
+		}
+	}
 	if m.Registration == RegisterWorkspace {
 		if err := s.registerServer(root, result); err != nil {
 			return nil, err
@@ -144,6 +149,10 @@ func (s *Service) stageInstall(
 	if err := checkMCDR(ctx, root, resolved, s.python, plan.store.trace.processOutput()); err != nil {
 		return nil, err
 	}
+	mcdrConfig, err := planMCDRConfigUpdate(root, resolved)
+	if err != nil {
+		return nil, err
+	}
 	// A refresh request executes the bootstrap method again to publish a
 	// fresh snapshot.
 	if plan.refreshBootstrap {
@@ -159,23 +168,25 @@ func (s *Service) stageInstall(
 		manifest = plan.manifest
 	}
 	if current && mcdrWrapperCurrent(root, resolved) {
-		s.logger.Info("installation already current", "root", root, "packages", len(resolved.Packages))
+		if mcdrConfig == nil {
+			s.logger.Info("installation already current", "root", root, "packages", len(resolved.Packages))
+		}
 		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
 		}
-		if plan.publishManifest || plan.publishLock {
+		if plan.publishManifest || plan.publishLock || mcdrConfig != nil {
 			// A current installation still publishes its documents through
 			// the installation journal, so a concurrent edit is detected and
 			// a partial manifest/lock publication rolls back.
-			if _, err := applyCommit(commitInput{
+			counts, err := applyCommit(commitInput{
 				root: root, manifest: manifest, lock: resolved,
 				publishManifest: plan.publishManifest, mode: commitMetadata,
-				documents: plan.documents,
-			}, memo, s.logger); err != nil {
+				documents: plan.documents, mcdrConfig: mcdrConfig,
+			}, memo, s.logger)
+			if err != nil {
 				return nil, err
 			}
-			result.PublishedManifest = plan.publishManifest
-			result.PublishedLock = true
+			published(counts)
 			return s.provisionCommitted(ctx, root, resolved, plan)
 		}
 		return s.tracker.Provision(ctx, root, resolved.Files, plan.acquisition.Offline)
@@ -197,6 +208,7 @@ func (s *Service) stageInstall(
 		counts, err := applyCommit(commitInput{
 			root: root, stage: stage, manifest: manifest, lock: resolved,
 			publishManifest: plan.publishManifest, mcdrOutputs: mcdrOutputs,
+			mcdrConfig:    mcdrConfig,
 			stagedOutputs: mcdrOutputs, mode: commitOverlay, documents: plan.documents,
 		}, memo, s.logger)
 		if err != nil {
@@ -275,7 +287,7 @@ func (s *Service) stageInstall(
 		root: root, stage: stage, manifest: plan.manifest, lock: resolved,
 		publishManifest: plan.publishManifest, overwritePaths: overwritePaths,
 		stagedPackageHashes: stagedPackageHashes, stagedOutputs: stagedOutputs,
-		mcdrOutputs: mcdrOutputs, stagedBootstrap: stagedBootstrap,
+		mcdrOutputs: mcdrOutputs, mcdrConfig: mcdrConfig, stagedBootstrap: stagedBootstrap,
 		mode: commitReconcile, documents: plan.documents,
 	}, memo, s.logger)
 	if err != nil {
@@ -539,8 +551,7 @@ func requirePinnedArtifact(hashes map[string]string, name string) error {
 // mcdrWrapperOutputs declares the files writeMCDRWrapper stages for an
 // installation with an MCDReforged wrapper. They are not part of the server
 // bootstrap method's contract, so they are classified here by exact path: the
-// generated config is seeded only when the workspace has none, and the
-// launcher script is managed.
+// configuration and permissions are user-owned seeds, and the launcher is managed.
 func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	if resolved == nil || resolved.MCDR == nil {
 		return nil
@@ -549,6 +560,10 @@ func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	return map[string]bootstrap.Output{
 		filepath.ToSlash(filepath.Join(directory, "config.yml")): {
 			ServerPath: "config.yml",
+			Zone:       bootstrap.ZoneSeed,
+		},
+		filepath.ToSlash(filepath.Join(directory, "permission.yml")): {
+			ServerPath: "permission.yml",
 			Zone:       bootstrap.ZoneSeed,
 		},
 		filepath.ToSlash(filepath.Join(directory, "run-mcdr.sh")): {

@@ -132,9 +132,9 @@ func TestQuiltLauncherGeneration(t *testing.T) {
 		t.Fatalf("embedded launch properties = %q, want Quilt KnotServer main class", got)
 	}
 
-	launch := bootstrap.LaunchFor(server.BootstrapMethodQuilt)
-	if launch.Command != "java -jar quilt-server-launch.jar nogui" {
-		t.Fatalf("Quilt launch command = %q, want launcher JAR invocation", launch.Command)
+	launch := bootstrap.LaunchFor(tree.locked)
+	if command := launch.Command(); command != "java -jar quilt-server-launch.jar nogui" {
+		t.Fatalf("Quilt launch command = %q, want launcher JAR invocation", command)
 	}
 	if launch.Handler != "vanilla_handler" {
 		t.Fatalf("Quilt launch handler = %q, want vanilla_handler", launch.Handler)

@@ -1,6 +1,6 @@
-// Package javaruntime decides which Java runtime a server runs on and how
-// that runtime misses the requirement of the locked server. Every miss is a
-// warning: Lucy never refuses to run a server because of its Java runtime.
+// Package javaruntime selects an installed Java runtime and reports unmet
+// requirements of the locked server. Installation can warn about a mismatch,
+// but server startup requires a compatible runtime.
 package javaruntime
 
 import (

@@ -431,10 +431,8 @@ func commitTransition(
 	if err != nil {
 		return nil, fmt.Errorf("sync installation: %w", err)
 	}
-	// The resolution fingerprint intentionally ignores name metadata, so sync
-	// can succeed after a concurrent rename. Validate the full digest before
-	// clearing pending; otherwise the session would record a stale Applied
-	// digest and reject every later command.
+	// Sync can succeed after a concurrent name or script change. Check the
+	// full digest before clearing pending so Applied matches the workspace.
 	applied := target.Digest
 	err = withWorkspace(ctx, workDir, logger, func() error {
 		current, err := document.ManifestFile(workDir).Read()
@@ -453,9 +451,8 @@ func commitTransition(
 			if currentResolution != target.Resolution {
 				return errManifestChangedDuringSync
 			}
-			// Only fields resolution ignores changed, currently the server
-			// name. Adopt the rename into the original so reset preserves it.
-			adoptRename(session, current)
+			// Preserve the user's metadata when reset restores the original.
+			adoptManifestMetadata(session, current)
 			applied = currentDigest
 		}
 		if err := ctx.Err(); err != nil {

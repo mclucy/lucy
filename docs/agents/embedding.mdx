@@ -22,6 +22,7 @@ Everything a consumer needs is public. Packages under `internal/` and the comman
 | `cache`, `artifactstore`, `cas` | Network cache, durable artifact store, and content-addressed storage. |
 | `bootstrap` and `bootstrap/snapshot` | Locked server preparation, output contracts, and reusable bootstrap snapshots. |
 | `java`, `javainstall`, `javaruntime` | Java distributions, provisioning plans, requirement evaluation, and runtime selection. |
+| `script` | Execution plans for workspace scripts and server startup, including Java selection and environment changes. |
 | `filetrack`, `receipt`, `serverregistry`, `depgraph`, `input` | Tracked files, installation receipt, named workspaces, dependency graph, and reference parsing. |
 
 ## App lifecycle
@@ -46,7 +47,9 @@ defer machine.Close()
 
 `app.New` is cheap and safe to call before any command is known: it performs no filesystem mutation and no network I/O. The network cache and artifact store open lazily on first use. `App.Close` releases the cache, an opened artifact store, and an HTTP client the `App` created; it is idempotent. An `App` and its services must not be copied after first use. They contain synchronization state that belongs to one instance.
 
-`App` exposes `Paths`, `SettingsPath`, `SettingsError`, `LinkMode`, `GitHubProxy`, `CurseForgeKey`, `Network`, `Router`, `Files`, `Registry`, `Operations`, and `JavaHost`. `ArtifactStore()` returns the shared store. `Settings(root)` opens workspace settings layered over the machine configuration and re-reads the files on every call.
+`App` exposes `Paths`, `SettingsPath`, `SettingsError`, `LinkMode`, `GitHubProxy`, `CurseForgeKey`, `Network`, `Router`, `Files`, `Registry`, `Operations`, `Scripts`, and `JavaHost`. `ArtifactStore()` returns the shared store. `Settings(root)` opens workspace settings layered over the machine configuration and re-reads the files on every call.
+
+Use `machine.Scripts.Plan` for a named script or `machine.Scripts.PlanRun` for server startup. Plan only trusted workspaces: Java selection can run a probe. The caller starts the process and owns its lifetime.
 
 ## Paths and settings
 

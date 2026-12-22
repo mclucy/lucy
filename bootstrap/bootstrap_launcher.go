@@ -3,12 +3,63 @@ package bootstrap
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/maven"
 	serverpkg "github.com/mclucy/lucy/server"
 )
+
+const (
+	unixLaunchScript    = "run.sh"
+	windowsLaunchScript = "run.bat"
+	unixLaunchCommand   = "sh " + unixLaunchScript
+	winLaunchCommand    = `.\` + windowsLaunchScript
+	userJVMArgsFile     = "user_jvm_args.txt"
+	forgeRoot           = "libraries/net/minecraftforge/forge/"
+	neoForgeRoot        = "libraries/net/neoforged/neoforge/"
+	unixArgsFile        = "unix_args.txt"
+	winArgsFile         = "win_args.txt"
+)
+
+// JavaArgs excludes the Java executable selected for this workspace.
+func (l Launch) JavaArgs() []string {
+	if strings.HasSuffix(l.File, "_args.txt") {
+		return []string{"@" + userJVMArgsFile, "@" + l.File, "nogui"}
+	}
+	jar := l.File
+	if strings.HasPrefix(jar, "@") || strings.HasPrefix(jar, "-") {
+		// A renamed launcher must not be expanded as a Java argument file.
+		jar = "." + string(filepath.Separator) + jar
+	}
+	return []string{"-jar", jar, "nogui"}
+}
+
+// Command supplies MCDReforged's start_command for the generated layout.
+func (l Launch) Command() string {
+	return "java " + strings.Join(l.JavaArgs(), " ")
+}
+
+// IsDefaultLaunchCommand recognizes Lucy's unedited MCDR defaults, including
+// commands generated for an earlier lock or a different host.
+func IsDefaultLaunchCommand(command string) bool {
+	switch command {
+	case "":
+		return false
+	case unixLaunchCommand, winLaunchCommand:
+		return true
+	}
+	for _, method := range bootstrapMethods {
+		if method.launch.File != "" && command == method.launch.Command() {
+			return true
+		}
+	}
+	_, tail, _ := strings.CutLast(command, " @")
+	argsFile, _, _ := strings.Cut(tail, " ")
+	return forgeArgsPattern.MatchString(argsFile) && command == (Launch{File: argsFile}).Command()
+}
 
 // fabricLoaderPath returns the library path the Fabric method installs the
 // locked loader to.
@@ -47,28 +98,48 @@ func loaderClasspath(loaderPath string, placed []string) []string {
 	return classpath
 }
 
-// forgeArgsPath returns the UniX launch arguments file generated for the
+// The path is a single unquoted shell word. Accept only version components,
+// never separators, shell operators or additional command-line arguments.
+var forgeArgsPattern = regexp.MustCompile(
+	`^(?:` + forgeRoot + `\d+\.\d+(?:\.\d+)?(?:-(?:pre|rc)\d+)?-|` + neoForgeRoot + `)` +
+		`\d+(?:\.\d+)+(?:[-+_][a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)*/` +
+		`(?:` + regexp.QuoteMeta(unixArgsFile) + `|` + regexp.QuoteMeta(winArgsFile) + `)$`,
+)
+
+func forgeLaunchArgs(locked document.LockedServer) string {
+	if locked.Product != serverpkg.ProductForge && locked.Product != serverpkg.ProductNeoForge {
+		return ""
+	}
+	argsPath := forgeArgsPath
+	if runtime.GOOS == "windows" {
+		argsPath = forgeWinArgsPath
+	}
+	file := argsPath(locked.Product, locked.Minecraft.String(), locked.CoreVersion.String())
+	if !forgeArgsPattern.MatchString(file) {
+		return ""
+	}
+	return file
+}
+
+// forgeArgsPath returns the Unix launch arguments file generated for the
 // locked Forge or NeoForge installation.
 func forgeArgsPath(product serverpkg.Product, mcVersion, coreVersion string) string {
-	return forgeVersionedPath(product, mcVersion, coreVersion, "unix_args.txt")
+	return forgeVersionedPath(product, mcVersion, coreVersion, unixArgsFile)
 }
 
 // forgeWinArgsPath returns the Windows launch arguments file generated for the
 // locked Forge or NeoForge installation.
 func forgeWinArgsPath(product serverpkg.Product, mcVersion, coreVersion string) string {
-	return forgeVersionedPath(product, mcVersion, coreVersion, "win_args.txt")
+	return forgeVersionedPath(product, mcVersion, coreVersion, winArgsFile)
 }
 
 // forgeVersionedPath returns the Maven-layout path of one generated file under
 // the locked Forge or NeoForge version directory.
 func forgeVersionedPath(product serverpkg.Product, mcVersion, coreVersion, name string) string {
-	prefix := "net/neoforged/neoforge/"
-	version := coreVersion
 	if product == serverpkg.ProductForge {
-		prefix = "net/minecraftforge/forge/"
-		version = mcVersion + "-" + coreVersion
+		return forgeRoot + mcVersion + "-" + coreVersion + "/" + name
 	}
-	return "libraries/" + prefix + version + "/" + name
+	return neoForgeRoot + coreVersion + "/" + name
 }
 
 // forgeRootShimPath returns the server-relative shim a shim-era Forge
