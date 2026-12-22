@@ -39,7 +39,7 @@ func DiscoverWorlds(ctx context.Context, serverDir string) ([]World, []error, er
 	if err != nil {
 		return nil, nil, err
 	}
-	container, err := strictWorldContainer(root)
+	container, err := StrictWorldContainer(root)
 	if err != nil {
 		return nil, nil, err
 	}

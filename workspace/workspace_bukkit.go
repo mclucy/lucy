@@ -49,7 +49,9 @@ func readWorldContainer(server string) (string, error) {
 	return WorldContainer(data)
 }
 
-func strictWorldContainer(root *os.Root) (string, error) {
+// StrictWorldContainer returns the server-relative save directory and rejects
+// parent steps, symlinks and paths outside the server root.
+func StrictWorldContainer(root *os.Root) (string, error) {
 	data, err := strictWorldConfig(root, "bukkit.yml")
 	if err != nil {
 		return "", err

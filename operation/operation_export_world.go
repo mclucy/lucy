@@ -1,11 +1,9 @@
 package operation
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -96,14 +94,16 @@ func (i *exportInventory) worldPath(name string) bool {
 }
 
 // Naming a single secondary world makes it the restored server's primary.
-// Generate only level-name, not the source server's host settings or secrets.
+// Generate only the settings needed to find the save, never unselected config.
 func (i *exportInventory) preserveLevelName() error {
 	if len(i.plan.worlds) == 0 {
 		return nil
 	}
-	primary := i.plan.worlds[0].Name
+	first := i.plan.worlds[0]
+	container := path.Clean(strings.TrimSuffix(first.Directories[0], first.Name))
+	primary := first.Name
 	for _, world := range i.plan.worlds {
-		marker := path.Join(i.lock.Server.Directory, world.Name, "level.dat")
+		marker := path.Join(i.lock.Server.Directory, world.Directories[0], "level.dat")
 		if !i.paths[strings.ToLower(marker)] {
 			return fmt.Errorf("missing %q in selected world; check the server directory and exclusions", marker)
 		}
@@ -111,63 +111,77 @@ func (i *exportInventory) preserveLevelName() error {
 			primary = world.Name
 		}
 	}
-	name := path.Join(i.lock.Server.Directory, "server.properties")
-	for _, entry := range i.plan.entries {
+	properties := path.Join(i.lock.Server.Directory, "server.properties")
+	bukkit := path.Join(i.lock.Server.Directory, "bukkit.yml")
+	var hasProperties, hasBukkit bool
+	for n := range i.plan.entries {
+		entry := &i.plan.entries[n]
 		rel := entry.path
 		if i.plan.Format == "lucy" {
 			_, rel, _ = strings.Cut(rel, "/")
 		}
-		if !strings.EqualFold(rel, name) {
+		switch {
+		case strings.EqualFold(rel, properties):
+			if rel != properties {
+				return fmt.Errorf("export path %q conflicts with %q", rel, properties)
+			}
+			hasProperties = true
+		case strings.EqualFold(rel, bukkit):
+			if rel != bukkit {
+				return fmt.Errorf("export path %q conflicts with %q", rel, bukkit)
+			}
+			hasBukkit = true
+		default:
 			continue
 		}
-		if rel != name {
-			return fmt.Errorf("export path %q conflicts with %q", rel, name)
+		if entry.size() > 1<<20 {
+			return fmt.Errorf("%s exceeds 1 MiB", rel)
 		}
-		level, err := i.exportedLevelName(entry)
+		data, err := readReviewedEntry(i.root, *entry, nil)
 		if err != nil {
-			return fmt.Errorf("read exported %s: %w", name, err)
+			return fmt.Errorf("read exported %s: %w", rel, err)
 		}
-		if level != primary {
+		if entry.hash == "" {
+			entry.hash = reviewDigest(data)
+		}
+		key, want, parse := "level-name", primary, workspace.LevelName
+		if rel == bukkit {
+			key, want, parse = "settings.world-container", container, workspace.WorldContainer
+		}
+		got, err := parse(data)
+		if err != nil {
+			return fmt.Errorf("read exported %s: %w", rel, err)
+		}
+		if rel == bukkit {
+			if strings.Contains("/"+got+"/", "/../") {
+				return fmt.Errorf("unsafe world-container in %s: %q", rel, got)
+			}
+			got = path.Clean(got)
+		}
+		if got != want {
 			return fmt.Errorf(
-				"%s must set level-name to %q for the selected world; use --replace or --exclude for this file",
-				name, primary,
+				"%s must set %s to %q for the selected world; use --replace or --exclude for this file",
+				rel, key, want,
 			)
 		}
-		return nil
 	}
-	if primary == "world" {
-		return nil
+	if !hasProperties && primary != "world" {
+		if err := i.addWorldConfig(properties, []byte("level-name="+primary+"\n")); err != nil {
+			return err
+		}
 	}
-	if err := i.paths.add(name); err != nil {
-		return err
+	if !hasBukkit && container != "." {
+		return i.addWorldConfig(bukkit, fmt.Appendf(nil, "settings:\n  world-container: %q\n", container))
 	}
-	i.plan.entries = append(i.plan.entries, exportEntry{
-		path: i.dataPath(name),
-		data: []byte("level-name=" + primary + "\n"),
-	})
 	return nil
 }
 
-func (i *exportInventory) exportedLevelName(entry exportEntry) (string, error) {
-	const maxProperties = 1 << 20
-	if entry.size() > maxProperties {
-		return "", errors.New("server.properties exceeds 1 MiB")
+func (i *exportInventory) addWorldConfig(name string, data []byte) error {
+	if err := i.paths.add(name); err != nil {
+		return err
 	}
-	if entry.source == "" {
-		return workspace.LevelName(entry.data)
-	}
-	file, err := openExportEntry(i.root, entry)
-	if err != nil {
-		return "", err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(file, entry.size()+1))
-	if err := cmp.Or(readErr, file.Close()); err != nil {
-		return "", err
-	}
-	if int64(len(data)) != entry.size() {
-		return "", errors.New("server.properties changed during export")
-	}
-	return workspace.LevelName(data)
+	i.plan.entries = append(i.plan.entries, exportEntry{path: i.dataPath(name), data: data})
+	return nil
 }
 
 func checkExportWorlds(ctx context.Context, plan *ExportPlan) error {

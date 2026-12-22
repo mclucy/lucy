@@ -21,6 +21,7 @@ import (
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/importpack"
+	"github.com/mclucy/lucy/workspace"
 )
 
 const (
@@ -343,9 +344,24 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 	if err := a.finish(); err != nil {
 		return nil, err
 	}
+	if len(a.index.Worlds) == 0 {
+		return names, nil
+	}
+	server, err := root.OpenRoot(a.imported.Lock.Server.Directory)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, server.Close()) }()
+	container, err := workspace.StrictWorldContainer(server)
+	if err != nil {
+		if !printableProjectText(err.Error()) {
+			return nil, errors.New("invalid world container in Lucy project")
+		}
+		return nil, err
+	}
 	for _, world := range a.index.Worlds {
-		marker := path.Join(a.imported.Lock.Server.Directory, world, "level.dat")
-		if info, err := root.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		marker := path.Join(container, world, "level.dat")
+		if info, err := server.Lstat(marker); err != nil || !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("missing level.dat for Lucy project world %q", world)
 		}
 	}
