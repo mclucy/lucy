@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +19,8 @@ import (
 // or nil for dry runs and commands that do not launch a process.
 func (r *Runner) ScriptPlan() *script.Plan { return r.invocation.ScriptPlan }
 
-// resolveScriptShortcut leaves unknown commands to Cobra unless the selected
-// workspace declares that exact name. Routing through exec keeps user-defined
-// names out of command paths, telemetry and the JSON contract registry.
+// Routing through exec keeps script names out of command paths, telemetry
+// and the JSON contract registry.
 func (r *Runner) resolveScriptShortcut() *cobra.Command {
 	cmd := r.invocationCommand()
 	if cmd != r.root || !filepath.IsAbs(r.directory) {
@@ -37,33 +37,41 @@ func (r *Runner) resolveScriptShortcut() *cobra.Command {
 	if builtin, _, _ := r.root.Find([]string{request.name}); builtin != r.root {
 		return cmd
 	}
-	root := r.directory
-	if request.hasServer {
-		registry, err := serverregistry.New()
-		if err != nil {
-			return cmd
-		}
-		entry, err := registry.Resolve(request.server)
-		if err != nil {
-			return cmd
-		}
-		root = entry.Path
-	}
-	file := document.ManifestFile(root)
-	info, err := os.Stat(file.Path())
-	if err != nil || !info.Mode().IsRegular() {
-		return cmd
-	}
-	manifest, err := file.Read()
-	if err != nil {
-		return cmd
-	}
-	if _, declared := manifest.Scripts[request.name]; !declared {
+	if !request.routesToExec(r.directory) {
 		return cmd
 	}
 	r.args = slices.Concat([]string{"exec"}, r.args)
 	r.root.SetArgs(r.args)
 	return exec
+}
+
+// Let exec report workspace errors. Leave a genuinely unknown name to Cobra.
+func (request scriptArgs) routesToExec(root string) bool {
+	if request.hasServer {
+		registry, err := serverregistry.New()
+		if err != nil {
+			return true
+		}
+		entry, err := registry.Resolve(request.server)
+		if err != nil {
+			return true
+		}
+		root = entry.Path
+	}
+	file := document.ManifestFile(root)
+	info, err := os.Stat(file.Path())
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() {
+		return info.IsDir()
+	}
+	manifest, err := file.Read()
+	if err != nil {
+		return true
+	}
+	_, declared := manifest.Scripts[request.name]
+	return declared
 }
 
 type scriptArgs struct {
@@ -77,6 +85,7 @@ type scriptArgs struct {
 // or marking them changed. A flag value is never a shortcut or a dry-run switch.
 func parseScriptArgs(cmd *cobra.Command, args []string) scriptArgs {
 	flags := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
+	flags.ParseErrorsAllowlist.UnknownFlagsHandling = pflag.IgnoreUnknownFlag
 	flags.BoolP("help", "h", false, "")
 	flags.AddFlagSet(cmd.Root().PersistentFlags())
 	flags.AddFlagSet(cmd.Flags())
