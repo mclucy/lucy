@@ -14,11 +14,14 @@ import (
 )
 
 type purpurBuildInfo struct {
-	Project string `json:"project"`
-	Build   string `json:"build"`
-	Version string `json:"version"`
-	Result  string `json:"result"`
-	MD5     string `json:"md5"`
+	Project  string `json:"project"`
+	Build    string `json:"build"`
+	Version  string `json:"version"`
+	Result   string `json:"result"`
+	MD5      string `json:"md5"`
+	Metadata struct {
+		Type string `json:"type"`
+	} `json:"metadata"`
 }
 
 type purpurVersionInfo struct {
@@ -141,9 +144,13 @@ func (r *Router) purpurProductBuilds(
 			continue
 		}
 		v := version.Version(build.Build)
+		stability := upstream.BuildUnknown
+		if build.Metadata.Type == "experimental" {
+			stability = upstream.BuildPrerelease
+		}
 		result.Builds = append(result.Builds, upstream.ServerProductBuild{
 			Version:   v,
-			Stability: upstream.BuildUnknown,
+			Stability: stability,
 		})
 		if build.Build == latest.Build && latest.selectable(minecraft) {
 			result.Default = v
