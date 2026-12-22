@@ -3,6 +3,8 @@ package operation
 import (
 	"archive/tar"
 	"archive/zip"
+	"cmp"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -14,7 +16,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -121,12 +122,24 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 	if err != nil {
 		return err
 	}
-	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
+	defer func() { resultErr = cmp.Or(resultErr, root.Close()) }()
 	a := exportArchive{root: root}
 	switch p.Format {
 	case "zip":
 		a.zip = zip.NewWriter(out)
-		defer func() { resultErr = errors.Join(resultErr, a.zip.Close()) }()
+		defer func() { resultErr = cmp.Or(resultErr, a.zip.Close()) }()
+		// Java's ZipInputStream requires Deflate for entries with data descriptors.
+		// zip.Writer closes each entry before opening the next, so reuse one encoder.
+		var enc *flate.Writer
+		a.zip.RegisterCompressor(zip.Deflate, func(dst io.Writer) (io.WriteCloser, error) {
+			if enc == nil {
+				var err error
+				enc, err = flate.NewWriter(dst, flate.BestSpeed)
+				return enc, err
+			}
+			enc.Reset(dst)
+			return enc, nil
+		})
 	case "lucy":
 		out.limit = importpack.MaxSourceBytes
 		enc, err := acquireProjectEncoder(out)
@@ -135,7 +148,7 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 		}
 		a.tar = tar.NewWriter(enc)
 		defer func() {
-			resultErr = errors.Join(resultErr, a.tar.Close(), enc.Close())
+			resultErr = cmp.Or(resultErr, a.tar.Close(), enc.Close())
 			enc.Reset(nil) // Detach the destination, context and any write error.
 			if resultErr == nil {
 				idleProjectEncoder.Store(enc)
@@ -147,7 +160,7 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 			return err
 		}
 		a.tar = tar.NewWriter(compressed)
-		defer func() { resultErr = errors.Join(resultErr, a.tar.Close(), compressed.Close()) }()
+		defer func() { resultErr = cmp.Or(resultErr, a.tar.Close(), compressed.Close()) }()
 	default:
 		return fmt.Errorf("unsupported export format %q", p.Format)
 	}
@@ -190,12 +203,6 @@ func (a *exportArchive) create(name string, size int64, mode fs.FileMode) (io.Wr
 		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
 		h.SetMode(mode)
 		h.Modified = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
-		// Package archives, region chunks and common media are already compressed.
-		switch strings.ToLower(path.Ext(name)) {
-		case ".jar", ".zip", ".mrpack", ".gz", ".tgz", ".zst", ".xz", ".7z",
-			".mca", ".mcr", ".mcc", ".png", ".jpg", ".jpeg", ".webp", ".ogg":
-			h.Method = zip.Store
-		}
 		return a.zip.CreateHeader(h)
 	}
 	err := a.tar.WriteHeader(&tar.Header{
@@ -236,7 +243,7 @@ func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry, mode fs.
 	if err != nil {
 		return err
 	}
-	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	defer func() { resultErr = cmp.Or(resultErr, file.Close()) }()
 
 	dst, err := a.create(e.path, size, mode)
 	if err != nil {
@@ -338,7 +345,7 @@ func openExportEntry(root *os.Root, entry exportEntry) (*os.File, error) {
 		return nil, err
 	}
 	if err := entry.checkFile(file.Stat()); err != nil {
-		return nil, errors.Join(err, file.Close())
+		return nil, cmp.Or(err, file.Close())
 	}
 	return file, nil
 }

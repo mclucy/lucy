@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -219,7 +220,7 @@ func publishExport(
 	if err != nil {
 		return nil, fmt.Errorf("open export directory: %w", err)
 	}
-	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
+	defer func() { resultErr = cmp.Or(resultErr, root.Close()) }()
 	if _, err := root.Lstat(base); err == nil {
 		return nil, exportOutputExists(output)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -241,7 +242,7 @@ func publishExport(
 	if err == nil {
 		err = fsutil.Barrier(file)
 	}
-	if err := errors.Join(err, file.Close(), ctx.Err()); err != nil {
+	if err := cmp.Or(err, file.Close(), ctx.Err()); err != nil {
 		return nil, fmt.Errorf("write export archive: %w", err)
 	}
 	if err := fsutil.RenameRootNoReplace(root, stage, base); err != nil {

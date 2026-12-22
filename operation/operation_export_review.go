@@ -2,11 +2,11 @@ package operation
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -92,7 +92,7 @@ func readReviewedEntry(root *os.Root, entry exportEntry, buf []byte) ([]byte, er
 	buf = buf[:size]
 	_, readErr := io.ReadFull(file, buf)
 	checkErr := entry.checkFile(file.Stat())
-	if err := errors.Join(readErr, checkErr, file.Close()); err != nil {
+	if err := cmp.Or(readErr, checkErr, file.Close()); err != nil {
 		return nil, err
 	}
 	if entry.hash != "" && reviewDigest(buf) != entry.hash {
