@@ -13,6 +13,7 @@ import (
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/workspaceguard"
+	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/javaruntime"
 )
 
@@ -57,6 +58,16 @@ func (s *Service) plan(ctx context.Context, root, name string, options RunOption
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace directory: %w", err)
 	}
+	isRun := name == runName
+	if isRun {
+		_, err := os.Lstat(filepath.Join(root, workspacewrite.JournalName))
+		if err == nil {
+			return nil, errors.New("unfinished workspace transaction; run lucy install before starting the server")
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("check for an unfinished workspace transaction: %w", err)
+		}
+	}
 	// A lock-only installation can still launch its default server.
 	manifest, err := document.ManifestFile(root).Read()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -66,7 +77,6 @@ func (s *Service) plan(ctx context.Context, root, name string, options RunOption
 	if manifest != nil && !options.Default {
 		declared = manifest.Scripts[name]
 	}
-	isRun := name == runName
 	if !isRun && declared.Command == "" {
 		return nil, fmt.Errorf("unknown script %q: check the scripts section of %s", name, document.ManifestFilename)
 	}
