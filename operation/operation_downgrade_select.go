@@ -160,7 +160,11 @@ func (s *Service) selectDowngradeVersion(
 		)
 	}
 	list, err := s.source.Candidates(
-		ctx, root.Provider, root.Project, string(old.Server.Minecraft), ecosystem,
+		ctx,
+		root.Provider,
+		previous.ProjectID,
+		string(old.Server.Minecraft),
+		ecosystem,
 	)
 	if err != nil {
 		return "", upstream.Candidate{}, fmt.Errorf("list %s builds: %w", ref, err)

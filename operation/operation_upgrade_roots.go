@@ -342,25 +342,30 @@ func upgradeCandidateSource(
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error) {
-		list, err := next(ctx, provider, project, minecraft, ecosystem)
 		key := candidateProjectKey{provider: provider, ecosystem: ecosystem, id: project}
 		bound := byName[key]
+		if bound != nil {
+			// The manifest slug can change owners after the lock is written.
+			key.id = bound.Previous.ProjectID
+		}
+		list, err := next(
+			ctx,
+			provider,
+			key.id,
+			minecraft,
+			ecosystem,
+		)
 		if err == nil {
 			id, validationErr := upstream.CandidateProjectID(provider, list)
 			if validationErr != nil {
 				return nil, validationErr
 			}
-			if id != "" {
-				if bound != nil && id != bound.Previous.ProjectID {
-					return nil, fmt.Errorf("%s: expected project ID %q, got %q", bound.Reference, bound.Previous.ProjectID, id)
+			if id != "" && id != key.id {
+				if bound != nil {
+					return nil, fmt.Errorf("%s: expected project ID %q, got %q", bound.Reference, key.id, id)
 				}
 				key.id = id
 			}
-		}
-		// Only empty or failed listings need the lock's spelling to recover
-		// the identity. Never use a spelling as a second project's floor.
-		if bound != nil {
-			key.id = bound.Previous.ProjectID
 		}
 		root, known := byID[key]
 		if root == nil {
