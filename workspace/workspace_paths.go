@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,28 +67,39 @@ func (ws *Workspace) SaveDir() string {
 		return ""
 	}
 	defer root.Close()
+	container, err := strictWorldContainer(root)
+	if err != nil {
+		return ""
+	}
 	name, err := serverLevelName(root)
 	if err != nil {
 		return ""
 	}
-	if _, err := worldDirectory(root, name); err != nil {
+	dir := path.Join(container, name)
+	if _, err := worldDirectory(root, dir); err != nil {
 		return ""
 	}
-	return filepath.Join(ws.ServerDir, filepath.FromSlash(name))
+	return filepath.Join(ws.ServerDir, filepath.FromSlash(dir))
 }
 
-// LevelName returns the server-relative save path from server.properties.
+// LevelName returns the container-relative save path from server.properties.
 // Minecraft defaults to world when the key is absent. An explicit empty
-// value would select the whole server directory and is unsafe.
+// value would select the entire world container and is unsafe.
 func LevelName(data []byte) (string, error) {
 	name, err := parseLevelName(data)
 	if err != nil {
 		return "", err
 	}
-	return validateLevelName(name)
+	if !validWorldName(name) {
+		return "", errors.New("unsafe level-name in server.properties: expected a relative save directory")
+	}
+	return name, nil
 }
 
 func parseLevelName(data []byte) (string, error) {
+	if len(data) == 0 {
+		return "world", nil
+	}
 	properties, err := javaproperties.Parse(string(data))
 	if err != nil {
 		return "", fmt.Errorf("parse server.properties: %w", err)
@@ -99,13 +111,6 @@ func parseLevelName(data []byte) (string, error) {
 	return name, nil
 }
 
-func validateLevelName(name string) (string, error) {
-	if !validWorldName(name) {
-		return "", errors.New("unsafe level-name in server.properties: expected a server-relative save directory")
-	}
-	return name, nil
-}
-
 func validWorldName(name string) bool {
 	return name != "." && fs.ValidPath(name) && filepath.IsLocal(filepath.FromSlash(name)) &&
 		!strings.ContainsAny(name, `\:`) && strings.IndexFunc(name, unicode.IsControl) < 0 &&
@@ -113,34 +118,49 @@ func validWorldName(name string) bool {
 }
 
 func serverLevelName(root *os.Root) (string, error) {
-	const file = "server.properties"
-	exists, err := worldFile(root, file)
+	data, err := strictWorldConfig(root, "server.properties")
 	if err != nil {
 		return "", err
 	}
-	if !exists {
-		return "world", nil
-	}
-	f, err := root.Open(file)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	name, err := readLevelName(f)
-	if err != nil {
-		return "", err
-	}
-	return validateLevelName(name)
+	return LevelName(data)
 }
 
-func readLevelName(f io.Reader) (string, error) {
+func strictWorldConfig(root *os.Root, name string) ([]byte, error) {
+	exists, err := worldFile(root, name)
+	if err != nil || !exists {
+		return nil, err
+	}
+	return readWorldConfig(root.Open(name))
+}
+
+// Activity follows configuration symlinks like the server, unlike export.
+func liveWorldConfig(server, name string) ([]byte, error) {
+	file := filepath.Join(server, name)
+	info, err := os.Stat(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", file)
+	}
+	return readWorldConfig(os.Open(file))
+}
+
+func readWorldConfig(f *os.File, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	const limit = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(data) > limit {
-		return "", errors.New("server.properties exceeds 1 MiB")
+		return nil, fmt.Errorf("%s exceeds 1 MiB", filepath.Base(f.Name()))
 	}
-	return parseLevelName(data)
+	return data, nil
 }

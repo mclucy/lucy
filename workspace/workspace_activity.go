@@ -8,61 +8,73 @@ import (
 	"path/filepath"
 )
 
-// CheckRunningAt checks activity even before the first save. A primary lock
-// must be readable; unrelated directories are probed only when accessible.
-func CheckRunningAt(anchor string) (bool, error) {
+// CheckRunningAt returns the name of a world with a held session lock, even
+// before its first save. An empty name with no error means no lock was found.
+func CheckRunningAt(anchor string) (string, error) {
 	return serverRunning(ServerDirectory(anchor))
 }
 
-func serverRunning(server string) (bool, error) {
-	primary := activeSavePath(server)
-	if running, err := probeSave(primary); running || err != nil {
-		return running, err
+func serverRunning(server string) (string, error) {
+	container, containerErr := readWorldContainer(server)
+	if containerErr != nil {
+		container = "."
 	}
-	if siblingRunning(server, primary) {
-		return true, nil
+	container = activeWorldPath(server, container)
+	name, levelErr := activeLevelName(server)
+	if levelErr != nil {
+		name = "world"
 	}
-	parent := filepath.Dir(primary)
-	return parent != server && siblingRunning(parent, primary), nil
+	name = filepath.Clean(name)
+	primary := activeWorldPath(container, name)
+	running, probeErr := probeSave(primary)
+	if running {
+		return filepath.ToSlash(name), nil
+	}
+
+	// A known lock takes precedence over a broken config or primary lock.
+	// Look for other saves without requiring level.dat or a safe export path.
+	if held := siblingRunning(container, primary); held != "" {
+		return held, nil
+	}
+	if parent := filepath.Dir(primary); primary != container && parent != container {
+		if held := siblingRunning(parent, primary); held != "" {
+			return filepath.ToSlash(filepath.Join(filepath.Dir(name), held)), nil
+		}
+	}
+	return "", errors.Join(containerErr, levelErr, probeErr)
 }
 
-// Unlike export, activity follows the paths the server actually uses.
-func activeSavePath(server string) string {
-	fallback := filepath.Join(server, "world")
-	properties := filepath.Join(server, "server.properties")
-	info, err := os.Stat(properties)
-	if err != nil || !info.Mode().IsRegular() {
-		return fallback
-	}
-	file, err := os.Open(properties)
-	if err != nil {
-		return fallback
-	}
-	defer file.Close()
-	name, err := readLevelName(file)
-	if err != nil {
-		return fallback
-	}
+func activeWorldPath(parent, name string) string {
 	if filepath.IsAbs(name) {
-		return name
+		return filepath.Clean(name)
 	}
-	return filepath.Join(server, name)
+	return filepath.Join(parent, name)
 }
 
-func siblingRunning(parent, primary string) bool {
+func activeLevelName(server string) (string, error) {
+	data, err := liveWorldConfig(server, "server.properties")
+	if err != nil {
+		return "", err
+	}
+	return parseLevelName(data)
+}
+
+func siblingRunning(parent, primary string) string {
+	// Unrelated folders may be inaccessible. Probe every available candidate.
 	entries, _ := os.ReadDir(parent)
 	for _, entry := range entries {
 		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			continue
 		}
 		dir := filepath.Join(parent, entry.Name())
-		if dir != primary {
-			if running, _ := probeSave(dir); running {
-				return true
-			}
+		if dir == primary {
+			continue
+		}
+		if running, _ := probeSave(dir); running {
+			return entry.Name()
 		}
 	}
-	return false
+	return ""
 }
 
 func probeSave(directory string) (bool, error) {

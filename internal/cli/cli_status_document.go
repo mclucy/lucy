@@ -223,20 +223,16 @@ func newLiveStatusDocument(
 
 func statusObservedActivity(observed *workspace.Workspace, worlds []workspace.World) string {
 	for _, world := range worlds {
-		if !world.Primary {
-			continue
-		}
 		if world.Running {
 			return statusActivityRunning
 		}
-		return statusActivityStopped
 	}
-	// A listing can fail even when the primary lock is readable.
-	running, err := workspace.CheckRunningAt(observed.ServerDir)
+	// A server can take its lock before generating level.dat.
+	held, err := workspace.CheckRunningAt(observed.ServerDir)
 	if err != nil {
 		return statusActivityUnknown
 	}
-	if running {
+	if held != "" {
 		return statusActivityRunning
 	}
 	return statusActivityStopped

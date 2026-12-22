@@ -160,12 +160,12 @@ func preflightLocked(
 		}
 	}
 	for _, directory := range directories {
-		running, err := workspace.CheckRunningAt(directory)
+		held, err := workspace.CheckRunningAt(directory)
 		if err != nil {
 			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("cannot confirm server inactivity before installation: %w", err)
 		}
-		if running {
-			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("stop the running Minecraft server before installation")
+		if held != "" {
+			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("stop the running Minecraft server before installation: world %q is in use", held)
 		}
 	}
 	// Callers that read the documents before the writer lock pin what they

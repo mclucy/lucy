@@ -106,9 +106,12 @@ func actionStatusLive(
 		return statusDocument{}, failure
 	}
 
-	worlds, err := observed.Worlds(ctx)
+	worlds, warnings, err := observed.Worlds(ctx)
 	if err := ctx.Err(); err != nil {
 		return statusDocument{}, err
+	}
+	for _, warning := range warnings {
+		output.Warn(warning)
 	}
 	if err != nil {
 		output.Warn(fmt.Errorf("cannot list worlds: %w", err))

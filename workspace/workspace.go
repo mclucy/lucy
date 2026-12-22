@@ -268,6 +268,6 @@ func (ws *Workspace) Running() bool {
 	if ws == nil || ws.Runtime() == nil {
 		return false
 	}
-	running, err := serverRunning(ws.ServerDir)
-	return err == nil && running
+	held, err := serverRunning(ws.ServerDir)
+	return err == nil && held != ""
 }

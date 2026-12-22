@@ -13,7 +13,9 @@ lucy status --from-lock
 
 ## Worlds
 
-Live status lists the worlds in the server directory. The primary world comes from `level-name` in `server.properties` (default `world`). Separate Nether and End directories belong to the same world.
+Live status lists readable worlds and warns about directories it could not inspect. The server is running if any world is in use.
+
+The primary world comes from `level-name` in `server.properties` (default `world`). On Bukkit servers, Lucy looks under `settings.world-container` in `bukkit.yml` when set. Separate Nether and End directories belong to the same world.
 
 `--from-lock` cannot tell you which worlds exist or whether they are in use.
 
