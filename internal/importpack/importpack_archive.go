@@ -816,13 +816,18 @@ func buildTreeLayout(a *archive) (*layout, error) {
 	return lay, nil
 }
 
+// FileMode normalizes archive permissions without granting group or other writes.
+func FileMode(executable bool) fs.FileMode {
+	if executable {
+		return 0o755
+	}
+	return 0o644
+}
+
 func entryItem(e entry, rel string, layer int) *item {
 	it := &item{
 		rel: rel, dir: e.dir, size: e.size, layer: layer, ordinal: e.ordinal,
-		mode: 0o644,
-	}
-	if e.exec {
-		it.mode = 0o755
+		mode: FileMode(e.exec),
 	}
 	if e.dir {
 		it.mode = dirMode
@@ -900,14 +905,14 @@ func (m *materializer) run(a *archive, lay *layout) error {
 			return err
 		}
 		if it.dir {
-			if err := m.ensureDir(it.rel); err != nil {
+			if err := EnsureDir(m.root, it.rel); err != nil {
 				return err
 			}
 			continue
 		}
 		// Every parent exists before a worker starts, so concurrent writers
 		// never race on Mkdir and each owns one destination path.
-		if err := m.ensureDir(parentRel(it.rel)); err != nil {
+		if err := EnsureDir(m.root, parentRel(it.rel)); err != nil {
 			return err
 		}
 		if it.download == nil {
@@ -929,19 +934,20 @@ func (m *materializer) run(a *archive, lay *layout) error {
 	return a.extract(m.ctx, wanted, m.writeFile)
 }
 
-func (m *materializer) ensureDir(rel string) error {
-	if rel == "" {
+// EnsureDir creates archive directories with traversal permissions independent of umask.
+func EnsureDir(root *os.Root, rel string) error {
+	if rel == "" || rel == "." {
 		return nil
 	}
 	current := ""
-	for _, part := range strings.Split(rel, "/") {
+	for part := range strings.SplitSeq(rel, "/") {
 		if current == "" {
 			current = part
 		} else {
 			current += "/" + part
 		}
 		native := filepath.FromSlash(current)
-		info, err := m.root.Lstat(native)
+		info, err := root.Lstat(native)
 		if err == nil {
 			if !info.IsDir() {
 				return fmt.Errorf("%w: %s is not a directory", ErrUnsafeEntry, current)
@@ -951,10 +957,10 @@ func (m *materializer) ensureDir(rel string) error {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := m.root.Mkdir(native, dirMode); err != nil {
+		if err := root.Mkdir(native, dirMode); err != nil {
 			return err
 		}
-		if err := m.root.Chmod(native, dirMode); err != nil {
+		if err := root.Chmod(native, dirMode); err != nil {
 			return err
 		}
 	}

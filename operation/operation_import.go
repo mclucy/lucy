@@ -326,9 +326,6 @@ func (s *Service) importSource(
 	if err != nil {
 		return nil, fmt.Errorf("create import staging directory: %w", err)
 	}
-	if err := os.Chmod(stage, 0o755); err != nil {
-		return nil, fmt.Errorf("prepare import staging directory: %w", err)
-	}
 	if project != nil {
 		if err := s.restoreProject(
 			ctx,
@@ -911,6 +908,9 @@ func publishImportStage(stage, target string) (*importPublication, error) {
 	info, err := os.Lstat(target)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if err := os.Chmod(stage, 0o755); err != nil {
+			return nil, fmt.Errorf("prepare import directory for publication: %w", err)
+		}
 		if err := os.Rename(stage, target); err != nil {
 			return nil, fmt.Errorf("publish import stage: %w", err)
 		}

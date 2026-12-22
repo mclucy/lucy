@@ -284,11 +284,19 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
-	if err := root.WriteFile(document.ManifestFilename, a.manifest, 0o600); err != nil {
-		return nil, err
-	}
-	if err := root.WriteFile(document.LockFilename, a.lock, 0o600); err != nil {
-		return nil, err
+	for _, doc := range []struct {
+		name string
+		data []byte
+	}{
+		{document.ManifestFilename, a.manifest},
+		{document.LockFilename, a.lock},
+	} {
+		if err := root.WriteFile(doc.name, doc.data, 0o644); err != nil {
+			return nil, err
+		}
+		if err := root.Chmod(doc.name, 0o644); err != nil {
+			return nil, err
+		}
 	}
 	tracked := make(map[string]string, a.index.Tracked)
 	for _, file := range a.imported.Lock.Files {
@@ -330,13 +338,8 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 		default:
 			return nil, fmt.Errorf("unexpected Lucy project entry %q", h.Name)
 		}
-		if err := a.writePayload(
-			root,
-			store,
-			name,
-			hash,
-			os.FileMode(0o600|h.Mode&0o111),
-		); err != nil {
+		mode := importpack.FileMode(h.Mode&0o111 != 0)
+		if err := a.writePayload(root, store, name, hash, mode); err != nil {
 			return nil, fmt.Errorf("restore %q: %w", name, err)
 		}
 		names = append(names, name)
@@ -364,14 +367,10 @@ func (a *projectArchive) writePayload(
 	hash string,
 	mode os.FileMode,
 ) (resultErr error) {
-	if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
+	if err := importpack.EnsureDir(root, path.Dir(name)); err != nil {
 		return err
 	}
-	out, err := root.OpenFile(
-		name,
-		os.O_CREATE|os.O_EXCL|os.O_WRONLY,
-		0o600,
-	)
+	out, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -387,10 +386,8 @@ func (a *projectArchive) writePayload(
 		// the private stage instead of letting installation fetch a recovery URL.
 		_, err = store.Put(io.TeeReader(a.tar, out), &digest)
 	}
-	if err != nil || mode == 0o600 {
+	if err != nil {
 		return err
 	}
-	// Preserve execute bits even under a restrictive umask, on the working
-	// file only. Locked installation leaves existing tracked files in place.
 	return out.Chmod(mode)
 }
