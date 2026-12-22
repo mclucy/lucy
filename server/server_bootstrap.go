@@ -22,6 +22,9 @@ const (
 	// BootstrapMethodForge runs the processors of a pinned Forge or NeoForge
 	// installer profile. Both products share the installer profile format.
 	BootstrapMethodForge BootstrapMethod = "forge"
+	// BootstrapMethodForgeJar runs Forge processors and launches the
+	// versioned server JAR rather than a generated argument file.
+	BootstrapMethodForgeJar BootstrapMethod = "forge-jar"
 	// BootstrapMethodForgeLegacy launches the universal JAR from a Forge
 	// installer without processors.
 	BootstrapMethodForgeLegacy BootstrapMethod = "forge-legacy"
@@ -35,6 +38,7 @@ func (m BootstrapMethod) Validate() error {
 		BootstrapMethodFabric,
 		BootstrapMethodQuilt,
 		BootstrapMethodForge,
+		BootstrapMethodForgeJar,
 		BootstrapMethodForgeLegacy:
 		return nil
 	case "":

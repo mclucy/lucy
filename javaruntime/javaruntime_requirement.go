@@ -173,6 +173,10 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 	if lock.Server.Bootstrap == server.BootstrapMethodForgeLegacy {
 		add(Pin{From: "legacy Forge", Major: 8})
 	}
+	// Java 16 blocks ModLauncher's access to JDK internals by default.
+	if lock.Server.Bootstrap == server.BootstrapMethodForgeJar {
+		add(Package{From: "Forge ModLauncher", Range: "[8,16)", dialect: version.DialectMaven})
+	}
 	if r.Version != 0 {
 		add(Pin{From: document.ManifestFilename, Major: r.Version})
 	}

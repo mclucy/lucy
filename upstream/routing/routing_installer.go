@@ -169,6 +169,9 @@ func (r *Router) resolveInstaller(
 		)
 	}
 	out.Bootstrap = server.BootstrapMethodForge
+	if req.Product == server.ProductForge && profile.launchesJar() {
+		out.Bootstrap = server.BootstrapMethodForgeJar
+	}
 	profile.Libraries = append(profile.Libraries, profile.VersionInfo.Libraries...)
 	seen := map[string]bool{}
 	for _, lib := range profile.Libraries {
@@ -181,6 +184,9 @@ func (r *Router) resolveInstaller(
 		}
 		seen[input.ProjectID] = true
 		out.Inputs = append(out.Inputs, input)
+	}
+	if out.Bootstrap == server.BootstrapMethodForgeJar {
+		return nil
 	}
 	// Processors may need Mojang server mappings in addition to the server JAR.
 	var index struct {
@@ -231,12 +237,30 @@ type installerProfile struct {
 	Path       string         `json:"path"`
 	JSON       string         `json:"json"`
 	Libraries  []mavenLibrary `json:"libraries"`
-	Processors []struct{}     `json:"processors"`
-	Install    *struct {
+	Processors []struct {
+		Args []string `json:"args"`
+	} `json:"processors"`
+	Install *struct {
 		Minecraft string `json:"minecraft"`
 		FilePath  string `json:"filePath"`
 	} `json:"install"`
 	VersionInfo struct {
 		Libraries []mavenLibrary `json:"libraries"`
 	} `json:"versionInfo"`
+}
+
+// Newer installers can name a root shim as well as generate launch files.
+// The processor outputs distinguish them from direct JAR launches.
+func (p *installerProfile) launchesJar() bool {
+	if p.Path == "" {
+		return false
+	}
+	for _, processor := range p.Processors {
+		for _, arg := range processor.Args {
+			if strings.HasSuffix(arg, "/unix_args.txt") {
+				return false
+			}
+		}
+	}
+	return true
 }
