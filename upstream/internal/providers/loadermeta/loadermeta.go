@@ -68,9 +68,6 @@ type gameLoader struct {
 	Loader struct {
 		Version string `json:"version"`
 	} `json:"loader"`
-	Intermediary struct {
-		Version version.Version `json:"version"`
-	} `json:"intermediary"`
 }
 
 type gameVersionEntry struct {

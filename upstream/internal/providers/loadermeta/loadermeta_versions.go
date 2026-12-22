@@ -118,14 +118,6 @@ func (p *Provider) compatibleLoaders(
 	}
 	compatible := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
-		if actual := row.Intermediary.Version; actual != "" && actual != game {
-			return nil, fmt.Errorf(
-				"%s returned loader metadata for Minecraft %s instead of %s",
-				p.definition.ProjectID,
-				actual,
-				game,
-			)
-		}
 		v := version.Version(row.Loader.Version)
 		if floating(v) || v.IsInvalid() || strings.TrimSpace(row.Loader.Version) != row.Loader.Version {
 			return nil, fmt.Errorf(
