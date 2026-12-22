@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,8 +111,11 @@ func (p *ExportPlan) checkInputs(ctx context.Context, root *os.Root) error {
 			return fmt.Errorf("%s appeared after export planning", e.path)
 		}
 		hash, err := hashExportEntry(ctx, root, e, buf)
-		if err != nil || e.hash != hash {
-			return errors.Join(fmt.Errorf("%s changed during export", e.path), err)
+		if err != nil {
+			return err
+		}
+		if e.hash != hash {
+			return fmt.Errorf("%s changed during export", e.path)
 		}
 	}
 	if len(p.worlds) != 0 {
@@ -139,6 +143,9 @@ func (p *ExportPlan) selectTracked(
 		}
 		if exportMatches(opts.Exclude, file.Path) {
 			continue
+		}
+		if err := validateProjectPath(file.Path); err != nil {
+			return fmt.Errorf("tracked file: %w", err)
 		}
 		entry, err := trackedExportEntry(ctx, root, file, opts, buf)
 		if err != nil {
@@ -205,8 +212,10 @@ func trackedExportEntry(
 		if opts.Files != "accepted" || file.Hash() == "" || e.hash == strings.TrimPrefix(file.Hash(), "sha256:") {
 			return e, nil
 		}
-	} else if !errors.Is(err, os.ErrNotExist) || file.Hash() == "" || opts.Files == "current" {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return exportEntry{}, err
+	} else if file.Hash() == "" || opts.Files == "current" {
+		return exportEntry{}, errors.New("working file is missing; restore it or use --exclude to omit it")
 	}
 
 	// If the working file is missing, only the accepted revision can be
@@ -220,6 +229,9 @@ func trackedExportEntry(
 		return exportEntry{}, err
 	}
 	info, err = root.Lstat(backup)
+	if errors.Is(err, os.ErrNotExist) {
+		return exportEntry{}, errors.New("accepted revision is missing; recover the file or use --exclude to omit it")
+	}
 	if err != nil {
 		return exportEntry{}, fmt.Errorf("accepted revision unavailable; recover or exclude the file: %w", err)
 	}
@@ -248,7 +260,7 @@ func hashExportEntry(
 	hash := sha256.New()
 	copyErr := copyExportFile(ctx, hash, file, entry.info.Size(), buf)
 	checkErr := entry.checkFile(file.Stat())
-	if err := errors.Join(copyErr, checkErr, file.Close()); err != nil {
+	if err := cmp.Or(copyErr, checkErr, file.Close()); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil

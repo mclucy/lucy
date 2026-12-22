@@ -100,11 +100,7 @@ func (s *Service) PlanExport(
 	if err != nil {
 		return nil, fmt.Errorf("open export workspace: %w", err)
 	}
-	defer func() {
-		if err := files.Close(); err != nil {
-			resultErr = errors.Join(resultErr, err)
-		}
-	}()
+	defer func() { resultErr = cmp.Or(resultErr, files.Close()) }()
 	if err := checkExportJournal(files); err != nil {
 		return nil, err
 	}
@@ -189,6 +185,9 @@ func (opts ExportOptions) validate() error {
 
 func (p *ExportPlan) readDocuments(root *os.Root) (*document.Manifest, *document.Lock, error) {
 	raw, err := p.readInput(root, document.ManifestFilename)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, errors.New("lucy.yaml not found; run export in a Lucy workspace or run lucy init to adopt this server")
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s for export: %w", document.ManifestFilename, err)
 	}
@@ -197,6 +196,9 @@ func (p *ExportPlan) readDocuments(root *os.Root) (*document.Manifest, *document
 		return nil, nil, fmt.Errorf("decode %s: %w", document.ManifestFilename, err)
 	}
 	raw, err = p.readInput(root, document.LockFilename)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, errors.New("lucy-lock.yaml not found; run lucy install before exporting")
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("export requires a current %s: %w", document.LockFilename, err)
 	}
@@ -246,11 +248,6 @@ func validateExportDocuments(manifest *document.Manifest, lock *document.Lock) e
 			if err := validateProjectPath(mcdr.Directory); err != nil {
 				return fmt.Errorf("mcdr directory: %w", err)
 			}
-		}
-	}
-	for _, file := range manifest.Files {
-		if err := validateProjectPath(file.Path); err != nil {
-			return fmt.Errorf("tracked file: %w", err)
 		}
 	}
 	return validateProjectArtifacts(lock)
@@ -364,7 +361,7 @@ func (p *ExportPlan) check(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	defer func() { resultErr = errors.Join(resultErr, root.Close()) }()
+	defer func() { resultErr = cmp.Or(resultErr, root.Close()) }()
 	if err := p.checkInputs(ctx, root); err != nil {
 		return err
 	}

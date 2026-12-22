@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -37,12 +38,26 @@ func (s *Service) collectExportFiles(
 	manifest *document.Manifest,
 	lock *document.Lock,
 ) error {
-	for _, patterns := range [][]string{opts.Include, opts.Exclude} {
-		for _, pattern := range patterns {
-			clean, err := input.TrackedPath(pattern)
-			if err != nil || clean != pattern || !doublestar.ValidatePattern(pattern) {
-				return fmt.Errorf("invalid workspace export pattern %q", pattern)
+	// Validate the original spelling before cleaning it, so a ".." component
+	// cannot disappear. Keep the caller's patterns intact.
+	cloned := false
+	for n, pattern := range opts.Include {
+		clean, err := input.TrackedPath(pattern)
+		if err != nil || !doublestar.ValidatePattern(clean) {
+			return fmt.Errorf("invalid workspace export pattern %q", pattern)
+		}
+		if clean != pattern {
+			if !cloned {
+				opts.Include = slices.Clone(opts.Include)
+				cloned = true
 			}
+			opts.Include[n] = clean
+		}
+	}
+	for _, pattern := range opts.Exclude {
+		clean, err := input.TrackedPath(pattern)
+		if err != nil || clean != pattern || !doublestar.ValidatePattern(pattern) {
+			return fmt.Errorf("invalid workspace export pattern %q", pattern)
 		}
 	}
 	root, err := os.OpenRoot(plan.root)
@@ -245,12 +260,12 @@ func (i *exportInventory) runtime(ctx context.Context) error {
 		if err := i.checkOutput(name, bootstrap.ZoneSeed); err != nil {
 			return err
 		}
-		if err := i.seed(ctx, name); err != nil {
+		if err := i.seed(name); err != nil {
 			return err
 		}
 	}
 	if lock.MCDR != nil {
-		return i.seed(ctx, path.Join(lock.MCDR.Directory, "config.yml"))
+		return i.seed(path.Join(lock.MCDR.Directory, "config.yml"))
 	}
 	return nil
 }
@@ -270,14 +285,47 @@ func (i *exportInventory) checkOutput(name string, zone bootstrap.OutputZone) er
 	return nil
 }
 
-func (i *exportInventory) seed(ctx context.Context, name string) error {
-	if i.claimed[name] {
+// Seeds belong to the user after installation. A receipt records that the
+// installer supplied a default, not that the file must still exist.
+func (i *exportInventory) seed(name string) error {
+	if i.claimed[name] || exportMatches(i.opts.Exclude, name) {
 		return nil
 	}
 	if err := i.claim(name); err != nil {
 		return err
 	}
-	return i.deployed(ctx, receipt.Entry{Path: name}, nil)
+	entry, err := i.installedEntry(name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if source := i.opts.Replace[name]; source != "" {
+		return i.replacement(name, source)
+	}
+	if err == nil {
+		i.plan.entries = append(i.plan.entries, entry)
+	}
+	return nil
+}
+
+func (i *exportInventory) installedEntry(name string) (exportEntry, error) {
+	if i.worldPath(name) {
+		return exportEntry{}, fmt.Errorf("installed file %q overlaps a world", name)
+	}
+	if err := workspacewrite.SafePath(i.plan.root, name); err != nil {
+		return exportEntry{}, err
+	}
+	info, err := i.root.Lstat(filepath.FromSlash(name))
+	if err != nil {
+		return exportEntry{}, fmt.Errorf("check installed file %q: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return exportEntry{}, fmt.Errorf("installed file %q is not regular", name)
+	}
+	return exportEntry{
+		path:   name,
+		source: filepath.Join(i.plan.root, filepath.FromSlash(name)),
+		info:   info,
+	}, nil
 }
 
 func (i *exportInventory) deployed(ctx context.Context, record receipt.Entry, buf []byte) error {
@@ -285,34 +333,18 @@ func (i *exportInventory) deployed(ctx context.Context, record receipt.Entry, bu
 	if exportMatches(i.opts.Exclude, name) || i.opts.Replace[name] != "" {
 		return fmt.Errorf("cannot omit or replace required installed file %q", name)
 	}
-	if i.worldPath(name) {
-		return fmt.Errorf("installed file %q overlaps a world", name)
-	}
-	if err := workspacewrite.SafePath(i.plan.root, name); err != nil {
+	entry, err := i.installedEntry(name)
+	if err != nil {
 		return err
 	}
-	info, err := i.root.Lstat(filepath.FromSlash(name))
+	entry.hash = record.SHA256
+	digest, err := hashExportEntry(ctx, i.root, entry, buf)
 	if err != nil {
-		return fmt.Errorf("check installed file %q: %w", name, err)
+		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("installed file %q is not regular", name)
-	}
-	entry := exportEntry{
-		path:   name,
-		source: filepath.Join(i.plan.root, filepath.FromSlash(name)),
-		info:   info,
-		hash:   record.SHA256,
-	}
-	if record.SHA256 != "" {
-		digest, err := hashExportEntry(ctx, i.root, entry, buf)
-		if err != nil {
-			return err
-		}
-		mode := workspacewrite.EffectiveInstallMode(info.Mode().Perm())
-		if digest != record.SHA256 || record.Mode != 0 && mode != workspacewrite.EffectiveInstallMode(os.FileMode(record.Mode)) {
-			return fmt.Errorf("installed file %q has changed; run lucy install", name)
-		}
+	mode := workspacewrite.EffectiveInstallMode(entry.info.Mode().Perm())
+	if digest != record.SHA256 || record.Mode != 0 && mode != workspacewrite.EffectiveInstallMode(os.FileMode(record.Mode)) {
+		return fmt.Errorf("installed file %q has changed; run lucy install", name)
 	}
 	i.plan.entries = append(i.plan.entries, entry)
 	return nil
@@ -355,14 +387,10 @@ func (i *exportInventory) walk(ctx context.Context, dir string, world bool) erro
 		}
 		if d.IsDir() {
 			selected, found := i.worlds[name]
-			include := i.couldInclude(name)
 			if found && !selected {
-				if include {
-					return fmt.Errorf("cannot include world directory %q as extra files; use --world", name)
-				}
 				continue
 			}
-			if !world && !i.dirs[name] && !include {
+			if !world && !i.dirs[name] && !i.couldInclude(name) {
 				continue
 			}
 			if err := validateProjectPath(name); err != nil {
@@ -431,21 +459,29 @@ func (i *exportInventory) file(name string, d fs.DirEntry, world bool) error {
 	if !d.Type().IsRegular() {
 		return fmt.Errorf("cannot export symlink or non-regular file %q", name)
 	}
-	source := filepath.Join(i.plan.root, filepath.FromSlash(name))
-	var info os.FileInfo
-	var err error
 	if replacement := i.opts.Replace[name]; replacement != "" {
 		if world || !include {
 			return fmt.Errorf("only tracked or explicitly included extra files may be replaced: %q", name)
 		}
-		source = replacement
-		info, err = os.Lstat(source)
-	} else {
-		info, err = d.Info()
+		return i.replacement(name, replacement)
 	}
+	info, err := d.Info()
 	if err != nil {
 		return err
 	}
+	source := filepath.Join(i.plan.root, filepath.FromSlash(name))
+	return i.addSource(name, source, info)
+}
+
+func (i *exportInventory) replacement(name, source string) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	return i.addSource(name, source, info)
+}
+
+func (i *exportInventory) addSource(name, source string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("export source for %q is not a regular file", name)
 	}

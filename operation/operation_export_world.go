@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,6 +54,13 @@ func (i *exportInventory) selectWorlds(ctx context.Context) error {
 			}
 			i.worlds[name] = selected
 			if !selected {
+				// A broad glob may cross the server directory. Only a literal
+				// world prefix requests world data through --include.
+				for _, pattern := range i.opts.Include {
+					if pattern == name || strings.HasPrefix(pattern, name+"/") {
+						return fmt.Errorf("cannot include world directory %q as extra files; use --world", name)
+					}
+				}
 				continue
 			}
 			if exportMatches(i.opts.Exclude, name) || exportMatches(i.opts.Exclude, path.Join(name, "level.dat")) {
@@ -153,7 +161,7 @@ func (i *exportInventory) exportedLevelName(entry exportEntry) (string, error) {
 		return "", err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(file, entry.size()+1))
-	if err := errors.Join(readErr, file.Close()); err != nil {
+	if err := cmp.Or(readErr, file.Close()); err != nil {
 		return "", err
 	}
 	if int64(len(data)) != entry.size() {
