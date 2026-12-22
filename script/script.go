@@ -22,6 +22,13 @@ import (
 
 const runName = "run"
 
+// NameError reports a missing or undeclared script name.
+type NameError struct {
+	message string
+}
+
+func (e *NameError) Error() string { return e.message }
+
 // Service plans scripts using the machine's Java selection policy.
 type Service struct {
 	checkJava func(context.Context, string, *document.Lock) (javaruntime.Check, error)
@@ -85,17 +92,23 @@ func (s *Service) plan(ctx context.Context, root, name string, options RunOption
 		if name != "" {
 			problem = fmt.Sprintf("unknown script %q", name)
 		}
-		if manifest == nil {
-			return nil, fmt.Errorf("%s: no %s in %s", problem, document.ManifestFilename, root)
+		switch {
+		case manifest == nil:
+			problem += fmt.Sprintf(": no %s in %s", document.ManifestFilename, root)
+		case len(manifest.Scripts) == 0:
+			problem += ": no scripts declared in " + document.ManifestFilename
+		default:
+			names := slices.Sorted(maps.Keys(manifest.Scripts))
+			problem += "; declared scripts: " + strings.Join(names, ", ")
 		}
-		if len(manifest.Scripts) == 0 {
-			return nil, fmt.Errorf("%s: no scripts declared in %s", problem, document.ManifestFilename)
-		}
-		names := slices.Sorted(maps.Keys(manifest.Scripts))
-		return nil, fmt.Errorf("%s; declared scripts: %s", problem, strings.Join(names, ", "))
+		return nil, &NameError{message: problem}
 	}
 	if isRun || declared.Offline {
-		if err := workspaceguard.CheckInactive(root, "running script "+name); err != nil {
+		action := "starting the server"
+		if !isRun {
+			action = "running script " + name
+		}
+		if err := workspaceguard.CheckInactive(root, action); err != nil {
 			return nil, err
 		}
 	}
