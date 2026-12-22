@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -239,10 +240,17 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 // composition for them.
 func isGuidanceCommand(cmd *cobra.Command) bool {
 	for current := cmd; current != nil; current = current.Parent() {
-		switch current.Name() {
-		case "help", "man", "completion", "__complete", "__completeNoDesc":
+		if isGuidanceName(current.Name()) {
 			return true
 		}
+	}
+	return false
+}
+
+func isGuidanceName(name string) bool {
+	switch name {
+	case "help", "man", "completion", "__complete", "__completeNoDesc":
+		return true
 	}
 	return false
 }
@@ -392,7 +400,13 @@ func (r *Runner) applyAgentDefaults(cmd *cobra.Command) {
 	}
 	// Live scripts own the terminal. Only a dry run returns a JSON result.
 	if cmd.Parent() == r.root && (cmd.Name() == "exec" || cmd.Name() == "run") {
-		if !parseScriptArgs(cmd, r.args).dryRun {
+		var dryRun bool
+		cli.ScanArgs(cmd, r.args, func(name, value string) {
+			if name == "dry-run" {
+				dryRun, _ = strconv.ParseBool(value)
+			}
+		})
+		if !dryRun {
 			return
 		}
 	}

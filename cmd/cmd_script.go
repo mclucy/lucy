@@ -5,14 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 
 	"github.com/mclucy/lucy/document"
+	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/script"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 // ScriptPlan returns the foreground launch requested by a successful invocation,
@@ -27,17 +26,20 @@ func (r *Runner) resolveScriptShortcut() *cobra.Command {
 		return cmd
 	}
 	exec, _, _ := r.root.Find([]string{"exec"})
-	request := parseScriptArgs(exec, r.args)
-	switch request.name {
-	case "", "-", "help", "man", "completion", "__complete", "__completeNoDesc":
-		// Cobra and Fang add their guidance commands later, during execution.
+	var server string
+	args := cli.ScanArgs(exec, r.args, func(name, value string) {
+		if name == completion.FlagServer {
+			server = value
+		}
+	})
+	if len(args) == 0 || isGuidanceName(args[0]) {
 		return cmd
 	}
 	// A local flag before the command can hide a built-in from root.Find.
-	if builtin, _, _ := r.root.Find([]string{request.name}); builtin != r.root {
+	if builtin, _, _ := r.root.Find(args[:1]); builtin != r.root {
 		return cmd
 	}
-	if !request.routesToExec(r.directory) {
+	if !routesToExec(r.directory, server, args[0]) {
 		return cmd
 	}
 	r.args = slices.Concat([]string{"exec"}, r.args)
@@ -46,13 +48,13 @@ func (r *Runner) resolveScriptShortcut() *cobra.Command {
 }
 
 // Let exec report workspace errors. Leave a genuinely unknown name to Cobra.
-func (request scriptArgs) routesToExec(root string) bool {
-	if request.hasServer {
+func routesToExec(root, server, name string) bool {
+	if server != "" {
 		registry, err := serverregistry.New()
 		if err != nil {
 			return true
 		}
-		entry, err := registry.Resolve(request.server)
+		entry, err := registry.Resolve(server)
 		if err != nil {
 			return true
 		}
@@ -70,38 +72,6 @@ func (request scriptArgs) routesToExec(root string) bool {
 	if err != nil {
 		return true
 	}
-	_, declared := manifest.Scripts[request.name]
+	_, declared := manifest.Scripts[name]
 	return declared
-}
-
-type scriptArgs struct {
-	name      string
-	server    string
-	hasServer bool
-	dryRun    bool
-}
-
-// ParseAll uses the command's flag arities without setting Cobra's flag values
-// or marking them changed. A flag value is never a shortcut or a dry-run switch.
-func parseScriptArgs(cmd *cobra.Command, args []string) scriptArgs {
-	flags := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
-	flags.ParseErrorsAllowlist.UnknownFlagsHandling = pflag.IgnoreUnknownFlag
-	flags.BoolP("help", "h", false, "")
-	flags.AddFlagSet(cmd.Root().PersistentFlags())
-	flags.AddFlagSet(cmd.Flags())
-	var request scriptArgs
-	err := flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
-		switch flag.Name {
-		case completion.FlagServer:
-			request.server, request.hasServer = value, true
-		case "dry-run":
-			request.dryRun, _ = strconv.ParseBool(value)
-		}
-		return nil
-	})
-	if err != nil || flags.ArgsLenAtDash() == 0 {
-		return scriptArgs{}
-	}
-	request.name = flags.Arg(0)
-	return request
 }
