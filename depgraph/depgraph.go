@@ -133,6 +133,16 @@ type bindingKey struct {
 // necessarily the alias or alternative the descriptor requested. It omits the
 // target ecosystem, so the binding must be unique across the environment.
 func Bindings(packages []document.Package) iter.Seq2[ModuleIndex, ModuleIndex] {
+	return bindings(packages, false)
+}
+
+// RequiredBindings yields only descriptor bindings that the target lock
+// package records as required by the source project.
+func RequiredBindings(packages []document.Package) iter.Seq2[ModuleIndex, ModuleIndex] {
+	return bindings(packages, true)
+}
+
+func bindings(packages []document.Package, requiredOnly bool) iter.Seq2[ModuleIndex, ModuleIndex] {
 	return func(yield func(ModuleIndex, ModuleIndex) bool) {
 		targets := make(map[bindingKey]ModuleIndex, len(packages))
 		for pi := range packages {
@@ -173,7 +183,22 @@ func Bindings(packages []document.Package) iter.Seq2[ModuleIndex, ModuleIndex] {
 					}
 					key := bindingKey{p.Environment, dep.Provider, dep.ProjectID, dep.ModuleID}
 					target, ok := targets[key]
-					if ok && target.Package >= 0 && target != source && !yield(source, target) {
+					if !ok || target.Package < 0 || target == source {
+						continue
+					}
+					if requiredOnly {
+						supplier := &packages[target.Package]
+						parent := catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)}
+						// An alternative can supply the effective role of a group.
+						if (dep.Role != catalog.DependencyRequired && len(dep.AnyOf) == 0) ||
+							supplier.Demand() != document.DependencyRequired ||
+							!slices.Contains(supplier.Dependents(), parent) ||
+							(p.Ecosystem != supplier.Ecosystem &&
+								!slices.Contains(p.Ecosystem.LoadedAlongside(), supplier.Ecosystem)) {
+							continue
+						}
+					}
+					if !yield(source, target) {
 						return
 					}
 				}

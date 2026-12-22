@@ -418,17 +418,13 @@ func packageViews(
 		}
 		return id
 	}
-	// Keep endpoints as lock positions until every display name is known.
+	// Even an optional binding identifies the module to display for a pin.
 	names := make([]string, len(doc.Packages))
-	dependents := make(map[int][]int)
 	for source, target := range depgraph.Bindings(doc.Packages) {
 		if source.Package == target.Package {
 			continue
 		}
 		names[target.Package] = doc.Packages[target.Package].Modules[target.Module].ID
-		if includeDependents {
-			dependents[target.Package] = append(dependents[target.Package], source.Package)
-		}
 	}
 	views := make(map[packageIdentity]packageView, len(doc.Packages))
 	for i := range doc.Packages {
@@ -459,16 +455,20 @@ func packageViews(
 			dialect:   packageVersionDialect(p),
 		}
 	}
-	for target, sources := range dependents {
-		id := key(&doc.Packages[target])
-		view := views[id]
-		for _, source := range sources {
-			if !slices.Contains(view.requiredBy, names[source]) {
-				view.requiredBy = append(view.requiredBy, names[source])
-			}
+	if !includeDependents {
+		return views
+	}
+	for source, target := range depgraph.RequiredBindings(doc.Packages) {
+		if source.Package == target.Package {
+			continue
 		}
-		slices.Sort(view.requiredBy)
-		views[id] = view
+		id := key(&doc.Packages[target.Package])
+		view := views[id]
+		name := names[source.Package]
+		if i, found := slices.BinarySearch(view.requiredBy, name); !found {
+			view.requiredBy = slices.Insert(view.requiredBy, i, name)
+			views[id] = view
+		}
 	}
 	return views
 }
