@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 
 	"github.com/mclucy/lucy/cmd"
@@ -61,7 +60,7 @@ func (signalCancelCause) Is(target error) bool {
 
 // signalContext owns signal handling at the process boundary. The returned
 // context carries a typed cause for an actual signal.
-func signalContext() (context.Context, context.CancelFunc) {
+func signalContext() (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -72,12 +71,12 @@ func signalContext() (context.Context, context.CancelFunc) {
 		}
 		cancel(nil)
 	}()
-	return ctx, sync.OnceFunc(func() {
+	return ctx, func() {
 		signal.Stop(signals)
 		// Account for a signal queued during cleanup before starting a script.
 		close(signals)
 		<-ctx.Done()
-	})
+	}
 }
 
 func run(ctx context.Context, runner *cmd.Runner) int {
