@@ -28,9 +28,10 @@ type ServerProductBuilds struct {
 	// RequiresSelector distinguishes an empty catalog from vanilla Minecraft,
 	// where the game release alone identifies the core.
 	RequiresSelector bool
-	Builds           []ServerProductBuild
-	Recommended      version.Version
-	Default          version.Version
+	// Builds lists selectable versions newest first, independent of Recommended and Default.
+	Builds      []ServerProductBuild
+	Recommended version.Version
+	Default     version.Version
 }
 
 // ServerProductRequest describes a server product resolution request.

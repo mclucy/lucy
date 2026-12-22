@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mclucy/lucy/cache"
@@ -125,7 +126,23 @@ func (r *Router) forgeBuilds(
 	minecraft version.Version,
 ) (upstream.ServerProductBuilds, error) {
 	catalog, err := r.forgeCatalog(ctx, minecraft)
-	return catalog.list(), err
+	if err != nil || len(catalog.builds) < 2 {
+		return catalog.list(), err
+	}
+	// Forge's Maven index mixes ascending and descending blocks.
+	parsed := make(map[version.Version]version.ResolvableVersion, len(catalog.builds))
+	for _, build := range catalog.builds {
+		v, err := version.ParseVersion(build.Version, version.DialectMaven)
+		if err != nil {
+			return upstream.ServerProductBuilds{}, fmt.Errorf("parse Forge build: %w", err)
+		}
+		parsed[build.Version] = v
+	}
+	slices.SortFunc(catalog.builds, func(a, b upstream.ServerProductBuild) int {
+		order, _ := version.Compare(parsed[b.Version], parsed[a.Version])
+		return order
+	})
+	return catalog.list(), nil
 }
 
 func (r *Router) forgeCatalog(
