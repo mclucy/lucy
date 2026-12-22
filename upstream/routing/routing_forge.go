@@ -172,19 +172,35 @@ func (r *Router) forgeCatalog(
 	if err != nil {
 		return forgeBuildCatalog{}, err
 	}
-	// A promotion can lag Maven. Only an exact published coordinate is selectable.
-	recommended := version.Version(promotions.Promos[prefix+"recommended"])
-	latest := version.Version(promotions.Promos[prefix+"latest"])
+	catalog.recommended = catalog.promoted(promotions.Promos[prefix+"recommended"])
+	catalog.latest = catalog.promoted(promotions.Promos[prefix+"latest"])
 	for i, build := range catalog.builds {
-		if build.Version == recommended {
+		if build.Version == catalog.recommended {
 			catalog.builds[i].Stability = upstream.BuildStable
-			catalog.recommended = recommended
-		}
-		if build.Version == latest {
-			catalog.latest = latest
+			break
 		}
 	}
 	return catalog, nil
+}
+
+// Promotions omit the Maven branch suffix. Prefer an exact match and never
+// select an unpublished build or guess between branches.
+func (c forgeBuildCatalog) promoted(promotion string) version.Version {
+	var match version.Version
+	var ambiguous bool
+	for _, build := range c.builds {
+		if string(build.Version) == promotion {
+			return build.Version
+		}
+		if number, _, _ := strings.Cut(string(build.Version), "-"); number == promotion {
+			ambiguous = match != ""
+			match = build.Version
+		}
+	}
+	if ambiguous {
+		return ""
+	}
+	return match
 }
 
 func (r *Router) forgePackage(
