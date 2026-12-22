@@ -15,14 +15,15 @@ import (
 )
 
 type packageSearch struct {
-	request    PackagesRequest
-	previous   lockIndex
-	locked     map[projectKey][]projectKey
-	prefetch   *prefetcher
-	candidates map[projectKey][]upstream.Candidate
-	disabled   map[projectKey][]document.RequirementBinding
-	ledger     *rejectionLedger
-	backtracks int
+	request      PackagesRequest
+	previous     lockIndex
+	locked       map[projectKey][]projectKey
+	prefetch     *prefetcher
+	candidates   map[projectKey][]upstream.Candidate
+	disabled     map[projectKey][]document.RequirementBinding
+	ledger       *rejectionLedger
+	backtracks   int
+	acquisitions acquisitionMemo
 
 	// Only these two indexes change on descent and roll back on return.
 	chosen map[projectKey]*selection
@@ -35,8 +36,9 @@ type packageSearch struct {
 }
 
 type selection struct {
-	pkg  document.Package
-	role upstream.FileRole
+	pkg     document.Package
+	role    upstream.FileRole
+	buildID uint64
 	// The original requester supplies context for backtracking diagnostics.
 	parent projectKey
 }
@@ -320,6 +322,7 @@ func (s *packageSearch) visit(
 	}()
 
 	var graph projectedGraph
+	var state string
 	if len(r.missing) != 0 {
 		var err error
 		graph, err = s.project()
@@ -328,6 +331,20 @@ func (s *packageSearch) visit(
 		}
 		if !graph.supplies(r) {
 			return &searchFailure{}
+		}
+	}
+	next := choices.pending
+	if s.request.Dependencies == DependenciesOptional {
+		if optional := s.dependencies(r.key, nil); len(optional) != 0 {
+			s.prefetch.prefetchRequests(optional, s.previous, s.request.PinPolicy)
+			next = slices.Concat(next, optional)
+		}
+	}
+	if len(r.missing) != 0 && len(next) == 0 {
+		state = s.acquisitions.key(graph.packages, s.chosen)
+		if prior, ok := s.acquisitions.failed[state]; ok {
+			choices.rejection = cmp.Or(choices.rejection, prior.cause)
+			return &searchFailure{cause: prior.cause, unavailable: prior.unavailable}
 		}
 	}
 	if choices.tried {
@@ -345,14 +362,6 @@ func (s *packageSearch) visit(
 		"modules", len(candidate.Modules),
 	)
 	s.request.Trace.selected(cmp.Or(r.display, r.key.project), string(candidate.Version))
-	next := choices.pending
-	if s.request.Dependencies == DependenciesOptional {
-		optional := s.dependencies(r.key, nil)
-		if len(optional) != 0 {
-			s.prefetch.prefetchRequests(optional, s.previous, s.request.PinPolicy)
-			next = slices.Concat(next, optional)
-		}
-	}
 	if len(r.missing) == 0 {
 		return s.backtrack(ctx, next)
 	}
@@ -365,6 +374,11 @@ func (s *packageSearch) visit(
 	}
 	if failure != nil {
 		choices.rejection = cmp.Or(choices.rejection, failure.cause)
+		if state != "" && !failure.aborted {
+			s.acquisitions.failed[state] = acquisitionFailure{
+				cause: failure.cause, unavailable: failure.unavailable,
+			}
+		}
 	}
 	return failure
 }
