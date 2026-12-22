@@ -330,7 +330,13 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 		default:
 			return nil, fmt.Errorf("unexpected Lucy project entry %q", h.Name)
 		}
-		if err := a.writePayload(root, store, name, hash); err != nil {
+		if err := a.writePayload(
+			root,
+			store,
+			name,
+			hash,
+			os.FileMode(0o600|h.Mode&0o111),
+		); err != nil {
 			return nil, fmt.Errorf("restore %q: %w", name, err)
 		}
 		names = append(names, name)
@@ -351,7 +357,13 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 	return names, nil
 }
 
-func (a *projectArchive) writePayload(root *os.Root, store *cas.Store, name, hash string) (resultErr error) {
+func (a *projectArchive) writePayload(
+	root *os.Root,
+	store *cas.Store,
+	name string,
+	hash string,
+	mode os.FileMode,
+) (resultErr error) {
 	if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
 		return err
 	}
@@ -366,14 +378,19 @@ func (a *projectArchive) writePayload(root *os.Root, store *cas.Store, name, has
 	defer func() { resultErr = errors.Join(resultErr, out.Close()) }()
 	if hash == "" {
 		_, err = io.Copy(out, a.tar)
+	} else {
+		digest, parseErr := cas.ParseDigest(hash)
+		if parseErr != nil {
+			return parseErr
+		}
+		// Both copies come from the same bytes. A failed digest check discards
+		// the private stage instead of letting installation fetch a recovery URL.
+		_, err = store.Put(io.TeeReader(a.tar, out), &digest)
+	}
+	if err != nil || mode == 0o600 {
 		return err
 	}
-	digest, err := cas.ParseDigest(hash)
-	if err != nil {
-		return err
-	}
-	// Both copies come from the same bytes. A failed digest check discards
-	// the private stage instead of letting installation fetch a recovery URL.
-	_, err = store.Put(io.TeeReader(a.tar, out), &digest)
-	return err
+	// Preserve execute bits even under a restrictive umask, on the working
+	// file only. Locked installation leaves existing tracked files in place.
+	return out.Chmod(mode)
 }

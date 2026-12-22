@@ -322,6 +322,9 @@ func (s *Service) importSource(
 	if err != nil {
 		return nil, fmt.Errorf("create import staging directory: %w", err)
 	}
+	if err := os.Chmod(stage, 0o755); err != nil {
+		return nil, fmt.Errorf("prepare import staging directory: %w", err)
+	}
 	if project != nil {
 		if err := s.restoreProject(
 			ctx,
@@ -333,9 +336,6 @@ func (s *Service) importSource(
 		}
 		published, err = s.publishImported(stage, project.imported)
 		return project.imported, err
-	}
-	if err := os.Chmod(stage, 0o755); err != nil {
-		return nil, fmt.Errorf("prepare import staging directory: %w", err)
 	}
 
 	filesStarted := time.Now()

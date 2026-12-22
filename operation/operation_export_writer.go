@@ -172,7 +172,7 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 		}
 		e := &p.entries[i]
 		mode := fs.FileMode(0o644)
-		if p.Format != "lucy" && e.info != nil {
+		if e.info != nil {
 			mode |= e.info.Mode() & 0o111
 		}
 		if err := a.writeEntry(ctx, e, mode); err != nil {
