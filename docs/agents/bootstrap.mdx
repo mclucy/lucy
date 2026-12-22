@@ -18,13 +18,16 @@ Server preparation operates in an installation staging tree. It copies or extrac
 | `fabric` | Place the loader in the library layout and generate launch scripts, a launcher shim, and launcher properties from the locked classpath. |
 | `quilt` | Place the loader in the library layout and generate the Quilt launcher JAR and launcher properties from the locked classpath. |
 | `forge` | Read the Forge or NeoForge installer's server profile and run its processors with the locked inputs. Both products share the installer profile format. |
+| `forge-jar` | Run Forge processors and start the server with `java -jar forge-<minecraft>-<build>.jar nogui`. The JAR manifest supplies the classpath and launch arguments. |
 | `forge-legacy` | Extract the universal JAR as `forge-universal.jar` and stage its classpath. Launch with Java 8 using `java -jar forge-universal.jar nogui`. |
 
 An empty or unknown method is invalid, and Lucy tells the user to resolve the server again.
 
 Maven libraries go to `libraries/<maven path>` and server mappings go to `server-mappings.txt`. Most methods place the Mojang server JAR at `server.jar`. Paperclip reads it from `cache/mojang_<minecraft>.jar` and legacy Forge from `minecraft_server.<minecraft>.jar`. An embedded input names its entry in the pinned installer.
 
-Forge for Minecraft 1.7.10 through 1.12.2 uses the legacy launch method. Older profiles mark server libraries with `serverreq`. Later profiles in this range use `version.json` and have no processors. The creation catalog excludes earlier releases and the 1.13–1.16 installers, which require a different server layout.
+Forge for Minecraft 1.7.10 through 1.12.2 uses the legacy launch method. Older profiles mark server libraries with `serverreq`. Later profiles in this range use `version.json` and have no processors. The creation catalog excludes releases before 1.7.10.
+
+Forge for Minecraft 1.13.2 through 1.16.5 uses `forge-jar`. These installers name a root JAR and run processors without generating `unix_args.txt`. The launcher requires Java 8 through 15. Java 16 restricts access to JDK internals that ModLauncher uses.
 
 Paperclip and Forge installer processors execute Java when there is no reusable snapshot. Processor outputs with expected hashes are checked. Fabric and Quilt generate launchers from their locked classpaths.
 
