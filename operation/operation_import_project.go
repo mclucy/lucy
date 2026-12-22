@@ -88,9 +88,7 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 	// import option may change what the supplied lock answers.
 	rename := manifest.Name != name
 	manifest.Name = name
-	if opts.DryRun {
-		a.imported.Review = reviewProjectDocuments(a.manifest, a.lock)
-	} else if rename {
+	if rename && !opts.DryRun {
 		a.manifest, err = document.MergeYAML(a.manifest, manifest)
 		if err != nil {
 			return fmt.Errorf("name restored workspace: %w", err)
@@ -288,10 +286,6 @@ func (s *Service) restoreProject(
 		Elapsed: time.Since(started),
 		Count:   result.ServerFiles,
 	})
-	result.Review, err = reviewProject(ctx, stage, names)
-	if err != nil {
-		return err
-	}
 	mode := install.Converge{
 		Manifest:     result.Manifest,
 		Previous:     result.Lock,

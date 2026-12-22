@@ -21,8 +21,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const exportSensitiveHint = "Remove credentials, use --exclude PATH, or supply a sanitized file with --replace PATH=FILE."
-
 type exportFlags struct {
 	opts         operation.ExportOptions
 	output       string
@@ -171,14 +169,6 @@ func (f exportFlags) run(cmd *cobra.Command, out *Output, apps AppProvider) (*op
 	if f.dryRun {
 		return &operation.ExportResult{Plan: plan, Output: f.output}, nil
 	}
-	if len(plan.Sensitive) > 0 {
-		return nil, &report.Detail{
-			Code:  "export.sensitive",
-			Title: "export blocked: files may contain credentials",
-			Lines: plan.Sensitive,
-			Hint:  exportSensitiveHint,
-		}
-	}
 	if !out.JSON() {
 		writeExportPlan(out.Human(), plan, flagBool(cmd, FlagLong))
 	}
@@ -293,12 +283,8 @@ func writeExportPlan(w io.Writer, plan *operation.ExportPlan, long bool) {
 	for _, warning := range plan.Warnings {
 		fmt.Fprintf(w, "  Warning: %s\n", warning)
 	}
-	if len(plan.Sensitive) > 0 {
-		fmt.Fprintln(w, "  Export blocked: files may contain credentials")
-		for _, path := range plan.Sensitive {
-			fmt.Fprintf(w, "    %s\n", path)
-		}
-		fmt.Fprintf(w, "  %s\n", exportSensitiveHint)
+	for _, warning := range plan.Sensitive {
+		fmt.Fprintf(w, "  Warning: %s: %s\n", warning.Path, warning.Reason)
 	}
 }
 

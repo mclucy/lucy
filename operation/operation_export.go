@@ -49,17 +49,16 @@ func (e *ExportDriftError) Error() string {
 
 // ExportPlan describes one reviewed export. Entries and Bytes exclude the
 // archive index and compression overhead. Pass the plan unchanged to Export.
-// A nonempty Sensitive list blocks writing, but not inspection.
 type ExportPlan struct {
-	Name      string   `json:"name"`
-	Format    string   `json:"format"`
-	Packages  int      `json:"packages"`
-	Tracked   int      `json:"tracked"`
-	Worlds    []string `json:"worlds"`
-	Warnings  []string `json:"warnings"`
-	Sensitive []string `json:"sensitive"`
-	Bytes     int64    `json:"bytes"`
-	Entries   []string `json:"entries"`
+	Name      string          `json:"name"`
+	Format    string          `json:"format"`
+	Packages  int             `json:"packages"`
+	Tracked   int             `json:"tracked"`
+	Worlds    []string        `json:"worlds"`
+	Warnings  []string        `json:"warnings"`
+	Sensitive []ExportWarning `json:"sensitive"`
+	Bytes     int64           `json:"bytes"`
+	Entries   []string        `json:"entries"`
 
 	root      string
 	serverDir string
@@ -109,7 +108,7 @@ func (s *Service) PlanExport(
 		Format:    opts.Format,
 		Worlds:    []string{},
 		Warnings:  []string{},
-		Sensitive: []string{},
+		Sensitive: []ExportWarning{},
 	}
 	manifest, lock, err := plan.readDocuments(files)
 	if err != nil {
@@ -141,10 +140,7 @@ func (s *Service) PlanExport(
 	if err := s.collectExportFiles(ctx, plan, opts, manifest, lock); err != nil {
 		return nil, err
 	}
-	if err := plan.prepareEntries(manifest, lock, opts.Replace); err != nil {
-		return nil, err
-	}
-	if err := reviewExport(ctx, plan); err != nil {
+	if err := plan.prepareEntries(ctx, files, manifest, lock, opts.Replace); err != nil {
 		return nil, err
 	}
 	if err := plan.checkInputs(ctx, files); err != nil {
@@ -254,6 +250,8 @@ func validateExportDocuments(manifest *document.Manifest, lock *document.Lock) e
 }
 
 func (p *ExportPlan) prepareEntries(
+	ctx context.Context,
+	files *os.Root,
 	manifest *document.Manifest,
 	lock *document.Lock,
 	replacements map[string]string,
@@ -301,6 +299,9 @@ func (p *ExportPlan) prepareEntries(
 	remaining := maps.Clone(replacements)
 	p.Entries = make([]string, len(p.entries))
 	for i, e := range p.entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if i > 0 && p.entries[i-1].path == e.path {
 			return fmt.Errorf("duplicate export path %q", e.path)
 		}
@@ -311,6 +312,9 @@ func (p *ExportPlan) prepareEntries(
 				return fmt.Errorf("entry %q exceeds the project path limit", name)
 			}
 			_, name, _ = strings.Cut(name, "/")
+		}
+		if err := p.reviewFile(files, &p.entries[i], lock.Server.Directory, name); err != nil {
+			return err
 		}
 		if source, ok := remaining[name]; ok && e.source == source {
 			delete(remaining, name)
@@ -327,9 +331,8 @@ func (p *ExportPlan) prepareEntries(
 	return nil
 }
 
-// The public fields are a presentation of the reviewed inputs, not authority
-// to change the format or to remove a sensitive finding. The private entries
-// already pin the full path list, so exclude it from this small digest.
+// The private entries already pin the full path list. Omitted paths have
+// no effect on the archive and can also be large.
 func (p *ExportPlan) reviewDigest() ([sha256.Size]byte, error) {
 	summary := *p
 	summary.Entries = nil

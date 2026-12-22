@@ -43,15 +43,11 @@ type projectIndex struct {
 	Bytes    int64    `json:"bytes"`
 }
 
-// Export writes a plan returned by PlanExport without closing dst. It refuses
-// sensitive content and checks the workspace again after the final archive
-// bytes have been written. Discard the output on any error.
+// Export writes a plan without closing dst. It checks the workspace again
+// after writing the archive. Discard the output on any error.
 func (s *Service) Export(ctx context.Context, plan *ExportPlan, dst io.Writer) (*ExportResult, error) {
 	if plan == nil || dst == nil {
 		return nil, errors.New("export requires a plan and destination")
-	}
-	if len(plan.Sensitive) > 0 {
-		return nil, errors.New("export contains sensitive files; exclude or replace them before exporting")
 	}
 	if err := plan.check(ctx); err != nil {
 		return nil, err
