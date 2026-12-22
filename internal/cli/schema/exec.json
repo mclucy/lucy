@@ -35,6 +35,12 @@
     },
     "env": {
       "$ref": "#/$defs/github.com.mclucy.lucy.script.Environment"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "additionalProperties": false,
