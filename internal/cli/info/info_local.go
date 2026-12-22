@@ -82,7 +82,7 @@ func lookupArtifactUpstream(
 	ctx context.Context,
 	router *routing.Router,
 	filePath string,
-	singlePackage bool,
+	infos []artifact.PackageInfo,
 ) (artifactLookup, error) {
 	result := artifactLookup{}
 	hashLookup := router.ResolveArtifactByHash(ctx, artifact.File{Path: filePath})
@@ -102,7 +102,11 @@ func lookupArtifactUpstream(
 		}
 		ref := lookup.Release.Ref
 		ref.Provider = lookup.Provider
-		if !singlePackage {
+		// Different loaders can describe the same package in one archive.
+		for i := 1; i < len(infos); i++ {
+			if infos[i].Ref.Name == infos[0].Ref.Name {
+				continue
+			}
 			result.Warnings = append(result.Warnings, fmt.Sprintf(
 				"the file hash matches %s, but does not identify individual packages in this archive",
 				ref.String(),
@@ -180,7 +184,12 @@ func buildArtifactDocument(
 	filePath string,
 	infos []artifact.PackageInfo,
 ) (infoDocument, []string, error) {
-	lookup, err := lookupArtifactUpstream(ctx, router, filePath, len(infos) == 1)
+	lookup, err := lookupArtifactUpstream(
+		ctx,
+		router,
+		filePath,
+		infos,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
