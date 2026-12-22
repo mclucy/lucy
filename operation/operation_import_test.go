@@ -240,6 +240,18 @@ func TestImportLeavesTargetUntouchedOnFailure(t *testing.T) {
 	}
 }
 
+func TestImportRejectsInvalidDerivedName(t *testing.T) {
+	isolateOperationHome(t)
+	service := newInitializeTestService(t)
+	_, err := service.Import(t.Context(), ImportOptions{
+		Source:    Local{Path: writeImportTreeZip(t)},
+		Directory: filepath.Join(t.TempDir(), "   "),
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "--name") {
+		t.Fatalf("Import error = %v, want a --name request", err)
+	}
+}
+
 func TestImportRejectsNonEmptyTarget(t *testing.T) {
 	isolateOperationHome(t)
 	service := newInitializeTestService(t)

@@ -76,7 +76,7 @@ var initRecordText = serverRecordText{
 }
 
 var importRecordText = serverRecordText{
-	Name:        "Server name to record (default: the target directory name)",
+	Name:        "Server name (default: the archived name for Lucy projects, otherwise the target directory name)",
 	Core:        initRecordText.Core,
 	CoreVersion: initRecordText.CoreVersion,
 	Minecraft:   initRecordText.Minecraft,

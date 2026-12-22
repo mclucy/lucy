@@ -81,18 +81,6 @@ func TestImportSlugRejectsSourceWithoutName(t *testing.T) {
 	}
 }
 
-func TestImportOptionsRejectsInvalidDerivedName(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "   ")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	inv := &Invocation{Directory: dir}
-	_, err := importOptions(&cobra.Command{}, inv, "server.zip")
-	if err == nil || !strings.Contains(err.Error(), "--name") {
-		t.Fatalf("importOptions error = %v, want a --name request", err)
-	}
-}
-
 func TestImportOptionsKeepsExplicitName(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "   ")
 	if err := os.Mkdir(dir, 0o755); err != nil {

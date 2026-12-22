@@ -23,7 +23,7 @@ lucy import https://example.org/server.lucy --sha256 "$EXPECTED_SHA256" --dry-ru
 lucy import https://example.org/server.lucy --sha256 "$EXPECTED_SHA256" --directory ./remote-copy
 ```
 
-For a download, obtain the expected SHA-256 from a trusted source and use it for both commands. Each command downloads the archive separately.
+Lucy downloads a direct URL again on each invocation. To verify that you restore the same archive you inspected, obtain the expected SHA-256 from a trusted source and pass it to both commands.
 
 Inspection reads the project metadata without installing packages or creating the workspace. It does not prove that the files are safe or that all downloads are available. Only restore projects you trust.
 
@@ -72,9 +72,9 @@ Import checks the hashes the provider publishes for the pack, preferring SHA-512
 
 By default, import uses the current directory when it is empty or does not exist. When the current directory has files in it, import creates a new directory named after the archive. For example, `All The Mods.mrpack` becomes `all-the-mods`. For a remote modpack, the new directory is named after the project, so `modrinth:all-the-mods` becomes `all-the-mods`.
 
-Pass `--directory` to choose the target yourself. A relative path resolves against the current directory. Import writes into an empty or absent target directory you name and fails on a non-empty one rather than overwriting an existing workspace.
+Pass `--directory` to choose the target yourself. A relative path resolves against the current directory. The target must be empty or absent. With `--dry-run`, Lucy checks the target only if you specify one and never creates it.
 
-When adopting a server archive or modpack, the workspace name defaults to the target directory's name. Pass `--name` to store a different one.
+Restoring a `.lucy` project keeps its archived name, even when the target directory has a different name. For a server archive or modpack, the workspace name defaults to the target directory's name. Pass `--name` to override either default.
 
 ## Verify the download
 
@@ -101,7 +101,7 @@ Warnings appear on stderr and in the JSON result.
 </ParamField>
 
 <ParamField query="--name" type="string">
-  Server name stored as the top-level `name` in `lucy.yaml`. For external packs, the default is the target directory's name. The name is trimmed and must be non-empty and printable.
+  Override the archived name for a Lucy project or the target directory name for an external pack. Lucy trims the name and stores it as the top-level `name` in `lucy.yaml`. It must be non-empty and printable.
 </ParamField>
 
 <ParamField query="--mcdr-version" type="string">

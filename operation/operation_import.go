@@ -215,12 +215,14 @@ func (s *Service) importSource(
 		return nil, errors.New("import --dry-run requires a local Lucy project or a direct archive URL")
 	}
 	target := opts.Directory
-	if !opts.DryRun {
+	if !opts.DryRun || target != "" {
 		validated, err := importTargetPath(target)
 		if err != nil {
 			return nil, err
 		}
 		target = validated
+	}
+	if !opts.DryRun {
 		if s.registry == nil {
 			return nil, errors.New("server registry is unavailable; cannot record the imported workspace")
 		}
@@ -269,14 +271,11 @@ func (s *Service) importSource(
 		})
 	}
 
-	name := opts.Name
-	if name == "" && target != "" {
-		name = filepath.Base(target)
-	}
 	project, err := openProjectArchive(ctx, sourcePath, source)
 	if err != nil {
 		return nil, err
 	}
+	name := opts.Name
 	if project != nil {
 		defer func() {
 			if closeErr := project.close(); closeErr != nil {
@@ -287,7 +286,7 @@ func (s *Service) importSource(
 				addImportWarning(result, fmt.Sprintf("close Lucy project: %v", closeErr))
 			}
 		}()
-		opts.Directory, opts.Name = target, name
+		opts.Directory = target
 		if err := project.inspect(opts, source); err != nil {
 			return nil, err
 		}
@@ -299,6 +298,11 @@ func (s *Service) importSource(
 		}
 	} else if opts.DryRun {
 		return nil, errors.New("import --dry-run requires a Lucy project archive")
+	} else if name == "" {
+		name, err = document.NormalizeName(filepath.Base(target))
+		if err != nil {
+			return nil, fmt.Errorf("invalid default workspace name: %w; use --name", err)
+		}
 	}
 
 	parent := filepath.Dir(target)

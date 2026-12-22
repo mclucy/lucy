@@ -157,18 +157,21 @@ func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operatio
 		parsed = operation.Local{Path: resolveInvocationPath(inv.Directory, local.Path)}
 	}
 	directory, _ := cmd.Flags().GetString(flagImportDirectoryName)
-	target, err := importTarget(inv, directory, parsed)
-	if err != nil {
-		return operation.ImportOptions{}, err
+	dryRun := flagBool(cmd, flagImportDryRunName)
+	var target string
+	if !dryRun || cmd.Flags().Changed(flagImportDirectoryName) {
+		target, err = importTarget(inv, directory, parsed)
+		if err != nil {
+			return operation.ImportOptions{}, err
+		}
 	}
-	name, _ := cmd.Flags().GetString(flagServerNameName)
+	var name string
 	if cmd.Flags().Changed(flagServerNameName) {
-		if _, err := document.NormalizeName(name); err != nil {
+		raw, _ := cmd.Flags().GetString(flagServerNameName)
+		name, err = document.NormalizeName(raw)
+		if err != nil {
 			return operation.ImportOptions{}, fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
-	} else if name, err = document.NormalizeName(filepath.Base(target)); err != nil {
-		return operation.ImportOptions{}, fmt.Errorf(
-			"invalid default workspace name: %w; use --%s", err, flagServerNameName)
 	}
 	sha, _ := cmd.Flags().GetString(flagImportSHA256Name)
 	sha = strings.ToLower(strings.TrimSpace(sha))
@@ -188,7 +191,7 @@ func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operatio
 		MCDRVersion: mcdrVersion,
 		SHA256:      sha,
 		Expectation: expectation,
-		DryRun:      flagBool(cmd, flagImportDryRunName),
+		DryRun:      dryRun,
 	}, nil
 }
 
@@ -275,13 +278,18 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 		fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
 		writeImportFindings(w, result.ImportFacts)
 	case *operation.Imported:
-		target := displayCreatePath(result.Workspace, inv.Directory)
+		action := "Imported"
 		if result.DryRun {
-			fmt.Fprintf(w, "Would import %s into %s\n", result.Name, target)
+			action = "Would import"
+		}
+		if result.Workspace == "" {
+			fmt.Fprintf(w, "%s %s\n", action, result.Name)
+		} else {
+			fmt.Fprintf(w, "%s %s into %s\n", action, result.Name, displayCreatePath(result.Workspace, inv.Directory))
+		}
+		if result.DryRun {
 			fmt.Fprintln(w, "  Preview only: read the index and project documents, not the file payloads.")
 			fmt.Fprintln(w, "  No workspace was created or installed.")
-		} else {
-			fmt.Fprintf(w, "Imported %s into %s\n", result.Name, target)
 		}
 		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
 		if result.Format == "lucy" {
