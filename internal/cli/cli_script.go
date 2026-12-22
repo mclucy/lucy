@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/mclucy/lucy/internal/cli/completion"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/script"
 	"github.com/mclucy/lucy/terminal/report"
@@ -30,7 +32,14 @@ func NewExecCommand(
 		Aliases: []string{"x"},
 		Short:   help.ExecShort,
 		Long:    help.ExecLong,
-		Args:    cobra.ExactArgs(1),
+		Args:    cobra.MaximumNArgs(1),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+			if len(args) != 0 {
+				return completion.CompleteNothing()
+			}
+			root := completion.CompletionDirectory(cmd, inv.Directory)
+			return completion.CompleteNoFiles(completion.FilterByPrefix(completion.ScriptCandidates(root), prefix))
+		},
 	}
 	return registerScriptCommand(
 		contracts,
@@ -38,7 +47,11 @@ func NewExecCommand(
 		apps,
 		cmd,
 		func(ctx context.Context, scripts *script.Service, args []string) (*script.Plan, error) {
-			return scripts.Plan(ctx, inv.Directory, args[0])
+			var name string
+			if len(args) != 0 {
+				name = args[0]
+			}
+			return scripts.Plan(ctx, inv.Directory, name)
 		},
 	)
 }
@@ -95,6 +108,9 @@ func registerScriptCommand(
 			return plan(cmd.Context(), machine.Scripts, args)
 		},
 		Text: func(_ *cobra.Command, out *Output, _ []string, result *script.Plan) error {
+			for _, warning := range result.Warnings {
+				out.Warn(errors.New(warning))
+			}
 			if !*dryRun {
 				inv.ScriptPlan = result
 				return nil
