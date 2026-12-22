@@ -300,7 +300,7 @@ func (s *packageSearch) place(r projectRequest, candidate upstream.Candidate) *s
 	claims, conflict := claimNativeModules(s.native, r.key, pkg, s.request.Target)
 	if conflict != nil {
 		other := conflict.key.other
-		problem := duplicateNativeModule(conflict, &pkg, &s.chosen[other].pkg)
+		problem := duplicateNativeModule(conflict, &pkg, &s.chosen[other].pkg, s.request.Manifest)
 		if len(r.missing) == 0 {
 			s.recordProblem(r.key, string(pkg.Version), problem)
 			s.remember(other, string(s.chosen[other].pkg.Version), problem)

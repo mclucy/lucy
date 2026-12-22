@@ -344,24 +344,48 @@ func claimNativeModules(
 	return keys, nil
 }
 
-func duplicateNativeModule(duplicate *DuplicateModule, candidate, previous *document.Package) ModuleProblem {
-	owner, other := packageKey(candidate), packageKey(previous)
-	duplicate.key.other = other
+func duplicateNativeModule(
+	duplicate *DuplicateModule,
+	candidate, previous *document.Package,
+	manifest *document.Manifest,
+) ModuleProblem {
+	duplicate.key.other = packageKey(previous)
 	duplicate.build = buildKey{release: candidate.ReleaseID, file: candidate.FileID}
 	if duplicate.build.release == "" {
 		duplicate.build.release = string(candidate.Version)
 	}
-	for _, p := range []*document.Package{candidate, previous} {
-		before := len(duplicate.Roots)
-		for _, binding := range p.Requirements() {
-			if binding.State == document.RequirementEnabled {
-				duplicate.Roots = append(duplicate.Roots, binding.Reference)
+	var labels [2]string
+	bothDeclared := true
+	for i, p := range []*document.Package{candidate, previous} {
+		var declared map[string]document.Requirement
+		if manifest != nil {
+			declared = manifest.Server.Packages[p.Ecosystem]
+			if p.Environment == serverpkg.EnvironmentMCDR && manifest.MCDR != nil {
+				declared = manifest.MCDR.Packages
 			}
 		}
-		if len(duplicate.Roots) == before {
-			duplicate.Roots = nil
-			break
+		for _, binding := range p.Requirements() {
+			if binding.State != document.RequirementEnabled {
+				continue
+			}
+			if req, ok := declared[binding.Reference]; manifest != nil && (!ok || req.State != document.RequirementEnabled) {
+				continue
+			}
+			if labels[i] == "" {
+				labels[i] = binding.Reference
+			}
+			duplicate.Roots = append(duplicate.Roots, binding.Reference)
 		}
+		if labels[i] == "" {
+			bothDeclared = false
+			labels[i] = p.Filename
+			if p.Provider.IsPackageRegistry() && p.ProjectID != "" {
+				labels[i] = packageKey(p).ref().String()
+			}
+		}
+	}
+	if !bothDeclared {
+		duplicate.Roots = nil
 	}
 	slices.Sort(duplicate.Roots)
 	duplicate.Roots = slices.Compact(duplicate.Roots)
@@ -372,7 +396,7 @@ func duplicateNativeModule(duplicate *DuplicateModule, candidate, previous *docu
 		ProjectID:   candidate.ProjectID,
 		Filename:    candidate.Filename,
 		Duplicate:   duplicate,
-		Message:     fmt.Sprintf("duplicate native module %s in %s and %s", duplicate.ID, owner.ref(), other.ref()),
+		Message:     fmt.Sprintf("duplicate native module %s in %s and %s", duplicate.ID, labels[0], labels[1]),
 	}
 }
 
