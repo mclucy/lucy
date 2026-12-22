@@ -157,12 +157,12 @@ func (r *projectReview) selectFile(name string) bool {
 	base := strings.ToLower(path.Base(name))
 	switch base {
 	case "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "forwarding.secret":
-		r.sensitive = append(r.sensitive, name+": remove the private key or shared secret before sharing")
+		r.sensitive = append(r.sensitive, name+": possible private key or shared secret")
 		return false
 	}
 	switch path.Ext(base) {
 	case ".p12", ".pfx", ".jks", ".key", ".keystore":
-		r.sensitive = append(r.sensitive, name+": exclude the private key or keystore before sharing")
+		r.sensitive = append(r.sensitive, name+": possible private key or keystore")
 		return false
 	case ".jar", ".zip", ".gz", ".zst", ".mca", ".mcr", ".mcc", ".dat", ".dat_old", ".nbt",
 		".png", ".jpg", ".ogg", ".db", ".sqlite", ".sqlite3":
@@ -179,7 +179,7 @@ func (r *projectReview) withinLimit(name string, size int64) bool {
 	if size <= limit {
 		return true
 	}
-	message := name + ": too large to check for credentials; exclude or replace before sharing"
+	message := name + ": too large to check for credentials"
 	base := strings.ToLower(path.Base(name))
 	if strings.HasPrefix(base, ".env.") {
 		base = ".env"
@@ -217,11 +217,11 @@ func (r *projectReview) inspect(name string, data []byte) {
 		var err error
 		properties, err = javaproperties.Parse(string(data))
 		if err != nil {
-			r.warnings = append(r.warnings, name+": unreadable properties; review the file manually")
+			r.warnings = append(r.warnings, name+": unreadable properties")
 		}
 	}
 	if reason := credentialReason(data, properties); reason != "" {
-		r.sensitive = append(r.sensitive, name+": "+reason+"; remove or replace before sharing")
+		r.sensitive = append(r.sensitive, name+": "+reason)
 	}
 	switch base {
 	case "server.properties":
@@ -244,11 +244,11 @@ func (r *projectReview) inspect(name string, data []byte) {
 		}
 	case "whitelist.json", "banned-players.json", "banned-ips.json", "usercache.json":
 		if !bytes.Equal(bytes.TrimSpace(data), []byte("[]")) {
-			r.warnings = append(r.warnings, name+": review player information before sharing")
+			r.warnings = append(r.warnings, name+": may contain player information")
 		}
 	case "permissions.yml", "permissions.yaml":
 		if len(bytes.TrimSpace(data)) != 0 {
-			r.warnings = append(r.warnings, name+": review permission grants before sharing")
+			r.warnings = append(r.warnings, name+": may contain permission grants")
 		}
 	}
 }
