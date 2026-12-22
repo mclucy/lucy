@@ -275,7 +275,8 @@ func (f *catalogueFixture) candidates(
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("fixture project %s has no %s release for Minecraft %s", project, ecosystem, minecraft)
+		return nil, fmt.Errorf("fixture project %s for %s on Minecraft %s: %w",
+			project, ecosystem, minecraft, upstream.ErrNoCompatibleBuilds)
 	}
 	return out, nil
 }

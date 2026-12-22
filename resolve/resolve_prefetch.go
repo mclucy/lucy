@@ -204,6 +204,9 @@ func (p *prefetcher) startListing(key listingKey) {
 			key.minecraft,
 			key.ecosystem,
 		)
+		if errors.Is(err, upstream.ErrNoCompatibleBuilds) {
+			list, err = nil, nil
+		}
 		future.list, future.err = list, err
 		if err == nil {
 			p.shared.store(key, list)

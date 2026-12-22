@@ -110,7 +110,8 @@ func (p *Provider) Candidates(
 	}
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf(
-			"hangar project %s has no downloadable %s build for Minecraft %s",
+			"%w: hangar project %s has no downloadable %s build for Minecraft %s",
+			upstream.ErrNoCompatibleBuilds,
 			resolved.ProjectRef().LookupPath(),
 			loader,
 			minecraft,
