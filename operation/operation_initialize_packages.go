@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,7 +42,7 @@ type packageAdopter struct {
 	conflicts map[string]bool
 
 	target       resolve.Target
-	moduleClaims map[resolve.ModuleIdentity]moduleClaim
+	moduleClaims moduleClaims
 }
 
 // acceptedPackage is one installed file adoption manages. The embedded
@@ -56,18 +57,18 @@ type acceptedPackage struct {
 	valid     bool
 }
 
+type moduleClaims map[resolve.ModuleIdentity]moduleClaim
+
 // moduleClaim names the recorded package that answers one module identity.
 type moduleClaim struct {
 	index  int
-	module catalog.DescriptorModule
+	module *catalog.DescriptorModule
 }
 
-// moduleCollision pairs a proposed module with a claim on one of its
-// identities.
+// A collision displaces a whole file, even if several identities overlap.
 type moduleCollision struct {
 	identity resolve.ModuleIdentity
-	module   catalog.DescriptorModule
-	prior    moduleClaim
+	index    int
 }
 
 // adoptionProposal is one file's probe result. Probing reads the file and its
@@ -127,7 +128,7 @@ func (s *Service) adoptInstalledPackages(
 			CoreVersion: manifest.Server.Core.ProductVersion,
 			MCDRVersion: mcdrVersion,
 		},
-		moduleClaims: map[resolve.ModuleIdentity]moduleClaim{},
+		moduleClaims: moduleClaims{},
 	}
 	unique := uniquePackages(observed.Packages, adopter.served)
 	proposals = make([]adoptionProposal, len(unique))
@@ -710,76 +711,64 @@ func proposalEnvironment(proposal adoptionProposal) serverpkg.Environment {
 	return serverpkg.EnvironmentServer
 }
 
-// nativeModule reports whether the artifact itself declares the module. A
-// bundled module is a loader-selected library; several packages may ship the
-// same one, and resolution picks the version. It is not a file conflict.
-func nativeModule(module catalog.DescriptorModule) bool {
-	return module.NestedPath == ""
-}
-
-// moduleCollisions lists the proposal's module identities another recorded
-// file already provides.
-func (a *packageAdopter) moduleCollisions(proposal adoptionProposal) []moduleCollision {
-	var collisions []moduleCollision
-	for _, module := range proposal.modules {
-		if !nativeModule(module) {
+// Adoption and the installed graph use the same file precedence, but the
+// latter also includes files that no provider identified. A file must win
+// every native identity before it can displace any earlier file. The loader
+// selects bundled modules separately.
+func (claims moduleClaims) selectFile(
+	target resolve.Target,
+	proposal *adoptionProposal,
+	index int,
+) ([]moduleCollision, bool) {
+	environment := proposalEnvironment(*proposal)
+	displaced := []moduleCollision{}
+	for i := range proposal.modules {
+		module := &proposal.modules[i]
+		if module.NestedPath != "" {
 			continue
 		}
-		for _, identity := range a.target.ModuleIdentityKeys(
-			proposalEnvironment(proposal), module.Ecosystem, module,
-		) {
-			if prior, claimed := a.moduleClaims[identity]; claimed {
-				collisions = append(collisions, moduleCollision{
-					identity: identity,
-					module:   module,
-					prior:    prior,
-				})
+		for _, identity := range target.ModuleIdentityKeys(environment, module.Ecosystem, *module) {
+			prior, claimed := claims[identity]
+			if !claimed {
+				continue
+			}
+			collision := moduleCollision{identity: identity, index: prior.index}
+			if resolve.ModuleOrder(*prior.module, *module) >= 0 {
+				return []moduleCollision{collision}, false
+			}
+			if !slices.ContainsFunc(displaced, func(c moduleCollision) bool { return c.index == prior.index }) {
+				displaced = append(displaced, collision)
 			}
 		}
 	}
-	return collisions
+	for i := range proposal.modules {
+		module := &proposal.modules[i]
+		if module.NestedPath != "" {
+			continue
+		}
+		for _, identity := range target.ModuleIdentityKeys(environment, module.Ecosystem, *module) {
+			claims[identity] = moduleClaim{index: index, module: module}
+		}
+	}
+	return displaced, true
 }
 
 // resolveModuleCollisions keeps one file for each module identity. It reports
 // whether the proposal loses an identity and must stay unmanaged.
 func (a *packageAdopter) resolveModuleCollisions(proposal adoptionProposal) bool {
-	collisions := a.moduleCollisions(proposal)
-	if len(collisions) == 0 {
-		return false
-	}
+	collisions, selected := a.moduleClaims.selectFile(a.target, &proposal, len(a.accepted))
 	for _, collision := range collisions {
-		if resolve.ModuleOrder(collision.prior.module, collision.module) >= 0 {
-			a.warnModuleCollision(
-				proposal.pkg.Path,
-				a.accepted[collision.prior.index].Path,
-				collision.identity,
-				proposal.ecosystem,
-			)
-			return true
+		prior := a.accepted[collision.index].Path
+		loser, winner := proposal.pkg.Path, prior
+		if selected {
+			a.unclaim(collision.index)
+			loser, winner = prior, proposal.pkg.Path
 		}
-	}
-	var displaced []moduleCollision
-	for _, collision := range collisions {
-		if slices.ContainsFunc(displaced, func(prior moduleCollision) bool {
-			return prior.prior.index == collision.prior.index
-		}) {
-			continue
-		}
-		displaced = append(displaced, collision)
-	}
-	paths := make([]string, len(displaced))
-	for i, collision := range displaced {
-		paths[i] = a.accepted[collision.prior.index].Path
-	}
-	for _, collision := range displaced {
-		a.unclaim(collision.prior.index)
-	}
-	for i, collision := range displaced {
 		a.warnModuleCollision(
-			paths[i], proposal.pkg.Path, collision.identity, proposal.ecosystem,
+			loser, winner, collision.identity, proposal.ecosystem,
 		)
 	}
-	return false
+	return !selected
 }
 
 // warnModuleCollision reports one file left unmanaged because another file
@@ -818,16 +807,13 @@ func (a *packageAdopter) unclaim(index int) {
 	} else {
 		delete(a.manifest.Server.Packages[accepted.Ecosystem], accepted.Reference)
 	}
-	a.dropModuleClaims(index)
+	a.moduleClaims.drop(index)
 }
 
-// dropModuleClaims deletes the module claims recorded for one package.
-func (a *packageAdopter) dropModuleClaims(index int) {
-	for identity, claim := range a.moduleClaims {
-		if claim.index == index {
-			delete(a.moduleClaims, identity)
-		}
-	}
+func (claims moduleClaims) drop(index int) {
+	maps.DeleteFunc(claims, func(_ resolve.ModuleIdentity, claim moduleClaim) bool {
+		return claim.index == index
+	})
 }
 
 // markConflict invalidates a project key, removes its earlier claim, and
@@ -859,16 +845,6 @@ func (a *packageAdopter) record(proposal adoptionProposal) {
 		Mode:      proposal.mode,
 		valid:     true,
 	})
-	for _, module := range proposal.modules {
-		if !nativeModule(module) {
-			continue
-		}
-		for _, identity := range a.target.ModuleIdentityKeys(
-			proposalEnvironment(proposal), module.Ecosystem, module,
-		) {
-			a.moduleClaims[identity] = moduleClaim{index: index, module: module}
-		}
-	}
 }
 
 func (a *packageAdopter) requirePackageMap(
@@ -884,30 +860,82 @@ func packageKey(ecosystem catalog.Ecosystem, packageID string) string {
 	return string(ecosystem) + "\x00" + packageID
 }
 
-// The installed graph includes files that no provider identified. Evaluate it
-// with the resolved core and loader, even when a replay supplied no warnings.
-func reportAdoptionWarnings(
+func installedPackages(
 	root string,
 	observed *workspace.Workspace,
 	proposals []adoptionProposal,
-	resolution *install.Result,
-) {
+	target resolve.Target,
+) []documentpkg.Package {
+	claims := make(moduleClaims, len(proposals))
 	installed := make([]documentpkg.Package, 0, len(proposals))
 	for i := range proposals {
 		proposal := &proposals[i]
 		if len(proposal.modules) == 0 {
 			continue
 		}
+		filename := displayPath(root, proposal.pkg.Path)
+		collisions, selected := claims.selectFile(target, proposal, len(installed))
+		for _, collision := range collisions {
+			prior := &installed[collision.index]
+			observed.Warnings = append(observed.Warnings, fmt.Errorf(
+				"check installed modules: duplicate native module %s in %s and %s",
+				collision.identity.ID, filename, prior.Filename,
+			))
+			if selected {
+				claims.drop(collision.index)
+				prior.Modules = nil
+			}
+		}
+		if !selected {
+			continue
+		}
 		installed = append(installed, documentpkg.Package{
 			Environment: proposalEnvironment(*proposal),
 			Ecosystem:   proposal.ecosystem,
-			Filename:    displayPath(root, proposal.pkg.Path),
+			Filename:    filename,
 			Provider:    proposal.candidate.Provider,
 			ProjectID:   proposal.candidate.ProjectID,
 			Modules:     proposal.modules,
 		})
 	}
+	// Keep claim indexes stable until all files have been compared.
+	return slices.DeleteFunc(installed, func(p documentpkg.Package) bool { return len(p.Modules) == 0 })
+}
+
+// The resolver uses the published filename, which can differ from the
+// installed path. Files without a project identity must stay distinct.
+type adoptionProblemKey struct {
+	requester resolve.ModuleIdentity
+	provider  catalog.Provider
+	project   string
+	filename  string
+	message   string
+}
+
+func adoptionProblem(target resolve.Target, problem resolve.ModuleProblem) adoptionProblemKey {
+	key := adoptionProblemKey{
+		requester: target.ModuleIdentity(problem.Environment, problem.Ecosystem, problem.RequiredBy),
+		provider:  problem.Provider,
+		project:   problem.ProjectID,
+		message:   problem.Message,
+	}
+	if problem.ProjectID == "" {
+		key.filename = problem.Filename
+	}
+	return key
+}
+
+// Evaluate with the resolved core and loader, even when a replay supplied no warnings.
+func reportAdoptionWarnings(
+	root string,
+	observed *workspace.Workspace,
+	proposals []adoptionProposal,
+	resolution *install.Result,
+) {
 	target := targetFromLock(resolution.Resolved)
+	installed := installedPackages(
+		root, observed, proposals, target,
+	)
 	_, problems, err := resolve.EvaluateModules(installed, target)
 	if err != nil {
 		// An ambiguous installed graph cannot establish that a module is absent.
@@ -916,8 +944,13 @@ func reportAdoptionWarnings(
 		return
 	}
 	reported := make(map[resolve.ModuleIdentity][]*missingModuleWarning)
+	reportedProblems := map[adoptionProblemKey]bool{}
 	for _, problem := range problems {
 		if len(problem.Missing) == 0 || problem.Selected != "" {
+			observed.Warnings = append(observed.Warnings, problem)
+			if len(resolution.Warnings) != 0 {
+				reportedProblems[adoptionProblem(target, problem)] = true
+			}
 			continue
 		}
 		key, ids := missingIdentities(target, problem)
@@ -933,10 +966,13 @@ func reportAdoptionWarnings(
 		group.problems = append(group.problems, problem)
 	}
 	for _, warning := range resolution.Warnings {
-		if problem, ok := errors.AsType[resolve.ModuleProblem](warning); ok &&
-			len(problem.Missing) != 0 && problem.Selected == "" {
-			key, ids := missingIdentities(target, problem)
-			if findMissingGroup(reported[key], ids) != nil {
+		if problem, ok := errors.AsType[resolve.ModuleProblem](warning); ok {
+			if len(problem.Missing) != 0 && problem.Selected == "" {
+				key, ids := missingIdentities(target, problem)
+				if findMissingGroup(reported[key], ids) != nil {
+					continue
+				}
+			} else if reportedProblems[adoptionProblem(target, problem)] {
 				continue
 			}
 		}
