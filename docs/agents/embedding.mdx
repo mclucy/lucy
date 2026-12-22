@@ -12,7 +12,7 @@ Everything a consumer needs is public. Packages under `internal/` and the comman
 | Package | Provides |
 | --- | --- |
 | `app` | Composition root: one machine scope with paths, services, and lifecycle. |
-| `operation` | Workspace use cases: create, initialize, import, sync, add, remove, upgrade, downgrade, deinitialize, rename, and Java selection. |
+| `operation` | Workspace use cases: create, initialize, import, export, sync, add, remove, upgrade, downgrade, deinitialize, rename, and Java selection. |
 | `install` | Installation pipeline, installation modes, results, errors, and progress tracing. |
 | `resolve` | One package-resolution search over injected candidate lookup and artifact materialization. |
 | `document` | Manifest and lock models, fingerprints, decoding, and safe document writes. |
@@ -59,7 +59,11 @@ The managed Java root is `<Data>/java` unless a consumer constructs its own `jav
 Call operations on `machine.Operations`. Every workspace operation takes an absolute workspace root; a relative root is rejected before any file is touched. `Create` and `Import` name their target directory in their option struct instead. The process working directory is never read or changed.
 
 - `Sync(ctx, root, install.Converge)` converges a workspace; `install.Resolve`, `install.Preview`, `install.Apply`, and `install.Adopt` are the other modes `install.Service.Sync` accepts.
-- `Initialize` adopts an existing server, `Create` writes a new one, and `Import` materializes an archive or remote source.
+- `Initialize` adopts an existing server and `Create` writes a new one.
+- `Import` restores a native `.lucy` project from its manifest and lock or adopts a server archive or modpack. For a native restore, leave `ImportOptions.Name` empty to keep the archived name or set it to rename the workspace. Direct URL imports fetch a fresh copy on each call.
+- Set `ImportOptions.DryRun` to preview a `.lucy` project only. `Import` checks the index, manifest, and lock and returns `*operation.Imported` with `DryRun` set. It does not verify payload contents, install artifacts, or publish a workspace.
+- `PlanExport(ctx, root, opts)` previews a native project by default. Set `ExportOptions.Format` to `"zip"` or `"tar.gz"` for the installed server tree. Worlds are omitted unless you set `ExportOptions.World`. Review `Entries`, `Warnings`, and `Sensitive` on the returned plan. If `Sensitive` is nonempty, exclude or replace those files and plan again.
+- Pass the unchanged plan to `Export(ctx, plan, dst)`. It writes to an `io.Writer` without closing it. Discard the output on any error, since the final workspace check runs after the archive is written.
 - `Add`, `Remove`, `Downgrade`, `Deinitialize`, `RenameServer`, and `SetJava` change one workspace.
 - `PlanUpgrade` previews the newest compatible versions without staging or committing the upgrade. Planning still fetches artifacts into the store and recovers an interrupted workspace transaction first. `ApplyUpgrade` commits that preview through the ordinary installation transaction.
 
