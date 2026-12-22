@@ -107,6 +107,9 @@ type Converge struct {
 	Dependencies DependencySet
 	// Locking refuses resolution when the lock is stale.
 	Locking Locking
+	// AllowPartial requires a current lock and reports package acquisition
+	// failures in Result.Missing instead of aborting the installation.
+	AllowPartial bool
 	// Registration records the workspace for artifact retention.
 	Registration Registration
 	// PublishManifest writes the edited manifest with the lock.

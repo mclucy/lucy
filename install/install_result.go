@@ -126,6 +126,36 @@ type PackageChange struct {
 	RequiredBy []string           `json:"required_by,omitempty"`
 }
 
+// MissingPackage is a locked package that could not be acquired during replay.
+type MissingPackage struct {
+	Reference  string   `json:"reference"`
+	Reason     string   `json:"reason"`
+	RequiredBy []string `json:"required_by"`
+}
+
+func packageReference(pkg *document.Package) string {
+	if ref := enabledReference(pkg); ref != "" {
+		return ref
+	}
+	if pkg.ProjectID == "" {
+		return pkg.Filename
+	}
+	return catalog.Ref{Provider: pkg.Provider, Name: catalog.Name(pkg.ProjectID)}.String()
+}
+
+func (r *Result) addMissing(pkg *document.Package, cause error) {
+	dependents := pkg.Dependents()
+	requiredBy := make([]string, len(dependents))
+	for i, ref := range dependents {
+		requiredBy[i] = ref.String()
+	}
+	r.Missing = append(r.Missing, MissingPackage{
+		Reference:  packageReference(pkg),
+		Reason:     cause.Error(),
+		RequiredBy: requiredBy,
+	})
+}
+
 // ManifestChange records a declared selector that the operation rewrites.
 type ManifestChange struct {
 	Reference        string             `json:"reference"`
@@ -172,6 +202,7 @@ type Result struct {
 	Outcome         Outcome                `json:"outcome"`
 	Server          ServerChange           `json:"server"`
 	Packages        []PackageChange        `json:"packages"`
+	Missing         []MissingPackage       `json:"missing,omitempty"`
 	ManifestChanges []ManifestChange       `json:"manifest_changes,omitempty"`
 	Files           FileChanges            `json:"files"`
 	Fetch           FetchSummary           `json:"fetch"`
@@ -210,6 +241,18 @@ func warningStrings(warnings []error) []string {
 	}
 	return messages
 }
+
+// PackageDownloadError identifies a failed package acquisition during lock replay.
+type PackageDownloadError struct {
+	Reference string
+	Cause     error
+}
+
+func (e *PackageDownloadError) Error() string {
+	return "cannot download " + e.Reference + ": " + e.Cause.Error()
+}
+
+func (e *PackageDownloadError) Unwrap() error { return e.Cause }
 
 // CommittedError marks a failure after the installation was committed. The
 // published files and documents stay in place; nothing is rolled back.

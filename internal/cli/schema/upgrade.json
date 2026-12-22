@@ -191,6 +191,29 @@
         "selector"
       ]
     },
+    "github.com.mclucy.lucy.install.MissingPackage": {
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "required_by": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "reference",
+        "reason",
+        "required_by"
+      ]
+    },
     "github.com.mclucy.lucy.install.Outcome": {
       "oneOf": [
         {
@@ -354,6 +377,12 @@
               },
               "type": "array"
             },
+            "missing": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.MissingPackage"
+              },
+              "type": "array"
+            },
             "manifest_changes": {
               "items": {
                 "$ref": "#/$defs/github.com.mclucy.lucy.install.ManifestChange"
@@ -431,6 +460,12 @@
             "packages": {
               "items": {
                 "$ref": "#/$defs/github.com.mclucy.lucy.install.PackageChange"
+              },
+              "type": "array"
+            },
+            "missing": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.MissingPackage"
               },
               "type": "array"
             },
