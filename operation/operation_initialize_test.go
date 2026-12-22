@@ -29,6 +29,14 @@ import (
 // every lookup stays empty and no network is involved.
 type initializeTestSource struct{}
 
+func (initializeTestSource) ResolveProjectProvider(
+	context.Context,
+	catalog.Ecosystem,
+	catalog.Name,
+) (catalog.Provider, error) {
+	return catalog.ProviderUnspecified, errors.New("unexpected project lookup")
+}
+
 func (initializeTestSource) Candidates(
 	context.Context,
 	catalog.Provider,

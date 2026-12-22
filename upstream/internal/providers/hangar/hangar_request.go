@@ -36,7 +36,7 @@ func (p *Provider) getProject(
 			return nil, err
 		}
 		if project.ID != id {
-			return nil, upstream.ErrProjectNotFound
+			return nil, ErrInvalidAPIResponse
 		}
 		return project, nil
 	}

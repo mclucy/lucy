@@ -13,9 +13,14 @@ import (
 )
 
 // Source is the configured routing capability that workspace operations
-// consume: catalogue builds, artifact release identification, build
-// identification, and server pack resolution.
+// consume: project and build lookup, artifact release identification,
+// and server pack resolution.
 type Source interface {
+	ResolveProjectProvider(
+		ctx context.Context,
+		ecosystem catalog.Ecosystem,
+		name catalog.Name,
+	) (catalog.Provider, error)
 	Candidates(
 		ctx context.Context,
 		registry catalog.Provider,

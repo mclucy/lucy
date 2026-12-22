@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/input"
@@ -135,19 +134,22 @@ func actionProjectInfo(
 	if err != nil {
 		return nil, infoProviderSelectionFailure(request, err)
 	}
-	projectInfo, providerErrors, fetchErr := router.LookupInfo(
+	projectInfo, others, fetchErr := router.LookupInfo(
 		ctx, providers, lookup)
 	if fetchErr != nil {
 		if failure := infoOperationFailure(ctx, fetchErr); failure != nil {
 			return nil, failure
 		}
-		return nil, infoProviderFailure(request, providerErrors, fetchErr)
+		return nil, infoProviderFailure(request, fetchErr)
 	}
 	if failure := infoOperationFailure(ctx, ctx.Err()); failure != nil {
 		return nil, failure
 	}
 
-	warnings := infoProviderWarnings(providerErrors)
+	var warnings []string
+	for _, other := range others {
+		warnings = append(warnings, "Also available as "+infoClean(other.String(), infoTextLine))
+	}
 	builds, buildWarnings, err := infoProjectBuilds(ctx, router, projectInfo.Ref)
 	if err != nil {
 		return nil, err
@@ -166,54 +168,15 @@ func actionProjectInfo(
 	return infoFinalizeDocument(ctx, document, warnings, output)
 }
 
-// infoProviderWarnings reports partial provider failures. A successful
-// document still carries every partial failure; none of them are written to
-// stderr directly.
-func infoProviderWarnings(
-	providerErrors []upstream.ProviderError,
-) []string {
-	warnings := make([]string, 0, len(providerErrors)+1)
-	for _, providerErr := range providerErrors {
-		warnings = append(warnings, fmt.Sprintf(
-			"information from %s failed: %v",
-			providerErr.Provider.Title(),
-			providerErr.Err,
-		))
-	}
-	slices.Sort(warnings)
-	return warnings
-}
-
 func infoProviderFailure(
 	request catalog.VersionedRef,
-	providerErrors []upstream.ProviderError,
 	err error,
 ) error {
 	name := infoClean(request.Name.String(), infoTextLine)
 	if name == "" {
 		name = "the requested project"
 	}
-	if ambiguous, ok := errors.AsType[*upstream.AmbiguousProjectError](err); ok {
-		return infoDetail(
-			"ambiguous project: "+name,
-			"Pass an explicit provider:project reference.",
-			infoErrorAmbiguous,
-			err,
-			infoCleanList(ambiguous.References)...,
-		)
-	}
-	lines := make([]string, 0, len(providerErrors))
-	for _, providerErr := range providerErrors {
-		lines = append(lines, infoClean(fmt.Sprintf(
-			"%s: %v",
-			providerErr.Provider.Title(),
-			providerErr.Err,
-		), infoTextLine))
-	}
-	if len(lines) == 0 {
-		lines = append(lines, infoClean(err.Error(), infoTextLine))
-	}
-	slices.Sort(lines)
+	line := infoClean(err.Error(), infoTextLine)
 
 	hint := "Check the project reference."
 	if errors.Is(err, upstream.ErrProjectNotFound) {
@@ -225,7 +188,7 @@ func infoProviderFailure(
 			hint,
 			infoErrorNotFound,
 			err,
-			lines...,
+			line,
 		)
 	}
 	if request.Provider == catalog.ProviderUnspecified {
@@ -236,7 +199,7 @@ func infoProviderFailure(
 		hint,
 		infoErrorProvider,
 		err,
-		lines...,
+		line,
 	)
 }
 

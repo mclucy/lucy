@@ -9,7 +9,6 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/resolve"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream"
@@ -47,6 +46,10 @@ func (s *Service) selectDowngradeTargets(
 	if err != nil {
 		return nil, err
 	}
+	packages, err := manifestPackages(d, ecosystem, false)
+	if err != nil {
+		return nil, err
+	}
 	targets := make([]downgradeTarget, 0, len(args))
 	seen := map[string]bool{}
 	seenPrevious := map[downgradePreviousKey]string{}
@@ -54,7 +57,12 @@ func (s *Service) selectDowngradeTargets(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		request, err := input.Parse(raw)
+		request, err := commandReference(
+			old,
+			packages,
+			raw,
+			ecosystem,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -62,10 +70,7 @@ func (s *Service) selectDowngradeTargets(
 			(request.Version != "" && request.Version != versionpkg.Any) {
 			return nil, fmt.Errorf("downgrade targets name packages, not versions: %s", raw)
 		}
-		ref, _, err := commandReference(old, raw, ecosystem)
-		if err != nil {
-			return nil, err
-		}
+		ref := request.StringBase()
 		if seen[ref] {
 			return nil, fmt.Errorf("package %s is named more than once", ref)
 		}
@@ -98,17 +103,20 @@ func (s *Service) selectDowngradeTargets(
 			)
 		}
 		seenPrevious[identity] = ref
-		name, candidate, err := s.selectDowngradeVersion(
-			ctx, old, root, steps,
+		targets = append(targets, downgradeTarget{rootChoice: root})
+	}
+	// Reject missing or ambiguous local roots before fetching any history.
+	for i := range targets {
+		target := &targets[i]
+		target.Version, target.Candidate, err = s.selectDowngradeVersion(
+			ctx,
+			old,
+			target.rootChoice,
+			steps,
 		)
 		if err != nil {
 			return nil, err
 		}
-		targets = append(targets, downgradeTarget{
-			rootChoice: root,
-			Version:    name,
-			Candidate:  candidate,
-		})
 	}
 	return targets, nil
 }

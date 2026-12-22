@@ -140,28 +140,19 @@ func lookupArtifactUpstream(
 		))
 		return result, nil
 	}
-	info, providerErrors, lookupErr := router.LookupInfo(ctx, providers, ref.Ref)
+	info, _, lookupErr := router.LookupInfo(ctx, providers, ref.Ref)
 	if err := ctx.Err(); err != nil {
 		return result, infoCancellation(err)
-	}
-	for _, providerErr := range providerErrors {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"could not retrieve metadata from %s: %v",
-			providerErr.Provider.Title(),
-			providerErr.Err,
-		))
 	}
 	if lookupErr != nil {
 		if failure := infoOperationFailure(ctx, lookupErr); failure != nil {
 			return result, failure
 		}
-		if len(providerErrors) == 0 {
-			result.Warnings = append(result.Warnings, fmt.Sprintf(
-				"cannot retrieve upstream metadata for %s: %v",
-				ref.StringBase(),
-				lookupErr,
-			))
-		}
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
+			"cannot retrieve upstream metadata for %s: %v",
+			ref.StringBase(),
+			lookupErr,
+		))
 		return result, nil
 	}
 	sameProject := info.Ref == ref.Ref

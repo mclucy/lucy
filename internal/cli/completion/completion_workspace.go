@@ -227,12 +227,15 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 		slices.Sort(keys)
 		for _, key := range keys {
 			requirement := packages[key]
-			if key == "" || requirement.State == document.RequirementDisabled {
+			if key == "" {
 				continue
 			}
 			_, project, _ := strings.Cut(key, ":")
 			if project != "" {
 				projectCounts[project]++
+			}
+			if requirement.State == document.RequirementDisabled {
+				continue
 			}
 			roots = append(roots, manifestRoot{
 				key:         key,
@@ -265,19 +268,18 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 	return sortedUniqueCandidates(candidates)
 }
 
-// manifestBareReference reports whether a bare project name resolves to the
-// exact manifest root, which is what remove and upgrade match. Without a lock
-// the name is not provably unambiguous, so it stays out.
+// A unique manifest name is safe unless the lock identifies a different
+// package or several packages with that name.
 func manifestBareReference(
 	lock *document.Lock,
 	ecosystem catalog.Ecosystem,
 	project, key string,
 ) bool {
 	if lock == nil {
-		return false
+		return true
 	}
 	reference, err := lock.LookupReference(project, ecosystem)
-	return err == nil && reference.String() == key
+	return err == nil && (reference.Provider == catalog.ProviderUnspecified || reference.String() == key)
 }
 
 // CompletePackageToken completes a package reference at the token's current

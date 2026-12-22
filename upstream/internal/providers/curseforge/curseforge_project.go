@@ -58,6 +58,9 @@ func (p *Provider) resolveSlugInClass(
 }
 
 func (s *searchResponse) exactSlug(slug catalog.Name) (*modResponse, error) {
+	if s.Data == nil {
+		return nil, fmt.Errorf("curseforge: missing search results for %q", slug)
+	}
 	var match *modResponse
 	for i := range s.Data {
 		mod := &s.Data[i]

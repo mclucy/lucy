@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/sha1"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
@@ -54,16 +52,6 @@ type SearchResponse struct {
 
 // ErrProjectNotFound marks a clean miss. Transport and decoding errors stay distinct.
 var ErrProjectNotFound = errors.New("project not found")
-
-// AmbiguousProjectError lists the installable references matching a lookup.
-type AmbiguousProjectError struct {
-	Name       catalog.Name
-	References []string
-}
-
-func (e *AmbiguousProjectError) Error() string {
-	return fmt.Sprintf("ambiguous project %q: use one of %s", e.Name, strings.Join(e.References, ", "))
-}
 
 // Info describes the project a provider resolved, not the spelling that requested it.
 type Info struct {

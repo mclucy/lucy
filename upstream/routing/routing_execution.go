@@ -56,13 +56,31 @@ func (r *Router) SearchMany(
 	return successful, providerErrors
 }
 
-// LookupInfo accepts an unqualified reference only when exactly one provider
-// answers. A failed lookup cannot establish that the other hits are unique.
+// ResolveProjectProvider qualifies a new requirement before build selection.
+// Lack of compatible builds cannot move the request to another project.
+func (r *Router) ResolveProjectProvider(
+	ctx context.Context,
+	ecosystem catalog.Ecosystem,
+	name catalog.Name,
+) (catalog.Provider, error) {
+	providers, err := r.ResolveInfoProviders(ecosystem, catalog.ProviderUnspecified)
+	if err != nil {
+		return catalog.ProviderUnspecified, err
+	}
+	info, _, err := r.LookupInfo(ctx, providers, catalog.Ref{Name: name})
+	if err != nil {
+		return catalog.ProviderUnspecified, fmt.Errorf("resolve project %q: %w", name, err)
+	}
+	return info.Ref.Provider, nil
+}
+
+// LookupInfo consumes answers in provider priority order. Only a clean miss
+// allows a lower provider to win. Other matches are advisory and never awaited.
 func (r *Router) LookupInfo(
 	ctx context.Context,
 	providers []upstream.Registry,
 	ref catalog.Ref,
-) (upstream.Info, []upstream.ProviderError, error) {
+) (upstream.Info, []catalog.Ref, error) {
 	if len(providers) == 0 {
 		return upstream.Info{}, nil, ErrNoProviderSucceeded
 	}
@@ -76,62 +94,58 @@ func (r *Router) LookupInfo(
 			return upstream.Info{}, nil, ctxErr
 		}
 		if err != nil && !errors.Is(err, upstream.ErrProjectNotFound) {
-			return upstream.Info{}, []upstream.ProviderError{{
-				Provider: provider.Provider(),
-				Err:      err,
-			}}, err
+			err = upstream.ProviderError{Provider: provider.Provider(), Err: err}
 		}
 		return info, nil, err
 	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	type answer struct {
 		info upstream.Info
 		err  error
 	}
-	answers := make([]answer, len(providers))
-	var wg sync.WaitGroup
+	answers := make([]chan answer, len(providers))
 	for i, provider := range providers {
-		wg.Go(func() {
-			answers[i].info, answers[i].err = provider.Info(ctx, ref)
-		})
+		done := make(chan answer, 1)
+		answers[i] = done
+		go func() {
+			info, err := provider.Info(ctx, ref)
+			done <- answer{info, err}
+		}()
 	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return upstream.Info{}, nil, err
-	}
-	var match upstream.Info
-	var failures []upstream.ProviderError
-	var references []string
-	for i, answer := range answers {
-		switch {
-		case errors.Is(answer.err, upstream.ErrProjectNotFound):
+	for i, done := range answers {
+		var result answer
+		select {
+		case <-ctx.Done():
+			return upstream.Info{}, nil, ctx.Err()
+		case result = <-done:
+		}
+		if err := ctx.Err(); err != nil {
+			return upstream.Info{}, nil, err
+		}
+		if errors.Is(result.err, upstream.ErrProjectNotFound) {
 			continue
-		case answer.err != nil:
-			failures = append(failures, upstream.ProviderError{
+		}
+		if result.err != nil {
+			return upstream.Info{}, nil, upstream.ProviderError{
 				Provider: providers[i].Provider(),
-				Err:      answer.err,
-			})
-		case match.ProjectID == "":
-			match = answer.info
-		default:
-			if references == nil {
-				references = append(references, match.Ref.String())
+				Err:      result.err,
 			}
-			references = append(references, answer.info.Ref.String())
 		}
-	}
-	switch {
-	case len(references) != 0:
-		return upstream.Info{}, failures, &upstream.AmbiguousProjectError{
-			Name:       ref.Name,
-			References: references,
+		var others []catalog.Ref
+		for _, pending := range answers[i+1:] {
+			select {
+			case other := <-pending:
+				if other.err == nil {
+					others = append(others, other.info.Ref)
+				}
+			default:
+			}
 		}
-	case len(failures) != 0:
-		return upstream.Info{}, failures, joinProviderErrors(failures)
-	case match.ProjectID == "":
-		return upstream.Info{}, nil, fmt.Errorf("%w: %s", upstream.ErrProjectNotFound, ref)
-	default:
-		return match, nil, nil
+		return result.info, others, nil
 	}
+	return upstream.Info{}, nil, fmt.Errorf("%w: %s", upstream.ErrProjectNotFound, ref)
 }
 
 // ResolveArtifactByHash resolves one artifact's canonical upstream release.
@@ -154,12 +168,4 @@ func (r *Router) ResolveArtifactsByHash(
 	artifacts []upstream.ArtifactFingerprint,
 ) []upstream.Lookup {
 	return upstream.LookupArtifacts(ctx, artifacts, r.HashLookups(), nil)
-}
-
-func joinProviderErrors(providerErrors []upstream.ProviderError) error {
-	joined := make([]error, len(providerErrors))
-	for i, providerErr := range providerErrors {
-		joined[i] = providerErr
-	}
-	return errors.Join(joined...)
 }

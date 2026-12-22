@@ -62,7 +62,7 @@ The package must be an enabled direct entry in `lucy.yaml`, and the lock must ma
 
   References include the package source, such as `modrinth:lithium`, `curseforge:238222`, `hangar:HelpChat/PlaceholderAPI`, `spiget:6245`, or `mcdr:synced`. An `@` suffix pins a version, for example `modrinth:fabric-api@0.100.8`. Without `@`, a new requirement uses `any`.
 
-  A bare reference such as `lithium` works as a shortcut. Lucy checks for an exact project ID or reference recorded in the current lock. If several packages match, specify the source. If none match, lucy uses Modrinth, or the MCDR catalogue for an MCDR plugin. Use a source prefix for Hangar and Spiget projects that are not in the lock.
+  For a bare name such as `lithium`, lucy checks the current lock first. If several packages match, specify the source. For a new project, lucy checks the sources that serve the selected ecosystem in order: Modrinth, CurseForge when configured, Hangar, Spiget, then MCDReforged. The first source with that project wins, even if it has no compatible build. A failed lookup stops the search.
 
   The manifest stores the source-qualified reference.
 </ParamField>

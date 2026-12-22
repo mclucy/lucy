@@ -110,6 +110,14 @@ type replaySource struct {
 	core catalog.Artifact
 }
 
+func (s *replaySource) ResolveProjectProvider(
+	_ context.Context,
+	_ catalog.Ecosystem,
+	name catalog.Name,
+) (catalog.Provider, error) {
+	return catalog.ProviderUnspecified, fmt.Errorf("unexpected project lookup for %s", name)
+}
+
 func (s *replaySource) Candidates(
 	_ context.Context,
 	_ catalog.Provider,
