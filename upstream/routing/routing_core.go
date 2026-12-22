@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"strings"
@@ -179,27 +180,57 @@ func (r *Router) Metadata(
 func (r *Router) trustMavenChecksum(
 	ctx context.Context,
 	a *catalog.Artifact,
+	algorithm string,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	data, err := r.network.CachedGetBytes(
 		ctx,
-		a.URL+".sha256",
+		a.URL+"."+algorithm,
 		cache.BytesRequestOptions{Kind: cache.KindMetadata},
 	)
 	if err != nil {
 		return fmt.Errorf("no trusted checksum for %s: %w", a.Filename, err)
 	}
 	sum := strings.TrimSpace(string(data))
-	if len(sum) != 64 {
+	size := 64
+	if algorithm == "sha1" {
+		size = 40
+	}
+	var digest [32]byte
+	if len(sum) != size {
+		return fmt.Errorf("malformed checksum for %s", a.Filename)
+	}
+	if _, err := hex.Decode(digest[:], []byte(sum)); err != nil {
 		return fmt.Errorf("malformed checksum for %s", a.Filename)
 	}
 	if a.Hashes == nil {
 		a.Hashes = map[string]string{}
 	}
-	a.Hashes["sha256"] = sum
+	a.Hashes[algorithm] = sum
 	return nil
+}
+
+// A profile can already supply the expected digest for some libraries.
+func (r *Router) trustMavenInputs(ctx context.Context, inputs []catalog.Artifact, algorithm string) error {
+	errs := runBounded(
+		ctx,
+		len(inputs),
+		func(i int) string { return hostFromURL(inputs[i].URL) },
+		func(i int) error {
+			if inputs[i].Hashes[algorithm] != "" {
+				return nil
+			}
+			return r.trustMavenChecksum(ctx, &inputs[i], algorithm)
+		},
+	)
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 // ResolveServerProduct resolves the server product artifact, its bootstrap
@@ -319,7 +350,7 @@ func (r *Router) resolveForge(
 		return err
 	}
 	r.resolveInstallerCore(catalog.ProviderForge, req.Product, req, out, remote)
-	return nil
+	return r.trustMavenChecksum(ctx, &out.Artifact, "sha256")
 }
 
 func (r *Router) resolveNeoForge(

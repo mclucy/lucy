@@ -118,7 +118,7 @@ func (r *Router) resolveLoaderProduct(
 	if err != nil {
 		return err
 	}
-	if err := r.trustMavenChecksum(ctx, &artifact); err != nil {
+	if err := r.trustMavenChecksum(ctx, &artifact, "sha256"); err != nil {
 		return err
 	}
 	out.Artifact = artifact
@@ -127,16 +127,8 @@ func (r *Router) resolveLoaderProduct(
 	if err != nil {
 		return err
 	}
-	errs := runBounded(
-		ctx,
-		len(inputs),
-		func(i int) string { return hostFromURL(inputs[i].URL) },
-		func(i int) error { return r.trustMavenChecksum(ctx, &inputs[i]) },
-	)
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
+	if err := r.trustMavenInputs(ctx, inputs, "sha256"); err != nil {
+		return err
 	}
 	out.Inputs = append(out.Inputs, inputs...)
 	return nil
