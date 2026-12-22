@@ -29,6 +29,8 @@ Trust the workspace before planning. Selection can run the Java executable speci
 
 External callers can obtain the installed server's plan with `lucy run --default --dry-run --json`. Start `executable` in `directory` with `args` and apply `env.set` and `env.prepend_path` to the child's environment. For Windows `cmd.exe` plans, pass the final argument verbatim inside the outer quotes of `cmd.exe /d /s /c "..."`. In Go, use `SysProcAttr.CmdLine` to prevent automatic argument escaping from changing embedded quotes.
 
+`Plan.Warnings` appears in JSON as `warnings`, an array of strings omitted when empty. If the installed launcher differs from the lock, the default plan uses the installed launcher and reports both versions. Show the warning before starting the process. A manifest that no longer matches the lock still blocks startup.
+
 ## Provisioning boundary
 
 Before staging, the installer selects a runtime and may call the provisioning callback supplied by the command layer. After successful provisioning it repeats selection; prompt presentation belongs to the command layer. A configured home remains authoritative.
