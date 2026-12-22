@@ -61,7 +61,8 @@ func (i *exportInventory) selectWorlds(ctx context.Context) error {
 				}
 				continue
 			}
-			if exportMatches(i.opts.Exclude, name) || exportMatches(i.opts.Exclude, path.Join(name, "level.dat")) {
+			if exportMatches(i.opts.Exclude, name, i.plan.excluded) ||
+				exportMatches(i.opts.Exclude, path.Join(name, "level.dat"), i.plan.excluded) {
 				return fmt.Errorf("cannot exclude the selected world directory %q or its level.dat", name)
 			}
 			i.visitDirectory(name)

@@ -33,6 +33,12 @@
           },
           "type": "array"
         },
+        "omitted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "bytes": {
           "type": "integer"
         },
@@ -53,6 +59,7 @@
         "worlds",
         "warnings",
         "sensitive",
+        "omitted",
         "bytes",
         "entries"
       ]

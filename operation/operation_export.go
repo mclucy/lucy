@@ -57,6 +57,7 @@ type ExportPlan struct {
 	Worlds    []string        `json:"worlds"`
 	Warnings  []string        `json:"warnings"`
 	Sensitive []ExportWarning `json:"sensitive"`
+	Omitted   []string        `json:"omitted"`
 	Bytes     int64           `json:"bytes"`
 	Entries   []string        `json:"entries"`
 
@@ -65,6 +66,7 @@ type ExportPlan struct {
 	worlds    []workspace.World
 	worldDirs []exportEntry
 	inputs    []exportEntry
+	excluded  []bool
 	entries   []exportEntry
 	reviewed  [sha256.Size]byte
 }
@@ -109,6 +111,8 @@ func (s *Service) PlanExport(
 		Worlds:    []string{},
 		Warnings:  []string{},
 		Sensitive: []ExportWarning{},
+		Omitted:   []string{},
+		excluded:  make([]bool, len(opts.Exclude)),
 	}
 	manifest, lock, err := plan.readDocuments(files)
 	if err != nil {
@@ -172,7 +176,7 @@ func (opts ExportOptions) validate() error {
 		if err := validateReplacementSource(source); err != nil {
 			return fmt.Errorf("replacement for %q: %w", name, err)
 		}
-		if exportMatches(opts.Exclude, name) {
+		if exportMatches(opts.Exclude, name, nil) {
 			return fmt.Errorf("cannot both replace and exclude %q", name)
 		}
 	}
@@ -336,6 +340,7 @@ func (p *ExportPlan) prepareEntries(
 func (p *ExportPlan) reviewDigest() ([sha256.Size]byte, error) {
 	summary := *p
 	summary.Entries = nil
+	summary.Omitted = nil
 	data, err := json.Marshal(&summary)
 	if err != nil {
 		return [sha256.Size]byte{}, fmt.Errorf("encode export review: %w", err)

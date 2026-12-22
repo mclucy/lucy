@@ -106,7 +106,21 @@ func (s *Service) collectExportFiles(
 			return fmt.Errorf("include pattern %q selects no exportable files", opts.Include[n])
 		}
 	}
-	return i.preserveLevelName()
+	for n, matched := range plan.excluded {
+		if !matched {
+			return fmt.Errorf("exclude pattern %q selects no exportable files", opts.Exclude[n])
+		}
+	}
+	if err := i.preserveLevelName(); err != nil {
+		return err
+	}
+	// The root listing is sorted. A selected file also claims its parents,
+	// including when a world setting was generated after the walk.
+	plan.Omitted = slices.DeleteFunc(plan.Omitted, func(name string) bool {
+		_, selected := i.paths[strings.ToLower(name)]
+		return selected
+	})
+	return nil
 }
 
 func (i *exportInventory) claim(name string) error {
@@ -189,9 +203,6 @@ func (i *exportInventory) runtime(ctx context.Context) error {
 		}
 		required[name] = receipt.Package{ID: pkg.Provider.String() + ":" + pkg.ProjectID}
 		pins[name] = pkg.Hashes["sha256"]
-	}
-	if i.plan.Format == "lucy" && len(i.opts.Include) == 0 && len(i.plan.worlds) == 0 {
-		return nil
 	}
 	recorded, err := receipt.Read(i.plan.root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -288,7 +299,16 @@ func (i *exportInventory) checkOutput(name string, zone bootstrap.OutputZone) er
 // Seeds belong to the user after installation. A receipt records that the
 // installer supplied a default, not that the file must still exist.
 func (i *exportInventory) seed(name string) error {
-	if i.claimed[name] || exportMatches(i.opts.Exclude, name) {
+	if i.claimed[name] {
+		return nil
+	}
+	if exportMatches(i.opts.Exclude, name, nil) {
+		if _, err := i.root.Lstat(filepath.FromSlash(name)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		exportMatches(i.opts.Exclude, name, i.plan.excluded)
 		return nil
 	}
 	if err := i.claim(name); err != nil {
@@ -330,7 +350,7 @@ func (i *exportInventory) installedEntry(name string) (exportEntry, error) {
 
 func (i *exportInventory) deployed(ctx context.Context, record receipt.Entry, buf []byte) error {
 	name := record.Path
-	if exportMatches(i.opts.Exclude, name) || i.opts.Replace[name] != "" {
+	if exportMatches(i.opts.Exclude, name, i.plan.excluded) || i.opts.Replace[name] != "" {
 		return fmt.Errorf("cannot omit or replace required installed file %q", name)
 	}
 	entry, err := i.installedEntry(name)
@@ -374,9 +394,6 @@ func (i *exportInventory) walk(ctx context.Context, dir string, world bool) erro
 			return err
 		}
 		name := path.Join(dir, d.Name())
-		if exportMatches(i.opts.Exclude, name) {
-			continue
-		}
 		lower := strings.ToLower(d.Name())
 		switch lower {
 		case ".lucy", ".git", ".hg", ".svn", ".ssh", document.ManifestFilename, document.LockFilename:
@@ -385,12 +402,20 @@ func (i *exportInventory) walk(ctx context.Context, dir string, world bool) erro
 		if strings.HasSuffix(lower, ".lock") {
 			continue
 		}
+		if dir == "." && !exportMatches(i.opts.Exclude, name, nil) {
+			if _, known := i.paths[lower]; !known {
+				i.plan.Omitted = append(i.plan.Omitted, name)
+			}
+		}
 		if d.IsDir() {
 			selected, found := i.worlds[name]
 			if found && !selected {
 				continue
 			}
 			if !world && !i.dirs[name] && !i.couldInclude(name) {
+				continue
+			}
+			if world && exportMatches(i.opts.Exclude, name, i.plan.excluded) {
 				continue
 			}
 			if err := validateProjectPath(name); err != nil {
@@ -413,6 +438,9 @@ func (i *exportInventory) walk(ctx context.Context, dir string, world bool) erro
 			continue
 		}
 		if i.dirs[name] || d.Type()&fs.ModeSymlink != 0 && i.couldInclude(name) {
+			if exportMatches(i.opts.Exclude, name, i.plan.excluded) {
+				continue
+			}
 			return fmt.Errorf("expected a directory without symlinks at %q", name)
 		}
 		if err := i.file(name, d, world); err != nil {
@@ -423,21 +451,29 @@ func (i *exportInventory) walk(ctx context.Context, dir string, world bool) erro
 }
 
 func (i *exportInventory) file(name string, d fs.DirEntry, world bool) error {
+	managed := i.claimed[name]
+	pkg := projectPackagePath(i.lock, name)
+	if !managed && (world || pkg) && exportMatches(i.opts.Exclude, name, i.plan.excluded) {
+		return nil
+	}
 	var include bool
 	for n, pattern := range i.opts.Include {
 		matched, _ := doublestar.Match(pattern, name)
 		if matched || strings.HasPrefix(name, pattern+"/") {
+			if !include && !managed && !world && !pkg && exportMatches(i.opts.Exclude, name, i.plan.excluded) {
+				return nil
+			}
 			i.matched[n] = true
 			include = true
 		}
 	}
-	if i.claimed[name] {
+	if managed {
 		if world {
 			return fmt.Errorf("world file %q overlaps a managed output", name)
 		}
 		return nil
 	}
-	if projectPackagePath(i.lock, name) {
+	if pkg {
 		switch {
 		case i.opts.IgnoreUnmanaged:
 			i.plan.Warnings = append(i.plan.Warnings, "omitted unmanaged package: "+name)
@@ -512,13 +548,21 @@ func (i *exportInventory) couldInclude(dir string) bool {
 	return false
 }
 
-func exportMatches(patterns []string, name string) bool {
-	for _, pattern := range patterns {
+// A candidate can satisfy several overlapping patterns. A nil hits slice
+// checks the policy without counting a path that might not be a candidate.
+func exportMatches(patterns []string, name string, hits []bool) bool {
+	anyMatch := false
+	for n, pattern := range patterns {
 		for candidate := name; candidate != "."; candidate = path.Dir(candidate) {
 			if matched, _ := doublestar.Match(pattern, candidate); matched {
-				return true
+				if hits == nil {
+					return true
+				}
+				hits[n] = true
+				anyMatch = true
+				break
 			}
 		}
 	}
-	return false
+	return anyMatch
 }

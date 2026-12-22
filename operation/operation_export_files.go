@@ -141,7 +141,7 @@ func (p *ExportPlan) selectTracked(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if exportMatches(opts.Exclude, file.Path) {
+		if exportMatches(opts.Exclude, file.Path, p.excluded) {
 			continue
 		}
 		if err := validateProjectPath(file.Path); err != nil {

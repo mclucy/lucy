@@ -297,6 +297,9 @@ func writeExportPlan(w io.Writer, plan *operation.ExportPlan, long bool) {
 	for _, warning := range plan.Sensitive {
 		fmt.Fprintf(w, "  Warning: %s: %s\n", warning.Path, warning.Reason)
 	}
+	for _, name := range plan.Omitted {
+		fmt.Fprintf(w, "  Omitted: %s\n", name)
+	}
 }
 
 func archiveWorlds(worlds []string) string {
