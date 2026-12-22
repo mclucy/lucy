@@ -32,6 +32,7 @@ Lucy coordinates Minecraft server package management across distinct lifecycle b
 | Resolution, candidate selection, lock replay                | `resolve/`                             |
 | Staging, adoption, runtime image, receipts                  | `install/`, `bootstrap/`               |
 | Workspace observation, runtime selection                    | `workspace/`, `workspace/discovery/`   |
+| Workspace scripts and server launch plans                   | `script/`                              |
 | Tracked files and history                                   | `filetrack/`, `internal/fileidentity/` |
 | Commands, flags, output modes, JSON contracts               | `internal/cli/`, `cmd/cmd_root.go`     |
 | Library composition, machine scope, injected paths          | `app/`                                 |
