@@ -151,7 +151,14 @@ type alternatives struct {
 	tried   bool
 	// Once a hint has proven a binding, a further missing module is the
 	// actionable failure. Do not replace it with the original absence.
-	rejection error
+	rejection  error
+	mismatches []supplierMismatch
+}
+
+type supplierMismatch struct {
+	key     projectKey
+	version string
+	problem ModuleProblem
 }
 
 func (s *packageSearch) choose(ctx context.Context, r projectRequest, choices *alternatives) *searchFailure {
@@ -330,6 +337,11 @@ func (s *packageSearch) visit(
 			return &searchFailure{cause: err}
 		}
 		if !graph.supplies(r) {
+			if mismatch := graph.supplyMismatch(r); mismatch != nil {
+				choices.mismatches = append(choices.mismatches, supplierMismatch{
+					key: r.key, version: string(candidate.Version), problem: *mismatch,
+				})
+			}
 			return &searchFailure{}
 		}
 	}
@@ -466,6 +478,25 @@ func (g projectedGraph) supplies(r projectRequest) bool {
 	return false
 }
 
+// An unrelated hint is not evidence. Only a previously absent requirement
+// that now has a version can explain why this supplier was rejected.
+func (g projectedGraph) supplyMismatch(r projectRequest) *ModuleProblem {
+	for i := range g.problems {
+		p := &g.problems[i]
+		if p.Selected == "" || p.Server || problemKey(*p) != r.parent {
+			continue
+		}
+		for _, before := range r.missing {
+			if before.Selected == "" && len(before.Missing) > 0 &&
+				before.RequiredBy == p.RequiredBy && before.dependencyIndex == p.dependencyIndex &&
+				before.Dependency == p.Dependency {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
 func (s *packageSearch) resolveGraph(ctx context.Context, graph projectedGraph) *searchFailure {
 	if err := ctx.Err(); err != nil {
 		return abortSearch(err)
@@ -544,6 +575,12 @@ func (s *packageSearch) acquire(ctx context.Context, problems []ModuleProblem) *
 		}
 	}
 	failed.cause = choices.rejection
+	if failed.cause == nil && len(choices.mismatches) != 0 && s.request.Strictness != StrictnessAcceptBroken {
+		for _, mismatch := range choices.mismatches {
+			s.ledger.recordMismatch(mismatch.key, mismatch.version, mismatch.problem)
+		}
+		failed.cause = choices.mismatches[0].problem
+	}
 	return failed
 }
 

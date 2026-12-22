@@ -386,6 +386,23 @@ func (l *rejectionLedger) add(
 	return group
 }
 
+func (l *rejectionLedger) recordMismatch(key projectKey, version string, problem ModuleProblem) {
+	entry := l.project(key, "")
+	// Group by the failed requirement, not by each supplier's module version.
+	problem.Message = strings.TrimSpace(fmt.Sprintf("module %s requires %s %s",
+		problem.RequiredBy, problem.Dependency, problem.Constraint))
+	problem.Missing = nil
+	group := l.add(entry, version, RejectedModules{Problem: problem})
+	if len(group.versions) > 1 {
+		problem.Selected = ""
+		problem.Message += fmt.Sprintf("; incompatible builds %s … %s", group.firstVersion, group.lastVersion)
+	} else {
+		problem.Message += " (provided " + problem.Selected + ")"
+	}
+	group.rejection = RejectedModules{Problem: problem}
+	l.markFailed(key)
+}
+
 // summary picks the project whose rejection explains the failure best: a
 // requirement the server cannot satisfy first, then the most specific reasons,
 // ahead of the request that happened to be processed first.
