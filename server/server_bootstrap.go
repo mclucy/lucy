@@ -22,6 +22,9 @@ const (
 	// BootstrapMethodForge runs the processors of a pinned Forge or NeoForge
 	// installer profile. Both products share the installer profile format.
 	BootstrapMethodForge BootstrapMethod = "forge"
+	// BootstrapMethodForgeLegacy launches the universal JAR from a Forge
+	// installer without processors.
+	BootstrapMethodForgeLegacy BootstrapMethod = "forge-legacy"
 )
 
 // Validate rejects a method that no build of Lucy implements.
@@ -31,7 +34,8 @@ func (m BootstrapMethod) Validate() error {
 		BootstrapMethodPaperclip,
 		BootstrapMethodFabric,
 		BootstrapMethodQuilt,
-		BootstrapMethodForge:
+		BootstrapMethodForge,
+		BootstrapMethodForgeLegacy:
 		return nil
 	case "":
 		return fmt.Errorf("bootstrap method is required; resolve the server again")

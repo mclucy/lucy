@@ -19,9 +19,11 @@ import (
 )
 
 type mavenLibrary struct {
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Downloads struct {
+	Name           string   `json:"name"`
+	URL            string   `json:"url"`
+	ServerRequired bool     `json:"serverreq"`
+	Checksums      []string `json:"checksums"`
+	Downloads      struct {
 		Artifact *struct {
 			Path string `json:"path"`
 			URL  string `json:"url"`
@@ -59,15 +61,9 @@ func libraryInput(
 		Hashes:    map[string]string{},
 	}
 	if z != nil {
-		raw, err := zipBytes(z, "maven/"+p)
-		if err != nil {
-			return catalog.Artifact{}, false, err
-		}
-		if raw != nil {
-			a.Embedded = "maven/" + p
-			sum := sha256.Sum256(raw)
-			a.Hashes["sha256"] = hex.EncodeToString(sum[:])
-			return a, true, nil
+		found, err := embeddedInput(z, "maven/"+p, &a)
+		if err != nil || found {
+			return a, found, err
 		}
 	}
 	if download != nil && download.URL == "" {
@@ -87,6 +83,17 @@ func libraryInput(
 		a.Hashes["sha1"] = download.SHA1
 	}
 	return a, true, nil
+}
+
+func embeddedInput(z *zip.Reader, name string, a *catalog.Artifact) (bool, error) {
+	raw, err := zipBytes(z, name)
+	if err != nil || raw == nil {
+		return false, err
+	}
+	a.Embedded = name
+	sum := sha256.Sum256(raw)
+	a.Hashes["sha256"] = hex.EncodeToString(sum[:])
+	return true, nil
 }
 
 func zipBytes(z *zip.Reader, name string) ([]byte, error) {
@@ -112,14 +119,12 @@ func (r *Router) resolveInstaller(
 	if raw == nil {
 		return fmt.Errorf("installer has no install_profile.json")
 	}
-	var profile struct {
-		Minecraft string         `json:"minecraft"`
-		Version   string         `json:"version"`
-		JSON      string         `json:"json"`
-		Libraries []mavenLibrary `json:"libraries"`
-	}
+	var profile installerProfile
 	if err := json.Unmarshal(raw, &profile); err != nil {
 		return err
+	}
+	if profile.Install != nil && req.Product == server.ProductForge {
+		profile.Minecraft = profile.Install.Minecraft
 	}
 	if profile.Minecraft != req.Minecraft.String() {
 		return fmt.Errorf(
@@ -146,20 +151,25 @@ func (r *Router) resolveInstaller(
 		}
 	}
 	out.Artifact.Version = out.ProductVersion
-	out.Bootstrap = server.BootstrapMethodForge
 	if profile.JSON != "" {
 		raw, err := zipBytes(&z.Reader, strings.TrimPrefix(profile.JSON, "/"))
 		if err != nil {
 			return err
 		}
-		var detail struct {
-			Libraries []mavenLibrary `json:"libraries"`
-		}
-		if err := json.Unmarshal(raw, &detail); err != nil {
+		if err := json.Unmarshal(raw, &profile.VersionInfo); err != nil {
 			return err
 		}
-		profile.Libraries = append(profile.Libraries, detail.Libraries...)
 	}
+	if req.Product == server.ProductForge && len(profile.Processors) == 0 {
+		return r.resolveLegacyForge(
+			ctx,
+			&z.Reader,
+			&profile,
+			out,
+		)
+	}
+	out.Bootstrap = server.BootstrapMethodForge
+	profile.Libraries = append(profile.Libraries, profile.VersionInfo.Libraries...)
 	seen := map[string]bool{}
 	for _, lib := range profile.Libraries {
 		input, downloadable, err := libraryInput(lib, &z.Reader, out.ProductVersion)
@@ -214,4 +224,19 @@ func (r *Router) resolveInstaller(
 		"inputs", len(out.Inputs),
 	)
 	return nil
+}
+
+type installerProfile struct {
+	Minecraft  string         `json:"minecraft"`
+	Path       string         `json:"path"`
+	JSON       string         `json:"json"`
+	Libraries  []mavenLibrary `json:"libraries"`
+	Processors []struct{}     `json:"processors"`
+	Install    *struct {
+		Minecraft string `json:"minecraft"`
+		FilePath  string `json:"filePath"`
+	} `json:"install"`
+	VersionInfo struct {
+		Libraries []mavenLibrary `json:"libraries"`
+	} `json:"versionInfo"`
 }

@@ -98,6 +98,11 @@ func (c methodContract) prepare(request prepareRequest) error {
 		return prepareFabric(request.root, request.locked, request.corePath, request.link)
 	case serverpkg.BootstrapMethodQuilt:
 		return prepareQuilt(request.root, request.locked, request.corePath, request.link)
+	case serverpkg.BootstrapMethodForgeLegacy:
+		// All files come from locked inputs. Check the entry point before
+		// committing a tree that has no generated launch scripts.
+		_, err := jarMain(filepath.Join(request.root, forgeUniversalJar))
+		return err
 	case serverpkg.BootstrapMethodForge:
 		return prepareForgeInstaller(
 			request.ctx,
@@ -153,6 +158,10 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 			managed("quilt-server-launcher.properties"),
 		},
 		scopes: []OutputSpec{managedScope("libraries/")},
+	},
+	serverpkg.BootstrapMethodForgeLegacy: {
+		launch:    Launch{Command: "java -jar " + forgeUniversalJar + " nogui", Handler: "forge_handler"},
+		installer: []string{"--installServer"},
 	},
 	serverpkg.BootstrapMethodForge: {
 		launch: Launch{Command: "sh run.sh", Handler: "forge_handler"},
@@ -239,9 +248,13 @@ func InputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string
 	return inputPath(method, input)
 }
 
+const forgeUniversalJar = "forge-universal.jar"
+
 func inputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string, error) {
 	var placed string
 	switch {
+	case method == serverpkg.BootstrapMethodForgeLegacy && input.Provider == catalog.ProviderForge:
+		placed = forgeUniversalJar
 	case input.Provider == catalog.ProviderMaven:
 		p, err := maven.Path(input.ProjectID)
 		if err != nil {
@@ -253,14 +266,16 @@ func inputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string
 		}
 	case input.Provider == catalog.ProviderMojang && input.ProjectID == "minecraft":
 		placed = "server.jar"
-		if method == serverpkg.BootstrapMethodPaperclip {
-			// Paperclip reads the Mojang jar from the cache name its download
-			// context declares; routing verifies that name matches this one.
+		if method == serverpkg.BootstrapMethodPaperclip || method == serverpkg.BootstrapMethodForgeLegacy {
 			v := input.Version.String()
 			if v == "" || strings.ContainsAny(v, "/\\") || strings.Contains(v, "..") {
 				return "", fmt.Errorf("invalid Mojang server version %q", v)
 			}
-			placed = "cache/mojang_" + v + ".jar"
+			if method == serverpkg.BootstrapMethodForgeLegacy {
+				placed = "minecraft_server." + v + ".jar"
+			} else {
+				placed = "cache/mojang_" + v + ".jar"
+			}
 		}
 	case input.Provider == catalog.ProviderMojang && input.ProjectID == "server-mappings":
 		placed = "server-mappings.txt"

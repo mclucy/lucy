@@ -13,6 +13,7 @@ import (
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/java"
 	"github.com/mclucy/lucy/log"
+	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
 
@@ -167,6 +168,11 @@ func RequirementOf(lock *document.Lock, logger *log.Logger) Requirement {
 		}
 	}
 	add(Advisory{From: "Minecraft " + lock.Server.Minecraft.String(), Minimum: r.Advisory})
+	// LaunchWrapper needs the URLClassLoader that Java 9 removed as the
+	// application class loader.
+	if lock.Server.Bootstrap == server.BootstrapMethodForgeLegacy {
+		add(Pin{From: "legacy Forge", Major: 8})
+	}
 	if r.Version != 0 {
 		add(Pin{From: document.ManifestFilename, Major: r.Version})
 	}

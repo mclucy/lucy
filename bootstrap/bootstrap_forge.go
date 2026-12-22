@@ -262,7 +262,7 @@ func jarMain(p string) (string, error) {
 			return strings.TrimSpace(v), nil
 		}
 	}
-	return "", fmt.Errorf("processor JAR has no Main-Class")
+	return "", fmt.Errorf("JAR %s has no Main-Class", filepath.Base(p))
 }
 
 func checkProcessorOutput(filename, expected string) error {
