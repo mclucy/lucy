@@ -69,6 +69,20 @@ func (r *Router) LookupInfo(
 	if err := ctx.Err(); err != nil {
 		return upstream.Info{}, nil, err
 	}
+	if len(providers) == 1 {
+		provider := providers[0]
+		info, err := provider.Info(ctx, ref)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return upstream.Info{}, nil, ctxErr
+		}
+		if err != nil && !errors.Is(err, upstream.ErrProjectNotFound) {
+			return upstream.Info{}, []upstream.ProviderError{{
+				Provider: provider.Provider(),
+				Err:      err,
+			}}, err
+		}
+		return info, nil, err
+	}
 	type answer struct {
 		info upstream.Info
 		err  error

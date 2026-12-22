@@ -122,20 +122,21 @@ func actionProjectInfo(
 	request catalog.VersionedRef,
 ) (infoDocument, error) {
 	lock := infoReadLock(root)
-	if lock != nil && request.Provider == catalog.ProviderUnspecified {
+	lookup := request.Ref
+	if lock != nil && lookup.Provider == catalog.ProviderUnspecified {
 		ref, err := lock.LookupReference(request.Name.String(), request.Ecosystem)
 		if err != nil {
 			return nil, infoAmbiguousReferenceFailure(request.Name.String(), err)
 		}
-		request.Provider = ref.Provider
+		lookup.Provider = ref.Provider
 	}
 	providers, err := router.ResolveInfoProviders(
-		request.Ecosystem, request.Provider)
+		request.Ecosystem, lookup.Provider)
 	if err != nil {
 		return nil, infoProviderSelectionFailure(request, err)
 	}
 	projectInfo, providerErrors, fetchErr := router.LookupInfo(
-		ctx, providers, request.Ref)
+		ctx, providers, lookup)
 	if fetchErr != nil {
 		if failure := infoOperationFailure(ctx, fetchErr); failure != nil {
 			return nil, failure
@@ -214,18 +215,25 @@ func infoProviderFailure(
 	}
 	slices.Sort(lines)
 
+	hint := "Check the project reference."
 	if errors.Is(err, upstream.ErrProjectNotFound) {
+		if request.Provider == catalog.ProviderUnspecified {
+			hint = "Check the project name, or pass provider:project to choose a source."
+		}
 		return infoDetail(
 			"project not found: "+name,
-			"Check the project name, or pass provider:project to choose a source.",
+			hint,
 			infoErrorNotFound,
 			err,
 			lines...,
 		)
 	}
+	if request.Provider == catalog.ProviderUnspecified {
+		hint = "Check the project reference, or pass provider:project to choose a source."
+	}
 	return infoDetail(
 		"cannot retrieve information for "+name,
-		"Check the project reference, or pass provider:project to choose a source.",
+		hint,
 		infoErrorProvider,
 		err,
 		lines...,
@@ -237,12 +245,14 @@ func infoProviderSelectionFailure(
 	err error,
 ) error {
 	requested := "automatic"
+	hint := "Pass provider:project to choose a source, for example modrinth:project."
 	if infoProviderUsable(request.Provider) {
 		requested = request.Provider.String()
+		hint = "Check the requested provider."
 	}
 	return infoDetail(
 		"cannot select an information source",
-		"Pass provider:project to choose a source, for example modrinth:project.",
+		hint,
 		infoErrorProviderPick,
 		err,
 		infoClean(err.Error(), infoTextLine),
