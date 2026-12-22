@@ -41,6 +41,8 @@ type DownloadOptions struct {
 	// MaxBytes rejects content larger than this many bytes on a download or a
 	// cache hit. Zero accepts any size.
 	MaxBytes int64
+	// BypassCache downloads fresh bytes without reading or updating the shared cache.
+	BypassCache bool
 }
 
 // ErrDownloadTooLarge reports content beyond a download's MaxBytes limit.
@@ -98,6 +100,10 @@ func (c *Client) CachedDownload(
 	}
 	if opts.FileMode == 0 {
 		opts.FileMode = 0o640
+	}
+	if opts.BypassCache {
+		uncached := New("", Config{}, c.httpClient, c.logger)
+		return uncached.downloadAndCache(ctx, url, requestURL, dir, opts)
 	}
 	hit, cachedReader, cachedFilename, _, err := c.cache().get(url)
 	if err != nil {

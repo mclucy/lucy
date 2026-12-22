@@ -846,10 +846,8 @@ func TestImportDirectURLBypassesRemoteResolver(t *testing.T) {
 	}
 }
 
-// TestImportRemotePackDigestVerifiesCacheHit primes the shared cache with a
-// direct-URL download, which carries no provider digest. The same URL resolved
-// through a remote source must then be checked against the provider digest, even
-// though the cache serves it without verifying.
+// A provider's digest must be checked even when the shared cache already
+// contains the URL's bytes from a download without a provider digest.
 func TestImportRemotePackDigestVerifiesCacheHit(t *testing.T) {
 	data, err := os.ReadFile(writeImportTreeZip(t))
 	if err != nil {
@@ -864,13 +862,17 @@ func TestImportRemotePackDigestVerifiesCacheHit(t *testing.T) {
 	packURL := server.URL + "/files/server.zip"
 	network := newRemoteImportNetwork(t)
 
-	direct := newRemoteImportTestService(t, &fakePackResolver{})
-	if _, err := direct.Import(
+	download, err := network.CachedDownload(
 		t.Context(),
-		ImportOptions{Source: URL{URL: packURL}, Directory: filepath.Join(t.TempDir(), "direct")},
-		network,
-	); err != nil {
-		t.Fatalf("prime cache from direct URL: %v", err)
+		packURL,
+		t.TempDir(),
+		cache.DownloadOptions{Kind: cache.KindArtifact, Filename: "server.zip"},
+	)
+	if err != nil {
+		t.Fatalf("prime cache: %v", err)
+	}
+	if err := download.File.Close(); err != nil {
+		t.Fatal(err)
 	}
 
 	sum := sha512.Sum512(data)

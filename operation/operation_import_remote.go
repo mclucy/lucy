@@ -339,6 +339,7 @@ type importDownload struct {
 	Source    string
 	URL       string
 	Filename  string
+	Direct    bool
 	Algorithm cache.HashAlgorithm
 	Digest    string
 	SHA256    string
@@ -370,6 +371,7 @@ func archiveDownload(source URL, sha256 string) (importDownload, error) {
 		Source:   label,
 		URL:      source.URL,
 		Filename: filename,
+		Direct:   true,
 		SHA256:   sha256,
 	}, nil
 }
@@ -444,6 +446,7 @@ func fetchImportArchive(
 	release := func() { _ = os.RemoveAll(dir) }
 	download, err := network.CachedDownload(ctx, request.URL, dir, cache.DownloadOptions{
 		Kind:          cache.KindArtifact,
+		BypassCache:   request.Direct,
 		ExpectedHash:  request.Digest,
 		HashAlgorithm: request.Algorithm,
 		Filename:      request.Filename,
