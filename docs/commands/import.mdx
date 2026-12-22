@@ -25,7 +25,9 @@ lucy import https://example.org/server.lucy --sha256 "$EXPECTED_SHA256" --direct
 
 Lucy downloads a direct URL again on each invocation. To verify that you restore the same archive you inspected, obtain the expected SHA-256 from a trusted source and pass it to both commands.
 
-Inspection reads the project metadata without installing packages or creating the workspace. It does not prove that the files are safe or that all downloads are available. Only restore projects you trust.
+Inspection reads project metadata without installing packages or creating a workspace. Check the server core's filename and download URL. If `executes_code` is true in the JSON preview, installation can run code before you start the server. Only restore projects you trust.
+
+Import does not scan for credentials. A preview does not verify file contents or download availability.
 
 Restore uses the archived `lucy.yaml` and `lucy-lock.yaml`, restores tracked files and any included worlds or extra files, and installs the locked versions. You may need network access and your own provider credentials. Import does not start the server. Review scripts and configuration, then set local passwords and tokens before starting it.
 

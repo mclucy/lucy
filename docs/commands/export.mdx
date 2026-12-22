@@ -37,15 +37,25 @@ Bare `--world` selects the primary world. Use `=` to select a named world or all
 
 ## Review before sharing
 
-An export is not a full backup. Check the preview for any mutable data you need, such as plugin databases. Stop writers before copying data. To add extra files, use paths relative to `lucy.yaml` and quote globs so your shell does not expand them:
+An export is not a full backup. Lucy omits untracked files at the workspace root by default. Check the preview for any data you need, such as plugin databases. Stop writers before copying data. To add extra files, use paths relative to `lucy.yaml` and quote globs so your shell does not expand them:
 
 ```bash
 lucy export --include 'config/*.toml' --exclude 'config/private.toml' --dry-run
 ```
 
 <Warning>
-  Lucy blocks archive creation when it detects sensitive content. The checks cannot find every secret. Inspect selected revisions, scripts, download URLs, and extra files for credentials and personal data. Never share the entire `.lucy/objects/` directory.
+  Warnings do not block export or remove files. Check selected revisions, scripts, download URLs, and extra files for credentials and personal data even if you see no warnings. Never share the entire `.lucy/objects/` directory.
 </Warning>
+
+Lucy warns about these files when selected:
+
+| Path | When Lucy warns |
+| --- | --- |
+| `server.properties` | Contains an RCON password (`rcon.password`) or `management-server-secret` |
+| `config/paper-global.yml` | Always |
+| `plugins/DiscordSRV/config.yml` | Always |
+| `plugins/floodgate/key.pem` | Always |
+| `banned-ips.json` | Always |
 
 For example, if you track `server.properties`, prepare a separate copy with the RCON password removed. Substitute that copy without changing the live file:
 
@@ -54,7 +64,7 @@ lucy export --replace server.properties=../public.properties --dry-run
 lucy export --replace server.properties=../public.properties -o public.lucy
 ```
 
-Review the archive with `lucy import public.lucy --dry-run`. To inspect it with a Zstandard-capable tar reader, list its entries with `tar --zstd -tf public.lucy`. `index.json` describes the project. Tracked files are under `files/`, and extra files and worlds are under `data/`.
+Preview the project metadata with `lucy import public.lucy --dry-run`. To list the files with a Zstandard-capable tar reader, run `tar --zstd -tf public.lucy`. `index.json` describes the project. Tracked files are under `files/`, and extra files and worlds are under `data/`.
 
 ## Export without Lucy
 
@@ -70,7 +80,7 @@ These archives contain the installed runtime, managed packages, and selected fil
 ## Flags
 
 <ParamField query="--dry-run" type="boolean" default="false">
-  Preview the selection and any warnings or sensitive files without writing an archive.
+  Preview the file selection and warnings without writing an archive.
 </ParamField>
 
 <ParamField query="--output, -o" type="string">
@@ -78,7 +88,7 @@ These archives contain the installed runtime, managed packages, and selected fil
 </ParamField>
 
 <ParamField query="--format" type="string" default="lucy">
-  Choose `lucy`, `zip`, or `tar.gz`.
+  Choose `lucy`, `zip`, or `tar.gz`. Without `--format`, Lucy infers the format from `--output` (`.lucy`, `.zip`, `.tar.gz`, or `.tgz`). For an unknown extension, specify `--format`.
 </ParamField>
 
 <ParamField query="--world" type="string">
@@ -94,7 +104,7 @@ These archives contain the installed runtime, managed packages, and selected fil
 </ParamField>
 
 <ParamField query="--exclude" type="string">
-  Exclude matches by workspace-relative glob. Repeat for more patterns.
+  Exclude files by workspace-relative glob. Repeat for more patterns. Each pattern must match at least one selected file.
 </ParamField>
 
 <ParamField query="--replace" type="string">
