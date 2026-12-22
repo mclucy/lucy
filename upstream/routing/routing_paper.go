@@ -95,9 +95,9 @@ type paperBuild struct {
 
 func (b paperBuild) stability() upstream.BuildStability {
 	switch b.Channel {
-	case "STABLE":
+	case "STABLE", "RECOMMENDED":
 		return upstream.BuildStable
-	case "ALPHA", "BETA", "EXPERIMENTAL":
+	case "ALPHA", "BETA":
 		return upstream.BuildPrerelease
 	default:
 		return upstream.BuildUnknown
@@ -193,7 +193,7 @@ func (r *Router) paperCandidates(
 ) ([]paperBuild, error) {
 	channel := ""
 	if selector == version.Stable {
-		channel = "STABLE"
+		channel = "STABLE,RECOMMENDED"
 	}
 	var builds []paperBuild
 	endpoint := fillBuildsEndpoint("paper", minecraft.String(), channel)
