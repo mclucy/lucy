@@ -212,8 +212,19 @@ func (s *Service) importSource(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, pack := opts.Source.(Pack); pack && opts.DryRun {
-		return nil, errors.New("import --dry-run requires a local Lucy project or a direct archive URL")
+	var projectFlag string
+	switch {
+	case opts.NoInstall && opts.AllowPartial:
+		return nil, errors.New("import --no-install and --allow-partial cannot be used together")
+	case opts.NoInstall:
+		projectFlag = "--no-install"
+	case opts.AllowPartial:
+		projectFlag = "--allow-partial"
+	case opts.DryRun:
+		projectFlag = "--dry-run"
+	}
+	if _, pack := opts.Source.(Pack); pack && projectFlag != "" {
+		return nil, fmt.Errorf("import %s requires a local Lucy project or a direct archive URL", projectFlag)
 	}
 	target := opts.Directory
 	if !opts.DryRun || target != "" {
@@ -223,10 +234,10 @@ func (s *Service) importSource(
 		}
 		target = validated
 	}
-	if !opts.DryRun {
-		if s.registry == nil {
-			return nil, errors.New("server registry is unavailable; cannot record the imported workspace")
-		}
+	if !opts.DryRun && s.registry == nil {
+		return nil, errors.New("server registry is unavailable; cannot record the imported workspace")
+	}
+	if !opts.DryRun && !opts.NoInstall {
 		lease, err := s.install.AcquireArtifactLease()
 		if err != nil {
 			return nil, err
@@ -290,8 +301,8 @@ func (s *Service) importSource(
 		if opts.DryRun {
 			return project.imported, nil
 		}
-	} else if opts.DryRun {
-		return nil, errors.New("import --dry-run requires a Lucy project archive")
+	} else if projectFlag != "" {
+		return nil, fmt.Errorf("import %s requires a Lucy project archive", projectFlag)
 	} else if name == "" {
 		name, err = document.NormalizeName(filepath.Base(target))
 		if err != nil {

@@ -31,6 +31,10 @@ Import does not scan for credentials. A preview does not verify file contents or
 
 Restore uses the archived `lucy.yaml` and `lucy-lock.yaml`, restores tracked files and any included worlds or extra files, and installs the locked versions. You may need network access and your own provider credentials. Import does not start the server. Review scripts and configuration, then set local passwords and tokens before starting it.
 
+To inspect the restored files before installing anything, run `lucy import ./server.lucy --no-install`. Run `lucy install` in the new directory when you're ready.
+
+If a locked package is unavailable, use `lucy import ./server.lucy --allow-partial` to [install the rest](/commands/install#when-a-locked-package-is-unavailable). Check the missing packages before starting the server.
+
 ## Adopt a server archive or modpack
 
 For these sources, import identifies the server and writes `lucy.yaml` and `lucy-lock.yaml` as [`lucy init`](/commands/init) would:
