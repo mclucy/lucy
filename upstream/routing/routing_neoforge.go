@@ -78,7 +78,8 @@ func (r *Router) neoForgeCatalog(
 // minecraftVersionOf inverts the loader version prefix: 21.4.16 belongs to
 // Minecraft 1.21.4, 21.1.66 to 1.21.1, and 26.3.0.98 to 26.3.
 func minecraftVersionOf(loader string) (versionpkg.Version, bool) {
-	if !forgeBuildVersion.MatchString(loader) {
+	// Qualifiers such as +snapshot-1 and +pre-3 target a preview of the game.
+	if strings.Contains(loader, "+") || !forgeBuildVersion.MatchString(loader) {
 		return "", false
 	}
 	base, _, _ := strings.Cut(loader, "-")
