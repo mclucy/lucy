@@ -544,8 +544,7 @@ func requirePinnedArtifact(hashes map[string]string, name string) error {
 // mcdrWrapperOutputs declares the files writeMCDRWrapper stages for an
 // installation with an MCDReforged wrapper. They are not part of the server
 // bootstrap method's contract, so they are classified here by exact path: the
-// generated config is seeded only when the workspace has none, and the
-// launcher script is managed.
+// configuration and permissions are seeded once, and the launcher is managed.
 func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	if resolved == nil || resolved.MCDR == nil {
 		return nil
@@ -554,6 +553,10 @@ func mcdrWrapperOutputs(resolved *document.Lock) map[string]bootstrap.Output {
 	return map[string]bootstrap.Output{
 		filepath.ToSlash(filepath.Join(directory, "config.yml")): {
 			ServerPath: "config.yml",
+			Zone:       bootstrap.ZoneSeed,
+		},
+		filepath.ToSlash(filepath.Join(directory, "permission.yml")): {
+			ServerPath: "permission.yml",
 			Zone:       bootstrap.ZoneSeed,
 		},
 		filepath.ToSlash(filepath.Join(directory, "run-mcdr.sh")): {

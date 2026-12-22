@@ -12,6 +12,15 @@ import (
 
 const mcdrWrapperLauncher = "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec mcdreforged \"$@\"\n"
 
+// MCDReforged before 2.13 requires a permission file and has no --auto-init.
+const mcdrPermissions = `default_level: user
+owner:
+admin:
+helper:
+user:
+guest:
+`
+
 func writeMCDRWrapper(base string, d *document.Lock) error {
 	m := d.MCDR
 	wrapper := filepath.Join(base, m.Directory)
@@ -37,6 +46,9 @@ func writeMCDRWrapper(base string, d *document.Lock) error {
 	if err := os.WriteFile(filepath.Join(wrapper, "config.yml"), data, 0o644); err != nil {
 		return err
 	}
+	if err := os.WriteFile(filepath.Join(wrapper, "permission.yml"), []byte(mcdrPermissions), 0o644); err != nil {
+		return err
+	}
 	return os.WriteFile(
 		filepath.Join(wrapper, "run-mcdr.sh"),
 		[]byte(mcdrWrapperLauncher),
@@ -45,15 +57,17 @@ func writeMCDRWrapper(base string, d *document.Lock) error {
 }
 
 // mcdrWrapperCurrent reports whether the workspace wrapper already matches
-// the launcher and seed the current lock would stage.
+// the launcher and has both user-owned seeds.
 func mcdrWrapperCurrent(root string, d *document.Lock) bool {
 	if d == nil || d.MCDR == nil {
 		return true
 	}
 	directory := filepath.Join(root, filepath.FromSlash(d.MCDR.Directory))
-	configInfo, err := os.Stat(filepath.Join(directory, "config.yml"))
-	if err != nil || !configInfo.Mode().IsRegular() {
-		return false
+	for _, name := range []string{"config.yml", "permission.yml"} {
+		info, err := os.Stat(filepath.Join(directory, name))
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
 	}
 	installed, err := os.ReadFile(filepath.Join(directory, "run-mcdr.sh"))
 	if err != nil {
