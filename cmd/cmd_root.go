@@ -514,7 +514,14 @@ func (r *Runner) renderExecutionError(w io.Writer, err error, framework func()) 
 		return
 	}
 	cli.NewOutput(command, r.invocation, cli.Operation).
-		WriteHumanError(w, err, r.invocation.Logger.FilePath(), framework)
+		WriteHumanError(w, err, r.failureLogPath(err), framework)
+}
+
+func (r *Runner) failureLogPath(err error) string {
+	if cli.IsUsageError(err) {
+		return ""
+	}
+	return r.invocation.Logger.FilePath()
 }
 
 // Close releases the invocation's diagnostics and owned HTTP connections.
@@ -541,7 +548,7 @@ func (r *Runner) WriteError(err error) {
 	}
 	output := cli.NewOutput(command, r.invocation, cli.Operation)
 	output.SetJSONRendering(r.selectedJSON)
-	output.WriteError(err, r.invocation.Logger.FilePath())
+	output.WriteError(err, r.failureLogPath(err))
 }
 
 // JSONSelected reports whether the actual invocation selected machine output.
