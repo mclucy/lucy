@@ -121,10 +121,32 @@ func (r *Router) forgePromotions(
 
 var forgeBuildVersion = regexp.MustCompile(`^\d+(\.\d+)*(-[a-zA-Z0-9._+-]+)?$`)
 
+// Lucy supports the Java 8 LaunchWrapper releases and the later installers
+// that generate launch arguments. The intervening processor-based installers
+// need a different server layout.
+func supportsForgeInstaller(minecraft version.Version) bool {
+	parsed, err := version.ParseVersion(minecraft, version.DialectMinecraft)
+	if err != nil {
+		return false
+	}
+	release, ok := parsed.(*version.MinecraftVersion)
+	if !ok {
+		return false
+	}
+	if release.Post26 || release.Update >= 17 {
+		return true
+	}
+	return release.Update == 7 && release.Hotfix >= 10 ||
+		release.Update >= 8 && release.Update <= 12
+}
+
 func (r *Router) forgeBuilds(
 	ctx context.Context,
 	minecraft version.Version,
 ) (upstream.ServerProductBuilds, error) {
+	if !supportsForgeInstaller(minecraft) {
+		return upstream.ServerProductBuilds{}, nil
+	}
 	catalog, err := r.forgeCatalog(ctx, minecraft)
 	if err != nil || len(catalog.builds) < 2 {
 		return catalog.list(), err

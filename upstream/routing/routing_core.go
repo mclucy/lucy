@@ -246,6 +246,9 @@ func (r *Router) ResolveServerProduct(
 		Product:        req.Product,
 		ProductVersion: req.ProductVersion,
 	}
+	if req.Product == server.ProductForge && req.Repository == "" && !supportsForgeInstaller(req.Minecraft) {
+		return out, fmt.Errorf("Lucy does not support Forge for Minecraft %s", req.Minecraft)
+	}
 	advisory, err := r.javaAdvisory(ctx, req.Minecraft)
 	if err != nil {
 		return out, err
