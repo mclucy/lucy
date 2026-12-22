@@ -406,11 +406,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		key := r.listingKey()
 		list, err := prefetch.list(ctx, key)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("%s:%s: %w", key.provider, r.display, err)
 		}
 		id, err := upstream.CandidateProjectID(key.provider, list)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("%s:%s: %w", key.provider, r.display, err)
 		}
 		if id == "" {
 			ledger.record(r.key, r.display, "", RejectedEmpty{})
@@ -691,7 +691,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					list, err = listCandidates(r, prior)
 					if err != nil {
 						if r.origin == originManifest {
-							return stop(err)
+							return stop(fmt.Errorf("%s:%s: %w", r.key.provider, r.display, err))
 						}
 						return hardFail(err)
 					}
