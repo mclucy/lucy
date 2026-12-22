@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-
-	"github.com/mclucy/lucy/internal/importpack"
 )
 
 // ExportResult reports the reviewed plan and the number of archive bytes
@@ -73,15 +71,11 @@ type exportOutput struct {
 	ctx     context.Context
 	dst     io.Writer
 	written int64
-	limit   int64
 }
 
 func (w *exportOutput) Write(p []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
-	}
-	if w.limit > 0 && int64(len(p)) > w.limit-w.written {
-		return 0, fmt.Errorf("compressed project exceeds the %d byte import limit", w.limit)
 	}
 	// Do not expose unused capacity from another export's encoder buffer.
 	n, err := w.dst.Write(p[:len(p):len(p)])
@@ -141,7 +135,6 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 			return enc, nil
 		})
 	case "lucy":
-		out.limit = importpack.MaxSourceBytes
 		enc, err := acquireProjectEncoder(out)
 		if err != nil {
 			return err

@@ -186,9 +186,6 @@ func trackedExportEntry(
 		if !info.Mode().IsRegular() {
 			return e, fmt.Errorf("expected a regular file, not a symlink or special file")
 		}
-		if opts.Format == "lucy" && info.Size() > projectMaxFileBytes {
-			return e, fmt.Errorf("file exceeds the project size limit")
-		}
 		hash, err := hashExportEntry(ctx, root, e, buf)
 		e.hash = hash
 		return e, err

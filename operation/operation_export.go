@@ -260,9 +260,6 @@ func (p *ExportPlan) prepareEntries(
 ) error {
 	native := p.Format == "lucy"
 	if native {
-		if len(p.entries)+2 > projectMaxEntries {
-			return fmt.Errorf("project exceeds the limit of %d entries", projectMaxEntries)
-		}
 		declaration, err := manifest.CanonicalBytes()
 		if err != nil {
 			return err
@@ -310,8 +307,8 @@ func (p *ExportPlan) prepareEntries(
 		name := e.path
 		size := e.size()
 		if native {
-			if len(name) > projectMaxPathBytes || size > projectMaxFileBytes || size > projectMaxBytes-p.Bytes {
-				return fmt.Errorf("entry %q exceeds project path or size limits", name)
+			if len(name) > projectMaxPathBytes {
+				return fmt.Errorf("entry %q exceeds the project path limit", name)
 			}
 			_, name, _ = strings.Cut(name, "/")
 		}

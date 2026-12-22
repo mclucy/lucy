@@ -39,7 +39,7 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 		return err
 	}
 	a.payloadBytes = a.index.Bytes - int64(len(a.manifest)+len(a.lock))
-	if a.payloadBytes > int64(a.index.Entries-2)*projectMaxFileBytes {
+	if a.index.Entries == 2 && a.payloadBytes != 0 {
 		return errors.New("impossible file sizes in Lucy project index")
 	}
 	manifest, lock := new(document.Manifest), new(document.Lock)

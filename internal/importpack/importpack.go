@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -159,17 +160,10 @@ func (r Rejection) String() string {
 	return rejectionLabels[r-1]
 }
 
-// Fixed import limits. A source beyond one of them is rejected before any
-// file past the limit is written.
 const (
-	// MaxSourceBytes is the largest archive an import accepts.
-	MaxSourceBytes    int64 = 4 << 30
-	maxExtractedBytes int64 = 8 << 30
-	maxFileBytes      int64 = 2 << 30
-	maxEntries              = 50000
-	maxPathBytes            = 1024
-	maxPathDepth            = 32
-	maxMetadataBytes  int64 = 16 << 20
+	maxPathBytes           = 1024
+	maxPathDepth           = 32
+	maxMetadataBytes int64 = 16 << 20
 )
 
 var (
@@ -214,11 +208,8 @@ func newLayout(items []*item, skipped []string) (*layout, error) {
 		if it.dir {
 			continue
 		}
-		if it.size > maxFileBytes {
-			return nil, limitError(
-				"%s is %d bytes, above the %d byte file limit",
-				it.rel, it.size, maxFileBytes,
-			)
+		if it.size > math.MaxInt64-lay.result.Bytes {
+			return nil, errors.New("server file sizes overflow the byte count")
 		}
 		lay.result.ServerFiles++
 		lay.result.Bytes += it.size
@@ -228,12 +219,6 @@ func newLayout(items []*item, skipped []string) (*layout, error) {
 		if it.download != nil {
 			lay.downloads++
 		}
-	}
-	if lay.result.Bytes > maxExtractedBytes {
-		return nil, limitError(
-			"server files total %d bytes, above the %d byte limit",
-			lay.result.Bytes, maxExtractedBytes,
-		)
 	}
 	lay.result.SkippedClient = len(skipped)
 	return lay, nil

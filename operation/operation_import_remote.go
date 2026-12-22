@@ -451,7 +451,6 @@ func fetchImportArchive(
 		HashAlgorithm: request.Algorithm,
 		Filename:      request.Filename,
 		FileMode:      0o600,
-		MaxBytes:      importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
 			progress.Report(importpack.FileStarted{Name: request.Filename, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {

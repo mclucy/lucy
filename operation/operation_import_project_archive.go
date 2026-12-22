@@ -24,11 +24,8 @@ import (
 )
 
 const (
-	projectMaxEntries             = 50000
-	projectMaxBytes         int64 = 8 << 30
-	projectMaxFileBytes     int64 = 2 << 30
-	projectMaxPathBytes           = 1024
-	projectMaxMetadataBytes       = 2 << 20
+	projectMaxPathBytes     = 1024
+	projectMaxMetadataBytes = 2 << 20
 )
 
 // projectFrame exposes exactly one checksummed frame. A zstd decoder normally
@@ -93,7 +90,7 @@ func openProjectArchive(ctx context.Context, filename, source string) (*projectA
 	if err != nil {
 		return nil, err
 	}
-	src := bufio.NewReader(io.LimitReader(file, importpack.MaxSourceBytes+1))
+	src := bufio.NewReader(file)
 	prefix, err := src.Peek(zstd.HeaderMaxSize)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, errors.Join(err, file.Close())
@@ -104,13 +101,6 @@ func openProjectArchive(ctx context.Context, filename, source string) (*projectA
 			mismatch = errors.New("invalid .lucy archive: expected a Zstandard project frame")
 		}
 		return nil, errors.Join(mismatch, file.Close())
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return nil, errors.Join(err, file.Close())
-	}
-	if info.Size() > importpack.MaxSourceBytes {
-		return nil, errors.Join(errors.New("Lucy project archive exceeds the source size limit"), file.Close())
 	}
 	var header zstd.Header
 	if err := header.Decode(prefix); err != nil {
@@ -150,7 +140,8 @@ func (a *projectArchive) next(limit int64) (*tar.Header, error) {
 		return nil, fmt.Errorf("unsupported tar header for %q", h.Name)
 	}
 	for key := range h.PAXRecords {
-		if key != "path" {
+		// PAX records carry paths and sizes that do not fit in USTAR.
+		if key != "path" && key != "size" {
 			return nil, fmt.Errorf("unsupported tar attribute %q for %q", key, h.Name)
 		}
 	}
@@ -190,8 +181,8 @@ func (a *projectArchive) readIndex() error {
 	if i.Format != "lucy" || i.Worlds == nil {
 		return errors.New("invalid Lucy project index")
 	}
-	if i.Entries < 2 || i.Entries > projectMaxEntries || i.Bytes <= 0 || i.Bytes > projectMaxBytes {
-		return errors.New("Lucy project index exceeds archive limits")
+	if i.Entries < 2 || i.Bytes <= 0 {
+		return errors.New("invalid entry or byte count in Lucy project index")
 	}
 	if i.Tracked < 0 || i.Tracked > i.Entries-2 || len(i.Worlds) > i.Entries-2 {
 		return errors.New("invalid file counts in Lucy project index")
@@ -298,7 +289,7 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 			return nil, err
 		}
 	}
-	tracked := make(map[string]string, a.index.Tracked)
+	tracked := make(map[string]string, len(a.imported.Lock.Files))
 	for _, file := range a.imported.Lock.Files {
 		tracked[file.Path] = file.Hash()
 	}
@@ -310,14 +301,15 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 		}
 		defer func() { resultErr = errors.Join(resultErr, store.Close()) }()
 	}
-	names = make([]string, 0, a.index.Entries)
-	names = append(names, document.ManifestFilename, document.LockFilename)
+	// Keep actual paths for the post-install ownership check. The declared
+	// entry count is untrusted and must not determine the allocation.
+	names = []string{document.ManifestFilename, document.LockFilename}
 	remaining := a.payloadBytes
 	for range a.index.Entries - 2 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		h, err := a.next(min(remaining, projectMaxFileBytes))
+		h, err := a.next(remaining)
 		if err != nil {
 			return nil, err
 		}

@@ -6,12 +6,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,16 +44,13 @@ func (tarGzipContainer) isContainer() {}
 func (zipContainer) label() string     { return "zip" }
 func (tarGzipContainer) label() string { return "tar.gz" }
 
-// archive is an opened source container whose entries passed the safety and
-// limit checks of scan.
+// archive is an opened source container whose entries passed the safety checks.
 type archive struct {
 	path      string
 	stem      string
 	container container
 	file      *os.File
 	entries   []entry
-	// budget bounds the body bytes a tar scan may drain before it rejects.
-	budget int64
 }
 
 // entry is one file or directory of a source. name keeps any wrapper
@@ -123,7 +120,6 @@ func materialize(
 		return nil, err
 	}
 	result := &lay.result
-	result.Bytes = m.budget.total()
 	if result.Overrides > 0 {
 		result.overridePaths = make(map[string]struct{}, result.Overrides)
 		for _, item := range lay.items {
@@ -143,7 +139,7 @@ func openArchive(ctx context.Context, path string) (*archive, error) {
 	}
 	base := filepath.Base(path)
 	lower := strings.ToLower(base)
-	a := &archive{path: path, budget: maxExtractedBytes}
+	a := &archive{path: path}
 	var suffix string
 	switch {
 	case strings.HasSuffix(lower, ".tar.gz"):
@@ -176,12 +172,6 @@ func (a *archive) open(ctx context.Context) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", a.path)
 	}
-	if info.Size() > MaxSourceBytes {
-		return limitError(
-			"%s is %d bytes, above the %d byte source limit",
-			a.path, info.Size(), MaxSourceBytes,
-		)
-	}
 	magic := make([]byte, 4)
 	n, _ := io.ReadFull(a.file, magic)
 	magic = magic[:n]
@@ -210,11 +200,6 @@ func (a *archive) open(ctx context.Context) error {
 		return err
 	}
 	if _, isZip := a.container.(zipContainer); isZip {
-		// The archive reader allocates one structure per entry the central
-		// directory declares, so the entry limit applies before it parses.
-		if count, ok := zipEntryCount(a.file, info.Size()); ok && count > maxEntries {
-			return limitError("archive has more than %d entries", maxEntries)
-		}
 		reader, err := zip.NewReader(a.file, info.Size())
 		if err != nil {
 			return fmt.Errorf("read zip archive %s: %w", a.path, err)
@@ -241,56 +226,6 @@ func (a *archive) matchesMagic(magic []byte) bool {
 		return isGzipMagic(magic)
 	}
 	return false
-}
-
-// zipEntryCount reports how many entries a zip central directory declares.
-// The end record holds the count unless the archive is too large for it, in
-// which case the ZIP64 record holds it. A directory this scan cannot read
-// reports false, leaving the archive reader to describe the input.
-func zipEntryCount(file *os.File, size int64) (uint64, bool) {
-	const (
-		endRecordSize   = 22
-		maxCommentSize  = 0xffff
-		zip64LocatorMax = 20
-		zip64RecordSize = 56
-		endRecordSig    = 0x06054b50
-		zip64LocatorSig = 0x07064b50
-		zip64RecordSig  = 0x06064b50
-	)
-	tailSize := min(size, int64(endRecordSize+maxCommentSize))
-	if tailSize < endRecordSize {
-		return 0, false
-	}
-	tail := make([]byte, tailSize)
-	if _, err := file.ReadAt(tail, size-tailSize); err != nil {
-		return 0, false
-	}
-	position := bytes.LastIndex(tail, []byte("PK\x05\x06"))
-	if position < 0 || len(tail)-position < endRecordSize {
-		return 0, false
-	}
-	record := tail[position:]
-	if binary.LittleEndian.Uint32(record) != endRecordSig {
-		return 0, false
-	}
-	entries := uint64(binary.LittleEndian.Uint16(record[10:12]))
-	locatorStart := position - zip64LocatorMax
-	if locatorStart < 0 {
-		return entries, true
-	}
-	locator := tail[locatorStart:]
-	if binary.LittleEndian.Uint32(locator) != zip64LocatorSig {
-		return entries, true
-	}
-	counted := make([]byte, zip64RecordSize)
-	offset := binary.LittleEndian.Uint64(locator[8:16])
-	if _, err := file.ReadAt(counted, int64(offset)); err != nil {
-		return entries, true
-	}
-	if binary.LittleEndian.Uint32(counted) != zip64RecordSig {
-		return entries, true
-	}
-	return binary.LittleEndian.Uint64(counted[32:40]), true
 }
 
 // scan validates every entry name and removes a single wrapper directory.
@@ -445,9 +380,6 @@ func (a *archive) visitZip(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if i >= maxEntries {
-			return limitError("archive has more than %d entries", maxEntries)
-		}
 		mode := f.Mode()
 		dir := mode.IsDir() || strings.HasSuffix(f.Name, "/")
 		if mode.Type()&^fs.ModeDir != 0 {
@@ -458,11 +390,8 @@ func (a *archive) visitZip(
 		}
 		e := entry{ordinal: i, name: f.Name, dir: dir, exec: mode.Perm()&0o111 != 0}
 		if !dir {
-			if f.UncompressedSize64 > uint64(maxFileBytes) {
-				return limitError(
-					"%q is %d bytes, above the %d byte file limit",
-					f.Name, f.UncompressedSize64, maxFileBytes,
-				)
+			if f.UncompressedSize64 > math.MaxInt64 {
+				return fmt.Errorf("%q: uncompressed size overflows the byte count", f.Name)
 			}
 			e.size = int64(f.UncompressedSize64)
 		}
@@ -495,10 +424,6 @@ func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	ordinal := 0
-	// declared sums regular-file header sizes. It is checked after each header
-	// and before tr.Next drains that entry's body, so the scan drains at most
-	// budget bytes of bodies.
-	var declared int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -517,15 +442,8 @@ func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
 		case tar.TypeDir:
 			e.dir = true
 		case tar.TypeReg, '\x00':
-			if hdr.Size < 0 || hdr.Size > maxFileBytes {
-				return limitError(
-					"%q is %d bytes, above the %d byte file limit",
-					hdr.Name, hdr.Size, maxFileBytes,
-				)
-			}
-			declared += hdr.Size
-			if declared > a.budget {
-				return limitError("%s declares more than %d extracted bytes", a.path, a.budget)
+			if hdr.Size < 0 {
+				return fmt.Errorf("%q: negative tar entry size", hdr.Name)
 			}
 			e.size = hdr.Size
 		default:
@@ -533,9 +451,6 @@ func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
 				"%w: %q has special type %q; links, devices, and FIFOs are rejected",
 				ErrUnsafeEntry, hdr.Name, hdr.Typeflag,
 			)
-		}
-		if ordinal >= maxEntries {
-			return limitError("archive has more than %d entries", maxEntries)
 		}
 		var body io.Reader
 		if read && !e.dir {
@@ -595,6 +510,9 @@ func (a *archive) extract(
 			it, ok := wanted[e.ordinal]
 			if !ok {
 				return nil
+			}
+			if e.dir || e.size != it.size {
+				return fmt.Errorf("%s changed between scans: %s", a.path, it.rel)
 			}
 			found++
 			return write(ctx, it, body)
@@ -847,7 +765,6 @@ type materializer struct {
 	network    *cache.Client
 	progress   Progress
 	progressMu sync.Mutex
-	budget     *byteBudget
 }
 
 func newMaterializer(
@@ -886,7 +803,6 @@ func newMaterializer(
 		root:     root,
 		network:  network,
 		progress: progress,
-		budget:   &byteBudget{left: maxExtractedBytes},
 	}, nil
 }
 
@@ -977,9 +893,12 @@ func (m *materializer) writeFile(ctx context.Context, it *item, body io.Reader) 
 	if err != nil {
 		return fmt.Errorf("create %s: %w", it.rel, err)
 	}
-	_, copyErr := io.Copy(file, newChargedReader(ctx, body, m.budget))
+	n, copyErr := io.Copy(file, ctxReader{ctx: ctx, r: body})
 	if err := errors.Join(copyErr, file.Chmod(it.mode), file.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", it.rel, err)
+	}
+	if n != it.size {
+		return fmt.Errorf("write %s: expected %d bytes, got %d", it.rel, it.size, n)
 	}
 	return nil
 }
@@ -1002,68 +921,4 @@ func (m *materializer) ensureStage() error {
 		m.stage = stage
 	}
 	return nil
-}
-
-// byteBudget bounds the bytes the destination retains across all sources.
-type byteBudget struct {
-	mu   sync.Mutex
-	left int64
-	used int64
-}
-
-func (b *byteBudget) spend(n int64) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if n > b.left {
-		return limitError("extraction exceeds the %d byte limit", maxExtractedBytes)
-	}
-	b.left -= n
-	b.used += n
-	return nil
-}
-
-// remaining reports the bytes still available. Transfers in flight do not
-// debit the budget, so a failing attempt never shrinks another attempt.
-func (b *byteBudget) remaining() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.left
-}
-
-func (b *byteBudget) total() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.used
-}
-
-// chargedReader debits every byte it returns from the budget before the
-// caller can write it, and fails on the first byte beyond a file limit.
-type chargedReader struct {
-	ctx    context.Context
-	r      io.Reader
-	budget *byteBudget
-	read   int64
-}
-
-func newChargedReader(ctx context.Context, r io.Reader, budget *byteBudget) *chargedReader {
-	return &chargedReader{ctx: ctx, r: r, budget: budget}
-}
-
-func (c *chargedReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := c.r.Read(p)
-	if n == 0 {
-		return 0, err
-	}
-	n64 := int64(n)
-	if c.read+n64 > maxFileBytes {
-		return 0, limitError("file exceeds the %d byte file limit", maxFileBytes)
-	}
-	if spendErr := c.budget.spend(n64); spendErr != nil {
-		return 0, spendErr
-	}
-	c.read += n64
-	return n, err
 }
