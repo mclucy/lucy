@@ -51,7 +51,7 @@ func (p *Provider) getProject(
 	if err != nil {
 		return nil, err
 	}
-	if project.Namespace.Slug != raw {
+	if !strings.EqualFold(project.Namespace.Slug, raw) {
 		return nil, upstream.ErrProjectNotFound
 	}
 	return project, nil
@@ -67,7 +67,8 @@ func (p *Provider) getProjectByRef(
 	}
 	// Hangar resolves the slug even when the owner segment is wrong, so the
 	// response must be checked before it becomes a stable identity.
-	if project.ProjectRef() != ref {
+	if !strings.EqualFold(project.Namespace.Owner, ref.Owner) ||
+		!strings.EqualFold(project.Namespace.Slug, ref.Slug) {
 		return nil, upstream.ErrProjectNotFound
 	}
 	return project, nil
