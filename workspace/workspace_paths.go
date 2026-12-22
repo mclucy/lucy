@@ -80,6 +80,14 @@ func (ws *Workspace) SaveDir() string {
 // Minecraft defaults to world when the key is absent. An explicit empty
 // value would select the whole server directory and is unsafe.
 func LevelName(data []byte) (string, error) {
+	name, err := parseLevelName(data)
+	if err != nil {
+		return "", err
+	}
+	return validateLevelName(name)
+}
+
+func parseLevelName(data []byte) (string, error) {
 	properties, err := javaproperties.Parse(string(data))
 	if err != nil {
 		return "", fmt.Errorf("parse server.properties: %w", err)
@@ -88,6 +96,10 @@ func LevelName(data []byte) (string, error) {
 	if !ok {
 		return "world", nil
 	}
+	return name, nil
+}
+
+func validateLevelName(name string) (string, error) {
 	if !validWorldName(name) {
 		return "", errors.New("unsafe level-name in server.properties: expected a server-relative save directory")
 	}
@@ -114,6 +126,14 @@ func serverLevelName(root *os.Root) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	name, err := readLevelName(f)
+	if err != nil {
+		return "", err
+	}
+	return validateLevelName(name)
+}
+
+func readLevelName(f io.Reader) (string, error) {
 	const limit = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
@@ -122,5 +142,5 @@ func serverLevelName(root *os.Root) (string, error) {
 	if len(data) > limit {
 		return "", errors.New("server.properties exceeds 1 MiB")
 	}
-	return LevelName(data)
+	return parseLevelName(data)
 }

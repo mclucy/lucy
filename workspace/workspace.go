@@ -263,11 +263,11 @@ func (ws *Workspace) Runtime() *discovery.Selected {
 }
 
 // Running reports observed session locks for the selected runtime. It returns
-// false if activity cannot be determined. Use Worlds for per-save probe errors.
+// false if activity cannot be determined. Use CheckRunningAt for guard errors.
 func (ws *Workspace) Running() bool {
 	if ws == nil || ws.Runtime() == nil {
 		return false
 	}
-	_, running, err := scanWorlds(context.Background(), ws.ServerDir)
+	running, err := serverRunning(ws.ServerDir)
 	return err == nil && running
 }

@@ -343,7 +343,9 @@ func TestRecoveryWaitsForDeclaredRunningServer(t *testing.T) {
 	requireTransaction(t, file.Close())
 	requireTransaction(t, os.WriteFile(filepath.Join(native, "server.properties"), []byte("level-name=world\n"), 0o600))
 	stopWorld := startTransactionProcess(t, root, "hold-world")
-	if !workspace.RunningAt(native) {
+	running, err := workspace.CheckRunningAt(native)
+	requireTransaction(t, err)
+	if !running {
 		t.Fatal("fixture did not expose a live native session lock")
 	}
 	before := snapshotTransactionFiles(t, root)

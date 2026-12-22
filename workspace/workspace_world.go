@@ -33,51 +33,44 @@ func (ws *Workspace) Worlds(ctx context.Context) ([]World, error) {
 // region data. A world must have a level.dat file. If a session lock cannot
 // be checked, discovery fails rather than reporting an idle world.
 func DiscoverWorlds(ctx context.Context, serverDir string) ([]World, error) {
-	worlds, _, err := scanWorlds(ctx, serverDir)
-	return worlds, err
-}
-
-// A server acquires session.lock before writing its first level.dat. Report
-// that activity to guards without offering an unfinished save for export.
-func scanWorlds(ctx context.Context, serverDir string) ([]World, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	root, err := openWorldRoot(serverDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer root.Close()
 	primary, err := serverLevelName(root)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	exists, err := worldDirectory(root, primary)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	scan := worldScan{root: root, primary: primary, claimed: make(map[string]string)}
 	if exists {
 		if err := scan.inspect(primary); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	if err := scan.siblings(ctx, "."); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if parent := path.Dir(primary); parent != "." {
 		if ok, err := worldDirectory(root, parent); err != nil {
-			return nil, false, err
+			return nil, err
 		} else if ok {
 			if err := scan.siblings(ctx, parent); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
 	}
-	return scan.worlds, scan.running, nil
+	return scan.worlds, nil
 }
 
 type worldScan struct {
@@ -85,7 +78,6 @@ type worldScan struct {
 	primary string
 	claimed map[string]string
 	worlds  []World
-	running bool
 }
 
 func (s *worldScan) siblings(ctx context.Context, parent string) error {
@@ -117,7 +109,7 @@ func (s *worldScan) inspect(name string) error {
 	if err != nil {
 		return err
 	}
-	if !generated && name != s.primary {
+	if !generated {
 		return nil
 	}
 	if !validWorldName(name) {
@@ -126,10 +118,6 @@ func (s *worldScan) inspect(name string) error {
 	running, err := worldRunning(s.root, name)
 	if err != nil {
 		return err
-	}
-	s.running = s.running || running
-	if !generated {
-		return nil
 	}
 	world := World{
 		Name:        name,
@@ -188,7 +176,6 @@ func (s *worldScan) inspect(name string) error {
 		}
 		s.claimed[key] = dir
 	}
-	s.running = s.running || world.Running
 	s.worlds = append(s.worlds, world)
 	return nil
 }
@@ -196,14 +183,6 @@ func (s *worldScan) inspect(name string) error {
 func openWorldRoot(serverDir string) (*os.Root, error) {
 	if serverDir == "" {
 		return nil, errors.New("missing server directory")
-	}
-	serverDir = filepath.Clean(serverDir)
-	info, err := os.Lstat(serverDir)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("expected server directory, not a file or symlink: %s", serverDir)
 	}
 	return os.OpenRoot(serverDir)
 }

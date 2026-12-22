@@ -222,9 +222,6 @@ func newLiveStatusDocument(
 }
 
 func statusObservedActivity(observed *workspace.Workspace, worlds []workspace.World) string {
-	if worlds == nil {
-		return statusActivityUnknown
-	}
 	for _, world := range worlds {
 		if !world.Primary {
 			continue
@@ -234,8 +231,12 @@ func statusObservedActivity(observed *workspace.Workspace, worlds []workspace.Wo
 		}
 		return statusActivityStopped
 	}
-	// A new server can hold the primary session lock before its first save.
-	if observed.Running() {
+	// A listing can fail even when the primary lock is readable.
+	running, err := workspace.CheckRunningAt(observed.ServerDir)
+	if err != nil {
+		return statusActivityUnknown
+	}
+	if running {
 		return statusActivityRunning
 	}
 	return statusActivityStopped
