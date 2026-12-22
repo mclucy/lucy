@@ -18,13 +18,9 @@ func (s *Service) runtime(
 	ctx context.Context,
 	root string,
 	manifest *document.Manifest,
-	required bool,
 ) (*document.Lock, javaruntime.Runtime, error) {
 	locked, err := document.LockFile(root).Read()
 	if errors.Is(err, os.ErrNotExist) {
-		if !required {
-			return nil, javaruntime.Runtime{}, nil
-		}
 		if manifest == nil {
 			return nil, javaruntime.Runtime{}, fmt.Errorf(
 				"no %s or %s in %s; run lucy init to adopt this server, or use lucy --server <name> run for a registered one",
@@ -46,12 +42,9 @@ func (s *Service) runtime(
 			return nil, javaruntime.Runtime{}, err
 		}
 		if fingerprint != locked.ManifestFingerprint {
-			if required {
-				return nil, javaruntime.Runtime{}, fmt.Errorf(
-					"%s is out of date; run lucy install before starting the server", document.LockFilename,
-				)
-			}
-			return nil, javaruntime.Runtime{}, nil
+			return nil, javaruntime.Runtime{}, fmt.Errorf(
+				"%s is out of date; run lucy install before starting the server", document.LockFilename,
+			)
 		}
 	}
 	check, err := s.checkJava(ctx, root, locked)
@@ -59,16 +52,10 @@ func (s *Service) runtime(
 		return nil, javaruntime.Runtime{}, ctx.Err()
 	}
 	if err != nil {
-		if !required && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			return nil, javaruntime.Runtime{}, nil
-		}
 		return nil, javaruntime.Runtime{}, fmt.Errorf("select Java: %w", err)
 	}
 	if !check.Satisfied() {
-		if required {
-			return nil, javaruntime.Runtime{}, javaError(locked, check)
-		}
-		return nil, javaruntime.Runtime{}, nil
+		return nil, javaruntime.Runtime{}, javaError(locked, check)
 	}
 	selected, _ := check.Selected()
 	return locked, selected, nil
@@ -78,23 +65,13 @@ func (s *Service) runtime(
 // runtime satisfies conflicting requirements, so only a manifest change helps.
 func javaError(locked *document.Lock, check javaruntime.Check) error {
 	requirement := javaruntime.RequirementOf(locked, nil)
+	problems := strings.Join(check.Problems(), "; ")
 	if _, compatible := requirement.Lowest(); !compatible {
+		hint := "resolve the conflicting requirements in lucy.yaml, then run lucy install"
 		if requirement.Version != 0 && requirement.Version < requirement.Advisory {
-			return fmt.Errorf(
-				"cannot start the server: Minecraft %s requires Java %d or newer, but lucy.yaml pins Java %d; "+
-					"run lucy java use auto, then lucy install",
-				locked.Server.Minecraft, requirement.Advisory, requirement.Version,
-			)
+			hint = "run lucy java use auto, then lucy install"
 		}
-		sources := make([]string, len(requirement.Constraints))
-		for i, constraint := range requirement.Constraints {
-			sources[i] = constraint.Source() + " (" + constraint.Expression() + ")"
-		}
-		return fmt.Errorf(
-			"cannot start the server: no Java version meets every requirement: %s; "+
-				"resolve the conflicting requirements in lucy.yaml, then run lucy install",
-			strings.Join(sources, ", "),
-		)
+		return fmt.Errorf("cannot start the server: %s; %s", problems, hint)
 	}
 	target := check.Target()
 	build := fmt.Sprintf("Java %d", target.Major)
@@ -107,5 +84,5 @@ func javaError(locked *document.Lock, check javaruntime.Check) error {
 		hint = "select a compatible " + build + " home with lucy config set java.home <home> " +
 			"or clear the override with lucy config set java.home ''"
 	}
-	return fmt.Errorf("cannot start the server: %s; %s", strings.Join(check.Problems(), "; "), hint)
+	return fmt.Errorf("cannot start the server: %s; %s", problems, hint)
 }

@@ -8,8 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/workspaceguard"
@@ -78,15 +81,26 @@ func (s *Service) plan(ctx context.Context, root, name string, options RunOption
 		declared = manifest.Scripts[name]
 	}
 	if !isRun && declared.Command == "" {
-		return nil, fmt.Errorf("unknown script %q: check the scripts section of %s", name, document.ManifestFilename)
+		problem := "a script name is required"
+		if name != "" {
+			problem = fmt.Sprintf("unknown script %q", name)
+		}
+		if manifest == nil {
+			return nil, fmt.Errorf("%s: no %s in %s", problem, document.ManifestFilename, root)
+		}
+		if len(manifest.Scripts) == 0 {
+			return nil, fmt.Errorf("%s: no scripts declared in %s", problem, document.ManifestFilename)
+		}
+		names := slices.Sorted(maps.Keys(manifest.Scripts))
+		return nil, fmt.Errorf("%s; declared scripts: %s", problem, strings.Join(names, ", "))
 	}
 	if isRun || declared.Offline {
 		if err := workspaceguard.CheckInactive(root, "running script "+name); err != nil {
 			return nil, err
 		}
 	}
-	locked, java, err := s.runtime(ctx, root, manifest, isRun)
-	if err != nil {
+	locked, java, err := s.runtime(ctx, root, manifest)
+	if err != nil && (isRun || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return nil, err
 	}
 	var plan *Plan
