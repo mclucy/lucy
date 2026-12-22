@@ -51,7 +51,15 @@ func NewExecCommand(
 			if len(args) != 0 {
 				name = args[0]
 			}
-			return scripts.Plan(ctx, inv.Directory, name)
+			plan, err := scripts.Plan(ctx, inv.Directory, name)
+			if _, ok := errors.AsType[*script.NameError](err); ok {
+				return nil, &report.Detail{
+					Title: err.Error(),
+					Code:  CodeInvalidInvocation,
+					Cause: err,
+				}
+			}
+			return plan, err
 		},
 	)
 }
