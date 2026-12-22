@@ -62,14 +62,19 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 		return fmt.Errorf("invalid workspace name: %w; use --name", err)
 	}
 	a.imported = &Imported{
-		Workspace:       opts.Directory,
-		Source:          source,
-		Format:          "lucy",
-		Name:            name,
-		ServerFiles:     a.index.Entries - 2,
-		Minecraft:       string(lock.Server.Minecraft),
-		Product:         string(lock.Server.Product),
-		CoreVersion:     string(lock.Server.CoreVersion),
+		Workspace:   opts.Directory,
+		Source:      source,
+		Format:      "lucy",
+		Name:        name,
+		ServerFiles: a.index.Entries - 2,
+		Minecraft:   string(lock.Server.Minecraft),
+		Product:     string(lock.Server.Product),
+		CoreVersion: string(lock.Server.CoreVersion),
+		Core: &ImportCore{
+			Filename:     lock.Server.Artifact.Filename,
+			URL:          lock.Server.Artifact.URL,
+			ExecutesCode: bootstrap.ExecutesCode(lock.Server.Bootstrap),
+		},
 		ManagedPackages: len(lock.Packages),
 		DryRun:          opts.DryRun,
 		Worlds:          a.index.Worlds,
@@ -186,6 +191,9 @@ func validateProjectArtifact(artifact *catalog.Artifact) error {
 		return err
 	}
 	if artifact.URL != "" {
+		if !printableProjectText(artifact.URL) {
+			return fmt.Errorf("non-printable characters in download URL for locked artifact %q", name)
+		}
 		address, err := url.Parse(artifact.URL)
 		if err != nil || address.Host == "" || (address.Scheme != "https" && address.Scheme != "http") {
 			return fmt.Errorf("invalid download URL for locked artifact %q", name)
@@ -266,16 +274,16 @@ func (s *Service) restoreProject(
 	ctx context.Context,
 	stage string,
 	archive *projectArchive,
-	trace *install.Trace,
+	opts ImportOptions,
 ) error {
 	started := time.Now()
-	trace.ReportPhaseStarted(importFilesPhase)
+	opts.Trace.ReportPhaseStarted(importFilesPhase)
 	names, err := archive.extract(ctx, stage)
 	if err != nil {
 		return fmt.Errorf("extract Lucy project: %w", err)
 	}
 	result := archive.imported
-	trace.ReportPhase(install.PhaseInfo{
+	opts.Trace.ReportPhase(install.PhaseInfo{
 		Name:    importFilesPhase,
 		Elapsed: time.Since(started),
 		Count:   result.ServerFiles,
@@ -287,12 +295,17 @@ func (s *Service) restoreProject(
 	mode := install.Converge{
 		Manifest:     result.Manifest,
 		Previous:     result.Lock,
-		Trace:        trace,
+		Trace:        opts.Trace,
 		Locking:      install.LockedRefused,
 		Registration: install.Unregistered,
 	}
 	if err := pinWorkspaceDocuments(&mode.Basis, result.Manifest, result.Lock); err != nil {
 		return err
+	}
+	if opts.BeforeInstall != nil {
+		if err := opts.BeforeInstall(*result.Core); err != nil {
+			return err
+		}
 	}
 	installed, err := s.install.Sync(ctx, stage, mode)
 	if err != nil {

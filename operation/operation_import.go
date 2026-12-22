@@ -327,12 +327,7 @@ func (s *Service) importSource(
 		return nil, fmt.Errorf("create import staging directory: %w", err)
 	}
 	if project != nil {
-		if err := s.restoreProject(
-			ctx,
-			stage,
-			project,
-			opts.Trace,
-		); err != nil {
+		if err := s.restoreProject(ctx, stage, project, opts); err != nil {
 			return nil, err
 		}
 		published, err = s.publishImported(stage, project.imported)

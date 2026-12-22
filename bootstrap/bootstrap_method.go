@@ -54,6 +54,8 @@ type methodContract struct {
 	// installer lists the arguments of the native installer entry point. It
 	// is nil when the method runs no installer tool.
 	installer []string
+	// executesCode includes patchers and installer processors run during preparation.
+	executesCode bool
 }
 
 // core: path of the core artifact, empty when the method keeps no copy.
@@ -127,10 +129,11 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 		exact:  []OutputSpec{managed("server.jar")},
 	},
 	serverpkg.BootstrapMethodPaperclip: {
-		launch: Launch{Command: "java -jar server.jar nogui", Handler: "bukkit_handler"},
-		core:   "server.jar",
-		exact:  []OutputSpec{managed("server.jar")},
-		scopes: []OutputSpec{managedScope("versions/"), managedScope("libraries/"), managedScope("cache/")},
+		launch:       Launch{Command: "java -jar server.jar nogui", Handler: "bukkit_handler"},
+		core:         "server.jar",
+		exact:        []OutputSpec{managed("server.jar")},
+		scopes:       []OutputSpec{managedScope("versions/"), managedScope("libraries/"), managedScope("cache/")},
+		executesCode: true,
 	},
 	serverpkg.BootstrapMethodFabric: {
 		launch: Launch{Command: "sh run.sh", Handler: "vanilla_handler"},
@@ -179,7 +182,8 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 			}
 			return ZoneManaged
 		},
-		installer: []string{"--installServer"},
+		installer:    []string{"--installServer"},
+		executesCode: true,
 	},
 }
 
@@ -190,6 +194,11 @@ func methodContractFor(method serverpkg.BootstrapMethod) (methodContract, error)
 		return methodContract{}, method.Validate()
 	}
 	return contract, nil
+}
+
+// ExecutesCode reports whether preparation can run code supplied by the locked artifacts.
+func ExecutesCode(method serverpkg.BootstrapMethod) bool {
+	return bootstrapMethods[method].executesCode
 }
 
 // LaunchFor reports the start command and log handler of a bootstrap method.

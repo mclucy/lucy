@@ -25,6 +25,9 @@ type ImportOptions struct {
 	Expectation   *discovery.Expectation
 	PromptRuntime func(discovery.Result) (*discovery.Installation, error)
 	Trace         *install.Trace
+	// BeforeInstall runs just before installing a Lucy project's locked
+	// artifacts. Returning an error stops the import. Previews skip this hook.
+	BeforeInstall func(ImportCore) error
 	// DryRun reads only a Lucy project's index, manifest and lock. It does
 	// not check payload contents, install artifacts or publish a workspace.
 	DryRun bool
@@ -61,12 +64,21 @@ type Extracted struct {
 	ImportFacts
 }
 
+// ImportCore identifies the locked server artifact and whether installing
+// the project can run code from its artifacts.
+type ImportCore struct {
+	Filename     string `json:"filename"`
+	URL          string `json:"url"`
+	ExecutesCode bool   `json:"executes_code"`
+}
+
 // Imported reports an adopted workspace or a preview of a Lucy project.
 type Imported struct {
 	ImportFacts
 	Minecraft       string             `json:"minecraft"`
 	Product         string             `json:"product"`
 	CoreVersion     string             `json:"core_version"`
+	Core            *ImportCore        `json:"core,omitempty"`
 	ManagedPackages int                `json:"managed_packages"`
 	DryRun          bool               `json:"dry_run,omitzero"`
 	Worlds          []string           `json:"worlds,omitempty"`

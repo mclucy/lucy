@@ -114,6 +114,13 @@ func actionImport(
 	output := out.installProgress()
 	defer output.spool.Discard()
 	opts.Trace = output.Trace()
+	if !out.JSON() {
+		opts.BeforeInstall = func(core operation.ImportCore) error {
+			output.EndProgress()
+			defer output.RestartProgress()
+			return writeImportCore(out.Human(), core)
+		}
+	}
 	opts.PromptRuntime = func(observed discovery.Result) (*discovery.Installation, error) {
 		output.EndProgress()
 		// The prompt owns the terminal while it runs; adoption and install
@@ -140,7 +147,7 @@ func actionImport(
 // unmanaged files and review lines.
 func renderImportResult(_ *cobra.Command, out *Output, _ []string, result operation.ImportResult) error {
 	if result != nil {
-		writeImportReport(out.Human(), out.inv, result)
+		return writeImportReport(out.Human(), out.inv, result)
 	}
 	return nil
 }
@@ -269,7 +276,7 @@ func importFacts(result operation.ImportResult) operation.ImportFacts {
 	return operation.ImportFacts{}
 }
 
-func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResult) {
+func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResult) error {
 	switch result := result.(type) {
 	case *operation.Extracted:
 		fmt.Fprintf(w, "Extracted %s into %s\n", result.Name,
@@ -292,6 +299,11 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 			fmt.Fprintln(w, "  No workspace was created or installed.")
 		}
 		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
+		if result.DryRun && result.Core != nil {
+			if err := writeImportCore(w, *result.Core); err != nil {
+				return err
+			}
+		}
 		if result.Format == "lucy" {
 			fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
 			fmt.Fprintf(w, "  Worlds: %s\n", archiveWorlds(result.Worlds))
@@ -302,6 +314,23 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 		fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
 		writeImportFindings(w, result.ImportFacts)
 	}
+	return nil
+}
+
+func writeImportCore(w io.Writer, core operation.ImportCore) error {
+	if _, err := fmt.Fprintf(w, "  Locked core: %q\n", core.Filename); err != nil {
+		return err
+	}
+	if core.URL != "" {
+		if _, err := fmt.Fprintf(w, "  URL: %q\n", core.URL); err != nil {
+			return err
+		}
+	}
+	if core.ExecutesCode {
+		_, err := fmt.Fprintln(w, "  Warning: Installation can run arbitrary code. Only import projects you trust.")
+		return err
+	}
+	return nil
 }
 
 // writeImportFindings reports the files lucy does not manage and the lines

@@ -2,6 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$ref": "#/$defs/github.com.mclucy.lucy.operation.ImportResult",
   "$defs": {
+    "github.com.mclucy.lucy.operation.ImportCore": {
+      "properties": {
+        "filename": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "executes_code": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "filename",
+        "url",
+        "executes_code"
+      ]
+    },
     "github.com.mclucy.lucy.operation.ImportResult": {
       "oneOf": [
         {
@@ -123,6 +143,9 @@
             },
             "core_version": {
               "type": "string"
+            },
+            "core": {
+              "$ref": "#/$defs/github.com.mclucy.lucy.operation.ImportCore"
             },
             "managed_packages": {
               "type": "integer"
