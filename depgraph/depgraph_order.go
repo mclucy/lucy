@@ -30,12 +30,6 @@ func (g *Graph) Leaves() []*ArtifactNode {
 		if dependent[artifact] {
 			continue
 		}
-		if slices.ContainsFunc(artifact.Children, func(child Node) bool {
-			_, isArtifact := child.(*ArtifactNode)
-			return isArtifact
-		}) {
-			continue
-		}
 		leaves = append(leaves, artifact)
 	}
 	sortArtifacts(leaves)
