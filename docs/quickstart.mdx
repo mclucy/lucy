@@ -60,6 +60,9 @@ To start a new server instead, see [`lucy create`](/commands/create). Run `lucy 
 
 From the workspace, run `lucy run` to start the installed server in the foreground. You don't need to define a script. Lucy derives the default command and working directory from the installed server, including its loader and wrapper. Neither `lucy init` nor `lucy install` writes a `scripts.run` entry.
 
+If Minecraft stops on first start, read the [Minecraft EULA](https://aka.ms/MinecraftEULA) and, if you agree, set `eula=true` in the server's `eula.txt` and run `lucy run` again.
+On macOS and Linux with Java 9 or later, `JDK_JAVA_OPTIONS=-Xmx2G lucy run` limits the Java heap to 2 GiB unless the launch command sets its own `-Xmx`.
+
 Startup requires a stopped server, an up-to-date `lucy-lock.yaml`, and [compatible Java](/commands/java#java-for-startup-and-scripts). After you change packages or the Java requirement in `lucy.yaml`, run `lucy install` before `lucy run`. Editing `scripts` doesn't affect the lock.
 
 <Warning>Run only scripts and server code you trust. `lucy run --default` skips the workspace's `run` override. It does not isolate the server, mods, or plugins.</Warning>
