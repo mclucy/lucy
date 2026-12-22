@@ -28,7 +28,7 @@ const (
 	projectMaxBytes         int64 = 8 << 30
 	projectMaxFileBytes     int64 = 2 << 30
 	projectMaxPathBytes           = 1024
-	projectMaxMetadataBytes       = 16 << 20
+	projectMaxMetadataBytes       = 2 << 20
 )
 
 // projectFrame exposes exactly one checksummed frame. A zstd decoder normally
@@ -224,6 +224,15 @@ func (a *projectArchive) finish() error {
 	return nil
 }
 
+func printableProjectText(values ...string) bool {
+	for _, value := range values {
+		if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			return false
+		}
+	}
+	return true
+}
+
 func validateProjectPath(name string) error {
 	clean, err := input.TrackedPath(name)
 	if err != nil {
@@ -232,7 +241,7 @@ func validateProjectPath(name string) error {
 	if clean != name || len(name) > projectMaxPathBytes || strings.Count(name, "/") >= 64 {
 		return fmt.Errorf("invalid Lucy project path %q", name)
 	}
-	if !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+	if !printableProjectText(name) {
 		return fmt.Errorf("invalid characters in Lucy project path %q", name)
 	}
 	for part := range strings.SplitSeq(strings.ToLower(name), "/") {

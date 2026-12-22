@@ -1,7 +1,6 @@
 package operation
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/hex"
@@ -20,6 +19,8 @@ import (
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/receipt"
+	"go.yaml.in/yaml/v4"
+	"go.yaml.in/yaml/v4/plugin/aliasdata"
 )
 
 // inspect stops at the first payload entry. A preview needs neither a staging
@@ -41,15 +42,12 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 	if a.payloadBytes > int64(a.index.Entries-2)*projectMaxFileBytes {
 		return errors.New("impossible file sizes in Lucy project index")
 	}
-	manifest, err := document.DecodeManifest(bytes.NewReader(a.manifest))
-	if err != nil {
-		return fmt.Errorf("read project manifest: %w", err)
-	}
-	lock, err := document.DecodeLock(bytes.NewReader(a.lock))
-	if err != nil {
-		return fmt.Errorf("read project lock: %w", err)
-	}
-	if err := validateExportDocuments(manifest, lock); err != nil {
+	manifest, lock := new(document.Manifest), new(document.Lock)
+	if err := a.decodeDocuments(manifest, lock); err != nil {
+		// A decoder error can include the offending scalar or key.
+		if !printableProjectText(err.Error()) {
+			return errors.New("non-printable characters in Lucy project metadata")
+		}
 		return fmt.Errorf("invalid Lucy project: %w", err)
 	}
 	if a.index.Name != cmp.Or(manifest.Name, "server") || a.index.Packages != len(lock.Packages) ||
@@ -88,12 +86,39 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 	if opts.DryRun {
 		a.imported.Review = reviewProjectDocuments(a.manifest, a.lock)
 	} else if rename {
-		a.manifest, err = manifest.MergeBytes(a.manifest)
+		a.manifest, err = document.MergeYAML(a.manifest, manifest)
 		if err != nil {
 			return fmt.Errorf("name restored workspace: %w", err)
 		}
 	}
 	return nil
+}
+
+// Reject aliases during YAML composition, before even a custom UnmarshalYAML
+// method can decode a subtree with its own options. Load requires one document.
+func (a *projectArchive) decodeDocuments(manifest *document.Manifest, lock *document.Lock) error {
+	aliases, err := aliasdata.New(aliasdata.WithDisable(true))
+	if err != nil {
+		return err
+	}
+	strict := yaml.Options(yaml.WithKnownFields(), yaml.WithPlugin(aliases))
+	if err := yaml.Load(a.manifest, manifest, strict); err != nil {
+		return fmt.Errorf("read project manifest: %w", err)
+	}
+	// Normalization trims whitespace, including some terminal controls.
+	if !printableProjectText(string(manifest.Server.Core.Product), string(manifest.Server.Minecraft)) {
+		return errors.New("non-printable characters in project server product or Minecraft version")
+	}
+	if err := manifest.Normalize(); err != nil {
+		return fmt.Errorf("read project manifest: %w", err)
+	}
+	if err := yaml.Load(a.lock, lock, strict); err != nil {
+		return fmt.Errorf("read project lock: %w", err)
+	}
+	if err := lock.Validate(); err != nil {
+		return fmt.Errorf("read project lock: %w", err)
+	}
+	return validateExportDocuments(manifest, lock)
 }
 
 func checkProjectExpectations(opts ImportOptions, lock *document.Lock) error {
@@ -117,12 +142,21 @@ func checkProjectExpectations(opts ImportOptions, lock *document.Lock) error {
 // Both sides of the archive boundary require pins that a locked install can
 // replay. Embedded inputs obtain their integrity from the pinned parent.
 func validateProjectArtifacts(lock *document.Lock) error {
+	if !printableProjectText(string(lock.Server.Product), string(lock.Server.Minecraft), string(lock.Server.CoreVersion)) {
+		return errors.New("non-printable characters in locked server product or version")
+	}
+	if lock.MCDR != nil && !printableProjectText(string(lock.MCDR.Version)) {
+		return errors.New("non-printable characters in locked MCDR version")
+	}
 	if err := validateProjectArtifact(&lock.Server.Artifact); err != nil {
 		return err
 	}
 	for i := range lock.Server.Inputs {
 		input := &lock.Server.Inputs[i]
 		if input.Embedded != "" {
+			if !printableProjectText(string(input.Version)) {
+				return errors.New("non-printable characters in embedded input version")
+			}
 			if !fs.ValidPath(input.Embedded) || strings.ContainsAny(input.Embedded, "\\:\x00") {
 				return fmt.Errorf("invalid embedded project input %q", input.Embedded)
 			}
@@ -141,6 +175,9 @@ func validateProjectArtifacts(lock *document.Lock) error {
 }
 
 func validateProjectArtifact(artifact *catalog.Artifact) error {
+	if !printableProjectText(string(artifact.Version)) {
+		return errors.New("non-printable characters in locked artifact version")
+	}
 	name := artifact.Filename
 	if artifact.Embedded != "" || strings.Contains(name, "/") {
 		return fmt.Errorf("invalid locked artifact %q", name)
