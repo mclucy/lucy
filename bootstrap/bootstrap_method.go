@@ -19,13 +19,8 @@ import (
 
 // Launch describes how a prepared server tree starts.
 type Launch struct {
-	// Script is the native launcher, relative to the server directory.
-	Script string
-	// Jar starts directly with Java when there is no launch script. An
-	// adopted Fabric installation can have the launcher JAR alone.
-	Jar string
-	// Command is the start_command to seed in MCDReforged's configuration.
-	Command string
+	// File is the server-relative launcher JAR or Java argument file.
+	File string
 	// Handler is the MCDReforged log handler that parses the server stream.
 	Handler string
 }
@@ -71,6 +66,14 @@ func (c methodContract) corePath(locked document.LockedServer) (string, error) {
 
 // outputs reports the exact outputs and bounded scopes of a locked server.
 func (c methodContract) outputs(locked document.LockedServer) ([]OutputSpec, []OutputSpec, error) {
+	if locked.Bootstrap == serverpkg.BootstrapMethodForge && forgeLaunchArgs(locked) == "" {
+		return nil, nil, fmt.Errorf(
+			"invalid Forge launch coordinates for %s: %q, %q",
+			locked.Product,
+			locked.Minecraft,
+			locked.CoreVersion,
+		)
+	}
 	exact := slices.Clone(c.exact)
 	if c.loader != "" {
 		loaderPath, err := c.corePath(locked)
@@ -127,18 +130,18 @@ func managedScope(scope string) OutputSpec { return OutputSpec{Scope: scope, Zon
 // bootstrapMethods is the single descriptor table of bootstrap behavior.
 var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 	serverpkg.BootstrapMethodVanilla: {
-		launch: jarLaunch("server.jar", "vanilla_handler"),
+		launch: Launch{File: "server.jar", Handler: "vanilla_handler"},
 		core:   "server.jar",
 		exact:  []OutputSpec{managed("server.jar")},
 	},
 	serverpkg.BootstrapMethodPaperclip: {
-		launch: jarLaunch("server.jar", "bukkit_handler"),
+		launch: Launch{File: "server.jar", Handler: "bukkit_handler"},
 		core:   "server.jar",
 		exact:  []OutputSpec{managed("server.jar")},
 		scopes: []OutputSpec{managedScope("versions/"), managedScope("libraries/"), managedScope("cache/")},
 	},
 	serverpkg.BootstrapMethodFabric: {
-		launch: scriptLaunch(fabricLayout.launcherJar, "vanilla_handler"),
+		launch: Launch{File: fabricLayout.launcherJar, Handler: "vanilla_handler"},
 		loader: "net.fabricmc:fabric-loader",
 		label:  "Fabric",
 		exact: []OutputSpec{
@@ -150,7 +153,7 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 		scopes: []OutputSpec{managedScope("libraries/")},
 	},
 	serverpkg.BootstrapMethodQuilt: {
-		launch: jarLaunch(quiltLayout.launcherJar, "vanilla_handler"),
+		launch: Launch{File: quiltLayout.launcherJar, Handler: "vanilla_handler"},
 		loader: "org.quiltmc:quilt-loader",
 		label:  "Quilt",
 		exact: []OutputSpec{
@@ -160,11 +163,11 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 		scopes: []OutputSpec{managedScope("libraries/")},
 	},
 	serverpkg.BootstrapMethodForge: {
-		launch: scriptLaunch("", "forge_handler"),
+		launch: Launch{Handler: "forge_handler"},
 		exact: []OutputSpec{
 			managed(unixLaunchScript),
 			managed(windowsLaunchScript),
-			{Path: "user_jvm_args.txt", Zone: ZoneSeed},
+			{Path: userJVMArgsFile, Zone: ZoneSeed},
 			{Path: "README.txt", Zone: ZoneSeed},
 		},
 		scopes: []OutputSpec{
@@ -198,9 +201,16 @@ func methodContractFor(method serverpkg.BootstrapMethod) (methodContract, error)
 }
 
 // LaunchFor returns the host's launcher and log handler, or a zero Launch
-// for an unsupported method.
-func LaunchFor(method serverpkg.BootstrapMethod) Launch {
-	return bootstrapMethods[method].launch
+// for an unsupported method or unsafe Forge coordinates.
+func LaunchFor(locked document.LockedServer) Launch {
+	launch := bootstrapMethods[locked.Bootstrap].launch
+	if locked.Bootstrap == serverpkg.BootstrapMethodForge {
+		launch.File = forgeLaunchArgs(locked)
+		if launch.File == "" {
+			return Launch{}
+		}
+	}
+	return launch
 }
 
 // Outputs reports the known server-relative managed paths of a method.

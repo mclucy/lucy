@@ -3,6 +3,7 @@ package script
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ type Plan struct {
 	Args       []string    `json:"args"`
 	Directory  string      `json:"directory"`
 	Env        Environment `json:"env"`
+	Warnings   []string    `json:"warnings,omitempty"`
 }
 
 // Environment contains only changes to the caller's environment. PrependPath
@@ -30,42 +32,27 @@ type Environment struct {
 // directory. As in os/exec, the last occurrence of a base variable wins.
 func (p *Plan) Environ(base []string) []string {
 	env := make([]string, 0, len(base)+len(p.Env.Set)+2)
-	positions := make(map[string]int, cap(env))
-	put := func(key, entry string) {
-		if runtime.GOOS == "windows" {
-			key = strings.ToUpper(key)
-		}
-		if i, ok := positions[key]; ok {
-			env[i] = entry
-			return
-		}
-		positions[key] = len(env)
-		env = append(env, entry)
-	}
-	for _, entry := range base {
-		key, _, ok := strings.Cut(entry, "=")
-		if !ok || key == "" {
-			// Preserve Windows drive entries such as =C:=C:\work.
-			env = append(env, entry)
-			continue
-		}
-		put(key, entry)
-	}
+	env = append(env, base...)
 	for _, key := range slices.Sorted(maps.Keys(p.Env.Set)) {
-		put(key, key+"="+p.Env.Set[key])
+		env = append(env, key+"="+p.Env.Set[key])
 	}
 	if p.Directory != "" {
-		put("PWD", "PWD="+p.Directory)
+		env = append(env, "PWD="+p.Directory)
 	}
 	if len(p.Env.PrependPath) != 0 {
 		const sep = string(os.PathListSeparator)
 		path := strings.Join(p.Env.PrependPath, sep)
-		if i, ok := positions["PATH"]; ok {
-			if _, inherited, _ := strings.Cut(env[i], "="); inherited != "" {
+		for _, entry := range slices.Backward(env) {
+			key, inherited, ok := strings.Cut(entry, "=")
+			if !ok || key != "PATH" && (runtime.GOOS != "windows" || !strings.EqualFold(key, "PATH")) {
+				continue
+			}
+			if inherited != "" {
 				path += sep + inherited
 			}
+			break
 		}
-		put("PATH", "PATH="+path)
+		env = append(env, "PATH="+path)
 	}
-	return env
+	return (&exec.Cmd{Env: env}).Environ()
 }
