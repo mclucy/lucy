@@ -224,17 +224,15 @@ func (p *Provider) unsupportedGame(res *cache.BytesResponse) bool {
 }
 
 func (entry loaderVersionEntry) stability(stableFlag bool) upstream.BuildStability {
-	if stableFlag {
-		if entry.Stable == nil {
-			return upstream.BuildUnknown
-		}
-		if *entry.Stable {
-			return upstream.BuildStable
-		}
-		return upstream.BuildPrerelease
+	// Fabric marks the recommended loader, not every release, as stable.
+	if stableFlag && entry.Stable != nil && *entry.Stable {
+		return upstream.BuildStable
 	}
 	if strings.Contains(entry.Version, "-") {
 		return upstream.BuildPrerelease
+	}
+	if stableFlag {
+		return upstream.BuildUnknown
 	}
 	return upstream.BuildStable
 }
