@@ -208,12 +208,7 @@ func newLiveStatusDocument(
 		return document
 	}
 	document.Source = statusLive{
-		Server: statusServerObserved(
-			observed,
-			selection,
-			root,
-			worlds,
-		),
+		Server:   statusServerObserved(observed, selection, root),
 		Packages: statusPackagesFromObservation(observed.Packages, selection, root),
 		Worlds:   worlds,
 		MCDR:     statusMCDRObserved(observed, root),
@@ -221,12 +216,7 @@ func newLiveStatusDocument(
 	return document
 }
 
-func statusObservedActivity(observed *workspace.Workspace, worlds []workspace.World) string {
-	for _, world := range worlds {
-		if world.Running {
-			return statusActivityRunning
-		}
-	}
+func statusObservedActivity(observed *workspace.Workspace) string {
 	// A server can take its lock before generating level.dat.
 	held, err := workspace.CheckRunningAt(observed.ServerDir)
 	if err != nil {
@@ -243,12 +233,11 @@ func statusServerObserved(
 	observed *workspace.Workspace,
 	selection *discovery.Selected,
 	root string,
-	worlds []workspace.World,
 ) statusServer {
 	return statusServer{
 		Product:              statusProductObserved(selection, observed.ApplicableLock()),
 		Minecraft:            selection.MinecraftVersion().String(),
-		Activity:             statusObservedActivity(observed, worlds),
+		Activity:             statusObservedActivity(observed),
 		Components:           statusComponents(statusRuntimeComponents(selection)),
 		CompatibleEcosystems: statusCompatibleEcosystems(observed.ServedEcosystems()),
 		PackageDirectories:   statusRelativePaths(root, observed.PackageDirs()),

@@ -21,34 +21,13 @@ type World struct {
 	Running     bool     `json:"running"`
 }
 
-// Worlds returns readable saves and one warning per problematic folder.
-// Configuration errors and cancellation prevent discovery.
-func (ws *Workspace) Worlds(ctx context.Context) ([]World, []error, error) {
-	if ws == nil || ws.ServerDir == "" {
-		return nil, nil, ctx.Err()
-	}
-	return scanWorlds(ctx, ws.ServerDir)
-}
-
-// DiscoverWorlds lists generated worlds, primary first, without traversing
-// region data. A world must have a level.dat file. Export requires a complete,
-// unambiguous inventory, so any folder warning invalidates the entire result.
-func DiscoverWorlds(ctx context.Context, serverDir string) ([]World, error) {
-	worlds, warnings, err := scanWorlds(ctx, serverDir)
-	if err != nil {
-		return nil, err
-	}
-	if len(warnings) != 0 {
-		return nil, errors.Join(warnings...)
-	}
-	return worlds, nil
-}
-
-func scanWorlds(ctx context.Context, serverDir string) ([]World, []error, error) {
+// DiscoverWorlds returns readable saves, primary first, and one warning per
+// unreadable folder. Configuration errors and cancellation stop discovery.
+func DiscoverWorlds(ctx context.Context, serverDir string) ([]World, []error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	root, err := openWorldRoot(serverDir)
+	root, err := os.OpenRoot(serverDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, ctx.Err()
 	}
@@ -72,7 +51,7 @@ func scanWorlds(ctx context.Context, serverDir string) ([]World, []error, error)
 		root:      root,
 		container: container,
 		primary:   path.Join(container, level),
-		claimed:   make(map[string]string),
+		claimed:   make(map[string]bool),
 	}
 	parent := path.Dir(scan.primary)
 	hasParent := true
@@ -104,7 +83,7 @@ type worldScan struct {
 	root      *os.Root
 	container string
 	primary   string
-	claimed   map[string]string
+	claimed   map[string]bool
 	worlds    []World
 	warned    map[string]bool
 	warnings  []error
@@ -140,10 +119,7 @@ func (s *worldScan) siblings(ctx context.Context, parent string) error {
 			continue
 		}
 		dir := path.Join(parent, entry.Name())
-		if dir == s.primary || s.warned[dir] {
-			continue
-		}
-		if s.claimed[strings.ToLower(dir)] == dir {
+		if dir == s.primary || s.warned[dir] || s.claimed[dir] {
 			continue
 		}
 		s.inspect(dir)
@@ -165,7 +141,7 @@ func (s *worldScan) inspect(dir string) {
 		s.warn(dir, fmt.Errorf("unsafe world directory %q", dir))
 		return
 	}
-	running, err := worldRunning(s.root, dir)
+	running, err := probeSave(filepath.Join(s.root.Name(), filepath.FromSlash(dir)))
 	if err != nil {
 		s.warn(dir, err)
 		return
@@ -176,16 +152,13 @@ func (s *worldScan) inspect(dir string) {
 		Directories: []string{dir},
 		Running:     running,
 	}
-	if err := s.claim(dir, world.Primary); err != nil {
-		s.warn(dir, err)
-		return
-	}
+	s.claimed[dir] = true
 	for _, dim := range [...]worldDimension{
 		{suffix: "_nether", folder: "DIM-1", id: "the_nether"},
 		{suffix: "_the_end", folder: "DIM1", id: "the_end"},
 	} {
 		sibling := dir + dim.suffix
-		if s.warned[sibling] {
+		if s.warned[sibling] || s.claimed[sibling] {
 			continue
 		}
 		if err := s.inspectDimension(&world, sibling, dim); err != nil {
@@ -216,7 +189,7 @@ func (s *worldScan) inspectDimension(world *World, sibling string, dim worldDime
 			return err
 		}
 	}
-	held, err := worldRunning(s.root, sibling)
+	held, err := probeSave(filepath.Join(s.root.Name(), filepath.FromSlash(sibling)))
 	if err != nil {
 		return err
 	}
@@ -224,9 +197,7 @@ func (s *worldScan) inspectDimension(world *World, sibling string, dim worldDime
 	if !split {
 		return nil
 	}
-	if err := s.claim(sibling, false); err != nil {
-		return err
-	}
+	s.claimed[sibling] = true
 	for _, nested := range [...]string{dim.folder, "dimensions/minecraft/" + dim.id} {
 		dir := path.Join(world.Directories[0], nested)
 		inside, err := worldDirectory(s.root, dir)
@@ -235,36 +206,11 @@ func (s *worldScan) inspectDimension(world *World, sibling string, dim worldDime
 			continue
 		}
 		if inside {
-			s.warn(sibling, fmt.Errorf(
-				"ambiguous world %q: both nested %q and split %q directories exist",
-				world.Name,
-				dir,
-				sibling,
-			))
 			world.Directories = append(world.Directories, dir)
 		}
 	}
 	world.Directories = append(world.Directories, sibling)
 	return nil
-}
-
-func (s *worldScan) claim(dir string, isPrimary bool) error {
-	key := strings.ToLower(dir)
-	if other := s.claimed[key]; other != "" {
-		return fmt.Errorf("ambiguous world directories %q and %q", other, dir)
-	}
-	if strings.HasPrefix(s.primary, dir+"/") || (dir == s.primary && !isPrimary) {
-		return fmt.Errorf("world directory %q overlaps primary save %q", dir, s.primary)
-	}
-	s.claimed[key] = dir
-	return nil
-}
-
-func openWorldRoot(serverDir string) (*os.Root, error) {
-	if serverDir == "" {
-		return nil, errors.New("missing server directory")
-	}
-	return os.OpenRoot(serverDir)
 }
 
 // Root confines lookups to the server, but permits internal symlinks. Check

@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,47 +55,9 @@ func packageSearchPaths(
 	return paths
 }
 
-// SaveDir returns the configured primary save location, even before generation.
-// An unsafe or unreadable location has no usable path.
-func (ws *Workspace) SaveDir() string {
-	if ws == nil || ws.ServerDir == "" {
-		return ""
-	}
-	root, err := openWorldRoot(ws.ServerDir)
-	if err != nil {
-		return ""
-	}
-	defer root.Close()
-	container, err := strictWorldContainer(root)
-	if err != nil {
-		return ""
-	}
-	name, err := serverLevelName(root)
-	if err != nil {
-		return ""
-	}
-	dir := path.Join(container, name)
-	if _, err := worldDirectory(root, dir); err != nil {
-		return ""
-	}
-	return filepath.Join(ws.ServerDir, filepath.FromSlash(dir))
-}
-
-// LevelName returns the container-relative save path from server.properties.
-// Minecraft defaults to world when the key is absent. An explicit empty
-// value would select the entire world container and is unsafe.
+// LevelName reads the configured save name without resolving it against a
+// world container. Minecraft uses "world" when the key is absent.
 func LevelName(data []byte) (string, error) {
-	name, err := parseLevelName(data)
-	if err != nil {
-		return "", err
-	}
-	if !validWorldName(name) {
-		return "", errors.New("unsafe level-name in server.properties: expected a relative save directory")
-	}
-	return name, nil
-}
-
-func parseLevelName(data []byte) (string, error) {
 	if len(data) == 0 {
 		return "world", nil
 	}
@@ -122,7 +83,14 @@ func serverLevelName(root *os.Root) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return LevelName(data)
+	name, err := LevelName(data)
+	if err != nil {
+		return "", err
+	}
+	if !validWorldName(name) {
+		return "", errors.New("unsafe level-name in server.properties: expected a relative save directory")
+	}
+	return name, nil
 }
 
 func strictWorldConfig(root *os.Root, name string) ([]byte, error) {

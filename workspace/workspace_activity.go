@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 )
 
@@ -56,7 +55,7 @@ func activeLevelName(server string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return parseLevelName(data)
+	return LevelName(data)
 }
 
 func siblingRunning(parent, primary string) string {
@@ -89,19 +88,7 @@ func probeSave(directory string) (bool, error) {
 	if !info.Mode().IsRegular() {
 		return false, fmt.Errorf("%s is not a regular file", lock)
 	}
-	return probeLock(os.Open(lock))
-}
-
-func worldRunning(root *os.Root, directory string) (bool, error) {
-	lock := path.Join(directory, sessionLockName)
-	exists, err := worldFile(root, lock)
-	if err != nil || !exists {
-		return false, err
-	}
-	return probeLock(root.Open(filepath.FromSlash(lock)))
-}
-
-func probeLock(file *os.File, err error) (bool, error) {
+	file, err := os.Open(lock)
 	if err != nil {
 		return false, err
 	}

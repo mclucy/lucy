@@ -106,7 +106,7 @@ func actionStatusLive(
 		return statusDocument{}, failure
 	}
 
-	worlds, warnings, err := observed.Worlds(ctx)
+	worlds, warnings, err := workspace.DiscoverWorlds(ctx, observed.ServerDir)
 	if err := ctx.Err(); err != nil {
 		return statusDocument{}, err
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	documentpkg "github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/internal/testlock"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/workspace"
@@ -411,10 +412,10 @@ func TestFileTransactionProcess(t *testing.T) {
 		return
 	}
 	root := os.Getenv("LUCY_TRANSACTION_ROOT")
-	var lock *fsutil.FileLock
+	var lock io.Closer
 	var err error
 	if mode == "hold-world" {
-		lock, err = fsutil.LockFile(filepath.Join(root, "native", "world", "session.lock"))
+		lock, err = testlock.World(filepath.Join(root, "native", "world", "session.lock"))
 	} else {
 		lock, err = workspacewrite.Lock(root, nil)
 	}

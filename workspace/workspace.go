@@ -261,13 +261,3 @@ func (ws *Workspace) Runtime() *discovery.Selected {
 	}
 	return ws.Discovery.Selected()
 }
-
-// Running reports observed session locks for the selected runtime. It returns
-// false if activity cannot be determined. Use CheckRunningAt for guard errors.
-func (ws *Workspace) Running() bool {
-	if ws == nil || ws.Runtime() == nil {
-		return false
-	}
-	held, err := serverRunning(ws.ServerDir)
-	return err == nil && held != ""
-}
