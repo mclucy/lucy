@@ -305,14 +305,29 @@ func packageChanges(before, after *document.Lock, d *document.Manifest) []Packag
 		unmatched[key(previous.pin)] = previous.pin
 	}
 	var dependents dependentIndex
+	parents := func() dependentIndex {
+		if dependents == nil {
+			dependents = indexDependents(after.Packages)
+		}
+		return dependents
+	}
 	changes := []PackageChange{}
-	for _, current := range newPackages {
+	for i, current := range newPackages {
 		p := current.pin
 		id := key(p)
-		kind := packageDelta(unmatched[id], p)
+		previous := unmatched[id]
+		kind := packageDelta(previous, p)
 		delete(unmatched, id)
+		required := p.Demand() == document.DependencyRequired
+		var retainedBy []string
+		if required && previous != nil && previous.Root() && !p.Root() {
+			retainedBy = parents().retainingRoots(after.Packages, i, declared)
+		}
 		if kind == nil {
-			continue
+			if len(retainedBy) == 0 {
+				continue
+			}
+			kind = Unchanged{}
 		}
 		change := PackageChange{
 			Reference: current.reference,
@@ -324,11 +339,13 @@ func packageChanges(before, after *document.Lock, d *document.Manifest) []Packag
 			Version:   p.Version,
 			ReleaseID: p.ReleaseID,
 		}
-		if p.Demand() == document.DependencyRequired {
-			if dependents == nil {
-				dependents = indexDependents(after.Packages)
-			}
-			change.RequiredBy = dependents.requiredBy(p, newPackages)
+		if required {
+			change.RequiredBy = parents().requiredBy(p, newPackages)
+		}
+		if len(retainedBy) != 0 {
+			change.Direct = false
+			change.Reference = depgraph.PackageReference(previous)
+			change.RetainedBy = retainedBy
 		}
 		changes = append(changes, change)
 	}
@@ -459,6 +476,44 @@ func (index dependentIndex) requiredBy(p *document.Package, views []packageView)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+// Follow required edges back to all enabled manifest declarations. Optional
+// selections can carry synthetic bindings that the manifest never declared.
+func (index dependentIndex) retainingRoots(
+	packages []document.Package,
+	start int,
+	declared map[requirementKey]document.Requirement,
+) []string {
+	var roots []string
+	seen := make([]bool, len(packages))
+	seen[start] = true
+	queue := []int{start}
+	for i := 0; i < len(queue); i++ {
+		p := &packages[queue[i]]
+		for _, binding := range p.Requirements() {
+			if binding.State != document.RequirementEnabled {
+				continue
+			}
+			key := requirementKey{p.Environment, p.Ecosystem, binding.Reference}
+			if req, ok := declared[key]; ok && req == binding.Requirement {
+				roots = append(roots, binding.Reference)
+			}
+		}
+		if p.Demand() != document.DependencyRequired {
+			continue
+		}
+		for _, source := range p.Dependents() {
+			for _, parent := range index.parents(p, source) {
+				if !seen[parent] && packages[parent].Enabled() {
+					seen[parent] = true
+					queue = append(queue, parent)
+				}
+			}
+		}
+	}
+	slices.Sort(roots)
+	return slices.Compact(roots)
 }
 
 func declaredReference(p *document.Package, declared map[requirementKey]document.Requirement) string {

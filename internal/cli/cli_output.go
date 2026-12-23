@@ -694,7 +694,18 @@ func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 	for i, group := range failure.Groups {
 		text := group.Rejection.Reason()
 		prefix := pluralBuilds(group.Count) + ": "
-		if rejection, ok := group.Rejection.(resolve.RejectedModules); ok && !failure.Aborted {
+		var conflict *resolve.SupplierConflict
+		switch rejection := group.Rejection.(type) {
+		case resolve.RejectedEmpty:
+			prefix = ""
+		case resolve.RejectedModules:
+			if failure.Aborted {
+				break
+			}
+			conflict = rejection.Problem.SupplierConflict
+			if rejection.Problem.Optional && detail.Hint == "" {
+				detail.Hint = "Retry without --with-optional."
+			}
 			duplicate := rejection.Problem.Duplicate
 			if i == 0 && duplicate != nil && len(duplicate.Roots) > 1 {
 				detail.Title = "conflicting packages: " + strings.Join(duplicate.Roots, ", ")
@@ -707,12 +718,7 @@ func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 				detail.Hint = "Run lucy add <provider>:<project> with a compatible project that provides " +
 					strings.Join(missing, " or ") + "."
 			}
-		}
-		switch group.Rejection.(type) {
-		case resolve.RejectedEmpty:
-			prefix = ""
-		case resolve.RejectedModules, resolve.RejectedServer:
-			if !failure.Aborted && group.Count == failure.Candidates {
+			if group.Count == failure.Candidates {
 				prefix = ""
 				if group.Count > 1 {
 					prefix = fmt.Sprintf("all %d: ", group.Count)
@@ -722,5 +728,8 @@ func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 			resolve.RejectedNested, resolve.RejectedPrimaryFile, resolve.RejectedVersionMismatch:
 		}
 		detail.Lines = append(detail.Lines, prefix+text)
+		if conflict != nil {
+			detail.Lines = append(detail.Lines, "Tried "+conflict.Supplier+"; its build conflicts with "+conflict.Root+".")
+		}
 	}
 }

@@ -216,7 +216,7 @@ func ModuleOrder(a, b catalog.DescriptorModule) int {
 func (rules moduleRules) buildModuleIndex(packages []document.Package) (map[ModuleIdentity]moduleProvider, error) {
 	target := rules.target
 	index := make(map[ModuleIdentity]moduleProvider, len(packages))
-	claim := func(owners map[ModuleIdentity]moduleProvider, key ModuleIdentity, candidate moduleProvider, name string) error {
+	claim := func(owners map[ModuleIdentity]moduleProvider, key ModuleIdentity, candidate moduleProvider) error {
 		if previous, ok := owners[key]; ok {
 			keep, err := rules.moduleWins(previous, candidate, packages, key.ID)
 			if err != nil || keep {
@@ -247,7 +247,7 @@ func (rules moduleRules) buildModuleIndex(packages []document.Package) (map[Modu
 				key := target.ModuleIdentity(p.Environment, m.Ecosystem, m.ID)
 				candidate := moduleProvider{packageIndex: pi, module: m, version: m.Version}
 				if !nested {
-					if err := claim(index, key, candidate, m.ID); err != nil {
+					if err := claim(index, key, candidate); err != nil {
 						return nil, err
 					}
 					continue
@@ -258,12 +258,12 @@ func (rules moduleRules) buildModuleIndex(packages []document.Package) (map[Modu
 				if _, seen := local[key]; !seen {
 					order = append(order, key)
 				}
-				if err := claim(local, key, candidate, m.ID); err != nil {
+				if err := claim(local, key, candidate); err != nil {
 					return nil, err
 				}
 			}
 			for _, key := range order {
-				if err := claim(index, key, local[key], key.ID); err != nil {
+				if err := claim(index, key, local[key]); err != nil {
 					return nil, err
 				}
 			}
@@ -296,7 +296,7 @@ func (rules moduleRules) buildModuleIndex(packages []document.Package) (map[Modu
 						continue
 					}
 					owner.version = m.ProvidedVersion(name)
-					if err := claim(index, alias, owner, name); err != nil {
+					if err := claim(index, alias, owner); err != nil {
 						return nil, err
 					}
 				}
@@ -306,14 +306,14 @@ func (rules moduleRules) buildModuleIndex(packages []document.Package) (map[Modu
 	return index, nil
 }
 
-// claimNativeModules reserves identities for a direct requirement only after
-// every identity is free. The caller releases the returned keys on backtrack.
+// claimNativeModules reserves identities only after every identity is free.
+// The caller releases the returned keys on backtrack.
 func claimNativeModules(
 	owners map[ModuleIdentity]projectKey,
 	owner projectKey,
 	p document.Package,
 	target Target,
-) ([]ModuleIdentity, *DuplicateModule) {
+) ([]ModuleIdentity, projectKey, string) {
 	var keys []ModuleIdentity
 	var primaries []ModuleIdentity
 	for _, module := range p.Modules {
@@ -330,10 +330,7 @@ func claimNativeModules(
 		for _, name := range moduleIdentities(module) {
 			key := target.ModuleIdentity(p.Environment, module.Ecosystem, name)
 			if other, ok := owners[key]; ok {
-				return nil, &DuplicateModule{
-					ID:  name,
-					key: duplicateKey{module: key, other: other},
-				}
+				return nil, other, name
 			}
 			keys = append(keys, key)
 		}
@@ -341,54 +338,43 @@ func claimNativeModules(
 	for _, key := range keys {
 		owners[key] = owner
 	}
-	return keys, nil
+	return keys, projectKey{}, ""
+}
+
+func declaredReferences(p *document.Package, manifest *document.Manifest) []string {
+	declared := manifest.Server.Packages[p.Ecosystem]
+	if p.Environment == serverpkg.EnvironmentMCDR && manifest.MCDR != nil {
+		declared = manifest.MCDR.Packages
+	}
+	var refs []string
+	for _, binding := range p.Requirements() {
+		req, ok := declared[binding.Reference]
+		if ok && req.State == document.RequirementEnabled && binding.State == document.RequirementEnabled {
+			refs = append(refs, binding.Reference)
+		}
+	}
+	return refs
 }
 
 func duplicateNativeModule(
-	duplicate *DuplicateModule,
+	id string,
 	candidate, previous *document.Package,
 	manifest *document.Manifest,
 ) ModuleProblem {
-	duplicate.key.other = packageKey(previous)
-	duplicate.build = buildKey{release: candidate.ReleaseID, file: candidate.FileID}
-	if duplicate.build.release == "" {
-		duplicate.build.release = string(candidate.Version)
-	}
-	var labels [2]string
-	bothDeclared := true
-	for i, p := range []*document.Package{candidate, previous} {
-		var declared map[string]document.Requirement
-		if manifest != nil {
-			declared = manifest.Server.Packages[p.Ecosystem]
-			if p.Environment == serverpkg.EnvironmentMCDR && manifest.MCDR != nil {
-				declared = manifest.MCDR.Packages
-			}
+	left, right := declaredReferences(candidate, manifest), declaredReferences(previous, manifest)
+	label := func(p *document.Package, refs []string) string {
+		if len(refs) > 0 {
+			return refs[0]
 		}
-		for _, binding := range p.Requirements() {
-			if binding.State != document.RequirementEnabled {
-				continue
-			}
-			if req, ok := declared[binding.Reference]; manifest != nil && (!ok || req.State != document.RequirementEnabled) {
-				continue
-			}
-			if labels[i] == "" {
-				labels[i] = binding.Reference
-			}
-			duplicate.Roots = append(duplicate.Roots, binding.Reference)
-		}
-		if labels[i] == "" {
-			bothDeclared = false
-			labels[i] = p.Filename
-			if p.Provider.IsPackageRegistry() && p.ProjectID != "" {
-				labels[i] = packageKey(p).ref().String()
-			}
-		}
+		return packageKey(p).ref().String()
 	}
-	if !bothDeclared {
-		duplicate.Roots = nil
+	message := fmt.Sprintf("duplicate native module %s in %s and %s", id, label(candidate, left), label(previous, right))
+	duplicate := &DuplicateModule{ID: id}
+	if len(left) != 0 && len(right) != 0 {
+		roots := append(left, right...)
+		slices.Sort(roots)
+		duplicate.Roots = slices.Compact(roots)
 	}
-	slices.Sort(duplicate.Roots)
-	duplicate.Roots = slices.Compact(duplicate.Roots)
 	return ModuleProblem{
 		Environment: candidate.Environment,
 		Ecosystem:   candidate.Ecosystem,
@@ -396,7 +382,8 @@ func duplicateNativeModule(
 		ProjectID:   candidate.ProjectID,
 		Filename:    candidate.Filename,
 		Duplicate:   duplicate,
-		Message:     fmt.Sprintf("duplicate native module %s in %s and %s", duplicate.ID, labels[0], labels[1]),
+		Optional:    candidate.Root() && len(left) == 0 || previous.Root() && len(right) == 0,
+		Message:     message,
 	}
 }
 
@@ -412,7 +399,7 @@ func (rules moduleRules) moduleWins(
 		if previous.packageIndex == candidate.packageIndex {
 			return true, nil
 		}
-		return false, duplicateNativeModule(
+		return false, fmt.Errorf("duplicate native module %s in %s and %s",
 			name,
 			packages[candidate.packageIndex].Filename,
 			packages[previous.packageIndex].Filename,

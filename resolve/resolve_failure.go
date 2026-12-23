@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
@@ -18,20 +17,15 @@ type DuplicateModule struct {
 	ID string
 	// Roots lists enabled manifest references when both owners are direct.
 	Roots []string
-
-	key   duplicateKey
-	build buildKey
 }
 
-// The ledger and trace already scope rejections to the candidate project.
-type duplicateKey struct {
-	module ModuleIdentity
-	other  projectKey
-}
-
+// A project can publish several releases or files with the same version label.
 type buildKey struct {
-	release string
-	file    string
+	version, release, file string
+}
+
+func buildOf(a *catalog.Artifact) buildKey {
+	return buildKey{version: string(a.Version), release: a.ReleaseID, file: cmp.Or(a.FileID, a.Filename)}
 }
 
 // ModuleProblem names the module requirement that a candidate cannot satisfy,
@@ -39,12 +33,15 @@ type buildKey struct {
 // ledger attribute the problem to the package that caused it instead of the
 // last package that happened to be selected.
 type ModuleProblem struct {
-	Environment server.Environment
-	Ecosystem   catalog.Ecosystem
-	Provider    catalog.Provider
-	ProjectID   string
-	Filename    string
-	Duplicate   *DuplicateModule
+	Environment      server.Environment
+	Ecosystem        catalog.Ecosystem
+	Provider         catalog.Provider
+	ProjectID        string
+	Filename         string
+	Duplicate        *DuplicateModule
+	SupplierConflict *SupplierConflict
+	// Optional marks a conflict involving an optional package.
+	Optional bool
 	// RequiredBy names the module that states the requirement, Dependency the
 	// module it requires, and Constraint the range that Selected fails.
 	RequiredBy string
@@ -124,9 +121,7 @@ type Rejection interface {
 	isRejection()
 	// Kind is the stable name of the rejection.
 	Kind() string
-	// Describe is the detail the failure summary groups and shows.
-	Describe() string
-	// Reason is the one-line explanation a trace reports.
+	// Reason is the one-line explanation used in traces and failure summaries.
 	Reason() string
 	// priority orders the evidence in the summary.
 	priority() int
@@ -177,26 +172,13 @@ func (r RejectedModules) Kind() string {
 	return "modules"
 }
 
-func (r RejectedVersionMismatch) Describe() string { return r.Selector }
-func (r RejectedFilePattern) Describe() string     { return r.Pattern }
-func (RejectedPrimaryFile) Describe() string       { return "" }
-func (RejectedChannel) Describe() string           { return "requested a release build" }
-func (r RejectedModules) Describe() string         { return r.Problem.Message }
-func (RejectedNested) Describe() string            { return nestedReason }
-func (RejectedEmpty) Describe() string             { return emptyReason }
-
-const (
-	nestedReason = "a required dependency could not be resolved"
-	emptyReason  = "no published builds match this server"
-)
-
 func (r RejectedVersionMismatch) Reason() string { return "does not match " + r.Selector }
 func (r RejectedFilePattern) Reason() string     { return "filename does not match " + r.Pattern }
 func (RejectedPrimaryFile) Reason() string       { return "not the primary file" }
 func (RejectedChannel) Reason() string           { return "not a release build" }
 func (r RejectedModules) Reason() string         { return r.Problem.Message }
-func (RejectedNested) Reason() string            { return nestedReason }
-func (RejectedEmpty) Reason() string             { return emptyReason }
+func (RejectedNested) Reason() string            { return "a required dependency could not be resolved" }
+func (RejectedEmpty) Reason() string             { return "no published builds match this server" }
 
 func (RejectedVersionMismatch) priority() int { return 1 }
 func (RejectedFilePattern) priority() int     { return 1 }
@@ -254,7 +236,7 @@ func (f *Failure) Error() string {
 	}
 	var parts []string
 	for _, group := range f.Groups {
-		text := group.Rejection.Describe()
+		text := group.Rejection.Reason()
 		if module, ok := group.Rejection.(RejectedModules); ok {
 			text = module.Problem.Error()
 		}
@@ -273,14 +255,13 @@ func (f *Failure) Error() string {
 func (f *Failure) Unwrap() error { return f.Cause }
 
 type rejectionKey struct {
-	kind      string
-	detail    string
-	duplicate duplicateKey
+	kind   string
+	detail string
 }
 
 type rejectionGroup struct {
 	RejectionGroup
-	versions map[string]struct{}
+	builds map[buildKey]struct{}
 }
 
 type projectLedger struct {
@@ -335,43 +316,43 @@ func (l *rejectionLedger) setCandidates(key projectKey, count int) {
 }
 
 // record returns true for the first occurrence of a rejection in this project.
-func (l *rejectionLedger) record(key projectKey, version string, rejection Rejection) bool {
-	return l.project(key).add(version, rejection).Count == 1
+func (l *rejectionLedger) record(key projectKey, build buildKey, rejection Rejection) bool {
+	_, first := l.project(key).add(build, rejection)
+	return first
 }
 
-func (entry *projectLedger) add(version string, rejection Rejection) *rejectionGroup {
-	groupKey := rejectionKey{kind: rejection.Kind(), detail: rejection.Describe()}
+func (entry *projectLedger) add(build buildKey, rejection Rejection) (*rejectionGroup, bool) {
+	groupKey := rejectionKey{kind: rejection.Kind(), detail: rejection.Reason()}
 	group, ok := entry.groups[groupKey]
 	if !ok {
-		group = &rejectionGroup{}
+		group = &rejectionGroup{Count: 1, FirstVersion: build.version}
+		if build != (buildKey{}) {
+			group.builds = make(map[buildKey]struct{})
+		}
 		entry.groups[groupKey] = group
 		entry.order = append(entry.order, group)
 	}
 	group.Rejection = rejection
-	group.Count++
-	if version != "" {
-		if group.versions == nil {
-			group.versions = map[string]struct{}{}
-		}
-		group.versions[version] = struct{}{}
-		if group.FirstVersion == "" {
-			group.FirstVersion = version
-		}
-		group.LastVersion = version
+	if group.builds != nil {
+		group.builds[build] = struct{}{}
+		group.Count = len(group.builds)
+		group.LastVersion = build.version
 	}
-	return group
+	return group, !ok
 }
 
-func (l *rejectionLedger) recordMismatch(key projectKey, version string, problem ModuleProblem) {
+func (l *rejectionLedger) recordMismatch(key projectKey, build buildKey, problem ModuleProblem) {
 	entry := l.project(key)
 	// Group by the failed requirement, not by each supplier's module version.
 	problem.Message = strings.TrimSpace(fmt.Sprintf("module %s requires %s %s",
 		problem.RequiredBy, problem.Dependency, problem.Constraint))
 	problem.Missing = nil
-	group := entry.add(version, RejectedModules{Problem: problem})
-	if len(group.versions) > 1 {
+	group, _ := entry.add(build, RejectedModules{Problem: problem})
+	if group.Count > 1 {
 		problem.Selected = ""
-		problem.Message += fmt.Sprintf("; incompatible builds %s … %s", group.FirstVersion, group.LastVersion)
+		if group.FirstVersion != group.LastVersion {
+			problem.Message += fmt.Sprintf("; incompatible builds %s … %s", group.FirstVersion, group.LastVersion)
+		}
 	} else {
 		problem.Message += " (provided " + problem.Selected + ")"
 	}
@@ -428,11 +409,7 @@ func (l *rejectionLedger) build(
 ) *Failure {
 	groups := make([]RejectionGroup, 0, len(entry.order))
 	for _, group := range entry.order {
-		shown := group.RejectionGroup
-		if len(group.versions) > 0 {
-			shown.Count = len(group.versions)
-		}
-		groups = append(groups, shown)
+		groups = append(groups, group.RejectionGroup)
 	}
 	// A nested failure is the parent's summary of a deeper cause. When the
 	// parent also records a reason of its own, the summary adds nothing.
@@ -443,15 +420,14 @@ func (l *rejectionLedger) build(
 		})
 	}
 	// Report the strongest evidence before incidental filter rejections.
-	sort.SliceStable(groups, func(i, j int) bool {
-		left, right := groups[i], groups[j]
-		if left.Rejection.priority() != right.Rejection.priority() {
-			return left.Rejection.priority() > right.Rejection.priority()
+	slices.SortStableFunc(groups, func(left, right RejectionGroup) int {
+		if rank := cmp.Compare(right.Rejection.priority(), left.Rejection.priority()); rank != 0 {
+			return rank
 		}
-		if left.Count != right.Count {
-			return left.Count > right.Count
+		if count := cmp.Compare(right.Count, left.Count); count != 0 {
+			return count
 		}
-		return left.Rejection.Describe() < right.Rejection.Describe()
+		return cmp.Compare(left.Rejection.Reason(), right.Rejection.Reason())
 	})
 	return &Failure{
 		Project:    l.displayFor(key),

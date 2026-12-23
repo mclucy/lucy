@@ -16,22 +16,50 @@ func (p ModuleProblem) acquirable() bool {
 
 // This is only a filter. A declared alias or bundled identity can disappear
 // from the effective graph, so the projected binding must still prove supply.
-func (s *packageSearch) declaresNeeded(r projectRequest, modules []catalog.DescriptorModule) bool {
+func (s *packageSearch) declaredNeed(r projectRequest, modules []catalog.DescriptorModule) *ModuleProblem {
 	for _, m := range modules {
 		for _, id := range moduleIdentities(m) {
 			key := s.request.Target.ModuleIdentity(r.key.environment, m.Ecosystem, id)
-			for _, problem := range r.missing {
+			for i := range r.missing {
+				problem := &r.missing[i]
 				for _, ids := range [][]string{problem.Missing, problem.bundled} {
 					for _, needed := range ids {
 						if key == s.request.Target.ModuleIdentity(r.parent.environment, r.parent.ecosystem, needed) {
-							return true
+							return problem
 						}
 					}
 				}
 			}
 		}
 	}
-	return false
+	return nil
+}
+
+// SupplierConflict names one inspected supplier that cannot coexist with a
+// declared root. It is evidence about the tried builds, not a project ban.
+type SupplierConflict struct {
+	Supplier string
+	Root     string
+}
+
+func (s *packageSearch) noteSupplierConflict(
+	r projectRequest, modules []catalog.DescriptorModule, other projectKey,
+) bool {
+	if len(r.missing) == 0 {
+		return false
+	}
+	refs := declaredReferences(&s.chosen[other].pkg, s.request.Manifest)
+	if len(refs) == 0 {
+		return false
+	}
+	need := s.declaredNeed(r, modules)
+	if need == nil || len(need.Missing) == 0 {
+		return false
+	}
+	if need.SupplierConflict == nil {
+		need.SupplierConflict = &SupplierConflict{Supplier: r.key.ref().String(), Root: refs[0]}
+	}
+	return true
 }
 
 // A bundle can hide demand for a previously installed file. Try the exact

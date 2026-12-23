@@ -36,6 +36,8 @@ Typed rejections preserve the module requirement, requester, constraint, and sel
 
 When two direct packages supply the same native module, the failure groups rejected builds by module and package pair. `duplicate_module` identifies the collision and `conflicting_roots` names the enabled manifest references for both owners. The conflict applies to the inspected builds, not every release of either project.
 
+If an inspected supplier collides with a declared root, the original `missing` requirement can carry `supplier` and `conflicting_root`. The `optional` flag identifies a problem involving a project added by `--with-optional`. A synthesized optional request never counts as a manifest reference.
+
 Strict resolution rejects unsatisfied module requirements and conflicts. Forced downgrade can report package-only problems as warnings, but runtime requirements still apply. Broken-graph acceptance keeps a usable selection while looking for a clean one. A later acquisition failure or retry limit returns that selection with an incomplete-search warning. Cancellation still aborts. All selected files must pass hard filters and integrity checks.
 
 Upstream interfaces separate repository candidates and build listing, search, project metadata, and hash identification. Workspace identification and initialization use the release returned by hash identification instead of listing releases. Workflows submit fingerprints in input order and receive one result per input. Duplicate digests share one upstream lookup, but each input keeps its result. Files that fail local hashing are never sent upstream.

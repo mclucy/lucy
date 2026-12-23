@@ -283,6 +283,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "supplier": {
+          "type": "string"
+        },
+        "conflicting_root": {
+          "type": "string"
         }
       },
       "additionalProperties": false,

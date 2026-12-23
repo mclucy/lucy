@@ -104,7 +104,7 @@ func TestDecideCandidate(t *testing.T) {
 			candidate:  beta,
 			request:    testRequest("1.0.0", ""),
 			wantKind:   "version-mismatch",
-			wantDetail: "1.0.0",
+			wantDetail: "does not match 1.0.0",
 		},
 		{
 			name:      "exact version matches a release id",
@@ -135,7 +135,7 @@ func TestDecideCandidate(t *testing.T) {
 			candidate:  release,
 			request:    testRequest(versionpkg.Any, "demo-*.jar"),
 			wantKind:   "file-pattern",
-			wantDetail: "demo-*.jar",
+			wantDetail: "filename does not match demo-*.jar",
 		},
 		{
 			name:      "constrained request rejects a non-primary file",
@@ -188,8 +188,8 @@ func TestDecideCandidate(t *testing.T) {
 			if tt.wantKind != "" && got.Kind() != tt.wantKind {
 				t.Errorf("decideCandidate() kind = %q, want %q", got.Kind(), tt.wantKind)
 			}
-			if tt.wantDetail != "" && got.Describe() != tt.wantDetail {
-				t.Errorf("decideCandidate() detail = %q, want %q", got.Describe(), tt.wantDetail)
+			if tt.wantDetail != "" && got.Reason() != tt.wantDetail {
+				t.Errorf("decideCandidate() reason = %q, want %q", got.Reason(), tt.wantDetail)
 			}
 		})
 	}
