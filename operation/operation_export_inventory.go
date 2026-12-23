@@ -407,7 +407,7 @@ func (i *exportInventory) extra(name string, replaceable bool) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("export source for %q is not a regular file", name)
 		}
-		entry.source, entry.info = source, info
+		entry = exportFileEntry(name, source, info)
 	}
 	i.plan.entries = append(i.plan.entries, entry)
 	return nil
