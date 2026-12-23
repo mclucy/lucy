@@ -13,10 +13,10 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/artifact"
-	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 	"github.com/mclucy/lucy/version"
 )
 
@@ -25,36 +25,35 @@ const (
 	fillUserAgent   = "lucy (+https://github.com/mclucy/lucy)"
 )
 
-// fillMetadata performs a Fill metadata request. Fill asks clients to identify
-// themselves, while the generic Metadata helper sends no User-Agent.
+// Fill project and identification reads require a published document.
 func (r *Router) fillMetadata(
 	ctx context.Context,
 	endpoint string,
 	target any,
 ) error {
 	found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, target)
-	if err != nil {
-		return err
-	}
-	if !found {
+	if !found && err == nil {
 		return fmt.Errorf("fetch failed: status %d", http.StatusNotFound)
 	}
-	return nil
+	return err
 }
 
-// A 404 on a version or build endpoint means the provider does not publish
-// that version or build. Other failures leave availability unknown.
+// Use Reader.Bytes, not GetJSON: all 2xx responses can carry metadata,
+// and a failed read of a 404 must not be treated as an empty catalog.
 func (r *Router) buildMetadata(
 	ctx context.Context,
 	endpoint, userAgent string,
 	target any,
 ) (bool, error) {
-	r.logger.Debug("routing: metadata request", "endpoint", endpoint)
-	opts := cache.BytesRequestOptions{Kind: cache.KindMetadata}
-	if userAgent != "" {
-		opts.Headers = http.Header{"User-Agent": {userAgent}}
+	reader := providerapi.Reader{
+		Network:   r.network,
+		Logger:    r.logger,
+		LogPrefix: "routing: metadata request ",
 	}
-	res, err := r.network.CachedGetRequest(ctx, endpoint, opts)
+	if userAgent != "" {
+		reader.Headers = http.Header{"User-Agent": {userAgent}}
+	}
+	res, err := reader.Bytes(ctx, endpoint)
 	if err != nil {
 		return false, err
 	}
@@ -70,14 +69,8 @@ func (r *Router) buildMetadata(
 	return true, nil
 }
 
-// fillBuildsEndpoint builds a Fill v3 build-list URL. An empty channel keeps
-// the unfiltered list.
-func fillBuildsEndpoint(project, minecraft, channel string) string {
-	endpoint := fillProjectBase + project + "/versions/" + minecraft + "/builds"
-	if channel != "" {
-		endpoint += "?channel=" + channel
-	}
-	return endpoint
+func fillBuildsEndpoint(project string, minecraft version.Version) string {
+	return fillProjectBase + project + "/versions/" + minecraft.String() + "/builds"
 }
 
 // paperBuild is one build entry from the PaperMC fill API.
@@ -104,14 +97,17 @@ func (b paperBuild) stability() upstream.BuildStability {
 	}
 }
 
-func (b paperBuild) selectable(selector version.Version) bool {
-	return b.Downloads.Server != nil &&
-		(selector != version.Stable || b.stability() == upstream.BuildStable)
-}
-
 func buildNumber(s string) (int, bool) {
 	n, err := strconv.Atoi(s)
 	return n, err == nil && n >= 0 && strconv.Itoa(n) == s
+}
+
+// Canonical decimal build numbers sort by digit count, then by value.
+func newestBuildNumberFirst(a, b upstream.ServerProductBuild) int {
+	return cmp.Or(
+		cmp.Compare(len(b.Version), len(a.Version)),
+		cmp.Compare(b.Version, a.Version),
+	)
 }
 
 // identifyFillBuild matches a server jar digest against the published builds
@@ -127,7 +123,7 @@ func (r *Router) identifyFillBuild(
 	// behind an experimental schema, so the version's build list is the
 	// narrowest documented request for matching a jar's checksum.
 	var builds []paperBuild
-	endpoint := fillBuildsEndpoint(project, minecraft.String(), "")
+	endpoint := fillBuildsEndpoint(project, minecraft)
 	if err := r.fillMetadata(ctx, endpoint, &builds); err != nil {
 		return "", false, err
 	}
@@ -164,61 +160,34 @@ func (r *Router) paperBuilds(
 	minecraft version.Version,
 ) (upstream.ServerProductBuilds, error) {
 	var result upstream.ServerProductBuilds
-	builds, err := r.paperCandidates(ctx, minecraft, version.Any)
-	if err != nil {
+	var builds []paperBuild
+	endpoint := fillBuildsEndpoint("paper", minecraft)
+	found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, &builds)
+	if err != nil || !found {
 		return result, err
+	}
+	if builds == nil {
+		return result, fmt.Errorf("missing Paper build list for Minecraft %s", minecraft)
 	}
 	result.Builds = make([]upstream.ServerProductBuild, 0, len(builds))
 	for _, build := range builds {
-		v := version.Version(strconv.Itoa(*build.ID))
-		stability := build.stability()
-		result.Builds = append(result.Builds, upstream.ServerProductBuild{
-			Version:   v,
-			Stability: stability,
-		})
-		if result.Default == "" {
-			result.Default = v
-		}
-		if result.Recommended == "" && stability == upstream.BuildStable {
-			result.Recommended = v
-		}
-	}
-	return result, nil
-}
-
-// Fill's /builds/latest can name a build without a server download.
-func (r *Router) paperCandidates(
-	ctx context.Context,
-	minecraft, selector version.Version,
-) ([]paperBuild, error) {
-	channel := ""
-	if selector == version.Stable {
-		channel = "STABLE,RECOMMENDED"
-	}
-	var builds []paperBuild
-	endpoint := fillBuildsEndpoint("paper", minecraft.String(), channel)
-	found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, &builds)
-	if err != nil || !found {
-		return nil, err
-	}
-	if builds == nil {
-		return nil, fmt.Errorf("missing Paper build list for Minecraft %s", minecraft)
-	}
-	candidates := builds[:0]
-	for _, build := range builds {
 		if build.ID == nil || *build.ID < 0 {
-			return nil, fmt.Errorf("invalid Paper build ID for Minecraft %s", minecraft)
+			return upstream.ServerProductBuilds{}, fmt.Errorf("invalid Paper build ID for Minecraft %s", minecraft)
 		}
-		if build.selectable(selector) {
-			candidates = append(candidates, build)
+		// Fill's latest build can lack a server download.
+		if build.Downloads.Server == nil {
+			continue
 		}
+		result.Builds = append(result.Builds, upstream.ServerProductBuild{
+			Version:   version.Version(strconv.Itoa(*build.ID)),
+			Stability: build.stability(),
+		})
 	}
-	slices.SortFunc(candidates, func(a, b paperBuild) int {
-		return cmp.Compare(*b.ID, *a.ID)
+	slices.SortFunc(result.Builds, newestBuildNumberFirst)
+	result.Builds = slices.CompactFunc(result.Builds, func(a, b upstream.ServerProductBuild) bool {
+		return a.Version == b.Version
 	})
-	return slices.CompactFunc(candidates, func(a, b paperBuild) bool {
-		return *a.ID == *b.ID
-	}), nil
+	return result, nil
 }
 
 func (r *Router) resolvePaper(
@@ -226,43 +195,28 @@ func (r *Router) resolvePaper(
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
+	requested := req.ProductVersion.String()
+	id, ok := buildNumber(requested)
+	if !ok {
+		return noPaperBuildError(req)
+	}
 	var build paperBuild
-	if floating(req.ProductVersion) {
-		builds, err := r.paperCandidates(ctx, req.Minecraft, req.ProductVersion)
-		if err != nil {
-			return err
-		}
-		if len(builds) == 0 {
-			return noPaperBuildError(req)
-		}
-		build = builds[0]
-	} else {
-		requested := req.ProductVersion.String()
-		id, ok := buildNumber(requested)
-		if !ok {
-			return noPaperBuildError(req)
-		}
-		endpoint := fillBuildsEndpoint("paper", req.Minecraft.String(), "") +
-			"/" + requested
-		found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, &build)
-		if err != nil {
-			return err
-		}
-		if !found || build.ID == nil || *build.ID != id ||
-			!build.selectable(req.ProductVersion) {
-			return noPaperBuildError(req)
-		}
+	endpoint := fillBuildsEndpoint("paper", req.Minecraft) + "/" + requested
+	found, err := r.buildMetadata(ctx, endpoint, fillUserAgent, &build)
+	if err != nil {
+		return err
 	}
 	asset := build.Downloads.Server
-	v := strconv.Itoa(*build.ID)
-	out.ProductVersion = version.Version(v)
+	if !found || build.ID == nil || *build.ID != id || asset == nil {
+		return noPaperBuildError(req)
+	}
 	out.Bootstrap = server.BootstrapMethodPaperclip
 	out.Artifact = catalog.Artifact{
 		Provider:  catalog.ProviderPaperMC,
 		ProjectID: "paper",
-		ReleaseID: req.Minecraft.String() + "/" + v,
+		ReleaseID: req.Minecraft.String() + "/" + requested,
 		FileID:    "server:default",
-		Version:   version.Version(v),
+		Version:   req.ProductVersion,
 		Filename:  asset.Name,
 		URL:       asset.URL,
 		Hashes:    asset.Checksums,
@@ -270,9 +224,8 @@ func (r *Router) resolvePaper(
 	r.logger.Debug(
 		"routing: paper build selected",
 		"minecraft", req.Minecraft,
-		"build", v,
+		"build", requested,
 		"channel", build.Channel,
-		"requested", req.ProductVersion,
 	)
 	return nil
 }

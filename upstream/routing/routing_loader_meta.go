@@ -82,9 +82,6 @@ func loaderProfileInputs(
 	return inputs, nil
 }
 
-// resolveLoaderProduct resolves a loader product through the shared meta flow:
-// select the loader version, read its profile, pin the core artifact, and pin
-// every profile library.
 func (r *Router) resolveLoaderProduct(
 	ctx context.Context,
 	req upstream.ServerProductRequest,
@@ -97,20 +94,11 @@ func (r *Router) resolveLoaderProduct(
 			"no loader meta provider for product %q", req.Product,
 		)
 	}
-	selected, err := provider.ResolveLoaderVersion(
-		ctx,
-		req.Minecraft,
-		req.ProductVersion,
-	)
+	selected, err := provider.ResolveLoaderVersion(ctx, req.ProductVersion)
 	if err != nil {
 		return err
 	}
-	out.ProductVersion = selected.Version
-	profile, err := provider.ServerProfile(
-		ctx,
-		req.Minecraft,
-		out.ProductVersion,
-	)
+	profile, err := provider.ServerProfile(ctx, req.Minecraft, req.ProductVersion)
 	if err != nil {
 		return err
 	}
@@ -123,7 +111,7 @@ func (r *Router) resolveLoaderProduct(
 	}
 	out.Artifact = artifact
 	out.Bootstrap = definition.bootstrap
-	inputs, err := loaderProfileInputs(provider, profile, out.ProductVersion)
+	inputs, err := loaderProfileInputs(provider, profile, req.ProductVersion)
 	if err != nil {
 		return err
 	}

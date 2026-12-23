@@ -62,6 +62,8 @@ Check the error first. On success, `RequiresSelector` is false for vanilla Minec
 
 `Recommended` is the stable choice. `Default` is what an omitted selector would choose and can be experimental or have unknown stability. Test each against `""` before displaying it: the zero version formats as `any`.
 
+Creation resolves floating selectors from the same catalog. Forge and NeoForge prefer the recommendation by default. Forge promotions must match a published Maven coordinate, including an unambiguous branch suffix for older releases. Purpur's `stable` selector follows its latest successful build without asserting that the provider marked it stable.
+
 ## Operations and roots
 
 Call operations on `machine.Operations`. Every workspace operation takes an absolute workspace root; a relative root is rejected before any file is touched. `Create` and `Import` name their target directory in their option struct instead. The process working directory is never read or changed.

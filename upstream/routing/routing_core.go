@@ -270,6 +270,13 @@ func (r *Router) ResolveServerProduct(
 	case !routed:
 		return out, fmt.Errorf("unsupported server product %q", req.Product)
 	default:
+		if floating(req.ProductVersion) {
+			req.ProductVersion, err = r.selectProductBuild(ctx, req)
+			if err != nil {
+				return out, err
+			}
+			out.ProductVersion = req.ProductVersion
+		}
 		err = route.resolve(ctx, req, &out)
 	}
 	if err != nil {
@@ -348,10 +355,7 @@ func (r *Router) resolveForge(
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
-	remote, err := r.forgePackage(ctx, req.Minecraft, req.ProductVersion)
-	if err != nil {
-		return err
-	}
+	remote := forgePackage(req.Minecraft, req.ProductVersion)
 	r.resolveInstallerCore(catalog.ProviderForge, req.Product, req, out, remote)
 	return r.trustMavenChecksum(ctx, &out.Artifact, "sha256")
 }
@@ -361,7 +365,7 @@ func (r *Router) resolveNeoForge(
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
-	remote, err := r.neoForgePackage(ctx, req.Minecraft, req.ProductVersion)
+	remote, err := neoForgePackage(req.Minecraft, req.ProductVersion)
 	if err != nil {
 		return err
 	}

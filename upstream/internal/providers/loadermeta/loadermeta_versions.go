@@ -1,7 +1,6 @@
 package loadermeta
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -26,53 +25,58 @@ func (p *Provider) Builds(
 	ctx context.Context,
 	game version.Version,
 ) (upstream.ServerProductBuilds, error) {
-	versions, err := p.compatibleLoaders(ctx, game)
+	compatible, err := p.compatibleLoaders(ctx, game)
+	if err != nil || len(compatible) == 0 {
+		return upstream.ServerProductBuilds{}, err
+	}
+	// Quilt's game list is unordered. Both loaders publish release order
+	// and stability in the global index.
+	versions, err := p.loaderVersions(ctx)
 	if err != nil {
 		return upstream.ServerProductBuilds{}, err
 	}
-	result := upstream.ServerProductBuilds{
-		Builds: make([]upstream.ServerProductBuild, len(versions)),
-	}
-	for i, entry := range versions {
-		result.Builds[i] = upstream.ServerProductBuild{
+	builds := make([]upstream.ServerProductBuild, 0, min(len(compatible), len(versions)))
+	for _, entry := range versions {
+		if _, ok := compatible[entry.Version]; !ok {
+			continue
+		}
+		builds = append(builds, upstream.ServerProductBuild{
 			Version:   version.Version(entry.Version),
 			Stability: entry.stability(p.definition.StableFlag),
-		}
+		})
 	}
-	newest, stable := loaderDefaults(versions, p.definition.StableFlag)
-	result.Default = version.Version(newest.Version)
-	result.Recommended = version.Version(stable.Version)
-	return result, nil
+	if len(builds) == 0 {
+		return upstream.ServerProductBuilds{}, fmt.Errorf(
+			"%s global index contains none of the loaders listed for Minecraft %s",
+			p.definition.ProjectID,
+			game,
+		)
+	}
+	return upstream.ServerProductBuilds{Builds: builds}, nil
 }
 
 // ResolveLoaderVersion uses the smaller global index for an exact pin.
 // The server profile then confirms compatibility with the game.
 func (p *Provider) ResolveLoaderVersion(
 	ctx context.Context,
-	game version.Version,
-	selector version.Version,
+	exact version.Version,
 ) (LoaderVersion, error) {
-	selector = cmp.Or(selector, version.Any)
-	var versions []loaderVersionEntry
-	var err error
-	if selector.CanInfer() {
-		versions, err = p.compatibleLoaders(ctx, game)
-	} else {
-		versions, err = p.loaderVersions(ctx)
+	if floating(exact) || exact.IsInvalid() {
+		return LoaderVersion{}, errors.New("expected an exact loader version")
 	}
+	versions, err := p.loaderVersions(ctx)
 	if err != nil {
 		return LoaderVersion{}, err
 	}
-	entry, err := selectLoaderVersion(
-		versions,
-		p.definition.StableFlag,
-		selector,
-	)
-	if err != nil {
-		return LoaderVersion{}, err
+	i := slices.IndexFunc(versions, func(entry loaderVersionEntry) bool {
+		return entry.Version == string(exact)
+	})
+	if i < 0 {
+		return LoaderVersion{}, fmt.Errorf("loader version %s not found", exact)
 	}
+	entry := versions[i]
 	return LoaderVersion{
-		Version: version.Version(entry.Version),
+		Version: exact,
 		Maven:   entry.Maven,
 		Hashes:  entry.Hashes,
 	}, nil
@@ -102,12 +106,10 @@ func (p *Provider) loaderVersions(ctx context.Context) ([]loaderVersionEntry, er
 	return versions, nil
 }
 
-// The game list establishes compatibility, but Quilt does not order it by
-// release. Keep the global index's order and metadata for both loaders.
 func (p *Provider) compatibleLoaders(
 	ctx context.Context,
 	game version.Version,
-) ([]loaderVersionEntry, error) {
+) (map[string]struct{}, error) {
 	var rows []gameLoader
 	kind := "loader/" + url.PathEscape(game.String())
 	if err := p.fetchVersionsMeta(ctx, kind, &rows); err != nil {
@@ -129,22 +131,7 @@ func (p *Provider) compatibleLoaders(
 		}
 		compatible[row.Loader.Version] = struct{}{}
 	}
-	versions, err := p.loaderVersions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	versions = slices.DeleteFunc(versions, func(entry loaderVersionEntry) bool {
-		_, ok := compatible[entry.Version]
-		return !ok
-	})
-	if len(versions) == 0 {
-		return nil, fmt.Errorf(
-			"%s global index contains none of the loaders listed for Minecraft %s",
-			p.definition.ProjectID,
-			game,
-		)
-	}
-	return versions, nil
+	return compatible, nil
 }
 
 func (p *Provider) gameVersions(
@@ -225,7 +212,7 @@ func (p *Provider) unsupportedGame(res *cache.BytesResponse) bool {
 
 func (entry loaderVersionEntry) stability(stableFlag bool) upstream.BuildStability {
 	// Fabric marks the recommended loader, not every release, as stable.
-	if stableFlag && entry.Stable != nil && *entry.Stable {
+	if stableFlag && entry.Stable {
 		return upstream.BuildStable
 	}
 	if strings.Contains(entry.Version, "-") {
@@ -235,59 +222,6 @@ func (entry loaderVersionEntry) stability(stableFlag bool) upstream.BuildStabili
 		return upstream.BuildUnknown
 	}
 	return upstream.BuildStable
-}
-
-func loaderDefaults(
-	versions []loaderVersionEntry,
-	stableFlag bool,
-) (newest, stable loaderVersionEntry) {
-	if len(versions) == 0 {
-		return newest, stable
-	}
-	for _, entry := range versions {
-		if entry.stability(stableFlag) == upstream.BuildStable {
-			return versions[0], entry
-		}
-	}
-	return versions[0], stable
-}
-
-// selectLoaderVersion picks from the newest-first loader list. Stable picks
-// the newest release, Beta and Any pick the newest entry, and any other value
-// must match exactly.
-func selectLoaderVersion(
-	versions []loaderVersionEntry,
-	stableFlag bool,
-	selector version.Version,
-) (loaderVersionEntry, error) {
-	if selector.IsInvalid() || selector == "" {
-		return loaderVersionEntry{}, errors.New("unknown loader selector")
-	}
-	if len(versions) == 0 {
-		return loaderVersionEntry{}, errors.New(
-			"no loader versions available",
-		)
-	}
-	if selector.CanInfer() {
-		newest, stable := loaderDefaults(versions, stableFlag)
-		if selector != version.Stable {
-			return newest, nil
-		}
-		if stable.Version != "" {
-			return stable, nil
-		}
-		return loaderVersionEntry{}, errors.New(
-			"no stable loader version available",
-		)
-	}
-	for _, entry := range versions {
-		if entry.Version == selector.String() {
-			return entry, nil
-		}
-	}
-	return loaderVersionEntry{}, fmt.Errorf(
-		"loader version %s not found", selector.String(),
-	)
 }
 
 // selectGameVersion picks from the newest-first Minecraft version list.

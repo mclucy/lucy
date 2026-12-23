@@ -134,23 +134,6 @@ func (r *Router) resolveInstaller(
 			req.Minecraft,
 		)
 	}
-	out.ProductVersion = req.ProductVersion
-	if floating(out.ProductVersion) {
-		out.ProductVersion = versionpkg.Version(strings.TrimSuffix(
-			strings.TrimPrefix(
-				out.Artifact.Filename,
-				req.Product.String()+"-",
-			),
-			"-installer.jar",
-		))
-		if req.Product == server.ProductForge {
-			out.ProductVersion = versionpkg.Version(strings.TrimPrefix(
-				out.ProductVersion.String(),
-				req.Minecraft.String()+"-",
-			))
-		}
-	}
-	out.Artifact.Version = out.ProductVersion
 	if profile.JSON != "" {
 		raw, err := zipBytes(&z.Reader, strings.TrimPrefix(profile.JSON, "/"))
 		if err != nil {

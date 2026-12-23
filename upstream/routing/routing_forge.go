@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"encoding/xml"
@@ -17,42 +16,14 @@ import (
 )
 
 const (
-	forgeDocsURL          = "https://files.minecraftforge.net/"
-	forgePromotionsURL    = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
-	forgeMavenBaseURL     = "https://maven.minecraftforge.net/net/minecraftforge/forge"
-	forgeMetadataURL      = forgeMavenBaseURL + "/maven-metadata.xml"
-	neoForgeComparisonURL = "https://docs.neoforged.net/user/docs/server"
+	forgeDocsURL       = "https://files.minecraftforge.net/"
+	forgePromotionsURL = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+	forgeMavenBaseURL  = "https://maven.minecraftforge.net/net/minecraftforge/forge"
+	forgeMetadataURL   = forgeMavenBaseURL + "/maven-metadata.xml"
 )
 
 type forgePromotions struct {
 	Promos map[string]string `json:"promos"`
-}
-
-// Forge names the channels in promotions. NeoForge publishes builds in
-// release order, with prerelease markers on the versions.
-type forgeBuildCatalog struct {
-	builds      []upstream.ServerProductBuild
-	recommended version.Version
-	latest      version.Version
-}
-
-func (c forgeBuildCatalog) selectVersion(selector version.Version) version.Version {
-	switch selector {
-	case version.Stable:
-		return c.recommended
-	case version.Beta:
-		return cmp.Or(c.latest, c.recommended)
-	default:
-		return cmp.Or(c.recommended, c.latest)
-	}
-}
-
-func (c forgeBuildCatalog) list() upstream.ServerProductBuilds {
-	return upstream.ServerProductBuilds{
-		Builds:      c.builds,
-		Recommended: c.recommended,
-		Default:     c.selectVersion(version.Any),
-	}
 }
 
 func (r *Router) mavenVersions(ctx context.Context, endpoint string) ([]string, error) {
@@ -140,156 +111,85 @@ func (r *Router) forgeBuilds(
 	if !supportsForgeInstaller(minecraft) {
 		return upstream.ServerProductBuilds{}, nil
 	}
-	catalog, err := r.forgeCatalog(ctx, minecraft)
-	if err != nil || len(catalog.builds) < 2 {
-		return catalog.list(), err
-	}
-	// Forge's Maven index mixes ascending and descending blocks.
-	parsed := make(map[version.Version]version.ResolvableVersion, len(catalog.builds))
-	for _, build := range catalog.builds {
-		v, err := version.ParseVersion(build.Version, version.DialectMaven)
-		if err != nil {
-			return upstream.ServerProductBuilds{}, fmt.Errorf("parse Forge build: %w", err)
-		}
-		parsed[build.Version] = v
-	}
-	slices.SortFunc(catalog.builds, func(a, b upstream.ServerProductBuild) int {
-		order, _ := version.Compare(parsed[b.Version], parsed[a.Version])
-		return order
-	})
-	return catalog.list(), nil
-}
-
-func (r *Router) forgeCatalog(
-	ctx context.Context,
-	minecraft version.Version,
-) (forgeBuildCatalog, error) {
 	versions, err := r.mavenVersions(ctx, forgeMetadataURL)
 	if err != nil {
-		return forgeBuildCatalog{}, err
+		return upstream.ServerProductBuilds{}, err
 	}
-	var catalog forgeBuildCatalog
+	// Forge's Maven index mixes ascending and descending blocks.
+	type mavenBuild struct {
+		raw    version.Version
+		parsed version.ResolvableVersion
+	}
+	matching := []mavenBuild{}
 	prefix := minecraft.String() + "-"
 	for _, coordinate := range versions {
 		build, ok := strings.CutPrefix(coordinate, prefix)
 		if !ok || !forgeBuildVersion.MatchString(build) {
 			continue
 		}
-		catalog.builds = append(catalog.builds, upstream.ServerProductBuild{
-			Version:   version.Version(build),
-			Stability: upstream.BuildUnknown,
-		})
+		raw := version.Version(build)
+		parsed, err := version.ParseVersion(raw, version.DialectMaven)
+		if err != nil {
+			return upstream.ServerProductBuilds{}, fmt.Errorf("parse Forge build: %w", err)
+		}
+		matching = append(matching, mavenBuild{raw: raw, parsed: parsed})
 	}
-	if len(catalog.builds) == 0 {
-		return catalog, nil
+	if len(matching) == 0 {
+		return upstream.ServerProductBuilds{}, nil
 	}
 	promotions, err := r.forgePromotions(ctx)
 	if err != nil {
-		return forgeBuildCatalog{}, err
+		return upstream.ServerProductBuilds{}, err
 	}
-	catalog.recommended = catalog.promoted(promotions.Promos[prefix+"recommended"])
-	catalog.latest = catalog.promoted(promotions.Promos[prefix+"latest"])
-	for i, build := range catalog.builds {
-		if build.Version == catalog.recommended {
-			catalog.builds[i].Stability = upstream.BuildStable
-			break
+	slices.SortFunc(matching, func(a, b mavenBuild) int {
+		order, _ := version.Compare(b.parsed, a.parsed)
+		return order
+	})
+	builds := make([]upstream.ServerProductBuild, len(matching))
+	for i, build := range matching {
+		builds[i] = upstream.ServerProductBuild{
+			Version:   build.raw,
+			Stability: upstream.BuildUnknown,
 		}
 	}
-	return catalog, nil
+	if recommended := forgePromotion(builds, promotions.Promos[prefix+"recommended"]); recommended != nil {
+		recommended.Stability = upstream.BuildStable
+	}
+	out := upstream.ServerProductBuilds{Builds: builds}
+	if latest := forgePromotion(builds, promotions.Promos[prefix+"latest"]); latest != nil {
+		out.Default = latest.Version
+	}
+	return out, nil
 }
 
 // Promotions omit the Maven branch suffix. Prefer an exact match and never
 // select an unpublished build or guess between branches.
-func (c forgeBuildCatalog) promoted(promotion string) version.Version {
-	var match version.Version
+func forgePromotion(builds []upstream.ServerProductBuild, promotion string) *upstream.ServerProductBuild {
+	if promotion == "" {
+		return nil
+	}
+	var match *upstream.ServerProductBuild
 	var ambiguous bool
-	for _, build := range c.builds {
+	for i, build := range builds {
 		if string(build.Version) == promotion {
-			return build.Version
+			return &builds[i]
 		}
 		if number, _, _ := strings.Cut(string(build.Version), "-"); number == promotion {
-			ambiguous = match != ""
-			match = build.Version
+			ambiguous = match != nil
+			match = &builds[i]
 		}
 	}
 	if ambiguous {
-		return ""
+		return nil
 	}
 	return match
 }
 
-func (r *Router) forgePackage(
-	ctx context.Context,
-	minecraft version.Version,
-	selector version.Version,
-) (upstream.ResolvedPackage, error) {
-	gameVersion, err := minecraftVersionForInstall(minecraft, "forge")
-	if err != nil {
-		return upstream.ResolvedPackage{}, err
-	}
-	forgeVersion := selector.String()
-	if floatingSelector(selector) {
-		catalog, err := r.forgeCatalog(ctx, gameVersion)
-		if err != nil {
-			return upstream.ResolvedPackage{}, err
-		}
-		forgeVersion = string(catalog.selectVersion(selector))
-		if forgeVersion == "" && selector == version.Stable {
-			return upstream.ResolvedPackage{}, fmt.Errorf(
-				"no recommended Forge build published for Minecraft %s; see %s",
-				gameVersion,
-				forgeDocsURL,
-			)
-		}
-		if forgeVersion == "" {
-			return upstream.ResolvedPackage{}, fmt.Errorf(
-				"no promoted Forge build published for Minecraft %s; see %s (Forge) and %s (NeoForge comparison)",
-				gameVersion,
-				forgeDocsURL,
-				neoForgeComparisonURL,
-			)
-		}
-	}
+func forgePackage(minecraft, build version.Version) upstream.ResolvedPackage {
+	coordinate := minecraft.String() + "-" + build.String()
+	escaped := url.PathEscape(coordinate)
 	return upstream.ResolvedPackage{
-		FileURL: forgeInstallerURL(gameVersion, forgeVersion),
-		Filename: fmt.Sprintf(
-			"forge-%s-%s-installer.jar",
-			gameVersion.String(),
-			forgeVersion,
-		),
-	}, nil
-}
-
-// floatingSelector reports whether a selector names a channel instead of an
-// exact version. This set intentionally differs from floating().
-func floatingSelector(selector version.Version) bool {
-	return selector == "" || selector.CanInfer() || selector == version.Unknown
-}
-
-func minecraftVersionForInstall(
-	minecraft version.Version,
-	product string,
-) (version.Version, error) {
-	if minecraft == "" || minecraft.IsInvalid() || minecraft.CanInfer() {
-		return "", fmt.Errorf(
-			"%s bootstrap requires a concrete Minecraft version",
-			product,
-		)
+		FileURL:  forgeMavenBaseURL + "/" + escaped + "/forge-" + escaped + "-installer.jar",
+		Filename: "forge-" + coordinate + "-installer.jar",
 	}
-	return minecraft, nil
-}
-
-func forgeInstallerURL(
-	gameVersion version.Version,
-	forgeVersion string,
-) string {
-	escaped := url.PathEscape(
-		fmt.Sprintf("%s-%s", gameVersion.String(), forgeVersion),
-	)
-	return fmt.Sprintf(
-		"%s/%s/forge-%s-installer.jar",
-		forgeMavenBaseURL,
-		escaped,
-		escaped,
-	)
 }

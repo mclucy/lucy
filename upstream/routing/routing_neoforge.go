@@ -11,10 +11,9 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-var (
+const (
 	neoForgeMavenBaseURL = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
-	neoForgeMetadataURL  = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
-	neoForgeDocsURL      = "https://docs.neoforged.net/user/docs/server/"
+	neoForgeMetadataURL  = neoForgeMavenBaseURL + "/maven-metadata.xml"
 )
 
 // latestNeoForgeMinecraft reports the newest Minecraft version the metadata
@@ -40,19 +39,12 @@ func (r *Router) neoForgeBuilds(
 	ctx context.Context,
 	minecraft versionpkg.Version,
 ) (upstream.ServerProductBuilds, error) {
-	catalog, err := r.neoForgeCatalog(ctx, minecraft)
-	return catalog.list(), err
-}
-
-func (r *Router) neoForgeCatalog(
-	ctx context.Context,
-	minecraft versionpkg.Version,
-) (forgeBuildCatalog, error) {
 	loaders, err := r.mavenVersions(ctx, neoForgeMetadataURL)
 	if err != nil {
-		return forgeBuildCatalog{}, err
+		return upstream.ServerProductBuilds{}, err
 	}
-	var catalog forgeBuildCatalog
+	var out upstream.ServerProductBuilds
+	// NeoForge publishes its Maven versions in release order.
 	for _, loader := range slices.Backward(loaders) {
 		game, ok := minecraftVersionOf(loader)
 		if !ok || game != minecraft {
@@ -64,15 +56,10 @@ func (r *Router) neoForgeCatalog(
 		}
 		if isPrereleaseVersion(loader) {
 			build.Stability = upstream.BuildPrerelease
-		} else if catalog.recommended == "" {
-			catalog.recommended = build.Version
 		}
-		if catalog.latest == "" {
-			catalog.latest = build.Version
-		}
-		catalog.builds = append(catalog.builds, build)
+		out.Builds = append(out.Builds, build)
 	}
-	return catalog, nil
+	return out, nil
 }
 
 // minecraftVersionOf inverts the loader version prefix: 21.4.16 belongs to
@@ -111,49 +98,19 @@ func minecraftVersionOf(loader string) (versionpkg.Version, bool) {
 	return versionpkg.Version(fmt.Sprintf("1.%d.%d", major, minor)), true
 }
 
-func (r *Router) neoForgePackage(
-	ctx context.Context,
-	minecraft versionpkg.Version,
-	selector versionpkg.Version,
-) (upstream.ResolvedPackage, error) {
-	gameVersion, err := minecraftVersionForInstall(minecraft, "neoforge")
-	if err != nil {
-		return upstream.ResolvedPackage{}, err
-	}
-	neoForgeVersion := selector.String()
-	if floatingSelector(selector) {
-		catalog, err := r.neoForgeCatalog(ctx, gameVersion)
-		if err != nil {
-			return upstream.ResolvedPackage{}, err
-		}
-		neoForgeVersion = string(catalog.selectVersion(selector))
-		if neoForgeVersion == "" && selector == versionpkg.Stable {
-			return upstream.ResolvedPackage{}, fmt.Errorf(
-				"no stable NeoForge release found for Minecraft %s; see %s",
-				gameVersion,
-				neoForgeDocsURL,
-			)
-		}
-		if neoForgeVersion == "" {
-			return upstream.ResolvedPackage{}, fmt.Errorf(
-				"no NeoForge version found for Minecraft %s; see %s",
-				gameVersion,
-				neoForgeDocsURL,
-			)
-		}
-	} else if game, ok := minecraftVersionOf(neoForgeVersion); !ok || game != gameVersion {
+func neoForgePackage(minecraft, build versionpkg.Version) (upstream.ResolvedPackage, error) {
+	loader := build.String()
+	if game, ok := minecraftVersionOf(loader); !ok || game != minecraft {
 		return upstream.ResolvedPackage{}, fmt.Errorf(
 			"NeoForge version %q does not target Minecraft %s",
-			neoForgeVersion,
-			gameVersion,
+			loader,
+			minecraft,
 		)
 	}
+	filename := "neoforge-" + loader + "-installer.jar"
 	return upstream.ResolvedPackage{
-		FileURL: neoForgeInstallerURL(neoForgeVersion),
-		Filename: fmt.Sprintf(
-			"neoforge-%s-installer.jar",
-			neoForgeVersion,
-		),
+		FileURL:  neoForgeMavenBaseURL + "/" + loader + "/" + filename,
+		Filename: filename,
 	}, nil
 }
 
@@ -167,13 +124,4 @@ func isPrereleaseVersion(version string) bool {
 		}
 	}
 	return false
-}
-
-func neoForgeInstallerURL(neoForgeVersion string) string {
-	return fmt.Sprintf(
-		"%s/%s/neoforge-%s-installer.jar",
-		neoForgeMavenBaseURL,
-		neoForgeVersion,
-		neoForgeVersion,
-	)
 }

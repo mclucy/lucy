@@ -1,7 +1,6 @@
 package routing
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -33,67 +32,45 @@ type purpurVersionInfo struct {
 	} `json:"builds"`
 }
 
-func (b purpurBuildInfo) selectable(minecraft version.Version) bool {
-	_, numeric := buildNumber(b.Build)
-	return numeric && (b.Project == "" || b.Project == "purpur") &&
-		(b.Version == "" || b.Version == minecraft.String()) &&
+func (b purpurBuildInfo) successful() bool {
+	return (b.Project == "" || b.Project == "purpur") &&
 		(b.Result == "" || b.Result == "SUCCESS") && strings.TrimSpace(b.MD5) != ""
 }
 
-// purpurBuild reads one build document. A floating selector asks for the
-// latest build, and a document for another Minecraft version is rejected.
-func (r *Router) purpurBuild(
-	ctx context.Context,
-	minecraft, selector version.Version,
-) (purpurBuildInfo, error) {
-	build := selector
-	if floating(build) {
-		build = "latest"
-	} else if _, ok := buildNumber(build.String()); !ok {
-		return purpurBuildInfo{}, fmt.Errorf("invalid Purpur build %q", build)
-	}
-	var info purpurBuildInfo
-	endpoint := purpurProjectURL + "/" + minecraft.String() + "/" + build.String()
-	if err := r.Metadata(ctx, endpoint, &info); err != nil {
-		return info, err
-	}
-	if info.Version != minecraft.String() {
-		return info, fmt.Errorf(
-			"purpur release targets Minecraft %s, requested %s",
-			info.Version,
-			minecraft,
-		)
-	}
-	if !info.selectable(minecraft) ||
-		(!floating(selector) && info.Build != selector.String()) {
-		return info, fmt.Errorf("no Purpur build %s for Minecraft %s", selector, minecraft)
-	}
-	return info, nil
+func (b purpurBuildInfo) selectable(minecraft version.Version) bool {
+	_, numeric := buildNumber(b.Build)
+	return numeric && (b.Version == "" || b.Version == minecraft.String()) && b.successful()
 }
 
-// resolvePurpur selects a Purpur build for one Minecraft version. Purpur
-// publishes Paperclip jars, and its build document carries the MD5 of the
-// published download.
+// Purpur's build document carries the MD5 of the published Paperclip jar.
 func (r *Router) resolvePurpur(
 	ctx context.Context,
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
-	info, err := r.purpurBuild(ctx, req.Minecraft, req.ProductVersion)
-	if err != nil {
+	requested := req.ProductVersion.String()
+	if _, ok := buildNumber(requested); !ok {
+		return fmt.Errorf("invalid Purpur build %q", requested)
+	}
+	var info purpurBuildInfo
+	endpoint := purpurProjectURL + "/" + req.Minecraft.String() + "/" + requested
+	if err := r.Metadata(ctx, endpoint, &info); err != nil {
 		return err
 	}
-	out.ProductVersion = version.Version(info.Build)
+	if info.Version != req.Minecraft.String() {
+		return fmt.Errorf("purpur release targets Minecraft %s, requested %s", info.Version, req.Minecraft)
+	}
+	if info.Build != requested || !info.successful() {
+		return fmt.Errorf("no Purpur build %s for Minecraft %s", requested, req.Minecraft)
+	}
 	out.Artifact = catalog.Artifact{
 		Provider:  catalog.ProviderPurpur,
 		ProjectID: "purpur",
 		ReleaseID: info.Build,
-		Version:   version.Version(info.Build),
-		Filename: "purpur-" + req.Minecraft.String() + "-" +
-			info.Build + ".jar",
-		URL: purpurProjectURL + "/" +
-			req.Minecraft.String() + "/" + info.Build + "/download",
-		Hashes: map[string]string{"md5": info.MD5},
+		Version:   req.ProductVersion,
+		Filename:  "purpur-" + req.Minecraft.String() + "-" + requested + ".jar",
+		URL:       endpoint + "/download",
+		Hashes:    map[string]string{"md5": info.MD5},
 	}
 	out.Bootstrap = server.BootstrapMethodPaperclip
 	return nil
@@ -156,13 +133,7 @@ func (r *Router) purpurProductBuilds(
 			result.Default = v
 		}
 	}
-	slices.SortFunc(result.Builds, func(a, b upstream.ServerProductBuild) int {
-		// Canonical decimal build numbers sort by digit count, then by value.
-		return cmp.Or(
-			cmp.Compare(len(b.Version), len(a.Version)),
-			cmp.Compare(b.Version, a.Version),
-		)
-	})
+	slices.SortFunc(result.Builds, newestBuildNumberFirst)
 	result.Builds = slices.Compact(result.Builds)
 	return result, nil
 }
