@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 // serverProductRoute is the per-product resolution behavior the router binds.
 type serverProductRoute struct {
+	builds func(context.Context, version.Version) (upstream.ServerProductBuilds, error)
 	// latestMinecraft reports the newest Minecraft version the product builds.
 	latestMinecraft func(context.Context) (version.Version, error)
 	// resolve selects the core artifact, bootstrap, and product version.
@@ -49,16 +51,19 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 			},
 		},
 		server.ProductForge: {
+			builds:          r.forgeBuilds,
 			latestMinecraft: r.latestForgeMinecraft,
 			resolve:         r.resolveForge,
 			install:         r.resolveInstaller,
 		},
 		server.ProductNeoForge: {
+			builds:          r.neoForgeBuilds,
 			latestMinecraft: r.latestNeoForgeMinecraft,
 			resolve:         r.resolveNeoForge,
 			install:         r.resolveInstaller,
 		},
 		server.ProductPaper: {
+			builds:          r.paperBuilds,
 			latestMinecraft: r.latestPaperMinecraft,
 			resolve:         r.resolvePaper,
 			identify:        r.identifyPaperBuild,
@@ -67,6 +72,7 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 			identify: r.identifyFoliaBuild,
 		},
 		server.ProductPurpur: {
+			builds:          r.purpurProductBuilds,
 			latestMinecraft: r.latestPurpurMinecraft,
 			resolve:         r.resolvePurpur,
 			identify:        r.identifyPurpurBuild,
@@ -75,6 +81,7 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 	for product, metaProvider := range r.loaders {
 		definition := loaderRuntimes[product]
 		routes[product] = serverProductRoute{
+			builds:          metaProvider.Builds,
 			latestMinecraft: metaProvider.LatestGameVersion,
 			resolve: func(
 				ctx context.Context,
@@ -173,27 +180,57 @@ func (r *Router) Metadata(
 func (r *Router) trustMavenChecksum(
 	ctx context.Context,
 	a *catalog.Artifact,
+	algorithm string,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	data, err := r.network.CachedGetBytes(
 		ctx,
-		a.URL+".sha256",
+		a.URL+"."+algorithm,
 		cache.BytesRequestOptions{Kind: cache.KindMetadata},
 	)
 	if err != nil {
 		return fmt.Errorf("no trusted checksum for %s: %w", a.Filename, err)
 	}
 	sum := strings.TrimSpace(string(data))
-	if len(sum) != 64 {
+	size := 64
+	if algorithm == "sha1" {
+		size = 40
+	}
+	var digest [32]byte
+	if len(sum) != size {
+		return fmt.Errorf("malformed checksum for %s", a.Filename)
+	}
+	if _, err := hex.Decode(digest[:], []byte(sum)); err != nil {
 		return fmt.Errorf("malformed checksum for %s", a.Filename)
 	}
 	if a.Hashes == nil {
 		a.Hashes = map[string]string{}
 	}
-	a.Hashes["sha256"] = sum
+	a.Hashes[algorithm] = sum
 	return nil
+}
+
+// A profile can already supply the expected digest for some libraries.
+func (r *Router) trustMavenInputs(ctx context.Context, inputs []catalog.Artifact, algorithm string) error {
+	errs := runBounded(
+		ctx,
+		len(inputs),
+		func(i int) string { return hostFromURL(inputs[i].URL) },
+		func(i int) error {
+			if inputs[i].Hashes[algorithm] != "" {
+				return nil
+			}
+			return r.trustMavenChecksum(ctx, &inputs[i], algorithm)
+		},
+	)
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 // ResolveServerProduct resolves the server product artifact, its bootstrap
@@ -208,6 +245,9 @@ func (r *Router) ResolveServerProduct(
 		Minecraft:      req.Minecraft,
 		Product:        req.Product,
 		ProductVersion: req.ProductVersion,
+	}
+	if req.Product == server.ProductForge && req.Repository == "" && !supportsForgeInstaller(req.Minecraft) {
+		return out, fmt.Errorf("Lucy does not support Forge for Minecraft %s", req.Minecraft)
 	}
 	advisory, err := r.javaAdvisory(ctx, req.Minecraft)
 	if err != nil {
@@ -230,6 +270,13 @@ func (r *Router) ResolveServerProduct(
 	case !routed:
 		return out, fmt.Errorf("unsupported server product %q", req.Product)
 	default:
+		if floating(req.ProductVersion) {
+			req.ProductVersion, err = r.selectProductBuild(ctx, req)
+			if err != nil {
+				return out, err
+			}
+			out.ProductVersion = req.ProductVersion
+		}
 		err = route.resolve(ctx, req, &out)
 	}
 	if err != nil {
@@ -308,12 +355,9 @@ func (r *Router) resolveForge(
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
-	remote, err := r.forgePackage(ctx, req.Minecraft, req.ProductVersion)
-	if err != nil {
-		return err
-	}
+	remote := forgePackage(req.Minecraft, req.ProductVersion)
 	r.resolveInstallerCore(catalog.ProviderForge, req.Product, req, out, remote)
-	return nil
+	return r.trustMavenChecksum(ctx, &out.Artifact, "sha256")
 }
 
 func (r *Router) resolveNeoForge(
@@ -321,7 +365,7 @@ func (r *Router) resolveNeoForge(
 	req upstream.ServerProductRequest,
 	out *upstream.ServerProductResolution,
 ) error {
-	remote, err := r.neoForgePackage(ctx, req.Minecraft, req.ProductVersion)
+	remote, err := neoForgePackage(req.Minecraft, req.ProductVersion)
 	if err != nil {
 		return err
 	}

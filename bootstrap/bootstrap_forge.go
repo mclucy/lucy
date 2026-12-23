@@ -19,6 +19,7 @@ import (
 	"github.com/mclucy/lucy/internal/maven"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/linkmode"
+	serverpkg "github.com/mclucy/lucy/server"
 )
 
 // prepareForgeInstaller runs the processors of a Forge or NeoForge installer
@@ -102,6 +103,9 @@ func prepareForgeInstaller(
 		}
 		processed++
 		progress.progressed("processors", processed, serverProcessors)
+	}
+	if server.Bootstrap == serverpkg.BootstrapMethodForgeJar {
+		return nil
 	}
 	return writeForgeLaunchScripts(root, server)
 }
@@ -262,7 +266,7 @@ func jarMain(p string) (string, error) {
 			return strings.TrimSpace(v), nil
 		}
 	}
-	return "", fmt.Errorf("processor JAR has no Main-Class")
+	return "", fmt.Errorf("JAR %s has no Main-Class", filepath.Base(p))
 }
 
 func checkProcessorOutput(filename, expected string) error {

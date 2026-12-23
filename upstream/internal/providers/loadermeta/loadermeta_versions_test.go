@@ -1,150 +1,112 @@
 package loadermeta
 
 import (
+	"io"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/mclucy/lucy/cache"
+	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 )
 
-func TestSelectLoaderVersionStableRejectsPrereleases(t *testing.T) {
-	// The live list is not grouped by channel: prerelease builds sit above and
-	// between stable releases. Stable selection must skip every prerelease.
-	versions := []loaderVersionEntry{
-		{Version: "0.31.0-beta.6"},
-		{Version: "0.30.2"},
-		{Version: "0.31.0-beta.5"},
-		{Version: "0.30.2-beta.1"},
-		{Version: "0.30.1"},
-		{Version: "0.30.1-beta.4"},
-		{Version: "0.29.1"},
-	}
+type loaderResponses map[string]string
 
-	got, err := selectLoaderVersion(versions, false, version.Stable)
+func (responses loaderResponses) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, ok := responses[req.URL.Path]
+	if !ok {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}
+
+func (responses loaderResponses) provider(t *testing.T, definition Definition) *Provider {
+	t.Helper()
+	client := cache.New(t.TempDir(), cache.Config{}, &http.Client{Transport: responses}, nil)
+	t.Cleanup(func() { _ = client.Close() })
+	return New(client, definition)
+}
+
+func TestQuiltBuildsUseGlobalOrderAndExcludeIncompatibleLoaders(t *testing.T) {
+	provider := loaderResponses{
+		"/v3/versions/loader/1.21.1": `[
+			{"loader":{"version":"0.30.2"}},
+			{"loader":{"version":"0.31.0-beta.6"}}
+		]`,
+		"/v3/versions/loader": `[
+			{"version":"0.31.0"},
+			{"version":"0.31.0-beta.6"},
+			{"version":"0.30.2"}
+		]`,
+	}.provider(t, quiltDefinition())
+
+	got, err := provider.Builds(t.Context(), "1.21.1")
 	if err != nil {
-		t.Fatalf("select stable loader version: %v", err)
+		t.Fatal(err)
 	}
-	if got.Version != "0.30.2" {
-		t.Fatalf("stable loader = %q, want 0.30.2", got.Version)
+	want := []upstream.ServerProductBuild{
+		{Version: "0.31.0-beta.6", Stability: upstream.BuildPrerelease},
+		{Version: "0.30.2", Stability: upstream.BuildStable},
+	}
+	if !slices.Equal(got.Builds, want) {
+		t.Fatalf("Quilt builds = %v, want %v", got.Builds, want)
 	}
 }
 
-func TestSelectLoaderVersionStableUsesStableFlag(t *testing.T) {
-	versions := []loaderVersionEntry{
-		{Version: "0.17.0-beta.1", Stable: false},
-		{Version: "0.16.9", Stable: true},
-		{Version: "0.16.8", Stable: true},
-	}
+func TestFabricBuildsUseStableFlag(t *testing.T) {
+	provider := loaderResponses{
+		"/v2/versions/loader/1.21.1": `[
+			{"loader":{"version":"0.17.0-beta.1"}},
+			{"loader":{"version":"0.16.9"}},
+			{"loader":{"version":"0.16.8"}}
+		]`,
+		"/v2/versions/loader": `[
+			{"version":"0.17.0-beta.1","stable":false},
+			{"version":"0.16.9","stable":true},
+			{"version":"0.16.8","stable":false}
+		]`,
+	}.provider(t, Definition{
+		APIBase:    "https://meta.fabricmc.net",
+		APIVersion: "v2",
+		StableFlag: true,
+	})
 
-	got, err := selectLoaderVersion(versions, true, version.Stable)
+	got, err := provider.Builds(t.Context(), "1.21.1")
 	if err != nil {
-		t.Fatalf("select stable fabric loader version: %v", err)
+		t.Fatal(err)
 	}
-	if got.Version != "0.16.9" {
-		t.Fatalf("stable loader = %q, want 0.16.9", got.Version)
+	want := []upstream.ServerProductBuild{
+		{Version: "0.17.0-beta.1", Stability: upstream.BuildPrerelease},
+		{Version: "0.16.9", Stability: upstream.BuildStable},
+		{Version: "0.16.8", Stability: upstream.BuildUnknown},
 	}
-}
-
-func TestSelectLoaderVersionStableWithoutStableRelease(t *testing.T) {
-	versions := []loaderVersionEntry{
-		{Version: "0.31.0-beta.6"},
-		{Version: "0.31.0-beta.5"},
-		{Version: "0.30.2-beta.1"},
-	}
-
-	if got, err := selectLoaderVersion(
-		versions,
-		false,
-		version.Stable,
-	); err == nil {
-		t.Fatalf("stable loader = %q, want an error", got.Version)
+	if !slices.Equal(got.Builds, want) {
+		t.Fatalf("Fabric builds = %v, want %v", got.Builds, want)
 	}
 }
 
-func TestSelectLoaderVersionExplicit(t *testing.T) {
-	versions := []loaderVersionEntry{
-		{Version: "0.31.0-beta.6"},
-		{Version: "0.30.2"},
-		{Version: "0.30.1-beta.4"},
-		{Version: "0.29.1"},
-	}
+func TestResolveLoaderVersionExact(t *testing.T) {
+	provider := loaderResponses{
+		"/v3/versions/loader": `[
+			{"version":"0.30.2"},
+			{"version":"0.30.1-beta.4","maven":"org.quiltmc:quilt-loader:0.30.1-beta.4"}
+		]`,
+	}.provider(t, quiltDefinition())
 
-	for _, want := range []string{
-		"0.31.0-beta.6",
-		"0.30.2",
-		"0.30.1-beta.4",
-		"0.29.1",
-	} {
-		t.Run(want, func(t *testing.T) {
-			got, err := selectLoaderVersion(
-				versions,
-				false,
-				version.Version(want),
-			)
-			if err != nil {
-				t.Fatalf("select explicit loader %q: %v", want, err)
-			}
-			if got.Version != want {
-				t.Fatalf("explicit loader = %q, want %q", got.Version, want)
-			}
-		})
+	got, err := provider.ResolveLoaderVersion(t.Context(), "0.30.1-beta.4")
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestSelectLoaderVersionExplicitUnknown(t *testing.T) {
-	versions := []loaderVersionEntry{
-		{Version: "0.30.2"},
-		{Version: "0.29.1"},
+	if got.Version != "0.30.1-beta.4" || got.Maven != "org.quiltmc:quilt-loader:0.30.1-beta.4" {
+		t.Fatalf("wrong loader pin: %+v", got)
 	}
-
-	if got, err := selectLoaderVersion(
-		versions,
-		false,
-		version.Version("0.30.0"),
-	); err == nil {
-		t.Fatalf("explicit loader = %q, want an error", got.Version)
-	}
-}
-
-func TestSelectLoaderVersionFloatingUsesNewestEntry(t *testing.T) {
-	versions := []loaderVersionEntry{
-		{Version: "0.31.0-beta.6"},
-		{Version: "0.30.2"},
-		{Version: "0.29.1"},
-	}
-
-	for _, selector := range []version.Version{version.Any, version.Beta} {
-		t.Run(selector.String(), func(t *testing.T) {
-			got, err := selectLoaderVersion(versions, false, selector)
-			if err != nil {
-				t.Fatalf("select %s loader version: %v", selector, err)
-			}
-			if got.Version != "0.31.0-beta.6" {
-				t.Fatalf(
-					"%s loader = %q, want newest entry 0.31.0-beta.6",
-					selector,
-					got.Version,
-				)
-			}
-		})
-	}
-}
-
-func TestSelectLoaderVersionRejectsEmptyListAndInvalidSelector(t *testing.T) {
-	if got, err := selectLoaderVersion(
-		nil,
-		false,
-		version.Stable,
-	); err == nil {
-		t.Fatalf("empty loader metadata = %q, want an error", got.Version)
-	}
-	for _, selector := range []version.Version{version.Unknown, version.None, ""} {
-		if got, err := selectLoaderVersion(
-			[]loaderVersionEntry{{Version: "0.30.2"}},
-			false,
-			selector,
-		); err == nil {
-			t.Fatalf("selector %q = %q, want an error", selector, got.Version)
-		}
+	if got, err := provider.ResolveLoaderVersion(t.Context(), "0.30.0"); err == nil {
+		t.Fatalf("unpublished pin resolved to %q", got.Version)
 	}
 }
 

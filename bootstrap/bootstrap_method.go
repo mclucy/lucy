@@ -13,6 +13,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/maven"
+	"github.com/mclucy/lucy/internal/shell"
 	"github.com/mclucy/lucy/linkmode"
 	serverpkg "github.com/mclucy/lucy/server"
 )
@@ -42,13 +43,14 @@ type prepareRequest struct {
 // method derives its core path and one exact output from its loader
 // coordinate; every other method keeps a fixed core path.
 type methodContract struct {
-	launch   Launch
-	core     string
-	loader   string
-	label    string
-	exact    []OutputSpec
-	scopes   []OutputSpec
-	optional func(document.LockedServer) map[string]OutputSpec
+	launch    Launch
+	launchJar func(document.LockedServer) string
+	core      string
+	loader    string
+	label     string
+	exact     []OutputSpec
+	scopes    []OutputSpec
+	optional  func(document.LockedServer) map[string]OutputSpec
 	// inputZone classifies one placed input; nil means managed.
 	inputZone func(serverRelativePath string) OutputZone
 	// installer lists the arguments of the native installer entry point. It
@@ -74,6 +76,13 @@ func (c methodContract) outputs(locked document.LockedServer) ([]OutputSpec, []O
 		}
 		exact = append(exact, OutputSpec{Path: loaderPath, Zone: ZoneManaged})
 	}
+	if c.launchJar != nil {
+		jar := c.launchJar(locked)
+		if err := document.SafeRelativePath(jar); err != nil {
+			return nil, nil, err
+		}
+		exact = append(exact, managed(jar))
+	}
 	return exact, c.scopes, nil
 }
 
@@ -98,7 +107,12 @@ func (c methodContract) prepare(request prepareRequest) error {
 		return prepareFabric(request.root, request.locked, request.corePath, request.link)
 	case serverpkg.BootstrapMethodQuilt:
 		return prepareQuilt(request.root, request.locked, request.corePath, request.link)
-	case serverpkg.BootstrapMethodForge:
+	case serverpkg.BootstrapMethodForgeLegacy:
+		// All files come from locked inputs. Check the entry point before
+		// committing a tree that has no generated launch scripts.
+		_, err := jarMain(filepath.Join(request.root, forgeUniversalJar))
+		return err
+	case serverpkg.BootstrapMethodForge, serverpkg.BootstrapMethodForgeJar:
 		return prepareForgeInstaller(
 			request.ctx,
 			request.root,
@@ -154,6 +168,19 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 		},
 		scopes: []OutputSpec{managedScope("libraries/")},
 	},
+	serverpkg.BootstrapMethodForgeLegacy: {
+		launch:    Launch{Command: "java -jar " + forgeUniversalJar + " nogui", Handler: "forge_handler"},
+		installer: []string{"--installServer"},
+	},
+	serverpkg.BootstrapMethodForgeJar: {
+		launch: Launch{Handler: "forge_handler"},
+		launchJar: func(locked document.LockedServer) string {
+			return "forge-" + locked.Minecraft.String() + "-" + locked.CoreVersion.String() + ".jar"
+		},
+		scopes:    forgeProcessorScopes,
+		inputZone: forgeInputZone,
+		installer: []string{"--installServer"},
+	},
 	serverpkg.BootstrapMethodForge: {
 		launch: Launch{Command: "sh run.sh", Handler: "forge_handler"},
 		exact: []OutputSpec{
@@ -162,10 +189,7 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 			{Path: "user_jvm_args.txt", Zone: ZoneSeed},
 			{Path: "README.txt", Zone: ZoneSeed},
 		},
-		scopes: []OutputSpec{
-			{Scope: ".bootstrap-data/", Zone: ZoneBootstrapOnly},
-			managedScope("libraries/"),
-		},
+		scopes: forgeProcessorScopes,
 		optional: func(locked document.LockedServer) map[string]OutputSpec {
 			shim := forgeRootShimPath(locked)
 			if shim == "" {
@@ -173,14 +197,21 @@ var bootstrapMethods = map[serverpkg.BootstrapMethod]methodContract{
 			}
 			return map[string]OutputSpec{shim: managed(shim)}
 		},
-		inputZone: func(serverRelativePath string) OutputZone {
-			if isForgeDiscardInput(serverRelativePath) {
-				return ZoneBootstrapOnly
-			}
-			return ZoneManaged
-		},
+		inputZone: forgeInputZone,
 		installer: []string{"--installServer"},
 	},
+}
+
+var forgeProcessorScopes = []OutputSpec{
+	{Scope: ".bootstrap-data/", Zone: ZoneBootstrapOnly},
+	managedScope("libraries/"),
+}
+
+func forgeInputZone(serverRelativePath string) OutputZone {
+	if isForgeDiscardInput(serverRelativePath) {
+		return ZoneBootstrapOnly
+	}
+	return ZoneManaged
 }
 
 // methodContractFor returns the behavior table entry of method.
@@ -192,14 +223,17 @@ func methodContractFor(method serverpkg.BootstrapMethod) (methodContract, error)
 	return contract, nil
 }
 
-// LaunchFor reports the start command and log handler of a bootstrap method.
-// Methods that generate no launcher of their own start server.jar directly.
-func LaunchFor(method serverpkg.BootstrapMethod) Launch {
-	contract, ok := bootstrapMethods[method]
+// LaunchFor reports the start command and log handler of a locked server.
+func LaunchFor(locked document.LockedServer) Launch {
+	contract, ok := bootstrapMethods[locked.Bootstrap]
 	if !ok {
 		return bootstrapMethods[serverpkg.BootstrapMethodVanilla].launch
 	}
-	return contract.launch
+	launch := contract.launch
+	if contract.launchJar != nil {
+		launch.Command = "java -jar " + shell.Quote(contract.launchJar(locked)) + " nogui"
+	}
+	return launch
 }
 
 // Outputs reports the known server-relative managed paths of a method.
@@ -239,9 +273,13 @@ func InputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string
 	return inputPath(method, input)
 }
 
+const forgeUniversalJar = "forge-universal.jar"
+
 func inputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string, error) {
 	var placed string
 	switch {
+	case method == serverpkg.BootstrapMethodForgeLegacy && input.Provider == catalog.ProviderForge:
+		placed = forgeUniversalJar
 	case input.Provider == catalog.ProviderMaven:
 		p, err := maven.Path(input.ProjectID)
 		if err != nil {
@@ -253,14 +291,16 @@ func inputPath(method serverpkg.BootstrapMethod, input catalog.Artifact) (string
 		}
 	case input.Provider == catalog.ProviderMojang && input.ProjectID == "minecraft":
 		placed = "server.jar"
-		if method == serverpkg.BootstrapMethodPaperclip {
-			// Paperclip reads the Mojang jar from the cache name its download
-			// context declares; routing verifies that name matches this one.
+		if method == serverpkg.BootstrapMethodPaperclip || method == serverpkg.BootstrapMethodForgeLegacy {
 			v := input.Version.String()
 			if v == "" || strings.ContainsAny(v, "/\\") || strings.Contains(v, "..") {
 				return "", fmt.Errorf("invalid Mojang server version %q", v)
 			}
-			placed = "cache/mojang_" + v + ".jar"
+			if method == serverpkg.BootstrapMethodForgeLegacy {
+				placed = "minecraft_server." + v + ".jar"
+			} else {
+				placed = "cache/mojang_" + v + ".jar"
+			}
 		}
 	case input.Provider == catalog.ProviderMojang && input.ProjectID == "server-mappings":
 		placed = "server-mappings.txt"
