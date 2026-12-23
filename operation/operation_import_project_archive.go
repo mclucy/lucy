@@ -29,51 +29,9 @@ const (
 	projectMaxMetadataBytes = 2 << 20
 )
 
-// projectFrame exposes exactly one checksummed frame. A zstd decoder normally
-// accepts concatenation, including unchecked frames and skippable trailers.
-type projectFrame struct {
-	ctx  context.Context
-	src  *bufio.Reader
-	left int
-	last bool
-}
-
-func (f *projectFrame) Read(p []byte) (int, error) {
-	if err := f.ctx.Err(); err != nil {
-		return 0, err
-	}
-	if f.left == 0 {
-		if f.last {
-			if _, err := f.src.Peek(1); err != nil {
-				return 0, err
-			}
-			return 0, errors.New("unexpected data after Lucy project frame")
-		}
-		// A Zstandard block starts with a little-endian 24-bit header:
-		// last bit, two type bits and a 21-bit size. RLE stores one byte.
-		b, err := f.src.Peek(3)
-		if err != nil {
-			return 0, err
-		}
-		size := int(b[0]>>3) | int(b[1])<<5 | int(b[2])<<13
-		if b[0]>>1&3 == 1 {
-			size = 1
-		}
-		f.left = 3 + size
-		f.last = b[0]&1 != 0
-		if f.last {
-			f.left += 4 // Content checksum.
-		}
-	}
-	n, err := f.src.Read(p[:min(len(p), f.left)])
-	f.left -= n
-	return n, err
-}
-
 type projectArchive struct {
 	file         *os.File
 	decoder      *zstd.Decoder
-	stream       io.LimitedReader
 	tar          *tar.Reader
 	lastSize     int64
 	payloadBytes int64
@@ -87,12 +45,15 @@ type projectArchive struct {
 // A nil archive is an external pack. Once the magic or .lucy suffix identifies
 // a project, no error may hand its contents to external installer detection.
 func openProjectArchive(ctx context.Context, filename, source string) (*projectArchive, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	file, err := os.Open(filename)
 	if err != nil {
 		return nil, err
 	}
 	src := bufio.NewReader(file)
-	prefix, err := src.Peek(zstd.HeaderMaxSize)
+	prefix, err := src.Peek(4)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, errors.Join(err, file.Close())
 	}
@@ -103,22 +64,15 @@ func openProjectArchive(ctx context.Context, filename, source string) (*projectA
 		}
 		return nil, errors.Join(mismatch, file.Close())
 	}
-	var header zstd.Header
-	if err := header.Decode(prefix); err != nil {
-		return nil, errors.Join(fmt.Errorf("invalid Lucy project frame: %w", err), file.Close())
-	}
-	if !header.HasCheckSum {
-		return nil, errors.Join(errors.New("Lucy project frame requires a content checksum"), file.Close())
-	}
-	frame := &projectFrame{ctx: ctx, src: src, left: header.HeaderSize}
-	decoder, err := zstd.NewReader(frame, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(32<<20))
+	decoder, err := zstd.NewReader(
+		importpack.CtxReader(ctx, src),
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(32<<20),
+	)
 	if err != nil {
 		return nil, errors.Join(err, file.Close())
 	}
-	a := &projectArchive{file: file, decoder: decoder}
-	a.stream.R = decoder
-	a.tar = tar.NewReader(&a.stream)
-	return a, nil
+	return &projectArchive{file: file, decoder: decoder, tar: tar.NewReader(decoder)}, nil
 }
 
 func (a *projectArchive) close() error {
@@ -127,9 +81,6 @@ func (a *projectArchive) close() error {
 }
 
 func (a *projectArchive) next(limit int64) (*tar.Header, error) {
-	// Limit header work separately: tar.Next consumes padding and can hide
-	// multiple extension headers before returning a single logical entry.
-	a.stream.N = 4096
 	h, err := a.tar.Next()
 	if err != nil {
 		return nil, fmt.Errorf("read Lucy project entry: %w", err)
@@ -137,19 +88,9 @@ func (a *projectArchive) next(limit int64) (*tar.Header, error) {
 	if h.Typeflag != tar.TypeReg || h.Linkname != "" {
 		return nil, fmt.Errorf("Lucy project entry %q is not a regular file", h.Name)
 	}
-	if h.Format != tar.FormatUSTAR && h.Format != tar.FormatPAX {
-		return nil, fmt.Errorf("unsupported tar header for %q", h.Name)
-	}
-	for key := range h.PAXRecords {
-		// PAX records carry paths and sizes that do not fit in USTAR.
-		if key != "path" && key != "size" {
-			return nil, fmt.Errorf("unsupported tar attribute %q for %q", key, h.Name)
-		}
-	}
 	if len(h.Name) > projectMaxPathBytes || h.Size > limit {
 		return nil, fmt.Errorf("Lucy project entry %q exceeds archive limits", h.Name)
 	}
-	a.stream.N = h.Size
 	a.lastSize = h.Size
 	return h, nil
 }
@@ -175,7 +116,6 @@ func (a *projectArchive) readIndex() error {
 		return err
 	}
 	i := &a.index
-	i.Packages, i.Tracked = -1, -1
 	if err := json.Unmarshal(data, i, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("decode project index: %w", err)
 	}
@@ -185,8 +125,8 @@ func (a *projectArchive) readIndex() error {
 	if i.Entries < 2 || i.Bytes <= 0 {
 		return errors.New("invalid entry or byte count in Lucy project index")
 	}
-	if i.Tracked < 0 || i.Tracked > i.Entries-2 || len(i.Worlds) > i.Entries-2 {
-		return errors.New("invalid file counts in Lucy project index")
+	if len(i.Worlds) > i.Entries-2 {
+		return errors.New("invalid world count in Lucy project index")
 	}
 	seen := make(map[string]bool, len(i.Worlds))
 	for _, name := range i.Worlds {
@@ -226,15 +166,15 @@ func printableProjectText(values ...string) bool {
 }
 
 func validateProjectPath(name string) error {
+	if !printableProjectText(name) {
+		return fmt.Errorf("invalid characters in Lucy project path %q", name)
+	}
 	clean, err := input.TrackedPath(name)
 	if err != nil {
 		return err
 	}
 	if clean != name || len(name) > projectMaxPathBytes || strings.Count(name, "/") >= 64 {
 		return fmt.Errorf("invalid Lucy project path %q", name)
-	}
-	if !printableProjectText(name) {
-		return fmt.Errorf("invalid characters in Lucy project path %q", name)
 	}
 	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
 		switch part {
@@ -306,6 +246,8 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 	// entry count is untrusted and must not determine the allocation.
 	names = []string{document.ManifestFilename, document.LockFilename}
 	remaining := a.payloadBytes
+	// Sparse tar entries can produce bytes without reading the compressed source.
+	body := importpack.CtxReader(ctx, a.tar)
 	for range a.index.Entries - 2 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -314,25 +256,24 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 		if err != nil {
 			return nil, err
 		}
-		kind, name, _ := strings.Cut(h.Name, "/")
-		var hash string
-		switch kind {
-		case "files":
-			var ok bool
-			hash, ok = tracked[name]
-			if !ok {
-				return nil, fmt.Errorf("undeclared or repeated tracked file %q", name)
-			}
-			delete(tracked, name)
-		case "data":
-			if err := a.addPayload(name); err != nil {
-				return nil, err
-			}
-		default:
+		name, ok := strings.CutPrefix(h.Name, "files/")
+		if !ok {
 			return nil, fmt.Errorf("unexpected Lucy project entry %q", h.Name)
 		}
-		mode := importpack.FileMode(h.Mode&0o111 != 0)
-		if err := a.writePayload(root, store, name, hash, mode); err != nil {
+		hash, declared := tracked[name]
+		if declared {
+			delete(tracked, name)
+		} else if err := a.addPayload(name); err != nil {
+			return nil, err
+		}
+		if err := writeProjectPayload(
+			root,
+			store,
+			name,
+			hash,
+			importpack.FileMode(h.Mode&0o111 != 0),
+			body,
+		); err != nil {
 			return nil, fmt.Errorf("restore %q: %w", name, err)
 		}
 		names = append(names, name)
@@ -368,12 +309,13 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 	return names, nil
 }
 
-func (a *projectArchive) writePayload(
+func writeProjectPayload(
 	root *os.Root,
 	store *cas.Store,
 	name string,
 	hash string,
 	mode os.FileMode,
+	body io.Reader,
 ) (resultErr error) {
 	if err := importpack.EnsureDir(root, path.Dir(name)); err != nil {
 		return err
@@ -384,7 +326,7 @@ func (a *projectArchive) writePayload(
 	}
 	defer func() { resultErr = errors.Join(resultErr, out.Close()) }()
 	if hash == "" {
-		_, err = io.Copy(out, a.tar)
+		_, err = io.Copy(out, body)
 	} else {
 		digest, parseErr := cas.ParseDigest(hash)
 		if parseErr != nil {
@@ -392,7 +334,7 @@ func (a *projectArchive) writePayload(
 		}
 		// Both copies come from the same bytes. A failed digest check discards
 		// the private stage instead of letting installation fetch a recovery URL.
-		_, err = store.Put(io.TeeReader(a.tar, out), &digest)
+		_, err = store.Put(io.TeeReader(body, out), &digest)
 	}
 	if err != nil {
 		return err

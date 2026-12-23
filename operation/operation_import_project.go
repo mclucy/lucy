@@ -3,21 +3,13 @@ package operation
 import (
 	"cmp"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
-	"net/url"
-	"path"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/mclucy/lucy/bootstrap"
-	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/install"
-	"github.com/mclucy/lucy/internal/fileidentity"
 	"github.com/mclucy/lucy/receipt"
 	"go.yaml.in/yaml/v4"
 	"go.yaml.in/yaml/v4/plugin/aliasdata"
@@ -50,14 +42,13 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 		}
 		return fmt.Errorf("invalid Lucy project: %w", err)
 	}
-	if a.index.Name != cmp.Or(manifest.Name, "server") || a.index.Packages != len(lock.Packages) ||
-		a.index.Tracked != len(manifest.Files) {
-		return errors.New("Lucy project index does not match the manifest and lock")
+	if len(lock.Files) > a.index.Entries-2 {
+		return errors.New("Lucy project has fewer payloads than tracked files")
 	}
 	if err := checkProjectExpectations(opts, lock); err != nil {
 		return err
 	}
-	name, err := document.NormalizeName(cmp.Or(opts.Name, a.index.Name))
+	name, err := document.NormalizeName(cmp.Or(opts.Name, manifest.Name, "server"))
 	if err != nil {
 		return fmt.Errorf("invalid workspace name: %w; use --name", err)
 	}
@@ -109,14 +100,31 @@ func (a *projectArchive) decodeDocuments(manifest *document.Manifest, lock *docu
 		return fmt.Errorf("read project manifest: %w", err)
 	}
 	// Normalization trims whitespace, including some terminal controls.
-	if !printableProjectText(string(manifest.Server.Core.Product), string(manifest.Server.Minecraft)) {
-		return errors.New("non-printable characters in project server product or Minecraft version")
+	for _, packages := range manifest.Server.Packages {
+		if err := checkProjectReferences(packages); err != nil {
+			return err
+		}
+	}
+	if manifest.MCDR != nil {
+		if err := checkProjectReferences(manifest.MCDR.Packages); err != nil {
+			return err
+		}
+	}
+	for _, file := range manifest.Files {
+		if !printableProjectText(file.Path) {
+			return errors.New("non-printable characters in tracked file path")
+		}
 	}
 	if err := manifest.Normalize(); err != nil {
 		return fmt.Errorf("read project manifest: %w", err)
 	}
 	if err := yaml.Load(a.lock, lock, strict); err != nil {
 		return fmt.Errorf("read project lock: %w", err)
+	}
+	core := &lock.Server
+	if !printableProjectText(string(core.Product), string(core.Minecraft), string(core.CoreVersion), core.Filename, core.URL) ||
+		lock.MCDR != nil && !printableProjectText(string(lock.MCDR.Version)) {
+		return errors.New("non-printable characters in project server metadata")
 	}
 	if err := lock.Validate(); err != nil {
 		return fmt.Errorf("read project lock: %w", err)
@@ -142,111 +150,24 @@ func checkProjectExpectations(opts ImportOptions, lock *document.Lock) error {
 	return nil
 }
 
-// Both sides of the archive boundary require pins that a locked install can
-// replay. Embedded inputs obtain their integrity from the pinned parent.
-func validateProjectArtifacts(lock *document.Lock) error {
-	if !printableProjectText(string(lock.Server.Product), string(lock.Server.Minecraft), string(lock.Server.CoreVersion)) {
-		return errors.New("non-printable characters in locked server product or version")
-	}
-	if lock.MCDR != nil && !printableProjectText(string(lock.MCDR.Version)) {
-		return errors.New("non-printable characters in locked MCDR version")
-	}
-	if err := validateProjectArtifact(&lock.Server.Artifact); err != nil {
-		return err
-	}
-	for i := range lock.Server.Inputs {
-		input := &lock.Server.Inputs[i]
-		if input.Embedded != "" {
-			if !printableProjectText(string(input.Version)) {
-				return errors.New("non-printable characters in embedded input version")
-			}
-			if !fs.ValidPath(input.Embedded) || strings.ContainsAny(input.Embedded, "\\:\x00") {
-				return fmt.Errorf("invalid embedded project input %q", input.Embedded)
-			}
-			continue
+func checkProjectReferences(packages map[string]document.Requirement) error {
+	for ref := range packages {
+		if !printableProjectText(ref) {
+			return errors.New("non-printable characters in project package reference")
 		}
-		if err := validateProjectArtifact(input); err != nil {
-			return err
-		}
-	}
-	for i := range lock.Packages {
-		if err := validateProjectArtifact(&lock.Packages[i].Artifact); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateProjectArtifact(artifact *catalog.Artifact) error {
-	if !printableProjectText(string(artifact.Version)) {
-		return errors.New("non-printable characters in locked artifact version")
-	}
-	name := artifact.Filename
-	if artifact.Embedded != "" || strings.Contains(name, "/") {
-		return fmt.Errorf("invalid locked artifact %q", name)
-	}
-	if err := validateProjectPath(name); err != nil {
-		return err
-	}
-	if artifact.URL != "" {
-		if !printableProjectText(artifact.URL) {
-			return fmt.Errorf("non-printable characters in download URL for locked artifact %q", name)
-		}
-		address, err := url.Parse(artifact.URL)
-		if err != nil || address.Host == "" || (address.Scheme != "https" && address.Scheme != "http") {
-			return fmt.Errorf("invalid download URL for locked artifact %q", name)
-		}
-	}
-	pinned := false
-	for algorithm, digest := range artifact.Hashes {
-		hasher, err := fileidentity.NewHash(algorithm)
-		if err != nil {
-			return err
-		}
-		if digest == "" {
-			continue
-		}
-		if len(digest) != hex.EncodedLen(hasher.Size()) {
-			return fmt.Errorf("invalid %s digest for locked artifact %q", algorithm, name)
-		}
-		if _, err := hex.DecodeString(digest); err != nil {
-			return fmt.Errorf("invalid %s digest for locked artifact %q: %w", algorithm, name, err)
-		}
-		pinned = true
-	}
-	if !pinned {
-		return fmt.Errorf("locked artifact %q has no pinned digest", name)
 	}
 	return nil
 }
 
 func (a *projectArchive) reservePaths() error {
 	lock := a.imported.Lock
-	outputs, err := bootstrap.Outputs(lock.Server)
+	outputs, err := receipt.ManagedPaths(lock)
 	if err != nil {
 		return err
 	}
-	a.paths = make(projectPaths, len(outputs)+len(lock.Packages)+len(lock.Files))
+	a.paths = make(projectPaths, len(outputs)+len(lock.Files))
 	for _, name := range outputs {
-		if err := a.paths.add(path.Join(lock.Server.Directory, name)); err != nil {
-			return err
-		}
-	}
-	if lock.MCDR != nil {
-		if err := a.paths.add(path.Join(lock.MCDR.Directory, "run-mcdr.sh")); err != nil {
-			return err
-		}
-	}
-	for i := range lock.Packages {
-		pkg := &lock.Packages[i]
-		if !pkg.Enabled() {
-			continue
-		}
-		destination, err := lock.PackageDestination(pkg)
-		if err != nil {
-			return err
-		}
-		if err := a.paths.add(filepath.ToSlash(destination)); err != nil {
+		if err := a.paths.add(name); err != nil {
 			return err
 		}
 	}

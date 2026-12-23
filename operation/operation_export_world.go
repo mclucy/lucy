@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -14,24 +13,23 @@ import (
 	"github.com/mclucy/lucy/workspace"
 )
 
-// Discover even unselected worlds when a file selection could reach them.
-// Neither a tracked declaration nor a broad include can opt in to world data.
+// A broad file selection must not opt in to world data.
 func (i *exportInventory) selectWorlds(ctx context.Context) error {
 	selector := i.opts.World
-	if selector == "" && len(i.opts.Include) == 0 && len(i.plan.entries) == 0 {
-		return nil
-	}
 	dir := i.lock.Server.Directory
 	if err := workspacewrite.SafePath(i.plan.root, dir); err != nil {
 		return err
 	}
 	i.plan.serverDir = filepath.Join(i.plan.root, filepath.FromSlash(dir))
 	worlds, warnings, err := workspace.DiscoverWorlds(ctx, i.plan.serverDir)
-	if len(warnings) != 0 {
-		return errors.Join(warnings...)
-	}
-	if err != nil {
-		return err
+	if err != nil || len(warnings) > 0 {
+		if selector != "" || len(i.opts.Include) != 0 || len(i.lock.Files) != 0 || ctx.Err() != nil {
+			return errors.Join(err, errors.Join(warnings...))
+		}
+		if err != nil {
+			i.plan.Warnings = append(i.plan.Warnings, err.Error())
+		}
+		i.plan.Warnings = append(i.plan.Warnings, warningStrings(warnings)...)
 	}
 	for _, world := range worlds {
 		selected := selector == "all" || selector == world.Name
@@ -44,6 +42,8 @@ func (i *exportInventory) selectWorlds(ctx context.Context) error {
 			}
 			i.plan.Worlds = append(i.plan.Worlds, world.Name)
 			i.plan.worlds = append(i.plan.worlds, world)
+		} else {
+			i.plan.OmittedWorlds = append(i.plan.OmittedWorlds, world.Name)
 		}
 		for _, relative := range world.Directories {
 			name := path.Join(dir, relative)
@@ -65,18 +65,13 @@ func (i *exportInventory) selectWorlds(ctx context.Context) error {
 				exportMatches(i.opts.Exclude, path.Join(name, "level.dat"), i.plan.excluded) {
 				return fmt.Errorf("cannot exclude the selected world directory %q or its level.dat", name)
 			}
-			i.visitDirectory(name)
 		}
 	}
 	if selector != "" && len(i.plan.worlds) == 0 {
 		if len(worlds) == 0 {
 			return errors.New("no world found; generate one on the server or export without --world")
 		}
-		available := make([]string, len(worlds))
-		for n, world := range worlds {
-			available[n] = world.Name
-		}
-		return fmt.Errorf("world %q not found; available worlds: %s", selector, strings.Join(available, ", "))
+		return fmt.Errorf("world %q not found; available worlds: %s", selector, strings.Join(i.plan.OmittedWorlds, ", "))
 	}
 	return nil
 }
@@ -118,9 +113,6 @@ func (i *exportInventory) preserveLevelName() error {
 	for n := range i.plan.entries {
 		entry := &i.plan.entries[n]
 		rel := entry.path
-		if i.plan.Format == "lucy" {
-			_, rel, _ = strings.Cut(rel, "/")
-		}
 		switch {
 		case strings.EqualFold(rel, properties):
 			if rel != properties {
@@ -138,12 +130,9 @@ func (i *exportInventory) preserveLevelName() error {
 		if entry.size() > 1<<20 {
 			return fmt.Errorf("%s exceeds 1 MiB", rel)
 		}
-		data, err := readReviewedEntry(i.root, *entry, nil)
+		data, err := entry.readSettings(i.root)
 		if err != nil {
 			return fmt.Errorf("read exported %s: %w", rel, err)
-		}
-		if entry.hash == "" {
-			entry.hash = reviewDigest(data)
 		}
 		key, want, parse := "level-name", primary, workspace.LevelName
 		if rel == bukkit {
@@ -181,20 +170,13 @@ func (i *exportInventory) addWorldConfig(name string, data []byte) error {
 	if err := i.paths.add(name); err != nil {
 		return err
 	}
-	i.plan.entries = append(i.plan.entries, exportEntry{path: i.dataPath(name), data: data})
+	i.plan.entries = append(i.plan.entries, exportEntry{path: name, data: data})
 	return nil
 }
 
 func checkExportWorlds(ctx context.Context, plan *ExportPlan) error {
 	if len(plan.worlds) == 0 {
 		return nil
-	}
-	dir, err := filepath.Rel(plan.root, plan.serverDir)
-	if err != nil {
-		return err
-	}
-	if err := workspacewrite.SafePath(plan.root, dir); err != nil {
-		return err
 	}
 	current, warnings, err := workspace.DiscoverWorlds(ctx, plan.serverDir)
 	if len(warnings) != 0 {
@@ -203,24 +185,9 @@ func checkExportWorlds(ctx context.Context, plan *ExportPlan) error {
 	if err != nil {
 		return err
 	}
-	for _, expected := range plan.worlds {
-		n := slices.IndexFunc(current, func(w workspace.World) bool { return w.Name == expected.Name })
-		if n < 0 || current[n].Primary != expected.Primary || !slices.Equal(current[n].Directories, expected.Directories) {
-			return fmt.Errorf("world %q changed since export planning", expected.Name)
-		}
-		if current[n].Running {
-			return worldInUse(expected.Name)
-		}
-	}
-	// Entry checks catch changed files. Directory metadata catches new files
-	// without another recursive walk of all regions and player data.
-	for _, entry := range plan.worldDirs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		info, err := os.Lstat(entry.source)
-		if err != nil || !os.SameFile(entry.info, info) || !entry.info.ModTime().Equal(info.ModTime()) {
-			return fmt.Errorf("world directory %q changed since export planning", entry.path)
+	for _, world := range current {
+		if world.Running && slices.Contains(plan.Worlds, world.Name) {
+			return worldInUse(world.Name)
 		}
 	}
 	return nil

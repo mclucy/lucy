@@ -17,7 +17,8 @@ type ExportWarning struct {
 	Reason string `json:"reason"`
 }
 
-func (p *ExportPlan) reviewFile(root *os.Root, entry *exportEntry, serverDir, name string) error {
+func (p *ExportPlan) reviewFile(root *os.Root, entry *exportEntry, serverDir string) error {
+	name := entry.path
 	rel := name
 	if serverDir != "." {
 		var ok bool
@@ -33,16 +34,9 @@ func (p *ExportPlan) reviewFile(root *os.Root, entry *exportEntry, serverDir, na
 		if entry.size() > projectMaxMetadataBytes {
 			return nil
 		}
-		data := entry.data
-		if entry.source != "" {
-			var err error
-			data, err = readReviewedEntry(root, *entry, nil)
-			if err != nil {
-				return fmt.Errorf("read %s: %w", name, err)
-			}
-			if entry.hash == "" {
-				entry.hash = reviewDigest(data)
-			}
+		data, err := entry.readSettings(root)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", name, err)
 		}
 		properties, err := javaproperties.Parse(string(data))
 		if err != nil || (properties["rcon.password"] == "" && properties["management-server-secret"] == "") {
@@ -64,29 +58,25 @@ func (p *ExportPlan) reviewFile(root *os.Root, entry *exportEntry, serverDir, na
 	return nil
 }
 
-func reviewDigest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-// Check small files before sending any of their bytes to a caller-owned stream.
-func readReviewedEntry(root *os.Root, entry exportEntry, buf []byte) ([]byte, error) {
-	file, err := openExportEntry(root, entry)
+func (e *exportEntry) readSettings(root *os.Root) ([]byte, error) {
+	if e.source == "" {
+		return e.data, nil
+	}
+	file, err := openExportEntry(root, *e)
 	if err != nil {
 		return nil, err
 	}
-	size := entry.size()
-	if int64(cap(buf)) < size {
-		buf = make([]byte, size)
-	}
-	buf = buf[:size]
+	buf := make([]byte, e.size())
 	_, readErr := io.ReadFull(file, buf)
-	checkErr := entry.checkFile(file.Stat())
+	checkErr := e.checkFile(file.Stat())
 	if err := cmp.Or(readErr, checkErr, file.Close()); err != nil {
 		return nil, err
 	}
-	if entry.hash != "" && reviewDigest(buf) != entry.hash {
-		return nil, fmt.Errorf("%q changed since selection", entry.path)
+	sum := sha256.Sum256(buf)
+	hash := hex.EncodeToString(sum[:])
+	if e.hash != "" && hash != e.hash {
+		return nil, fmt.Errorf("%q changed since selection", e.path)
 	}
+	e.hash = hash
 	return buf, nil
 }

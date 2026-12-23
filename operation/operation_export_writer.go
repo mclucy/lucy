@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -34,13 +33,10 @@ type ExportResult struct {
 
 // Entries and Bytes describe the payload after index.json, not the index itself.
 type projectIndex struct {
-	Format   string   `json:"format"`
-	Name     string   `json:"name"`
-	Packages int      `json:"packages"`
-	Tracked  int      `json:"tracked"`
-	Worlds   []string `json:"worlds"`
-	Entries  int      `json:"entries"`
-	Bytes    int64    `json:"bytes"`
+	Format  string   `json:"format"`
+	Worlds  []string `json:"worlds"`
+	Entries int      `json:"entries"`
+	Bytes   int64    `json:"bytes"`
 }
 
 // Export writes a plan without closing dst. It checks the workspace again
@@ -73,8 +69,7 @@ func (w *exportOutput) Write(p []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}
-	// Do not expose unused capacity from another export's encoder buffer.
-	n, err := w.dst.Write(p[:len(p):len(p)])
+	n, err := w.dst.Write(p)
 	w.written += int64(n)
 	if n != len(p) && err == nil {
 		err = io.ErrShortWrite
@@ -86,25 +81,7 @@ type exportArchive struct {
 	root *os.Root
 	zip  *zip.Writer
 	tar  *tar.Writer
-	buf  []byte
-}
-
-// Retain at most one idle encoder. Concurrent exports take exclusive ownership
-// or allocate their own, without waiting for another destination to drain.
-var idleProjectEncoder atomic.Pointer[zstd.Encoder]
-
-func acquireProjectEncoder(dst io.Writer) (*zstd.Encoder, error) {
-	if enc := idleProjectEncoder.Swap(nil); enc != nil {
-		enc.Reset(dst)
-		return enc, nil
-	}
-	return zstd.NewWriter(
-		dst,
-		zstd.WithEncoderConcurrency(1),
-		zstd.WithEncoderCRC(true),
-		zstd.WithEncoderLevel(zstd.SpeedFastest),
-		zstd.WithWindowSize(1<<20),
-	)
+	buf  [128 << 10]byte
 }
 
 func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resultErr error) {
@@ -131,18 +108,18 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 			return enc, nil
 		})
 	case "lucy":
-		enc, err := acquireProjectEncoder(out)
+		enc, err := zstd.NewWriter(
+			out,
+			zstd.WithEncoderConcurrency(1),
+			zstd.WithEncoderCRC(true),
+			zstd.WithEncoderLevel(zstd.SpeedFastest),
+			zstd.WithWindowSize(1<<20),
+		)
 		if err != nil {
 			return err
 		}
 		a.tar = tar.NewWriter(enc)
-		defer func() {
-			resultErr = cmp.Or(resultErr, a.tar.Close(), enc.Close())
-			enc.Reset(nil) // Detach the destination, context and any write error.
-			if resultErr == nil {
-				idleProjectEncoder.Store(enc)
-			}
-		}()
+		defer func() { resultErr = cmp.Or(resultErr, a.tar.Close(), enc.Close()) }()
 	case "tar.gz":
 		compressed, err := gzip.NewWriterLevel(out, gzip.BestSpeed)
 		if err != nil {
@@ -155,8 +132,7 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 	}
 	if p.Format == "lucy" {
 		index, err := json.Marshal(projectIndex{
-			Format: "lucy", Name: p.Name, Packages: p.Packages, Tracked: p.Tracked,
-			Worlds: p.Worlds, Entries: len(p.entries), Bytes: p.Bytes,
+			Format: "lucy", Worlds: p.Worlds, Entries: len(p.entries), Bytes: p.Bytes,
 		})
 		if err != nil {
 			return err
@@ -164,7 +140,7 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 		if len(index) > projectMaxMetadataBytes {
 			return errors.New("project index exceeds the import metadata limit")
 		}
-		if err := a.writeBytes("index.json", index, "", 0o644); err != nil {
+		if err := a.writeBytes("index.json", index, 0o644); err != nil {
 			return fmt.Errorf("write index.json: %w", err)
 		}
 	}
@@ -173,11 +149,12 @@ func (p *ExportPlan) writeArchive(ctx context.Context, out *exportOutput) (resul
 			return err
 		}
 		e := &p.entries[i]
-		mode := fs.FileMode(0o644)
-		if e.info != nil {
-			mode |= e.info.Mode() & 0o111
+		name := e.path
+		// The manifest and lock precede all workspace files in a native archive.
+		if p.Format == "lucy" && i >= 2 {
+			name = "files/" + name
 		}
-		if err := a.writeEntry(ctx, e, mode); err != nil {
+		if err := a.writeEntry(ctx, name, e); err != nil {
 			return fmt.Errorf("export %q: %w", e.path, err)
 		}
 	}
@@ -200,13 +177,7 @@ func (a *exportArchive) create(name string, size int64, mode fs.FileMode) (io.Wr
 	return a.tar, err
 }
 
-func (a *exportArchive) writeBytes(name string, data []byte, expected string, mode fs.FileMode) error {
-	if expected != "" {
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != expected {
-			return errors.New("content does not match the planned SHA-256")
-		}
-	}
+func (a *exportArchive) writeBytes(name string, data []byte, mode fs.FileMode) error {
 	dst, err := a.create(name, int64(len(data)), mode)
 	if err != nil {
 		return err
@@ -215,18 +186,13 @@ func (a *exportArchive) writeBytes(name string, data []byte, expected string, mo
 	return err
 }
 
-func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry, mode fs.FileMode) (resultErr error) {
-	if e.source == "" {
-		return a.writeBytes(e.path, e.data, e.hash, mode)
+func (a *exportArchive) writeEntry(ctx context.Context, name string, e *exportEntry) (resultErr error) {
+	mode := fs.FileMode(0o644)
+	if e.info != nil {
+		mode |= e.info.Mode() & 0o111
 	}
-	// Verify reviewed text before sending any of it to a caller-owned stream.
-	size := e.size()
-	if e.hash != "" && size <= importMetadataMaxBytes {
-		data, err := readReviewedEntry(a.root, *e, a.buffer(size))
-		if err != nil {
-			return err
-		}
-		return a.writeBytes(e.path, data, "", mode)
+	if e.source == "" {
+		return a.writeBytes(name, e.data, mode)
 	}
 	file, err := openExportEntry(a.root, *e)
 	if err != nil {
@@ -234,7 +200,8 @@ func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry, mode fs.
 	}
 	defer func() { resultErr = cmp.Or(resultErr, file.Close()) }()
 
-	dst, err := a.create(e.path, size, mode)
+	size := e.size()
+	dst, err := a.create(name, size, mode)
 	if err != nil {
 		return err
 	}
@@ -248,7 +215,7 @@ func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry, mode fs.
 		dst,
 		file,
 		size,
-		a.buffer(min(size, 128<<10)),
+		a.buf[:],
 	); err != nil {
 		return err
 	}
@@ -258,8 +225,19 @@ func (a *exportArchive) writeEntry(ctx context.Context, e *exportEntry, mode fs.
 	return e.checkFile(file.Stat())
 }
 
-// Use the planned size rather than reading to EOF on a growing file. The
-// caller supplies a reusable nonempty buffer for nonempty files.
+type contextReader struct {
+	ctx context.Context
+	src *os.File
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
+// Limit reads to the planned size even if the source grows.
 func copyExportFile(
 	ctx context.Context,
 	dst io.Writer,
@@ -267,29 +245,15 @@ func copyExportFile(
 	size int64,
 	buf []byte,
 ) error {
-	for left := size; left > 0; {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		chunk := buf[:min(left, int64(len(buf)))]
-		if _, err := io.ReadFull(src, chunk); err != nil {
-			return err
-		}
-		if n, err := dst.Write(chunk); err != nil {
-			return err
-		} else if n != len(chunk) {
-			return io.ErrShortWrite
-		}
-		left -= int64(len(chunk))
+	reader := io.LimitReader(contextReader{ctx: ctx, src: src}, size)
+	n, err := io.CopyBuffer(dst, reader, buf)
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return io.ErrUnexpectedEOF
 	}
 	return ctx.Err()
-}
-
-func (a *exportArchive) buffer(size int64) []byte {
-	if size > int64(len(a.buf)) {
-		a.buf = make([]byte, max(size, min(importMetadataMaxBytes, int64(len(a.buf))*2), 32<<10))
-	}
-	return a.buf[:size]
 }
 
 func (e exportEntry) size() int64 {

@@ -14,7 +14,6 @@ import (
 	"github.com/mclucy/lucy/cas"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/workspacewrite"
-	"github.com/mclucy/lucy/receipt"
 )
 
 func checkExportJournal(root *os.Root) error {
@@ -32,96 +31,11 @@ func checkExportJournal(root *os.Root) error {
 	}
 }
 
-// Replacement sources can lie outside the workspace. Check both spellings
-// so a directory alias cannot select a private backup or a live session lock.
 func validateReplacementSource(source string) error {
 	if !filepath.IsAbs(source) || filepath.Clean(source) != source {
 		return fmt.Errorf("expected a clean absolute file path")
 	}
-	resolved, err := filepath.EvalSymlinks(source)
-	if err != nil {
-		return err
-	}
-	for _, path := range []string{source, resolved} {
-		for part := range strings.SplitSeq(filepath.ToSlash(path), "/") {
-			switch strings.ToLower(part) {
-			case ".lucy", ".git", "session.lock":
-				return fmt.Errorf("cannot use private state as a replacement")
-			}
-		}
-	}
 	return nil
-}
-
-// Pin the exact bytes decoded by the planner, including fields omitted by
-// document fingerprints (such as the workspace name) and source comments.
-func (p *ExportPlan) readInput(root *os.Root, name string) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > projectMaxMetadataBytes {
-		return nil, fmt.Errorf("%s must be a regular file within the project metadata size limit", name)
-	}
-	e := exportEntry{path: name, source: filepath.Join(p.root, name), info: info}
-	data, err := readReviewedEntry(root, e, nil)
-	if err != nil {
-		return nil, err
-	}
-	e.hash = reviewDigest(data)
-	p.inputs = append(p.inputs, e)
-	return data, nil
-}
-
-// The receipt can affect ownership even for a native project. Its absence is
-// also part of the decision, but the receipt itself is never an archive entry.
-func (p *ExportPlan) pinReceipt(ctx context.Context, root *os.Root) error {
-	info, err := root.Lstat(receipt.Filename)
-	if errors.Is(err, os.ErrNotExist) {
-		p.inputs = append(p.inputs, exportEntry{path: receipt.Filename})
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > projectMaxMetadataBytes {
-		return fmt.Errorf("invalid or oversized installation receipt")
-	}
-	e := exportEntry{path: receipt.Filename, source: filepath.Join(p.root, receipt.Filename), info: info}
-	e.hash, err = hashExportEntry(ctx, root, e, make([]byte, min(info.Size(), 32<<10)))
-	if err != nil {
-		return fmt.Errorf("read installation receipt: %w", err)
-	}
-	p.inputs = append(p.inputs, e)
-	return nil
-}
-
-func (p *ExportPlan) checkInputs(ctx context.Context, root *os.Root) error {
-	if err := checkExportJournal(root); err != nil {
-		return err
-	}
-	buf := make([]byte, 32<<10)
-	for _, e := range p.inputs {
-		if e.info == nil {
-			if _, err := root.Lstat(e.path); errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			return fmt.Errorf("%s appeared after export planning", e.path)
-		}
-		hash, err := hashExportEntry(ctx, root, e, buf)
-		if err != nil {
-			return err
-		}
-		if e.hash != hash {
-			return fmt.Errorf("%s changed during export", e.path)
-		}
-	}
-	if len(p.worlds) != 0 {
-		return checkExportWorlds(ctx, p)
-	}
-	return ctx.Err()
 }
 
 func (p *ExportPlan) selectTracked(
@@ -136,7 +50,6 @@ func (p *ExportPlan) selectTracked(
 	selected := manifest.Files[:0]
 	drift := []string{}
 	buf := make([]byte, 32<<10)
-	p.entries = make([]exportEntry, 0, len(manifest.Files)+2)
 	for _, file := range manifest.Files {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -161,9 +74,6 @@ func (p *ExportPlan) selectTracked(
 			file.AcceptHash("sha256:" + entry.hash)
 		}
 		selected = append(selected, file)
-		if p.Format == "lucy" {
-			entry.path = "files/" + entry.path
-		}
 		p.entries = append(p.entries, entry)
 	}
 	if len(drift) != 0 {
