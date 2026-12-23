@@ -1,6 +1,7 @@
 package completion
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,18 @@ func CompletionDirectory(cmd *cobra.Command, fallback string) string {
 		return fallback
 	}
 	return entry.Path
+}
+
+func ScriptCandidates(root string) []CompletionCandidate {
+	manifest, ok := readManifest(root)
+	if !ok {
+		return nil
+	}
+	candidates := make([]CompletionCandidate, 0, len(manifest.Scripts))
+	for _, name := range slices.Sorted(maps.Keys(manifest.Scripts)) {
+		candidates = append(candidates, CompletionCandidate{Value: name})
+	}
+	return candidates
 }
 
 // serverResolutionBudget bounds registry observation during completion. A slow

@@ -55,3 +55,44 @@ lucy install
 ```
 
 To start a new server instead, see [`lucy create`](/commands/create). Run `lucy --help` or append `--help` to a command to see its options.
+
+## Start the server
+
+From the workspace, run `lucy run` to start the installed server in the foreground. You don't need to define a script. Lucy derives the default command and working directory from the installed server, including its loader and wrapper. Neither `lucy init` nor `lucy install` writes a `scripts.run` entry.
+
+If Minecraft stops on first start, read the [Minecraft EULA](https://aka.ms/MinecraftEULA) and, if you agree, set `eula=true` in the server's `eula.txt` and run `lucy run` again.
+On macOS and Linux with Java 9 or later, `JDK_JAVA_OPTIONS=-Xmx2G lucy run` limits the Java heap to 2 GiB unless the launch command sets its own `-Xmx`.
+
+Startup requires a stopped server, an up-to-date `lucy-lock.yaml`, and [compatible Java](/commands/java#java-for-startup-and-scripts). After you change packages or the Java requirement in `lucy.yaml`, run `lucy install` before `lucy run`. Editing `scripts` doesn't affect the lock.
+
+<Warning>Run only scripts and server code you trust. `lucy run --default` skips the workspace's `run` override. It does not isolate the server, mods, or plugins.</Warning>
+
+## Add shell scripts
+
+Define commands under `scripts` in `lucy.yaml`. Lucy runs them from the workspace root with `/bin/sh` on macOS and Linux, or `cmd.exe` on Windows. This POSIX shell example assumes you have `backup.sh` and `prepare.sh` there:
+
+```yaml
+scripts:
+  saveworld:
+    command: sh ./backup.sh
+    offline: true
+  run:
+    command: sh ./prepare.sh && exec lucy run --default
+```
+
+Run the backup with `lucy exec saveworld`, `lucy x saveworld`, or `lucy saveworld`. Built-in commands and their aliases take precedence over shortcuts. For example, use `lucy exec status` to run a script named `status`.
+
+`run` is reserved. `lucy run`, `lucy exec run`, and `lucy x run` all use `scripts.run` when present. The override can replace startup entirely. Here it starts the installed server only if preparation succeeds. Use `--default` inside the override to avoid calling it recursively.
+
+`offline: true` requires a stopped server. Lucy checks the world's `session.lock` and refuses to run the script if the server is active. The check doesn't prevent a concurrent start. A custom `run` has the same startup requirements as the default, and `--default` doesn't bypass them.
+
+## Preview a command
+
+```bash
+lucy exec saveworld --dry-run
+lucy run --default --dry-run --json
+```
+
+`--dry-run` shows the plan without starting the command or installing Java. **Preview only workspaces you trust.** To check the Java version, Lucy may run the Java executable selected by the workspace.
+
+For scripts and server startup, `--json` and `--json-compact` require `--dry-run`. The plan lists the executable, arguments, working directory, and environment changes, not your full environment.
