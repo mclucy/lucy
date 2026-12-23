@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"go.yaml.in/yaml/v4"
@@ -36,6 +37,34 @@ type Receipt struct {
 	SeedPaths          []string `yaml:"seed_paths,omitempty"`
 	PackageFingerprint string   `yaml:"package_fingerprint,omitempty"`
 	Entries            []Entry  `yaml:"entries"`
+}
+
+// ManagedPaths lists the workspace-relative paths reserved by a lock.
+// Additional outputs created during bootstrap appear only in the receipt.
+func ManagedPaths(lock *document.Lock) ([]string, error) {
+	outputs, err := bootstrap.Outputs(lock.Server)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(outputs)+len(lock.Packages)+1)
+	for _, name := range outputs {
+		paths = append(paths, filepath.ToSlash(filepath.Join(lock.Server.Directory, name)))
+	}
+	if lock.MCDR != nil {
+		paths = append(paths, filepath.ToSlash(filepath.Join(lock.MCDR.Directory, "run-mcdr.sh")))
+	}
+	for i := range lock.Packages {
+		pkg := &lock.Packages[i]
+		if !pkg.Enabled() {
+			continue
+		}
+		dest, err := lock.PackageDestination(pkg)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, filepath.ToSlash(dest))
+	}
+	return paths, nil
 }
 
 // Entry records one committed managed output.

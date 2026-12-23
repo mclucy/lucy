@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mclucy/lucy/bootstrap"
 	"github.com/mclucy/lucy/cas"
 	documentpkg "github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/input"
@@ -754,9 +753,13 @@ func ValidateOwnership(root string, files []documentpkg.TrackedFile, locked *doc
 	if len(files) == 0 {
 		return nil
 	}
-	outputs := []string{}
-	add := func(directory, name string) {
-		outputs = append(outputs, strings.ToLower(filepath.ToSlash(filepath.Join(directory, name))))
+	var outputs []string
+	if locked != nil {
+		paths, err := receipt.ManagedPaths(locked)
+		if err != nil {
+			return err
+		}
+		outputs = paths
 	}
 	if err := workspacewrite.SafePath(root, receipt.Filename); err != nil {
 		return err
@@ -764,34 +767,13 @@ func ValidateOwnership(root string, files []documentpkg.TrackedFile, locked *doc
 	recorded, err := receipt.Read(root)
 	if err == nil {
 		for _, entry := range recorded.Entries {
-			add(".", entry.Path)
+			outputs = append(outputs, entry.Path)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if locked != nil {
-		server := locked.Server
-		paths, err := bootstrap.Outputs(server)
-		if err != nil {
-			return err
-		}
-		for _, name := range paths {
-			add(server.Directory, name)
-		}
-		if locked.MCDR != nil {
-			add(locked.MCDR.Directory, "run-mcdr.sh")
-		}
-		for index := range locked.Packages {
-			pkg := &locked.Packages[index]
-			if !pkg.Enabled() {
-				continue
-			}
-			destination, err := locked.PackageDestination(pkg)
-			if err != nil {
-				return err
-			}
-			add(".", destination)
-		}
+	for i, name := range outputs {
+		outputs[i] = strings.ToLower(name)
 	}
 	for _, file := range files {
 		path := strings.ToLower(file.Path)
