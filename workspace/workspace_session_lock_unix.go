@@ -3,73 +3,17 @@
 package workspace
 
 import (
-	"bytes"
-	"errors"
 	"os"
-	"os/exec"
-	"strconv"
-	"strings"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
-// checkSessionLock reports whether another process holds session.lock. A
-// result of false covers every failure mode. An unreadable or unlocked file
-// says nothing about a running server.
-//
-// lsof runs first. Plain flock probes were unstable on some Linux kernels.
-// lsof gives a definite answer when a java process holds the file open.
-func checkSessionLock(lockPath string) bool {
-	if sessionLockHeldByLsof(lockPath) {
-		return true
+// Java FileChannel holds a POSIX record lock. Query it without taking a
+// conflicting lock while the server starts.
+func checkSessionLock(file *os.File) (bool, error) {
+	lock := unix.Flock_t{Type: unix.F_RDLCK}
+	if err := unix.FcntlFlock(file.Fd(), unix.F_GETLK, &lock); err != nil {
+		return false, err
 	}
-
-	file, err := os.OpenFile(lockPath, os.O_RDWR|os.O_APPEND, 0o666)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-
-	err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if err != nil && errors.Is(err, syscall.EWOULDBLOCK) {
-		return true
-	} else if err != nil {
-		return false
-	}
-
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	return false
-}
-
-// sessionLockHeldByLsof asks the lsof tool whether any process holds
-// filePath open.
-func sessionLockHeldByLsof(filePath string) bool {
-	cmd := exec.Command("lsof", filePath)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return false
-	}
-	lines := strings.Split(out.String(), "\n")
-	outputBegin := 0
-	for i, line := range lines {
-		if strings.Contains(line, "COMMAND") {
-			outputBegin = i + 1
-			break
-		}
-	}
-	for _, line := range lines[outputBegin:] {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 &&
-			fields[0] == "java" &&
-			pidLike(fields[1]) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func pidLike(field string) bool {
-	_, err := strconv.Atoi(field)
-	return err == nil
+	return lock.Type != unix.F_UNLCK, nil
 }

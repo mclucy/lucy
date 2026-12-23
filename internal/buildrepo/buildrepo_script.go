@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	catalogpkg "github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/internal/javaproperties"
 )
 
 var pluginEcosystems = []struct {
@@ -378,7 +379,7 @@ func (p *prober) propertiesOf(dir string) map[string]string {
 	values := map[string]string{}
 	if path != "" {
 		if content, ok := p.readOptional(path); ok {
-			parsed, err := ParseProperties(content)
+			parsed, err := javaproperties.Parse(content)
 			if err != nil {
 				p.findings.add(path, 0, "Gradle properties could not be decoded: "+err.Error())
 			} else {

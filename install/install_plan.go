@@ -134,8 +134,10 @@ func preflightLocked(
 	// Recovery may restore a different runtime location than the caller
 	// requested. Both the recovered locations and a manifest being published
 	// must be stopped before staging rewrites their files.
-	directories := make([]string, 0, 3)
+	directories := make([]string, 1, 4)
+	directories[0] = root
 	add := func(directory string) {
+		directory = filepath.Join(root, directory)
 		if !slices.Contains(directories, directory) {
 			directories = append(directories, directory)
 		}
@@ -158,9 +160,12 @@ func preflightLocked(
 		}
 	}
 	for _, directory := range directories {
-		if workspace.RunningAt(filepath.Join(root, directory)) ||
-			(directory != "." && workspace.RunningAt(root)) {
-			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("stop the running Minecraft server before installation")
+		held, err := workspace.CheckRunningAt(directory)
+		if err != nil {
+			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("cannot confirm server inactivity before installation: %w", err)
+		}
+		if held != "" {
+			return nil, nil, WorkspaceDocuments{}, fmt.Errorf("stop the running Minecraft server before installation: world %q is in use", held)
 		}
 	}
 	// Callers that read the documents before the writer lock pin what they

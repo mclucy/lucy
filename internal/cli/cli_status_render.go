@@ -15,8 +15,8 @@ import (
 	"github.com/mclucy/lucy/workspace"
 )
 
-// statusViewGridLines bounds the default package grid. The total package
-// count stays visible, and the dim tail marker reports the rest.
+// statusViewGridLines bounds the default package grid and world list.
+// The dim tail marker reports the rest.
 const statusViewGridLines = 6
 
 // statusViewPathMinWidth keeps a path's identifying suffix visible in a row.
@@ -53,7 +53,7 @@ func renderStatus(
 			output.WriteByte('\n')
 		}
 	}
-	facts := statusViewFacts(document, theme)
+	facts := statusViewFacts(document, long, theme)
 	output.WriteString(facts.Render(bodyWidth, theme))
 	for _, group := range statusViewPackageGroups(document.packages()) {
 		output.WriteByte('\n')
@@ -182,10 +182,11 @@ func statusViewClip(line string, width int) string {
 	return ansi.Truncate(line, width, "")
 }
 
-func statusViewFacts(document statusDocument, theme style.Theme) style.FactTable {
+func statusViewFacts(document statusDocument, long bool, theme style.Theme) style.FactTable {
+	server, _, mcdr, worlds := document.unpack()
 	var facts style.FactTable
 	facts.Section()
-	if server := document.server(); server != nil {
+	if server != nil {
 		if server.Minecraft != "" {
 			facts.Add("Minecraft", server.Minecraft)
 		}
@@ -198,14 +199,66 @@ func statusViewFacts(document statusDocument, theme style.Theme) style.FactTable
 	} else {
 		facts.Add("Server", theme.Muted("no server found"))
 	}
-	if mcdr := document.mcdr(); mcdr != nil {
+	if mcdr != nil {
 		facts.Add("MCDR", statusViewMCDRValue(mcdr))
 	}
-	if server := document.server(); server != nil && len(server.CompatibleEcosystems) > 0 {
+	if worlds != nil {
+		running := server != nil && server.Activity == statusActivityRunning
+		facts.AddFitted("Worlds", func(width int) string {
+			return statusViewWorlds(
+				worlds,
+				running,
+				long,
+				width,
+				theme,
+			)
+		})
+	}
+	if server != nil && len(server.CompatibleEcosystems) > 0 {
 		facts.Section()
 		facts.Add("Ecosystems", statusViewCompatibility(server.CompatibleEcosystems, theme))
 	}
 	return facts
+}
+
+func statusViewWorlds(
+	worlds []workspace.World,
+	running bool,
+	long bool,
+	width int,
+	theme style.Theme,
+) string {
+	if len(worlds) == 0 {
+		return theme.Muted("none found")
+	}
+	var rows strings.Builder
+	for i, world := range worlds {
+		if i > 0 {
+			rows.WriteByte('\n')
+		}
+		if !long && i == statusViewGridLines {
+			rows.WriteString(statusViewFoldHint(len(worlds)-i, width, theme))
+			break
+		}
+		role := "extra"
+		if world.Primary {
+			role = "primary"
+		}
+		if world.Running {
+			if world.Primary && running {
+				role += ", running"
+			} else {
+				role += ", in use"
+			}
+		}
+		rows.WriteString(world.Name)
+		rows.WriteString(theme.Muted(" (" + role + ")"))
+		if long {
+			rows.WriteString("  ")
+			rows.WriteString(strings.Join(world.Directories, ", "))
+		}
+	}
+	return rows.String()
 }
 
 func statusViewProduct(product statusProduct) string {
