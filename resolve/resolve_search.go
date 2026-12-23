@@ -40,8 +40,9 @@ type selection struct {
 	pkg     document.Package
 	role    upstream.FileRole
 	buildID uint64
-	// The original requester supplies context for backtracking diagnostics.
-	parent projectKey
+	claims  []ModuleIdentity
+	// The original requester may no longer be in the projected graph.
+	parent *selection
 }
 
 // A nil failure means success. A non-nil blockers set proves that keeping
@@ -235,12 +236,12 @@ func (s *packageSearch) choose(ctx context.Context, r projectRequest, rest []pro
 	failed := &searchFailure{blockers: make(map[projectKey]bool)}
 	tried := false
 	for candidate := range s.builds(ctx, r, failed) {
-		claims, child := s.place(r, candidate)
+		child := s.place(r, candidate)
 		if child == nil {
 			if child = s.selectBuild(r, candidate, &tried); child == nil {
 				child = s.backtrack(ctx, s.withOptional(r.key, rest))
 			}
-			s.remove(r.key, claims)
+			s.remove(r.key)
 		}
 		if child == nil || child.aborted {
 			return child
@@ -277,7 +278,7 @@ func (s *packageSearch) reject(r projectRequest, c upstream.Candidate, reason Re
 	)
 }
 
-func (s *packageSearch) place(r projectRequest, candidate upstream.Candidate) ([]ModuleIdentity, *searchFailure) {
+func (s *packageSearch) place(r projectRequest, candidate upstream.Candidate) *searchFailure {
 	implicit := len(r.requirements) == 0
 	requirements := r.requirements
 	if disabled := s.disabled[r.key]; len(disabled) != 0 {
@@ -311,21 +312,21 @@ func (s *packageSearch) place(r projectRequest, candidate upstream.Candidate) ([
 			s.recordProblem(r.key, string(pkg.Version), problem)
 			s.remember(other, string(s.chosen[other].pkg.Version), problem)
 		}
-		return nil, &searchFailure{blockers: map[projectKey]bool{r.key: true, other: true}, cause: problem}
+		return &searchFailure{blockers: map[projectKey]bool{r.key: true, other: true}, cause: problem}
 	}
-	choice := selection{pkg: pkg, role: candidate.FileRole}
+	choice := selection{pkg: pkg, role: candidate.FileRole, claims: claims}
 	if implicit {
-		choice.parent = r.parent
+		choice.parent = s.chosen[r.parent]
 	}
 	s.chosen[r.key] = &choice
-	return claims, nil
+	return nil
 }
 
-func (s *packageSearch) remove(project projectKey, claims []ModuleIdentity) {
-	delete(s.chosen, project)
-	for _, key := range claims {
+func (s *packageSearch) remove(project projectKey) {
+	for _, key := range s.chosen[project].claims {
 		delete(s.native, key)
 	}
+	delete(s.chosen, project)
 }
 
 func (s *packageSearch) withOptional(parent projectKey, pending []projectRequest) []projectRequest {
@@ -346,12 +347,12 @@ func (s *packageSearch) tryHint(ctx context.Context, r projectRequest, choices *
 			break
 		}
 		first = false
-		claims, child := s.place(r, candidate)
+		child := s.place(r, candidate)
 		if child != nil {
 			continue
 		}
 		child = s.trySupplier(ctx, r, candidate, choices)
-		s.remove(r.key, claims)
+		s.remove(r.key)
 		if child == nil || child.aborted {
 			return child
 		}
@@ -533,13 +534,26 @@ func (s *packageSearch) resolveGraph(ctx context.Context, graph projectedGraph) 
 	if err := ctx.Err(); err != nil {
 		return abortSearch(err)
 	}
-	// A supplier can displace the very file that led us to it. Recompute
-	// bindings from the original descriptors, including shadowed modules.
-	for keep := graph.reachable(); keep != nil; keep = graph.reachable() {
+	if keep := graph.reachable(); keep != nil {
+		return s.resolveReachable(ctx, graph, keep)
+	}
+	return s.resolveSelection(ctx, graph)
+}
+
+// A supplier can displace its own requester. Release the requester's
+// identities on this branch, but keep them reserved for sibling choices.
+func (s *packageSearch) resolveReachable(ctx context.Context, graph projectedGraph, keep []bool) *searchFailure {
+	chosen, native := s.chosen, s.native
+	s.chosen, s.native = maps.Clone(chosen), maps.Clone(native)
+	defer func() { s.chosen, s.native = chosen, native }()
+
+	for ; keep != nil; keep = graph.reachable() {
 		packages := graph.packages[:0]
 		for i, selected := range keep {
-			if selected {
-				key := packageKey(&graph.packages[i])
+			key := packageKey(&graph.packages[i])
+			if !selected {
+				s.remove(key)
+			} else {
 				packages = append(packages, s.chosen[key].pkg)
 			}
 		}
@@ -549,6 +563,18 @@ func (s *packageSearch) resolveGraph(ctx context.Context, graph projectedGraph) 
 			return &searchFailure{cause: err}
 		}
 	}
+	// A released project can be acquired again. Revisiting this same
+	// selection before it returns would repeat the same search.
+	state := s.acquisitions.key(graph.packages, s.chosen)
+	if prior, seen := s.acquisitions.failed[state]; seen {
+		return &searchFailure{cause: prior.cause, unavailable: prior.unavailable}
+	}
+	s.acquisitions.failed[state] = acquisitionFailure{}
+	defer delete(s.acquisitions.failed, state)
+	return s.resolveSelection(ctx, graph)
+}
+
+func (s *packageSearch) resolveSelection(ctx context.Context, graph projectedGraph) *searchFailure {
 	if s.request.PinPolicy == PinPrefer && len(s.locked) != 0 {
 		if result, done := s.retain(ctx, graph); done {
 			return result
@@ -677,11 +703,15 @@ func (s *packageSearch) remember(key projectKey, version string, problem ModuleP
 	if s.first == nil {
 		s.first = make(map[projectKey]rejectedSelection)
 	}
-	if _, known := s.first[key]; !known {
-		s.first[key] = rejectedSelection{version: version, problem: problem}
-	}
-	if choice := s.chosen[key]; choice != nil && choice.parent.project != "" {
-		s.remember(choice.parent, string(s.chosen[choice.parent].pkg.Version), problem)
+	for choice := s.chosen[key]; ; choice = choice.parent {
+		if _, known := s.first[key]; !known {
+			s.first[key] = rejectedSelection{version: version, problem: problem}
+		}
+		if choice == nil || choice.parent == nil {
+			return
+		}
+		key = packageKey(&choice.parent.pkg)
+		version = string(choice.parent.pkg.Version)
 	}
 }
 

@@ -60,12 +60,12 @@ func (s *packageSearch) retain(ctx context.Context, graph projectedGraph) (*sear
 			}
 			pin.Hashes, pin.Modules = analysis.hashes, analysis.modules
 			r := projectRequest{key: key, parent: parent}
-			claims, failure := s.place(r, pin)
+			failure := s.place(r, pin)
 			if failure != nil {
 				continue
 			}
 			failure = s.trySupplier(ctx, r, pin, choices)
-			s.remove(key, claims)
+			s.remove(key)
 			if failure == nil || failure.aborted {
 				return failure, true
 			}
@@ -112,7 +112,7 @@ func (m *acquisitionMemo) key(packages []document.Package, chosen map[projectKey
 			build := acquisitionBuild{
 				project: project, release: p.ReleaseID, file: p.FileID, filename: p.Filename, url: p.URL,
 				digest: p.Hashes["sha256"], version: string(p.Version), role: selected.role,
-				channel: p.Channel, implicit: selected.parent.project != "",
+				channel: p.Channel, implicit: selected.parent != nil,
 			}
 			if len(p.Dependencies) != 0 {
 				build.hints = &p.Dependencies[0]
