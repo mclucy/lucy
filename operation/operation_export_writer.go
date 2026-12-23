@@ -187,10 +187,7 @@ func (a *exportArchive) writeBytes(name string, data []byte, mode fs.FileMode) e
 }
 
 func (a *exportArchive) writeEntry(ctx context.Context, name string, e *exportEntry) (resultErr error) {
-	mode := fs.FileMode(0o644)
-	if e.info != nil {
-		mode |= e.info.Mode() & 0o111
-	}
+	mode := 0o644 | e.executeBits
 	if e.source == "" {
 		return a.writeBytes(name, e.data, mode)
 	}

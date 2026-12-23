@@ -229,11 +229,8 @@ func (i *exportInventory) installedEntry(name string) (exportEntry, error) {
 	if !info.Mode().IsRegular() {
 		return exportEntry{}, fmt.Errorf("installed file %q is not regular", name)
 	}
-	return exportEntry{
-		path:   name,
-		source: filepath.Join(i.plan.root, filepath.FromSlash(name)),
-		info:   info,
-	}, nil
+	source := filepath.Join(i.plan.root, filepath.FromSlash(name))
+	return exportFileEntry(name, source, info), nil
 }
 
 func projectPackagePath(lock *document.Lock, name string) bool {
@@ -297,7 +294,7 @@ func (i *exportInventory) walkWorld(ctx context.Context, dir string) error {
 			return err
 		}
 		source := filepath.Join(i.plan.root, filepath.FromSlash(name))
-		i.plan.entries = append(i.plan.entries, exportEntry{path: name, source: source, info: info})
+		i.plan.entries = append(i.plan.entries, exportFileEntry(name, source, info))
 		return nil
 	})
 }

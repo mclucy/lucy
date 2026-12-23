@@ -64,11 +64,21 @@ type ExportPlan struct {
 }
 
 type exportEntry struct {
-	path   string
-	source string
-	data   []byte
-	info   os.FileInfo
-	hash   string // bare SHA-256 of the selected bytes, when known
+	path        string
+	source      string
+	data        []byte
+	info        os.FileInfo
+	hash        string // bare SHA-256 of the selected bytes, when known
+	executeBits os.FileMode
+}
+
+func exportFileEntry(name, source string, info os.FileInfo) exportEntry {
+	return exportEntry{
+		path:        name,
+		source:      source,
+		info:        info,
+		executeBits: info.Mode() & 0o111,
+	}
 }
 
 // PlanExport reads an absolute workspace root without taking the writer lock,

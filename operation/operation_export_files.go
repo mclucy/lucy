@@ -92,7 +92,7 @@ func trackedExportEntry(
 	buf []byte,
 ) (exportEntry, error) {
 	read := func(source string, info os.FileInfo) (exportEntry, error) {
-		e := exportEntry{path: file.Path, source: source, info: info}
+		e := exportFileEntry(file.Path, source, info)
 		if !info.Mode().IsRegular() {
 			return e, fmt.Errorf("expected a regular file, not a symlink or special file")
 		}
@@ -135,19 +135,24 @@ func trackedExportEntry(
 	if err := workspacewrite.SafePath(root.Name(), backup); err != nil {
 		return exportEntry{}, err
 	}
-	info, err = root.Lstat(backup)
+	backupInfo, err := root.Lstat(backup)
 	if errors.Is(err, os.ErrNotExist) {
 		return exportEntry{}, errors.New("accepted revision is missing; recover the file or use --exclude to omit it")
 	}
 	if err != nil {
 		return exportEntry{}, fmt.Errorf("accepted revision unavailable; recover or exclude the file: %w", err)
 	}
-	e, err := read(filepath.Join(root.Name(), backup), info)
+	e, err := read(filepath.Join(root.Name(), backup), backupInfo)
 	if err != nil {
 		return exportEntry{}, fmt.Errorf("read accepted revision: %w", err)
 	}
 	if e.hash != digest.Hex() {
 		return exportEntry{}, fmt.Errorf("accepted revision: %w", cas.ErrCorrupt)
+	}
+	// The object stores content, not the working file's permissions.
+	e.executeBits = 0
+	if info != nil {
+		e.executeBits = info.Mode() & 0o111
 	}
 	return e, nil
 }
