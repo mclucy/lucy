@@ -965,7 +965,7 @@ func (w *missingModuleWarning) Error() string {
 		noun, verb = "file", "requires"
 	}
 	return fmt.Sprintf(
-		"%d installed %s %s module %s, but no installed file provides it (%s)",
+		"%d installed %s %s module %s, but no selected file provides it (%s)",
 		len(w.paths), noun, verb, strings.Join(w.ids, " or "), strings.Join(w.paths[:min(len(w.paths), 3)], ", "),
 	)
 }
