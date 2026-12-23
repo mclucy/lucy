@@ -445,11 +445,10 @@ func (s *packageSearch) project() (projectedGraph, error) {
 	return s.rules.evaluate(packages)
 }
 
-// A native module can displace a bundled one. Keep the earlier supplier only
-// if an enabled declaration still reaches it through required loader edges.
-func (g projectedGraph) allReachable() bool {
+// A nil mask means every file is reachable from an enabled declaration.
+func (g projectedGraph) reachable() []bool {
 	if g.required == nil {
-		return true
+		return nil
 	}
 	seen := make([]bool, len(g.packages))
 	queue := make([]int, 0, len(g.packages))
@@ -467,7 +466,10 @@ func (g projectedGraph) allReachable() bool {
 			}
 		}
 	}
-	return len(queue) == len(g.packages)
+	if len(queue) == len(g.packages) {
+		return nil
+	}
+	return seen
 }
 
 // A hint is not a requirement. Only a binding of a previously unsatisfied
@@ -531,8 +533,21 @@ func (s *packageSearch) resolveGraph(ctx context.Context, graph projectedGraph) 
 	if err := ctx.Err(); err != nil {
 		return abortSearch(err)
 	}
-	if !graph.allReachable() {
-		return &searchFailure{}
+	// A supplier can displace the very file that led us to it. Recompute
+	// bindings from the original descriptors, including shadowed modules.
+	for keep := graph.reachable(); keep != nil; keep = graph.reachable() {
+		packages := graph.packages[:0]
+		for i, selected := range keep {
+			if selected {
+				key := packageKey(&graph.packages[i])
+				packages = append(packages, s.chosen[key].pkg)
+			}
+		}
+		var err error
+		graph, err = s.rules.evaluate(packages)
+		if err != nil {
+			return &searchFailure{cause: err}
+		}
 	}
 	if s.request.PinPolicy == PinPrefer && len(s.locked) != 0 {
 		if result, done := s.retain(ctx, graph); done {
