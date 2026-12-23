@@ -31,7 +31,7 @@ func (p *Provider) ResolveImportPack(
 	if err := ctx.Err(); err != nil {
 		return upstream.ImportPack{}, err
 	}
-	proj, err := p.getProjectById(ctx, project)
+	proj, err := p.getProject(ctx, project)
 	if err != nil {
 		return upstream.ImportPack{}, err
 	}

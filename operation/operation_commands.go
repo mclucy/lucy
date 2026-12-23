@@ -12,7 +12,6 @@ import (
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/resolve"
-	"github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
 )
@@ -150,37 +149,48 @@ func servedEcosystemForFile(
 	return catalog.EcosystemUnspecified, false
 }
 
-func commandReference(old *documentpkg.Lock, raw string, ecosystem catalog.Ecosystem) (string, version.Version, error) {
+// commandReference qualifies a bare name only when the workspace identifies
+// one provider. Only add may resolve a name the workspace does not know.
+func commandReference(
+	old *documentpkg.Lock,
+	packages map[string]documentpkg.Requirement,
+	raw string,
+	ecosystem catalog.Ecosystem,
+) (catalog.VersionedRef, error) {
 	request, err := input.Parse(raw)
 	if err != nil {
-		return "", "", err
+		return catalog.VersionedRef{}, err
 	}
-	provider, name := request.Provider, string(request.Name)
-	if provider == catalog.ProviderUnspecified {
-		if old != nil {
-			ref, err := old.LookupReference(name)
-			if err != nil {
-				return "", "", err
-			}
-			if ref != "" {
-				provider, name, err = documentpkg.ParseReference(ref)
-				if err != nil {
-					return "", "", err
-				}
-			}
+	if request.Provider != catalog.ProviderUnspecified {
+		if !request.Provider.IsPackageRegistry() {
+			return catalog.VersionedRef{}, fmt.Errorf("unsupported package provider %q", request.Provider)
 		}
-		if provider == catalog.ProviderUnspecified {
-			provider = catalog.ProviderModrinth
-			if ecosystem == catalog.EcosystemMCDR {
-				provider = catalog.ProviderMCDR
-			}
+		return request, nil
+	}
+	if old != nil {
+		ref, err := old.LookupReference(request.Name.String(), ecosystem)
+		if err != nil {
+			return catalog.VersionedRef{}, err
 		}
+		request.Provider = ref.Provider
 	}
-	ref := provider.String() + ":" + name
-	if _, _, err := documentpkg.ParseReference(ref); err != nil {
-		return "", "", err
+	// Disabled and newly declared requirements may not have a lock binding.
+	for key := range packages {
+		if _, name, _ := strings.Cut(key, ":"); name != request.Name.String() {
+			continue
+		}
+		provider, name, err := documentpkg.ParseReference(key)
+		if err != nil {
+			return catalog.VersionedRef{}, err
+		}
+		if request.Provider != catalog.ProviderUnspecified && request.Provider != provider {
+			return catalog.VersionedRef{}, fmt.Errorf(
+				"ambiguous package name %q in %s; specify provider:project", name, ecosystem,
+			)
+		}
+		request.Provider = provider
 	}
-	return ref, request.Version, nil
+	return request, nil
 }
 
 // prepareRequirementChange reads the recovered documents, resolves the served
@@ -247,28 +257,45 @@ func (s *Service) Add(
 		if err != nil {
 			return err
 		}
+		if err := w.release(); err != nil {
+			return err
+		}
+		packages, err := manifestPackages(d, ecosystem, true)
+		if err != nil {
+			return err
+		}
 		for _, raw := range args {
-			ref, selector, err := commandReference(old, raw, ecosystem)
+			request, err := commandReference(
+				old,
+				packages,
+				raw,
+				ecosystem,
+			)
 			if err != nil {
 				return err
 			}
-			provider, _, err := documentpkg.ParseReference(ref)
-			if err != nil {
-				return err
+			if request.Provider == catalog.ProviderUnspecified {
+				if mode.Locking == install.LockedRefused {
+					return fmt.Errorf("lucy-lock.yaml does not pin %s; install it without --locked first", request.Name)
+				}
+				if mode.Offline {
+					return fmt.Errorf("cannot look up %s with --offline; install it online first", request.Name)
+				}
+				request.Provider, err = s.source.ResolveProjectProvider(ctx, ecosystem, request.Name)
+				if err != nil {
+					return err
+				}
 			}
 			// A package provider that does not serve the selected environment
 			// would be written where resolution can never select it.
-			if (provider == catalog.ProviderMCDR) != (ecosystem == catalog.EcosystemMCDR) {
+			if (request.Provider == catalog.ProviderMCDR) != (ecosystem == catalog.EcosystemMCDR) {
 				return fmt.Errorf(
 					"provider %s cannot supply %s packages",
-					provider,
+					request.Provider,
 					ecosystem,
 				)
 			}
-			packages, err := manifestPackages(d, ecosystem, true)
-			if err != nil {
-				return err
-			}
+			ref, selector := request.StringBase(), request.Version
 			if existing, ok := packages[ref]; ok {
 				// A bare add enables an existing declaration without discarding
 				// its version pin or file pattern. Explicit selectors still edit it.
@@ -286,7 +313,7 @@ func (s *Service) Add(
 			}
 			mode.PublishManifest = true
 		}
-		return w.release()
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -306,15 +333,21 @@ func (s *Service) Remove(
 		if err != nil {
 			return err
 		}
+		packages, err := manifestPackages(d, ecosystem, false)
+		if err != nil {
+			return err
+		}
 		for _, raw := range args {
-			ref, _, err := commandReference(old, raw, ecosystem)
+			request, err := commandReference(
+				old,
+				packages,
+				raw,
+				ecosystem,
+			)
 			if err != nil {
 				return err
 			}
-			packages, err := manifestPackages(d, ecosystem, false)
-			if err != nil {
-				return err
-			}
+			ref := request.StringBase()
 			if _, ok := packages[ref]; !ok {
 				return fmt.Errorf("direct requirement %s not found in %s", ref, ecosystem)
 			}

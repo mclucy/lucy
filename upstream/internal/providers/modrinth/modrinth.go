@@ -1,12 +1,11 @@
 // Package modrinth provides functions to interact with Modrinth API.
 //
-// Terminology: a Modrinth project maps to a Lucy project, and a Modrinth
-// version maps to a Lucy package version. Lucy-side names are Modrinth slugs;
-// private helpers say "slug" for the project and "version" for a release,
-// beta, or alpha.
+// A project lookup accepts a slug or an opaque project ID. Only Modrinth
+// can resolve one to the other.
 package modrinth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -49,16 +48,17 @@ func (p *Provider) Search(
 	if err := p.requestJSON(ctx, searchURL, result, nil); err != nil {
 		return upstream.SearchResponse{}, err
 	}
-	items := make([]upstream.SearchResult, len(result.Hits))
-	for i, hit := range result.Hits {
-		items[i] = upstream.SearchResult{
-			ProjectName: hit.Slug,
-			Provider:    p.Provider(),
-			Title:       hit.Title,
-			Description: hit.Description,
-			Downloads:   int64(hit.Downloads),
-			LastUpdated: hit.DateModified,
+	items := make([]upstream.SearchResult, 0, len(result.Hits))
+	for _, hit := range result.Hits {
+		if hit == nil || hit.ProjectID == "" {
+			continue
 		}
+		item := upstream.NewSearchResult(modrinthProject(hit.ProjectID, hit.Slug))
+		item.Title = hit.Title
+		item.Description = hit.Description
+		item.Downloads = int64(hit.Downloads)
+		item.LastUpdated = hit.DateModified
+		items = append(items, item)
 	}
 	return upstream.SearchResponse{Provider: p.Provider(), Items: items}, nil
 }
@@ -66,12 +66,19 @@ func (p *Provider) Search(
 func (p *Provider) Info(
 	ctx context.Context,
 	ref catalog.Ref,
-) (catalog.Metadata, error) {
-	project, err := p.getProjectByName(ctx, ref.Name)
+) (upstream.Info, error) {
+	project, err := p.getProject(ctx, ref.Name.String())
 	if err != nil {
-		return catalog.Metadata{}, err
+		return upstream.Info{}, err
 	}
-	return project.ToProjectInformation(), nil
+	return upstream.Info{
+		Project:  modrinthProject(project.ID, project.Slug),
+		Metadata: project.ToProjectInformation(),
+	}, nil
+}
+
+func modrinthProject(id, slug string) catalog.Project {
+	return catalog.NewProject(catalog.ProviderModrinth, id, cmp.Or(slug, id))
 }
 
 var ErrInvalidAPIResponse = errors.New("received non-200 code from modrinth api")

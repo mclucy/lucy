@@ -79,14 +79,13 @@ func (p *Provider) ReleaseByHash(
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
-	project, err := p.getProjectById(ctx, ver.ProjectId)
+	project, err := p.getProject(ctx, ver.ProjectId)
 	if err != nil {
 		return upstream.Release{}, false, err
 	}
-	if project.Slug == "" {
+	if project.ID != ver.ProjectId {
 		return upstream.Release{}, false, fmt.Errorf(
-			"modrinth: project %s has no slug",
-			ver.ProjectId,
+			"modrinth: expected project %s, got %s", ver.ProjectId, project.ID,
 		)
 	}
 
@@ -104,8 +103,7 @@ func (p *Provider) ReleaseByHash(
 	return p.releaseFromVersion(project, &ver, candidate), true, nil
 }
 
-// releaseFromVersion labels the release with the project's slug and side
-// labels and the version's compatibility tags.
+// releaseFromVersion preserves the project's installable reference and compatibility tags.
 func (p *Provider) releaseFromVersion(
 	project *projectResponse,
 	ver *versionResponse,
@@ -113,16 +111,13 @@ func (p *Provider) releaseFromVersion(
 ) upstream.Release {
 	return upstream.Release{
 		Ref: catalog.VersionedRef{
-			Name:      catalog.Name(project.Slug),
-			Provider:  p.Provider(),
+			Ref:       modrinthProject(project.ID, project.Slug).Ref,
 			Ecosystem: ecosystemFromModrinthLoaders(ver.Loaders),
 			Version:   versionpkg.Version(ver.VersionNumber),
 		},
 		Candidate:         candidate,
 		MinecraftVersions: ver.GameVersions,
 		Loaders:           ver.Loaders,
-		ServerSide:        sideLabel(project.ServerSide),
-		ClientSide:        sideLabel(project.ClientSide),
 	}
 }
 
@@ -234,21 +229,13 @@ func (p *Provider) ReleasesByHash(
 		if project == nil {
 			err := projectErrors[ver.ProjectId]
 			if err == nil {
-				err = fmt.Errorf("%w: %s", ErrNoProject, ver.ProjectId)
+				err = fmt.Errorf("%w: %s", upstream.ErrProjectNotFound, ver.ProjectId)
 			}
 			lookups[i].Err = fmt.Errorf(
 				"modrinth: project lookup for %s (hash %s): %w",
 				ver.ProjectId,
 				hash,
 				err,
-			)
-			continue
-		}
-		if project.Slug == "" {
-			lookups[i].Err = fmt.Errorf(
-				"modrinth: project %s (hash %s) has no slug",
-				ver.ProjectId,
-				hash,
 			)
 			continue
 		}

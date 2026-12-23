@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 )
@@ -398,10 +397,6 @@ func infoProviderText(provider catalog.Provider) string {
 		return ""
 	}
 	return infoClean(provider.String(), infoTextLine)
-}
-
-func infoNormalizedName(name string) string {
-	return input.ToProjectName(name).String()
 }
 
 func infoProviderLabel(provider catalog.Provider) string {

@@ -19,7 +19,7 @@ Lucy normally infers the mod or plugin type from the server; use `--ecosystem` t
 ### Arguments
 
 <ParamField path="package" type="string" required>
-  One or more package references, in the same `modrinth:project`, `curseforge:project`, or `mcdr:project` form accepted by [`lucy add`](/commands/add). Bare names resolve as the same shortcuts: a unique match in the current lock, otherwise Modrinth (or the MCDR catalogue for MCDR plugins). Only packages declared directly in the manifest can be removed — dependencies remain installed while another package still needs them.
+  Use the source-qualified references recorded in `lucy.yaml`, such as `modrinth:lithium` or `spiget:6245`. A bare name must identify one local package. You can remove only packages declared directly in the manifest. Dependencies remain installed while another package still needs them.
 </ParamField>
 
 <ParamField query="--ecosystem" type="string">

@@ -19,13 +19,10 @@ import (
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/importpack"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/receipt"
-	serverpkg "github.com/mclucy/lucy/server"
-	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
@@ -49,7 +46,6 @@ type importWarningKind uint8
 const (
 	importWarningNone importWarningKind = iota
 	importWarningLoaderMismatch
-	importWarningRemoteSide
 	importWarningNoProvider
 	importWarningNoServerModule
 )
@@ -58,7 +54,6 @@ const (
 // reports.
 var importWarningSubjects = map[importWarningKind]string{
 	importWarningLoaderMismatch: "matched releases that target another loader",
-	importWarningRemoteSide:     "matched releases that exclude a dedicated server",
 	importWarningNoProvider:     "have no configured provider identity",
 	importWarningNoServerModule: "have descriptors that declare no server-side module",
 }
@@ -301,22 +296,22 @@ func (s *Service) importSource(
 	}
 	filesElapsed := time.Since(filesStarted)
 	analyses := new(artifact.Analyses)
-	var matches map[string]upstream.Lookup
-	var removalWarnings, loaderWarnings []error
+	var loaderWarnings []error
 	force := false
 	if _, isPack := materialized.Source.(importpack.Mrpack); isPack {
-		// A client modpack marks its client-only files server-required, so the
-		// env declaration alone cannot exclude them from a server.
 		classificationStarted := time.Now()
 		opts.Trace.ReportPhaseStarted(importClassificationPhase)
-		removed, gathered, classified, releases, err := s.removeClientOnlyMods(
-			ctx, stage, materialized.Product, materialized.Minecraft, analyses, opts.Trace,
+		removed, classified, err := s.removeClientOnlyMods(
+			ctx,
+			stage,
+			materialized.Product.Ecosystem(),
+			materialized.Minecraft,
+			analyses,
+			opts.Trace,
 		)
 		if err != nil {
 			return nil, err
 		}
-		removalWarnings = gathered
-		matches = releases
 		materialized.RecordClientOnlyRemoval(removed)
 		opts.Trace.ReportPhase(install.PhaseInfo{
 			Name:    importClassificationPhase,
@@ -356,7 +351,7 @@ func (s *Service) importSource(
 		Expectation:   opts.Expectation,
 		PromptRuntime: opts.PromptRuntime,
 		Trace:         opts.Trace,
-	}, analyses, matches)
+	}, analyses)
 	uninitialized := errors.Is(initErr, errNoServerDetected)
 	if initErr != nil && !uninitialized {
 		return nil, initErr
@@ -427,7 +422,6 @@ func (s *Service) importSource(
 		imported.ManagedPackages = len(lock.Packages)
 	}
 	warnings = append(warnings, initResult.Warnings...)
-	warnings = append(warnings, removalWarnings...)
 	warnings = append(warnings, loaderWarnings...)
 	result = imported
 	finalizeImportResult(result, warnings)
@@ -904,29 +898,24 @@ func publishImportStage(stage, target string) (*importPublication, error) {
 	return publication, nil
 }
 
-// removeClientOnlyMods deletes mod jars only when their own descriptor says a
-// dedicated server cannot load them. Provider labels are reported for review
-// but never decide deletion, because a remote label is not evidence about the
-// installed bytes. A client-only candidate stays when a kept package needs one
-// of its modules or projects.
+// The pack format has already excluded client entries. For the remaining
+// jars, only the declared loader can prove a file is client-only.
 func (s *Service) removeClientOnlyMods(
 	ctx context.Context,
 	stage string,
-	product serverpkg.Product,
+	loader catalog.Ecosystem,
 	minecraft string,
 	analyses *artifact.Analyses,
 	trace *install.Trace,
-) ([]string, []error, int, map[string]upstream.Lookup, error) {
+) ([]string, int, error) {
 	modsDir := filepath.Join(stage, "mods")
 	entries, err := os.ReadDir(modsDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, 0, nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, nil, 0, nil, fmt.Errorf("read imported mod directory: %w", err)
+		return nil, 0, fmt.Errorf("read imported mod directory: %w", err)
 	}
-	ecosystem := catalog.Ecosystem(product)
-	lookups := s.source.HashLookups()
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".jar") {
@@ -934,421 +923,38 @@ func (s *Service) removeClientOnlyMods(
 		}
 		paths = append(paths, filepath.Join(modsDir, entry.Name()))
 	}
-	outcomes := s.importReleaseOutcomes(ctx, paths, lookups, analyses)
-	files := make([]importModFile, len(paths))
+	clientOnly := make([]bool, len(paths))
 	var progress sync.Mutex
 	completed := 0
 	parallelPackageProbes(ctx, len(paths), func(i int) {
-		files[i] = s.classifyImportMod(
-			ctx, paths[i], analyses.File(paths[i]), ecosystem, minecraft, lookups, outcomes[i],
-		)
+		view, err := analyses.File(paths[i]).Descriptor(ctx, loader, minecraft)
+		if err != nil {
+			s.logger.Debug("keeping mod with unreadable descriptor", "path", paths[i], "error", err)
+		} else {
+			clientOnly[i] = view.Known && view.ClientOnly
+		}
 		progress.Lock()
 		completed++
 		trace.ReportPhaseProgress(importClassificationPhase, completed, len(paths))
 		progress.Unlock()
 	})
 	if err := ctx.Err(); err != nil {
-		return nil, nil, 0, nil, err
+		return nil, 0, err
 	}
-	keepRequiredMods(files)
 
 	var removed []string
-	var warnings []error
-	matches := make(map[string]upstream.Lookup, len(paths))
-	for i, file := range files {
-		relative, err := filepath.Rel(stage, file.path)
-		if err != nil {
-			return removed, warnings, len(paths), nil, fmt.Errorf(
-				"relativize imported mod %s: %w", file.path, err,
-			)
-		}
-		relative = filepath.ToSlash(relative)
-		if file.remote {
-			message := fmt.Sprintf(
-				"package %s: its %s; keeping the installed file",
-				relative, file.reason,
-			)
-			if file.provider != "" {
-				message = fmt.Sprintf(
-					"package %s matched %s but its %s; keeping the installed file",
-					relative, file.provider, file.reason,
-				)
-			}
-			warnings = append(warnings, newImportWarning(importWarningRemoteSide, relative, message))
-		}
-		if file.kept {
-			switch lookup := outcomes[i].(type) {
-			case upstream.Resolved:
-				if lookup.Release.Ref.Name != "" {
-					matches[file.path] = lookup
-				}
-			case upstream.Miss, upstream.Failed:
-				matches[file.path] = lookup
-			}
+	for i, path := range paths {
+		if !clientOnly[i] {
 			continue
 		}
-		if err := os.Remove(file.path); err != nil {
-			return removed, warnings, len(paths), nil, fmt.Errorf(
-				"remove client-only mod %s: %w", file.path, err,
-			)
+		relative := "mods/" + filepath.Base(path)
+		if err := os.Remove(path); err != nil {
+			return nil, 0, fmt.Errorf("remove client-only mod %s: %w", relative, err)
 		}
-		s.logger.Debug("removed client-only mod", "path", relative, "reason", file.reason)
+		s.logger.Debug("removed client-only mod", "path", relative, "loader", loader)
 		removed = append(removed, relative)
 	}
-	return removed, warnings, len(paths), matches, nil
-}
-
-// classifyImportMod reads one archive and decides whether a dedicated server
-// can use it. Classification runs concurrently across files, so the helper
-// reads no shared mutable state.
-func (s *Service) classifyImportMod(
-	ctx context.Context,
-	path string,
-	analysis *artifact.Analysis,
-	ecosystem catalog.Ecosystem,
-	minecraft string,
-	lookups []upstream.HashLookup,
-	outcome upstream.Lookup,
-) importModFile {
-	infos, _ := analysis.Info()
-	loaders := descriptorLoaders(infos, ecosystem)
-	modules, clientOnly := importDescriptorFacts(ctx, analysis, loaders, minecraft)
-	if len(modules) == 0 {
-		// A descriptor that is client-only is filtered from the server view,
-		// but its identity still proves a kept file depends on it.
-		modules = importDescriptorIdentities(infos)
-	}
-	file := importModFile{path: path, modules: modules, kept: true}
-	release, matched := resolvedRelease(outcome)
-	if matched {
-		file.project = projectKey(release.Candidate.Provider, release.Candidate.ProjectID)
-		file.dependencies = release.Candidate.Dependencies
-		file.provider = release.Candidate.Provider
-		switch {
-		case release.ServerSide == upstream.SideUnsupported:
-			file.reason = "release does not support a dedicated server"
-			file.remote = true
-		case release.ClientOnly():
-			file.reason = "release declares client-only support"
-			file.remote = true
-		}
-	}
-	if clientOnly != "" {
-		// Local descriptor evidence is the only reason a dedicated server may
-		// delete a jar.
-		file.reason = clientOnly
-		file.remote = false
-		file.kept = false
-	} else if !matched {
-		if project, found := s.catalogProjectSide(ctx, infos, lookups); found {
-			switch {
-			case project.ServerSide == upstream.SideUnsupported:
-				file.reason = "release does not support a dedicated server"
-				file.remote = true
-			case project.IsClientOnly():
-				file.reason = "release declares client-only support"
-				file.remote = true
-			}
-		}
-	}
-	return file
-}
-
-// resolvedRelease reports the release a lookup outcome identifies, labelled
-// with the provider that answered when the candidate names none.
-func resolvedRelease(outcome upstream.Lookup) (upstream.Release, bool) {
-	if resolved, ok := outcome.(upstream.Resolved); ok {
-		release := resolved.Release
-		if release.Candidate.Provider == "" {
-			release.Candidate.Provider = resolved.Provider
-		}
-		return release, true
-	}
-	return upstream.Release{}, false
-}
-
-// importDescriptorIdentities reads the package identities a client-only
-// descriptor still declares, so a kept file can be matched to its module.
-func importDescriptorIdentities(infos []artifact.PackageInfo) []catalog.DescriptorModule {
-	modules := make([]catalog.DescriptorModule, 0, len(infos))
-	for _, info := range infos {
-		if info.Ref.Name == "" {
-			continue
-		}
-		modules = append(modules, catalog.DescriptorModule{
-			ID:        string(info.Ref.Name),
-			Ecosystem: info.Ref.Ecosystem,
-		})
-	}
-	return modules
-}
-
-// importModFile is one imported mod archive and its classification.
-type importModFile struct {
-	path string
-	// project is the provider-qualified project the file was published as.
-	project string
-	// dependencies lists the project relationships the release declares.
-	dependencies []upstream.ProjectDependency
-	modules      []catalog.DescriptorModule
-	// provider names the release mapper that identified the file.
-	provider catalog.Provider
-	// reason explains a deletion candidate or a review warning.
-	reason string
-	// remote marks a provider label that excludes a dedicated server. It is a
-	// review warning, never a deletion decision.
-	remote bool
-	kept   bool
-}
-
-// keepRequiredMods keeps candidates a server package depends on, whether the
-// dependency comes from a descriptor module or the provider's release
-// metadata. A promoted candidate can itself require another candidate, so the
-// pass repeats until nothing changes.
-func keepRequiredMods(files []importModFile) {
-	for {
-		requiredModules := requiredModuleIDs(files)
-		requiredProjectKeys := requiredProjectIDs(files)
-		changed := false
-		for i := range files {
-			if files[i].kept {
-				continue
-			}
-			if modulesProvide(files[i].modules, requiredModules) ||
-				(files[i].project != "" && requiredProjectKeys[files[i].project]) {
-				files[i].kept = true
-				changed = true
-			}
-		}
-		if !changed {
-			return
-		}
-	}
-}
-
-// requiredModuleIDs lists every dependency a kept archive declares.
-func requiredModuleIDs(files []importModFile) map[string]bool {
-	required := make(map[string]bool)
-	for _, file := range files {
-		if !file.kept {
-			continue
-		}
-		for _, module := range file.modules {
-			for _, dependency := range module.Dependencies {
-				addDependencyIDs(required, dependency)
-			}
-		}
-	}
-	return required
-}
-
-// requiredProjectIDs lists the provider projects that kept files require.
-func requiredProjectIDs(files []importModFile) map[string]bool {
-	required := make(map[string]bool)
-	for _, file := range files {
-		if !file.kept {
-			continue
-		}
-		for _, dependency := range file.dependencies {
-			if dependency.Role != catalog.DependencyRequired {
-				continue
-			}
-			if key := projectKey(dependency.Provider, dependency.ProjectID); key != "" {
-				required[key] = true
-			}
-		}
-	}
-	return required
-}
-
-func addDependencyIDs(ids map[string]bool, dependency catalog.DescriptorDependency) {
-	if dependency.Role != catalog.DependencyRequired {
-		return
-	}
-	if dependency.ID != "" {
-		ids[dependency.ID] = true
-	}
-	for _, alternative := range dependency.AnyOf {
-		addDependencyIDs(ids, alternative)
-	}
-	for _, condition := range dependency.AllOf {
-		addDependencyIDs(ids, condition)
-	}
-}
-
-// modulesProvide reports whether any module or provided identity satisfies one
-// of the required IDs.
-func modulesProvide(modules []catalog.DescriptorModule, required map[string]bool) bool {
-	for _, module := range modules {
-		if required[module.ID] {
-			return true
-		}
-		if module.Group != "" && required[module.Group+":"+module.ID] {
-			return true
-		}
-		for _, provided := range module.Provides {
-			if required[provided] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// descriptorLoaders lists the loaders whose descriptor the file carries,
-// starting with the server loader. A file with no readable descriptor answers
-// only the server loader.
-func descriptorLoaders(infos []artifact.PackageInfo, loader catalog.Ecosystem) []catalog.Ecosystem {
-	loaders := []catalog.Ecosystem{loader}
-	for _, info := range infos {
-		ecosystem := info.Ref.Ecosystem
-		if ecosystem == catalog.EcosystemUnspecified || slices.Contains(loaders, ecosystem) {
-			continue
-		}
-		loaders = append(loaders, ecosystem)
-	}
-	return loaders
-}
-
-// importDescriptorFacts reads every loader's view once. The server loader's
-// descriptor answers modules first; a file it has no descriptor for (a Fabric
-// jar bridged by Connector) contributes the descriptor it carries. The first
-// known descriptor decides client-only, and the server loader accepts the file
-// when its own descriptor is not client-only.
-func importDescriptorFacts(
-	ctx context.Context,
-	analysis *artifact.Analysis,
-	loaders []catalog.Ecosystem,
-	minecraft string,
-) (modules []catalog.DescriptorModule, clientOnly string) {
-	for i, candidate := range loaders {
-		view, err := analysis.Descriptor(ctx, candidate, minecraft)
-		if err != nil {
-			continue
-		}
-		if len(modules) == 0 && len(view.Modules) > 0 {
-			modules = view.Modules
-		}
-		if clientOnly != "" || !view.Known {
-			continue
-		}
-		switch {
-		case view.ClientOnly:
-			clientOnly = "client-only " + string(candidate)
-		case i == 0:
-			// The server loader accepts the file, so another loader's
-			// client-only descriptor cannot remove it.
-			clientOnly = "-"
-		}
-	}
-	if clientOnly == "-" {
-		clientOnly = ""
-	}
-	return modules, clientOnly
-}
-
-// catalogProjectSide asks a provider that publishes side labels for the file's
-// project. The descriptor title and project name select the project; a provider
-// title must agree with the descriptor title, so a same-named but different
-// project cannot classify the file.
-func (s *Service) catalogProjectSide(
-	ctx context.Context,
-	infos []artifact.PackageInfo,
-	lookups []upstream.HashLookup,
-) (upstream.ProjectServerSide, bool) {
-	for _, info := range infos {
-		names := projectNameCandidates(info)
-		if len(names) == 0 {
-			continue
-		}
-		for _, lookup := range lookups {
-			for _, candidate := range names {
-				project, found, err := lookup.ServerSideByName(ctx, candidate)
-				if err != nil {
-					s.logger.Debug(
-						"project side lookup failed",
-						"name", candidate,
-						"provider", lookup.Provider(),
-						"error", err,
-					)
-					continue
-				}
-				if !found {
-					continue
-				}
-				if info.Metadata.Title == "" ||
-					!sameProjectTitle(info.Metadata.Title, project.Title) {
-					break
-				}
-				return project, true
-			}
-		}
-	}
-	return upstream.ProjectServerSide{}, false
-}
-
-// projectNameCandidates lists the names a provider may use for the project:
-// the descriptor title as a slug, then the module name.
-func projectNameCandidates(info artifact.PackageInfo) []string {
-	var candidates []string
-	add := func(name string) {
-		if name != "" && !slices.Contains(candidates, name) {
-			candidates = append(candidates, name)
-		}
-	}
-	add(input.Slug(info.Metadata.Title))
-	add(string(info.Ref.Name))
-	return candidates
-}
-
-// sameProjectTitle reports whether two titles name the same project. An empty
-// title on either side gives the slug lookup the benefit of the doubt.
-func sameProjectTitle(left, right string) bool {
-	a, b := input.Slug(left), input.Slug(right)
-	return a == "" || b == "" || a == b
-}
-
-// importReleaseOutcomes asks the hash lookups once for every imported file.
-// The first provider that identifies a file supplies its side labels, project
-// identity, and declared dependencies.
-func (s *Service) importReleaseOutcomes(
-	ctx context.Context,
-	paths []string,
-	lookups []upstream.HashLookup,
-	analyses *artifact.Analyses,
-) []upstream.Lookup {
-	outcomes := make([]upstream.Lookup, len(paths))
-	for i := range outcomes {
-		outcomes[i] = upstream.Miss{}
-	}
-	if len(paths) == 0 || len(lookups) == 0 {
-		return outcomes
-	}
-	fingerprints := make([]upstream.ArtifactFingerprint, len(paths))
-	for i, filePath := range paths {
-		fingerprints[i] = analyses.File(filePath)
-	}
-	found := upstream.LookupArtifacts(ctx, fingerprints, lookups, nil)
-	for i := range min(len(outcomes), len(found)) {
-		outcomes[i] = found[i]
-		for _, providerErr := range lookupFailures(found[i]) {
-			s.logger.Debug(
-				"artifact hash lookup failed",
-				"path", paths[i],
-				"provider", providerErr.Provider,
-				"error", providerErr.Err,
-			)
-		}
-	}
-	return outcomes
-}
-
-// projectKey identifies one provider project across the files of an import.
-func projectKey(provider catalog.Provider, projectID string) string {
-	if provider == "" || projectID == "" {
-		return ""
-	}
-	return string(provider) + ":" + projectID
+	return removed, len(paths), nil
 }
 
 // relativeImportPaths reports files relative to root, slash-separated, so no

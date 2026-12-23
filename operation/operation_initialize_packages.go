@@ -377,7 +377,8 @@ func (a *packageAdopter) probeDescriptor(
 		}
 	}
 	proposal.ecosystem = ecosystem
-	view, err := proposal.analysis.Descriptor(ctx, ecosystem, string(a.manifest.Server.Minecraft))
+	loader := a.target.DescriptorLoader(ecosystem)
+	view, err := proposal.analysis.Descriptor(ctx, loader, string(a.manifest.Server.Minecraft))
 	if err != nil {
 		proposal.warnings = append(proposal.warnings, a.warning(
 			importWarningNone, p.Path,
@@ -390,7 +391,7 @@ func (a *packageAdopter) probeDescriptor(
 		proposal.warnings = append(proposal.warnings, a.warning(
 			importWarningNone, p.Path,
 			"package %s is not managed by Lucy: it is client-only for %s",
-			p.Path, ecosystem,
+			p.Path, loader,
 		))
 		return
 	}
@@ -503,12 +504,8 @@ func incompleteHashLookupWarning(kind, path string, failures []upstream.Provider
 	return fmt.Errorf("%s %s is not managed by Lucy: the provider hash lookup did not finish: %s", kind, path, strings.Join(reasons, "; "))
 }
 
-// adoptMapped records an installed package a provider identified by content
-// hash. The file's own descriptor decides whether a dedicated server can load
-// it; the release only supplies identity, a download URL, and advisory labels,
-// so a remote side label never excludes an installed file the descriptor
-// accepts. A loader mismatch is reported but does not by itself prevent
-// adoption.
+// The hash match supplies the release. A loader label mismatch is advisory
+// when the installed file declares a server-visible module.
 func (a *packageAdopter) adoptMapped(
 	ctx context.Context,
 	proposal *adoptionProposal,
@@ -526,48 +523,30 @@ func (a *packageAdopter) adoptMapped(
 		}
 		ecosystem = served
 	}
-	clientOnly, known, sideEcosystem, sideErr := a.descriptorSide(
-		ctx, proposal.analysis, ecosystem, p.ID.Ecosystem,
-	)
+	loader := a.target.DescriptorLoader(ecosystem)
+	view, err := proposal.analysis.Descriptor(ctx, loader, string(a.manifest.Server.Minecraft))
 	loaderMismatch := !release.SupportsLoader(ecosystem)
-	if sideErr != nil {
-		if loaderMismatch {
-			a.loaderMismatch(proposal, provider, release, ecosystem)
-		} else {
-			proposal.warnings = append(proposal.warnings, a.warning(
-				importWarningNone, p.Path,
-				"package %s is not managed by Lucy: could not read its descriptor: %v",
-				p.Path, sideErr,
-			))
-		}
+	if err != nil {
+		proposal.warnings = append(proposal.warnings, a.warning(
+			importWarningNone, p.Path,
+			"package %s is not managed by Lucy: could not read its descriptor: %v",
+			p.Path, err,
+		))
 		return
 	}
-	if known && clientOnly {
+	if view.ClientOnly {
 		proposal.warnings = append(proposal.warnings, a.warning(
 			importWarningNone, p.Path,
 			"package %s is not managed by Lucy: it is client-only for %s",
-			p.Path, sideEcosystem,
+			p.Path, loader,
 		))
 		return
 	}
 	if loaderMismatch {
 		a.loaderMismatch(proposal, provider, release, ecosystem)
-		if !known {
+		if !view.Known {
 			return
 		}
-	}
-	// A mapped release becomes a locked requirement, so its descriptor
-	// must be readable and declare a server-visible module. A library
-	// archive is loaded by the loader but is not a package Lucy can
-	// resolve, so it stays unmanaged.
-	view, readErr := proposal.analysis.Descriptor(ctx, ecosystem, string(a.manifest.Server.Minecraft))
-	if readErr != nil {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
-			"package %s is not managed by Lucy: could not read its descriptor: %v",
-			p.Path, readErr,
-		))
-		return
 	}
 	if len(view.Modules) == 0 {
 		// A descriptor without a server module is not evidence the server
@@ -580,24 +559,6 @@ func (a *packageAdopter) adoptMapped(
 		return
 	}
 	proposal.modules = view.Modules
-	if !known {
-		switch {
-		case release.ServerSide == upstream.SideUnsupported:
-			proposal.warnings = append(proposal.warnings, a.warning(
-				importWarningRemoteSide, p.Path,
-				"package %s is not managed by Lucy: its release does not support a dedicated server",
-				p.Path,
-			))
-			return
-		case release.ClientOnly():
-			proposal.warnings = append(proposal.warnings, a.warning(
-				importWarningRemoteSide, p.Path,
-				"package %s is not managed by Lucy: its release declares client-only support",
-				p.Path,
-			))
-			return
-		}
-	}
 	if release.Candidate.ProjectID == "" {
 		proposal.warnings = append(proposal.warnings, a.warning(
 			importWarningNone, p.Path,
@@ -633,33 +594,6 @@ func (a *packageAdopter) adoptMapped(
 	proposal.key = packageKey(ecosystem, proposal.packageID)
 	proposal.candidate = candidate
 	proposal.matched = true
-}
-
-// descriptorSide reads the file's side evidence. The served loader decides
-// first; a file it has no descriptor for (a Fabric jar bridged by Connector)
-// is checked with the descriptor the file carries, so a client-only bridge
-// cannot slip onto the server.
-func (a *packageAdopter) descriptorSide(
-	ctx context.Context,
-	analysis *artifact.Analysis,
-	ecosystem catalog.Ecosystem,
-	fileEcosystem catalog.Ecosystem,
-) (clientOnly, known bool, sideEcosystem catalog.Ecosystem, err error) {
-	minecraft := string(a.manifest.Server.Minecraft)
-	view, err := analysis.Descriptor(ctx, ecosystem, minecraft)
-	clientOnly, known = view.ClientOnly, view.Known
-	if err != nil || known || fileEcosystem == ecosystem ||
-		fileEcosystem == catalog.EcosystemUnspecified ||
-		fileEcosystem == catalog.EcosystemMCDR {
-		return clientOnly, known, ecosystem, err
-	}
-	if !slices.Contains(a.served, fileEcosystem) {
-		return clientOnly, known, ecosystem, err
-	}
-	if bridged, bridgedErr := analysis.Descriptor(ctx, fileEcosystem, minecraft); bridgedErr == nil && bridged.Known {
-		return bridged.ClientOnly, true, fileEcosystem, nil
-	}
-	return clientOnly, known, ecosystem, err
 }
 
 // descriptorEcosystem reports the served loader whose descriptor the file

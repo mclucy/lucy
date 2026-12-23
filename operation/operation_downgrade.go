@@ -75,8 +75,8 @@ func (s *Service) Downgrade(
 	return result, resultErr
 }
 
-// downgradeWorkspace plans one downgrade of an opened workspace, then applies
-// it after releasing the planning lock.
+// downgradeWorkspace pins the workspace before querying candidate history.
+// Apply takes the writer lock again and checks the pinned documents.
 func (s *Service) downgradeWorkspace(
 	ctx context.Context,
 	w *workspaceSession,
@@ -87,6 +87,9 @@ func (s *Service) downgradeWorkspace(
 ) (*install.Result, error) {
 	d, old, baseDocuments, err := pinnedRoots(w)
 	if err != nil {
+		return nil, err
+	}
+	if err := w.release(); err != nil {
 		return nil, err
 	}
 	targets, err := s.selectDowngradeTargets(ctx, d, old, args, ecosystem, steps)
@@ -118,10 +121,6 @@ func (s *Service) downgradeWorkspace(
 			Selector:         target.Version,
 		})
 	}
-	candidates, err := downgradeCandidateSource(s.source.Candidates, targets)
-	if err != nil {
-		return nil, err
-	}
 	dependencies := opts.Install.Dependencies.ResolveMode()
 	if dependencies == resolve.DependenciesDeclaredOnly {
 		dependencies = resolve.DependenciesRequired
@@ -132,7 +131,7 @@ func (s *Service) downgradeWorkspace(
 		Previous:       old.Packages,
 		PreviousTarget: lockTarget,
 		Target:         lockTarget,
-		Candidates:     candidates,
+		Candidates:     downgradeCandidateSource(s.source.Candidates, targets),
 		Materialize:    materialize,
 		Strictness:     opts.Install.Strictness,
 		Dependencies:   dependencies,
@@ -179,11 +178,6 @@ func (s *Service) downgradeWorkspace(
 	result.Warnings = warningStrings(warnings)
 	result.Fetch = *fetch
 	preview.Facts = result
-	// The commit takes the writer lock itself and rechecks the fingerprints
-	// this decision recorded, so the planning lock must be released first.
-	if err := w.release(); err != nil {
-		return nil, err
-	}
 	return s.install.Sync(ctx, w.Root, install.Apply{
 		Preview:     preview,
 		Acquisition: opts.Install.Acquisition,

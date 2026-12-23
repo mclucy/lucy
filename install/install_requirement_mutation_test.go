@@ -206,9 +206,7 @@ func TestMutateLockBindsRecordedRequirement(t *testing.T) {
 	}
 }
 
-// TestLockPackageForRequirementBinding pins the association order: a recorded
-// binding identifies the pin only for the reference's own provider, while
-// identity matching stays limited to the project ID and module identities.
+// A loader's module ID cannot identify a provider project.
 func TestLockPackageForRequirementBinding(t *testing.T) {
 	pkg := document.Package{
 		Artifact: catalog.Artifact{
@@ -239,11 +237,11 @@ func TestLockPackageForRequirementBinding(t *testing.T) {
 		{name: "recorded binding needs the same provider", ref: "curseforge:other", want: false},
 		{name: "unrecorded slug", ref: "modrinth:other", want: false},
 		{name: "opaque project ID", ref: "modrinth:uXXizFIs", want: true},
-		{name: "module ID", ref: "modrinth:ferritecore", want: true},
+		{name: "module ID", ref: "modrinth:ferritecore", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := lockPackageFor(tt.ref, pkg); got != tt.want {
+			if got := lockPackageFor(tt.ref, &pkg); got != tt.want {
 				t.Fatalf("lockPackageFor(%q) = %v, want %v", tt.ref, got, tt.want)
 			}
 		})

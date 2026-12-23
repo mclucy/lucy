@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/cli"
 	"github.com/mclucy/lucy/internal/cli/completion"
@@ -186,15 +186,6 @@ func actionSearch(
 	}
 
 	for _, providerErr := range errs {
-		if isNoResultsError(providerErr.Err) {
-			// Keep the provider in the result so its empty section answers
-			// where the missing results came from.
-			results = append(results, upstream.SearchResponse{
-				Provider: providerErr.Provider,
-				Items:    []upstream.SearchResult{},
-			})
-			continue
-		}
 		// Another provider can answer, so a failure here is diagnostic. When
 		// every provider fails, searchResultError already fails the command.
 		inv.Logger.Warn(fmt.Errorf(
@@ -235,32 +226,19 @@ func searchResultError(
 	results []upstream.SearchResponse,
 	providerErrors []upstream.ProviderError,
 ) error {
-	if len(results) > 0 || len(providerErrors) == 0 {
+	if len(providerErrors) == 0 {
 		return nil
 	}
-	joined := make([]error, 0, len(providerErrors))
-	for _, providerErr := range providerErrors {
-		if !isNoResultsError(providerErr.Err) {
-			joined = append(joined, providerErr)
+	for _, response := range results {
+		if len(response.Items) != 0 {
+			return nil
 		}
 	}
-	if len(joined) == 0 {
-		return nil
+	joined := make([]error, len(providerErrors))
+	for i, providerErr := range providerErrors {
+		joined[i] = providerErr
 	}
 	return errors.Join(joined...)
-}
-
-func isNoResultsError(err error) bool {
-	return err != nil && strings.HasPrefix(err.Error(), "no projects found")
-}
-
-// searchResultReference is the source-qualified identity package commands
-// accept. Search shows it so a row is installable without another lookup.
-func searchResultReference(item upstream.SearchResult) string {
-	return catalog.Ref{
-		Name:     catalog.Name(item.ProjectName),
-		Provider: item.Provider,
-	}.String()
 }
 
 // renderSearchResults renders every provider section in the selected detail
@@ -299,28 +277,8 @@ func renderSearchCompactItems(
 	width := max(20, screen.Width)
 	nameWidth := 0
 	for _, item := range items {
-		nameWidth = max(nameWidth, len("  "+searchResultReference(item)))
+		nameWidth = max(nameWidth, 2+ansi.StringWidth(item.Reference))
 	}
-	nameWidth = min(nameWidth, max(10, width/2))
-	descWidth := max(4, width-nameWidth-1)
-
-	t := table.New().
-		Border(lipgloss.HiddenBorder()).
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(false).
-		Wrap(false).
-		StyleFunc(func(row, col int) lipgloss.Style {
-			if col == 0 {
-				return lipgloss.NewStyle().Bold(true).PaddingRight(1)
-			}
-			return lipgloss.NewStyle().Faint(true)
-		})
-
 	for _, item := range items {
 		// The row label is the installable project name. A title only fills an
 		// absent description, because search exists to discover that name.
@@ -328,11 +286,14 @@ func renderSearchCompactItems(
 		if summary == "" && item.Title != "" && item.Title != item.ProjectName {
 			summary = item.Title
 		}
-		t.Row(truncateText("  "+searchResultReference(item), nameWidth),
-			truncateText(summary, descWidth))
+		// A long reference must remain copyable, even on a narrow terminal.
+		sb.WriteString("  " + theme.Accent(item.Reference))
+		if summary != "" && width > nameWidth+4 {
+			sb.WriteString(strings.Repeat(" ", nameWidth-ansi.StringWidth(item.Reference)-1))
+			sb.WriteString(theme.Muted(truncateText(summary, width-nameWidth-1)))
+		}
+		sb.WriteByte('\n')
 	}
-	sb.WriteString(t.String())
-	sb.WriteString("\n")
 }
 
 func renderSearchLongItems(
@@ -345,11 +306,10 @@ func renderSearchLongItems(
 		if index > 0 {
 			sb.WriteString("\n")
 		}
-		displayName := item.ProjectName
-		if item.Title != "" {
-			displayName = item.Title
+		sb.WriteString("  " + theme.Accent(item.Reference) + "\n")
+		if item.Title != "" && item.Title != item.ProjectName {
+			sb.WriteString("  " + item.Title + "\n")
 		}
-		sb.WriteString("  " + theme.Accent(displayName) + "\n")
 
 		if item.Description != "" {
 			desc := strings.NewReplacer("\n", " ", "\r", "").
@@ -365,9 +325,6 @@ func renderSearchLongItems(
 		if stats := searchStatsLine(item); stats != "" {
 			sb.WriteString("  " + theme.Muted(stats) + "\n")
 		}
-		sb.WriteString(
-			"  " + theme.Muted(searchResultReference(item)) + "\n",
-		)
 	}
 }
 
@@ -451,8 +408,5 @@ func ago(count int, unit string) string {
 
 func truncateText(s string, maxLen int) string {
 	s = strings.NewReplacer("\n", " ", "\r", "").Replace(s)
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen-3] + "..."
+	return ansi.Truncate(s, maxLen, "...")
 }

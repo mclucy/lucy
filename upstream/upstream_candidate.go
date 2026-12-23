@@ -17,6 +17,23 @@ type Candidate struct {
 	Knowledge    Knowledge
 }
 
+// CandidateProjectID returns the identity established by a project listing.
+// An empty listing supplies no identity.
+func CandidateProjectID(provider catalog.Provider, list []Candidate) (string, error) {
+	var id string
+	for i := range list {
+		c := &list[i]
+		if c.Provider != provider || c.ProjectID == "" {
+			return "", fmt.Errorf("%s returned an invalid project %s:%q", provider, c.Provider, c.ProjectID)
+		}
+		if id != "" && c.ProjectID != id {
+			return "", fmt.Errorf("%s returned multiple projects for one lookup: %q and %q", provider, id, c.ProjectID)
+		}
+		id = c.ProjectID
+	}
+	return id, nil
+}
+
 type FileRole uint8
 
 const (

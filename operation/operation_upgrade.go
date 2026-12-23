@@ -247,12 +247,13 @@ func (s *Service) planUpgrade(
 		}
 		// A new artifact can reuse the locked version label, so the pin must
 		// also follow the release and file identities.
-		if chosen.Version == manifestRoot.Previous.Version &&
-			chosen.ReleaseID == manifestRoot.Previous.ReleaseID &&
-			chosen.FileID == manifestRoot.Previous.FileID {
+		if chosen.Version == manifestRoot.Previous.Version && chosen.SamePublishedFile(&manifestRoot.Previous.Artifact) {
 			continue
 		}
 		pin := upgradePinSelector(manifestRoot.Previous, chosen, selector)
+		if pin == selector {
+			continue
+		}
 		if err := finalManifest.SetRootSelector(
 			manifestRoot.Environment,
 			manifestRoot.Ecosystem,

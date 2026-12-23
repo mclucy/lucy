@@ -33,7 +33,7 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_, history, err := withPluginNameFallback(ctx, project, p.getReleaseHistory)
+	history, err := p.getReleaseHistory(ctx, project)
 	if err != nil {
 		return nil, err
 	}
@@ -48,14 +48,14 @@ func (p *Provider) Builds(ctx context.Context, project string) ([]upstream.Build
 type mcdrSearchResult []string
 
 func (m mcdrSearchResult) ToSearchResults(source catalog.Provider) upstream.SearchResponse {
-	res := upstream.SearchResponse{Provider: source}
+	res := upstream.SearchResponse{
+		Provider: source,
+		Items:    make([]upstream.SearchResult, 0, len(m)),
+	}
 	for _, id := range m {
-		res.Items = append(
-			res.Items, upstream.SearchResult{
-				ProjectName: id,
-				Provider:    source,
-			},
-		)
+		if validPluginID(id) {
+			res.Items = append(res.Items, upstream.NewSearchResult(catalog.NewProject(source, id, id)))
+		}
 	}
 	return res
 }
@@ -79,17 +79,18 @@ func (p *Provider) Search(ctx context.Context, q upstream.Query) (upstream.Searc
 
 // Info resolves plugin metadata from the per-plugin aggregate document in one
 // request, plus the shared author index when the plugin lists authors.
-func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error) {
-	_, all, err := withPluginNameFallback(ctx, ref.Name.String(), p.getPlugin)
+func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (upstream.Info, error) {
+	id := ref.Name.String()
+	all, err := p.getPlugin(ctx, id)
 	if err != nil {
-		return catalog.Metadata{}, err
+		return upstream.Info{}, err
 	}
 
 	var authorLinks map[string]string
 	if all.Plugin != nil && len(all.Plugin.Authors) > 0 {
 		authorLinks, err = p.getAuthorLinks(ctx)
 		if err != nil {
-			return catalog.Metadata{}, err
+			return upstream.Info{}, err
 		}
 	}
 
@@ -99,5 +100,8 @@ func (p *Provider) Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata,
 		Repository:  all.Repository,
 		AuthorLinks: authorLinks,
 	}.ToProjectInformation()
-	return info, nil
+	return upstream.Info{
+		Project:  catalog.NewProject(p.Provider(), id, id),
+		Metadata: info,
+	}, nil
 }

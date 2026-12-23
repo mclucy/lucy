@@ -18,7 +18,7 @@ lucy search luckperms --ecosystem paper --registry hangar --long
 
 `--ecosystem` accepts `fabric`, `quilt`, `forge`, `neoforge`, `bukkit`, or `paper`; `--registry` accepts `modrinth`, `curseforge`, `hangar`, `spiget`, or `mcdr`. Sort by `relevance`, `downloads`, or `newest`. Add `--include-client` to include client-only mods.
 
-Use [`lucy info`](/commands/info) to inspect a result before adding it.
+Copy the full `source:project` reference from the result into [`lucy info`](/commands/info) or [`lucy add`](/commands/add). For example, use `lucy info spiget:6245` to inspect the resource before installing it. Keep the spelling and punctuation of the reference, including underscores in MCDReforged plugin IDs. A display title can match several projects.
 
 ## Sources
 
@@ -36,7 +36,7 @@ A search without `--ecosystem` queries Modrinth, CurseForge when configured, and
 
 ### Hangar
 
-Hangar is PaperMC's plugin platform. Its results carry the `owner/slug` identity, for example `hangar:HelpChat/PlaceholderAPI`, which is also the reference [`lucy add`](/commands/add) accepts; search prints it. Without an ecosystem filter, Hangar search returns every Hangar platform; `--ecosystem bukkit` or `paper` limits it to Paper projects. Waterfall and Velocity projects are outside lucy's supported package targets. Installation checks the Minecraft versions a Hangar version declares for the Paper platform rather than assuming compatibility.
+Hangar is PaperMC's plugin platform. You can refer to a project by its `owner/slug` coordinate, for example `hangar:HelpChat/PlaceholderAPI`. Without an ecosystem filter, Hangar search returns every Hangar platform. Use `--ecosystem bukkit` or `paper` to limit results to Paper projects. Lucy cannot install Waterfall or Velocity projects. Installation checks the Minecraft versions a Hangar version declares for the Paper platform.
 
 ### Spiget
 

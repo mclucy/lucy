@@ -111,6 +111,14 @@ type replaySource struct {
 	core catalog.Artifact
 }
 
+func (s *replaySource) ResolveProjectProvider(
+	_ context.Context,
+	_ catalog.Ecosystem,
+	name catalog.Name,
+) (catalog.Provider, error) {
+	return catalog.ProviderUnspecified, fmt.Errorf("unexpected project lookup for %s", name)
+}
+
 func (s *replaySource) Candidates(
 	_ context.Context,
 	_ catalog.Provider,
@@ -125,12 +133,12 @@ func (s *replaySource) HashLookups() []upstream.HashLookup {
 }
 
 func (s *replaySource) IdentifyBuild(
-	_ context.Context,
-	_ serverpkg.Product,
-	_ version.Version,
-	_ string,
-) (version.Version, bool, error) {
-	return "", false, nil
+	context.Context,
+	serverpkg.Product,
+	version.Version,
+	map[string]string,
+) (version.Version, error) {
+	return "", nil
 }
 
 func (s *replaySource) ResolveArtifactsByHash(

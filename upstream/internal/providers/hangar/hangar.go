@@ -60,10 +60,13 @@ func (p *Provider) Search(
 func (p *Provider) Info(
 	ctx context.Context,
 	ref catalog.Ref,
-) (catalog.Metadata, error) {
+) (upstream.Info, error) {
 	project, err := p.getProject(ctx, ref.Name)
 	if err != nil {
-		return catalog.Metadata{}, err
+		return upstream.Info{}, err
 	}
-	return project.ToProjectInformation(), nil
+	return upstream.Info{
+		Project:  project.project(p.Provider()),
+		Metadata: project.ToProjectInformation(),
+	}, nil
 }

@@ -85,7 +85,8 @@ lucy create
 # Or, instead of create, adopt an existing server directory:
 # lucy init
 
-# Add packages with dependency resolution
+# Search by name, then pass the printed source:project reference to add
+lucy search lithium
 lucy add modrinth:fabric-api modrinth:lithium
 
 # Inspect the live server

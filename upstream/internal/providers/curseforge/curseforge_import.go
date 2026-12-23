@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
 )
 
@@ -66,15 +65,7 @@ func (p *Provider) resolveModpack(
 	ctx context.Context,
 	project string,
 ) (*modResponse, error) {
-	var (
-		mod *modResponse
-		err error
-	)
-	if id, parseErr := strconv.ParseInt(project, 10, 32); parseErr == nil {
-		mod, err = p.getModById(ctx, int32(id))
-	} else {
-		mod, err = p.resolveModpackSlug(ctx, catalog.Name(project))
-	}
+	mod, err := p.resolveMod(ctx, catalog.Name(project), modpacksClassId)
 	if err != nil {
 		return nil, err
 	}
@@ -82,44 +73,6 @@ func (p *Provider) resolveModpack(
 		return nil, fmt.Errorf("%w: %s", ErrNotModpack, mod.Slug)
 	}
 	return mod, nil
-}
-
-func (p *Provider) resolveModpackSlug(
-	ctx context.Context,
-	slug catalog.Name,
-) (*modResponse, error) {
-	return resolveProjectCandidates(ctx, slug, func(
-		ctx context.Context,
-		slug catalog.Name,
-	) (*modResponse, error) {
-		return p.resolveSlugInClass(ctx, slug, modpacksClassId)
-	})
-}
-
-// resolveSlugInClass resolves a slug within one project class and requires an
-// exact match. CurseForge has no get-by-slug endpoint.
-func (p *Provider) resolveSlugInClass(
-	ctx context.Context,
-	slug catalog.Name,
-	classID int,
-) (*modResponse, error) {
-	var resp searchResponse
-	if err := p.get(ctx, slugSearchUrlForClass(slug, classID), &resp); err != nil {
-		return nil, err
-	}
-	if len(resp.Data) == 0 {
-		return nil, ErrProjectNotFound
-	}
-	if len(resp.Data) == 1 {
-		return &resp.Data[0], nil
-	}
-	wanted := input.ToProjectName(slug.String())
-	for i := range resp.Data {
-		if input.ToProjectName(resp.Data[i].Slug) == wanted {
-			return &resp.Data[i], nil
-		}
-	}
-	return nil, ErrAmbiguousSlug
 }
 
 // selectModpackFile returns the file an import is based on: the file named by

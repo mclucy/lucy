@@ -7,11 +7,11 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
@@ -29,10 +29,6 @@ func (p hangarProject) ProjectRef() hangarProjectRef {
 
 func (n hangarProjectNamespace) ProjectRef() hangarProjectRef {
 	return hangarProjectRef(n)
-}
-
-func (r hangarProjectRef) CanonicalName() catalog.Name {
-	return input.ToProjectName(r.Slug)
 }
 
 func (r hangarProjectRef) LookupPath() string {
@@ -61,13 +57,23 @@ func (s *projectSearchResponse) ToSearchResults(
 func (p hangarProject) SearchHit(
 	source catalog.Provider,
 ) (upstream.SearchResult, bool) {
-	return upstream.SearchResult{
-		ProjectName: p.ProjectRef().LookupPath(),
-		Provider:    source,
-		Title:       p.Name,
-		Description: p.Description,
-		LastUpdated: hangarPublishedAt(p.LastUpdated),
-	}, true
+	if p.ID <= 0 {
+		return upstream.SearchResult{}, false
+	}
+	item := upstream.NewSearchResult(p.project(source))
+	item.Title = p.Name
+	item.Description = p.Description
+	item.LastUpdated = hangarPublishedAt(p.LastUpdated)
+	return item, true
+}
+
+func (p *hangarProject) project(source catalog.Provider) catalog.Project {
+	id := strconv.FormatInt(p.ID, 10)
+	name := id
+	if ref := p.ProjectRef(); ref.Owner != "" && ref.Slug != "" {
+		name = ref.LookupPath()
+	}
+	return catalog.NewProject(source, id, name)
 }
 
 func (p *hangarProject) ToProjectInformation() catalog.Metadata {

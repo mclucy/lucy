@@ -2,11 +2,12 @@ package spiget
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
@@ -49,8 +50,11 @@ func (p *Provider) getResource(
 	id int64,
 ) (*resourceResponse, error) {
 	resp := &resourceResponse{}
-	if err := p.requestJSON(ctx, resourceURL(id), resp, ErrNoProject); err != nil {
+	if err := p.requestJSON(ctx, resourceURL(id), resp, upstream.ErrProjectNotFound); err != nil {
 		return nil, err
+	}
+	if resp.ID != id {
+		return nil, fmt.Errorf("spiget: expected resource %d, got %d", id, resp.ID)
 	}
 	return resp, nil
 }
@@ -131,16 +135,4 @@ func versionsURL(resourceID int64, page int) string {
 	values.Set("page", strconv.Itoa(page))
 	values.Set("sort", "-releaseDate")
 	return resourceURL(resourceID) + "/versions?" + values.Encode()
-}
-
-func parseNumericResourceID(name catalog.Name) (int64, bool) {
-	trimmed := strings.TrimSpace(name.String())
-	if trimmed == "" {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(trimmed, 10, 64)
-	if err != nil || id <= 0 {
-		return 0, false
-	}
-	return id, true
 }
