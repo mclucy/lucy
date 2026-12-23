@@ -111,6 +111,8 @@ Use `lucy` to host a Technical Minecraft server with Minecraft 26.2 for me.
 | ---------------------- | ------------------------------------------------------------------------ |
 | `lucy create`          | 在目录中创建新服务器并安装；`--no-install` 只写入 manifest 与 lock       |
 | `lucy init`            | 从已有服务器目录生成 `lucy.yaml` 与 `lucy-lock.yaml`                     |
+| `lucy import <source>` | 恢复 `.lucy` 项目，或从本地磁盘或 URL 导入服务器归档文件或整合包         |
+| `lucy export`          | 分享 `.lucy` 项目，或将已安装的文件导出为 ZIP 或 tar.gz                  |
 | `lucy add <pkg>...`    | 记录需求、解析依赖闭包、更新 lock 并同步                                 |
 | `lucy remove <pkg>...` | 移除需求、重新解析，并清理不再需要的制品                                 |
 | `lucy deinit`          | 从服务器目录移除 lucy 的 manifest、lock 与本地状态                       |

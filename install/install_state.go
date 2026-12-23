@@ -14,35 +14,50 @@ import (
 	"github.com/mclucy/lucy/receipt"
 )
 
-// installationCurrent reports whether the receipt answers the lock and both
-// bootstrap and package convergence are current.
+// CurrentReceipt returns the verified installation receipt, or nil if the
+// workspace needs installation or wrapper reconciliation.
+func CurrentReceipt(
+	ctx context.Context,
+	root string,
+	lock *document.Lock,
+	logger *log.Logger,
+) (*receipt.Receipt, error) {
+	_, current, err := installationCurrent(ctx, root, lock, fileidentity.NewMemo(), logger)
+	if err != nil || current == nil || !mcdrWrapperCurrent(root, lock) {
+		return nil, err
+	}
+	return current, nil
+}
+
+// installationCurrent reports bootstrap convergence separately so install
+// can reuse the bootstrap even when it must update packages.
 func installationCurrent(
 	ctx context.Context,
 	root string,
 	l *document.Lock,
 	memo *fileidentity.Memo,
 	logger *log.Logger,
-) (bootstrapOK, packagesOK bool, err error) {
+) (bool, *receipt.Receipt, error) {
 	current, err := receipt.Read(root)
 	if errors.Is(err, os.ErrNotExist) {
 		logger.Debug("installation not current", "reason", "no install receipt")
-		return false, false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, nil, err
 	}
-	if bootstrapOK, err = bootstrapCurrent(ctx, root, l, current, memo, logger); err != nil || !bootstrapOK {
-		return false, false, err
+	if ok, err := bootstrapCurrent(ctx, root, l, current, memo, logger); err != nil || !ok {
+		return false, nil, err
 	}
-	if packagesOK, err = packagesCurrent(ctx, root, l, current, memo, logger); err != nil || !packagesOK {
-		return true, false, err
+	if ok, err := packagesCurrent(ctx, root, l, current, memo, logger); err != nil || !ok {
+		return true, nil, err
 	}
 	logger.Debug(
 		"installation current",
 		"reason", "receipt satisfies bootstrap contract and package set",
 		"receipt", filepath.Join(root, receipt.Filename),
 	)
-	return true, true, nil
+	return true, current, nil
 }
 
 // bootstrapCurrent reports whether the receipt answers the resolved bootstrap

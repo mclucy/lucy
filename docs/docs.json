@@ -42,6 +42,7 @@
           "commands/create",
           "commands/init",
           "commands/import",
+          "commands/export",
           "commands/install",
           "commands/upgrade",
           "commands/self-update",

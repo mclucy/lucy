@@ -87,9 +87,6 @@ func parseMrpackIndex(data []byte) (*mrpackIndex, error) {
 	if index.Game != "minecraft" {
 		return nil, newFormatError(RejectionInvalidModpack, "game %q is not minecraft", index.Game)
 	}
-	if len(index.Files) > maxEntries {
-		return nil, limitError("%s lists %d files, above the %d entry limit", modrinthIndexName, len(index.Files), maxEntries)
-	}
 	return &index, nil
 }
 
@@ -286,16 +283,11 @@ func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 			return nil, err
 		}
 	}
-	lay, err := newLayout(table.items(), skipped)
-	if err != nil {
-		return nil, err
-	}
+	lay := newLayout(table.items(), skipped)
 	if lay.result.ServerFiles == 0 {
 		return nil, newFormatError(RejectionInvalidModpack, "%s contains no server files", filepath.Base(a.path))
 	}
 	lay.result.Source = Mrpack{index: index}
-	lay.result.Name = index.Name
-	lay.result.VersionID = index.VersionID
 	lay.result.Minecraft = minecraft
 	lay.result.Product = product
 	lay.result.CoreVersion = core
@@ -336,9 +328,7 @@ func (m *materializer) fetch(ctx context.Context, it *item, index int) error {
 	return fmt.Errorf("download %s: no source produced a verified file: %w", it.rel, errors.Join(failures...))
 }
 
-// downloadFrom fetches url into dir and returns the staged file's path. The
-// aggregate budget is charged only on retention, so a failing attempt in
-// flight cannot shrink another attempt's limit.
+// downloadFrom fetches url into dir and returns the verified file's path.
 func (m *materializer) downloadFrom(
 	ctx context.Context,
 	url string,
@@ -346,17 +336,12 @@ func (m *materializer) downloadFrom(
 	dir string,
 ) (string, error) {
 	digest := it.download
-	limit := min(maxFileBytes, m.budget.remaining())
-	if limit <= 0 {
-		return "", limitError("extraction exceeds the %d byte limit", maxExtractedBytes)
-	}
 	res, err := m.network.CachedDownload(ctx, url, dir, cache.DownloadOptions{
 		Kind:          cache.KindArtifact,
 		ExpectedHash:  digest.digest,
 		HashAlgorithm: digest.algorithm,
 		Filename:      path.Base(it.rel),
 		FileMode:      0o644,
-		MaxBytes:      limit,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
 			m.report(FileStarted{Name: it.rel, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {
@@ -365,50 +350,23 @@ func (m *materializer) downloadFrom(
 		},
 	})
 	if err != nil {
-		// The cache cannot tell its per-file bound from the aggregate one; when
-		// the aggregate shrank the limit, report the shared import limit.
-		if limit < maxFileBytes && errors.Is(err, cache.ErrDownloadTooLarge) {
-			return "", fmt.Errorf("%w: %w", limitError("extraction exceeds the %d byte limit", maxExtractedBytes), err)
-		}
 		return "", err
 	}
 	staged := res.File.Name()
-	closeErr := res.File.Close()
-	if closeErr == nil {
-		closeErr = m.retainStage(staged, it.rel, digest, res.Verified)
+	info, statErr := res.File.Stat()
+	err = errors.Join(statErr, res.File.Close())
+	if err == nil && info.Size() != it.size {
+		err = fmt.Errorf("%s: expected %d bytes, got %d", it.rel, it.size, info.Size())
 	}
-	if closeErr != nil {
+	if err == nil && !res.Verified {
+		err = verifyDigest(staged, digest.algorithm, digest.digest)
+	}
+	if err != nil {
 		_ = os.Remove(staged)
-		return "", closeErr
+		return "", err
 	}
 	m.report(FileDone{Name: it.rel, FromCache: res.CacheHit})
 	return staged, nil
-}
-
-// retainStage charges a staged download to the aggregate budget before it can
-// be renamed into place. Hosted bytes the cache did not verify are checked
-// here, because the cache checks digests only when it stores an entry.
-func (m *materializer) retainStage(
-	staged, rel string,
-	digest *mrpackFile,
-	verified bool,
-) error {
-	info, err := os.Stat(staged)
-	if err != nil {
-		return err
-	}
-	if info.Size() > maxFileBytes {
-		return limitError("%s is %d bytes, above the %d byte file limit", rel, info.Size(), maxFileBytes)
-	}
-	if !verified {
-		if err := verifyDigest(staged, digest.algorithm, digest.digest); err != nil {
-			return err
-		}
-	}
-	if err := m.budget.spend(info.Size()); err != nil {
-		return fmt.Errorf("%s: %w", rel, err)
-	}
-	return nil
 }
 
 func verifyDigest(file string, algorithm cache.HashAlgorithm, expected string) error {

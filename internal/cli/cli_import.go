@@ -26,11 +26,12 @@ import (
 const (
 	flagImportDirectoryName = "directory"
 	flagImportSHA256Name    = "sha256"
+	flagImportDryRunName    = "dry-run"
 )
 
 // importArchiveSuffixes are removed from a source basename before it becomes
 // a directory name.
-var importArchiveSuffixes = []string{".mrpack", ".tar.gz", ".zip"}
+var importArchiveSuffixes = []string{".lucy", ".mrpack", ".tar.gz", ".zip"}
 
 func NewImportCommand(
 	contracts *JSONContracts,
@@ -41,12 +42,10 @@ func NewImportCommand(
 		Use:   "import <source>",
 		Short: help.ImportShort,
 		Args:  cobra.ExactArgs(1),
-		Long: "Create a workspace from a server archive, a direct archive URL, or a " +
-			"modpack on Modrinth or CurseForge. Modpacks are named by identifier " +
-			"(modrinth:<slug>[@<version>], curseforge:<slug-or-id>[@<file-id>]) or by " +
-			"project page URL. CurseForge sources need a CurseForge API key in the " +
-			"curseforge.api_key setting.",
-		Example: "  lucy import ./server-pack.zip\n" +
+		Long:  help.ImportLong,
+		Example: "  lucy import ./survival.lucy --dry-run\n" +
+			"  lucy import ./survival.lucy -d survival\n" +
+			"  lucy import ./server-pack.zip\n" +
 			"  lucy import https://example.com/packs/server.mrpack\n" +
 			"  lucy import modrinth:all-the-mods\n" +
 			"  lucy import modrinth:all-the-mods@1.2.0\n" +
@@ -59,6 +58,8 @@ func NewImportCommand(
 	addServerExpectationFlags(cmd, importRecordText)
 	cmd.Flags().String(flagImportSHA256Name, "",
 		"Expected SHA-256 of the source archive, as 64 hexadecimal characters")
+	cmd.Flags().Bool(flagImportDryRunName, false,
+		"Preview a .lucy project's index and documents without installing or creating a workspace")
 	cmd.ValidArgsFunction = func(
 		cmd *cobra.Command,
 		args []string,
@@ -113,6 +114,13 @@ func actionImport(
 	output := out.installProgress()
 	defer output.spool.Discard()
 	opts.Trace = output.Trace()
+	if !out.JSON() {
+		opts.BeforeInstall = func(core operation.ImportCore) error {
+			output.EndProgress()
+			defer output.RestartProgress()
+			return writeImportCore(out.Human(), core)
+		}
+	}
 	opts.PromptRuntime = func(observed discovery.Result) (*discovery.Installation, error) {
 		output.EndProgress()
 		// The prompt owns the terminal while it runs; adoption and install
@@ -139,7 +147,7 @@ func actionImport(
 // unmanaged files and review lines.
 func renderImportResult(_ *cobra.Command, out *Output, _ []string, result operation.ImportResult) error {
 	if result != nil {
-		writeImportReport(out.Human(), out.inv, result)
+		return writeImportReport(out.Human(), out.inv, result)
 	}
 	return nil
 }
@@ -156,18 +164,21 @@ func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operatio
 		parsed = operation.Local{Path: resolveInvocationPath(inv.Directory, local.Path)}
 	}
 	directory, _ := cmd.Flags().GetString(flagImportDirectoryName)
-	target, err := importTarget(inv, directory, parsed)
-	if err != nil {
-		return operation.ImportOptions{}, err
+	dryRun := flagBool(cmd, flagImportDryRunName)
+	var target string
+	if !dryRun || cmd.Flags().Changed(flagImportDirectoryName) {
+		target, err = importTarget(inv, directory, parsed)
+		if err != nil {
+			return operation.ImportOptions{}, err
+		}
 	}
-	name, _ := cmd.Flags().GetString(flagServerNameName)
+	var name string
 	if cmd.Flags().Changed(flagServerNameName) {
-		if _, err := document.NormalizeName(name); err != nil {
+		raw, _ := cmd.Flags().GetString(flagServerNameName)
+		name, err = document.NormalizeName(raw)
+		if err != nil {
 			return operation.ImportOptions{}, fmt.Errorf("--%s: %w", flagServerNameName, err)
 		}
-	} else if name, err = document.NormalizeName(filepath.Base(target)); err != nil {
-		return operation.ImportOptions{}, fmt.Errorf(
-			"invalid default workspace name: %w; use --%s", err, flagServerNameName)
 	}
 	sha, _ := cmd.Flags().GetString(flagImportSHA256Name)
 	sha = strings.ToLower(strings.TrimSpace(sha))
@@ -187,6 +198,7 @@ func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operatio
 		MCDRVersion: mcdrVersion,
 		SHA256:      sha,
 		Expectation: expectation,
+		DryRun:      dryRun,
 	}, nil
 }
 
@@ -264,7 +276,7 @@ func importFacts(result operation.ImportResult) operation.ImportFacts {
 	return operation.ImportFacts{}
 }
 
-func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResult) {
+func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResult) error {
 	switch result := result.(type) {
 	case *operation.Extracted:
 		fmt.Fprintf(w, "Extracted %s into %s\n", result.Name,
@@ -273,14 +285,52 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 		fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
 		writeImportFindings(w, result.ImportFacts)
 	case *operation.Imported:
-		fmt.Fprintf(w, "Imported %s into %s\n", result.Name,
-			displayCreatePath(result.Workspace, inv.Directory))
+		action := "Imported"
+		if result.DryRun {
+			action = "Would import"
+		}
+		if result.Workspace == "" {
+			fmt.Fprintf(w, "%s %s\n", action, result.Name)
+		} else {
+			fmt.Fprintf(w, "%s %s into %s\n", action, result.Name, displayCreatePath(result.Workspace, inv.Directory))
+		}
+		if result.DryRun {
+			fmt.Fprintln(w, "  Preview only: read the index and project documents, not the file payloads.")
+			fmt.Fprintln(w, "  No workspace was created or installed.")
+		}
 		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
-		fmt.Fprintf(w, "  Files: %d server, %d client files skipped\n",
-			result.ServerFiles, result.SkippedClient)
+		if result.DryRun && result.Core != nil {
+			if err := writeImportCore(w, *result.Core); err != nil {
+				return err
+			}
+		}
+		if result.Format == "lucy" {
+			fmt.Fprintf(w, "  Files: %s\n", countLabel(result.ServerFiles, "file"))
+			fmt.Fprintf(w, "  Worlds: %s\n", archiveWorlds(result.Worlds))
+		} else {
+			fmt.Fprintf(w, "  Files: %d server, %d client files skipped\n",
+				result.ServerFiles, result.SkippedClient)
+		}
 		fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
 		writeImportFindings(w, result.ImportFacts)
 	}
+	return nil
+}
+
+func writeImportCore(w io.Writer, core operation.ImportCore) error {
+	if _, err := fmt.Fprintf(w, "  Locked core: %q\n", core.Filename); err != nil {
+		return err
+	}
+	if core.URL != "" {
+		if _, err := fmt.Fprintf(w, "  URL: %q\n", core.URL); err != nil {
+			return err
+		}
+	}
+	if core.ExecutesCode {
+		_, err := fmt.Fprintln(w, "  Warning: Installation can run arbitrary code. Only import projects you trust.")
+		return err
+	}
+	return nil
 }
 
 // writeImportFindings reports the files lucy does not manage and the lines

@@ -123,7 +123,7 @@ func (w *Writer) Commit(expected *Digest) (object Object, resultErr error) {
 		return Object{}, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
-	name := objectPath(object.Digest)
+	name := ObjectPath(object.Digest)
 	if info, err := w.store.root.Lstat(name); err == nil {
 		if !info.Mode().IsRegular() {
 			return Object{}, fmt.Errorf("invalid existing cas object")

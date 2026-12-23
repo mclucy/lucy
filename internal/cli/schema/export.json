@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "github.com.mclucy.lucy.operation.ExportPlan": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "packages": {
+          "type": "integer"
+        },
+        "tracked": {
+          "type": "integer"
+        },
+        "worlds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sensitive": {
+          "items": {
+            "$ref": "#/$defs/github.com.mclucy.lucy.operation.ExportWarning"
+          },
+          "type": "array"
+        },
+        "omitted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "omitted_worlds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bytes": {
+          "type": "integer"
+        },
+        "entries": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "format",
+        "packages",
+        "tracked",
+        "worlds",
+        "warnings",
+        "sensitive",
+        "omitted",
+        "omitted_worlds",
+        "bytes",
+        "entries"
+      ]
+    },
+    "github.com.mclucy.lucy.operation.ExportWarning": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path",
+        "reason"
+      ]
+    }
+  },
+  "properties": {
+    "plan": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/github.com.mclucy.lucy.operation.ExportPlan"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "written": {
+      "type": "integer"
+    },
+    "output": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "plan",
+    "written"
+  ],
+  "title": "lucy export JSON result"
+}

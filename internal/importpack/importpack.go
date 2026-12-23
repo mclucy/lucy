@@ -32,20 +32,16 @@ func (Mrpack) isSource()     {}
 func (ServerTree) isSource() {}
 
 // Result reports what Materialize wrote and what it intentionally skipped.
-// ServerFiles counts the files written, Overrides those taken from override
-// folders, and Bytes their total size. Skipped lists the source paths of
-// client-only entries that were not written.
+// ServerFiles counts the files written. Overrides counts those taken from
+// override folders. Skipped lists the paths of omitted client-only entries.
 type Result struct {
 	Source        Source
-	Name          string
-	VersionID     string
 	Minecraft     string
 	Product       server.Product
 	CoreVersion   string
 	ServerFiles   int
 	SkippedClient int
 	Overrides     int
-	Bytes         int64
 	Skipped       []string
 	overridePaths map[string]struct{}
 }
@@ -159,17 +155,10 @@ func (r Rejection) String() string {
 	return rejectionLabels[r-1]
 }
 
-// Fixed import limits. A source beyond one of them is rejected before any
-// file past the limit is written.
 const (
-	// MaxSourceBytes is the largest archive an import accepts.
-	MaxSourceBytes    int64 = 4 << 30
-	maxExtractedBytes int64 = 8 << 30
-	maxFileBytes      int64 = 2 << 30
-	maxEntries              = 50000
-	maxPathBytes            = 1024
-	maxPathDepth            = 32
-	maxMetadataBytes  int64 = 16 << 20
+	maxPathBytes           = 1024
+	maxPathDepth           = 32
+	maxMetadataBytes int64 = 16 << 20
 )
 
 var (
@@ -207,21 +196,14 @@ type layout struct {
 	downloads int
 }
 
-func newLayout(items []*item, skipped []string) (*layout, error) {
+func newLayout(items []*item, skipped []string) *layout {
 	lay := &layout{items: items}
 	lay.result.Skipped = skipped
 	for _, it := range items {
 		if it.dir {
 			continue
 		}
-		if it.size > maxFileBytes {
-			return nil, limitError(
-				"%s is %d bytes, above the %d byte file limit",
-				it.rel, it.size, maxFileBytes,
-			)
-		}
 		lay.result.ServerFiles++
-		lay.result.Bytes += it.size
 		if it.layer != layerBase {
 			lay.result.Overrides++
 		}
@@ -229,14 +211,8 @@ func newLayout(items []*item, skipped []string) (*layout, error) {
 			lay.downloads++
 		}
 	}
-	if lay.result.Bytes > maxExtractedBytes {
-		return nil, limitError(
-			"server files total %d bytes, above the %d byte limit",
-			lay.result.Bytes, maxExtractedBytes,
-		)
-	}
 	lay.result.SkippedClient = len(skipped)
-	return lay, nil
+	return lay
 }
 
 // pathTable holds every planned destination path, keyed by its case-folded

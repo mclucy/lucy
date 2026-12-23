@@ -169,6 +169,7 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, se
 		cli.NewCreateCommand(contracts, invocation, services),
 		cli.NewDeinitCommand(contracts, invocation, services),
 		docs,
+		cli.NewExportCommand(contracts, invocation, services),
 		file.NewCommand(contracts, invocation, services),
 		cli.NewImportCommand(contracts, invocation, services),
 		cli.NewInitCommand(contracts, invocation, services),

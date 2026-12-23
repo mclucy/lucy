@@ -51,11 +51,28 @@ const (
 		"matches, 1 when no line matches, and 2 on error."
 	DocsReadShort = "Print documentation pages"
 
+	ExportShort = "Export a server project or an installed server archive"
+	ExportLong  = "Create a .lucy project with the manifest, lock and tracked files. " +
+		"On import, lucy installs the locked server and packages. Choose zip or tar.gz " +
+		"to bundle the installed server and packages instead.\n\n" +
+		"Worlds are excluded by default. Stop the server before including a world. " +
+		"Use lucy status to see world names. Worlds can contain private player data.\n\n" +
+		"Use --dry-run --long to review the file list before sharing. Lucy warns about " +
+		"possible secrets but cannot detect every one. Replacements and exclusions " +
+		"affect only the archive, not your workspace."
+
 	InfoShort = "Display information of a package"
 	InfoLong  = "Pass a local .jar, .zip, .pyz, or .mcdr file or specify a " +
 		"package identifier. When no registry is specified, all registries are queried"
 
-	ImportShort = "Create a workspace from a server archive or modpack"
+	ImportShort = "Restore a .lucy project or import a server archive or modpack"
+	ImportLong  = "Restore a local or remote .lucy project with its locked server, packages, " +
+		"tracked files and any included worlds. Use --dry-run to inspect the archive index " +
+		"and project documents without checking the file payloads or installing anything.\n\n" +
+		"Also accepts a server archive, a direct archive URL, or a modpack on Modrinth or " +
+		"CurseForge. Specify a modpack by identifier (modrinth:<slug>[@<version>], " +
+		"curseforge:<slug-or-id>[@<file-id>]) or project page URL. Public releases include " +
+		"a CurseForge API key. Set curseforge.api_key to override it or if your build has no key."
 
 	InitShort = "Generate a manifest file for an existing server directory"
 

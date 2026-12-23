@@ -51,7 +51,18 @@ func (Pack) isImportSource() {}
 
 func (s Local) String() string { return s.Path }
 
-func (s URL) String() string { return s.URL }
+// String omits user information, signed query parameters and fragments.
+func (s URL) String() string {
+	parsed, err := url.Parse(s.URL)
+	if err != nil {
+		return "invalid archive URL"
+	}
+	return archiveLabel(parsed)
+}
+
+func archiveLabel(parsed *url.URL) string {
+	return parsed.Scheme + "://" + parsed.Host + parsed.EscapedPath()
+}
 
 func (s Pack) String() string {
 	label := string(s.Provider) + ":" + s.Project
@@ -339,6 +350,7 @@ type importDownload struct {
 	Source    string
 	URL       string
 	Filename  string
+	Direct    bool
 	Algorithm cache.HashAlgorithm
 	Digest    string
 	SHA256    string
@@ -357,19 +369,17 @@ func archiveDownload(source URL, sha256 string) (importDownload, error) {
 		)
 	}
 	if parsed.Host == "" {
-		return importDownload{}, fmt.Errorf("import URL has no host: %s", source.URL)
+		return importDownload{}, fmt.Errorf("import URL has no host: %s", archiveLabel(parsed))
 	}
 	filename := path.Base(parsed.Path)
 	if filename == "" || filename == "." || filename == "/" {
 		filename = "import-source"
 	}
-	// A signed URL carries its token in the query, so errors name only the
-	// address a reader can act on. The request keeps the full URL.
-	label := parsed.Scheme + "://" + parsed.Host + parsed.Path
 	return importDownload{
-		Source:   label,
+		Source:   archiveLabel(parsed),
 		URL:      source.URL,
 		Filename: filename,
+		Direct:   true,
 		SHA256:   sha256,
 	}, nil
 }
@@ -444,11 +454,11 @@ func fetchImportArchive(
 	release := func() { _ = os.RemoveAll(dir) }
 	download, err := network.CachedDownload(ctx, request.URL, dir, cache.DownloadOptions{
 		Kind:          cache.KindArtifact,
+		BypassCache:   request.Direct,
 		ExpectedHash:  request.Digest,
 		HashAlgorithm: request.Algorithm,
 		Filename:      request.Filename,
 		FileMode:      0o600,
-		MaxBytes:      importpack.MaxSourceBytes,
 		WrapReader: func(r io.Reader, size int64) io.Reader {
 			progress.Report(importpack.FileStarted{Name: request.Filename, Size: size})
 			return cache.ProgressReader(r, size, func(read, total int64) {

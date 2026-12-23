@@ -3,7 +3,6 @@ package importpack
 import (
 	"archive/tar"
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha512"
@@ -14,12 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mclucy/lucy/cache"
 	"github.com/mclucy/lucy/server"
@@ -121,7 +116,7 @@ func TestInspectMrpackMapsServerFilesAndLoader(t *testing.T) {
 		plan.Product != server.ProductFabric || plan.CoreVersion != "0.16.9" {
 		t.Fatalf("plan = %+v", plan)
 	}
-	if plan.ServerFiles != 2 || plan.SkippedClient != 1 || plan.Bytes != 30 {
+	if plan.ServerFiles != 2 || plan.SkippedClient != 1 {
 		t.Fatalf("counts = %+v", plan)
 	}
 }
@@ -376,72 +371,6 @@ func asFormatError(err error, target **FormatError) bool {
 	return false
 }
 
-// openTarTest opens path as a tar.gz archive with the given aggregate budget,
-// bypassing openArchive so a test can set a budget below the production limit.
-func openTarTest(t *testing.T, path string, budget int64) *archive {
-	t.Helper()
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = file.Close() })
-	return &archive{path: path, container: tarGzipContainer{}, file: file, budget: budget}
-}
-
-// writeRawTarGzip writes a tar.gz stream built by fn and leaves the tar stream
-// unterminated, so a header can declare a body the stream never carries.
-func writeRawTarGzip(t *testing.T, fn func(tw *tar.Writer)) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "source.tar.gz")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gz := gzip.NewWriter(file)
-	fn(tar.NewWriter(gz))
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestTarScanStopsAtAggregateBudget(t *testing.T) {
-	const budget = 1 << 20
-	const bodySize = 600 << 10
-	path := writeRawTarGzip(t, func(tw *tar.Writer) {
-		if err := tw.WriteHeader(&tar.Header{Name: "a.jar", Mode: 0o644, Size: bodySize}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tw.Write([]byte(strings.Repeat("a", bodySize))); err != nil {
-			t.Fatal(err)
-		}
-		// b.jar declares a body the stream never carries. The budget must reject
-		// its header before the scan reads or drains that body.
-		if err := tw.WriteHeader(&tar.Header{Name: "b.jar", Mode: 0o644, Size: bodySize}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	a := openTarTest(t, path, budget)
-	if err := a.scan(t.Context()); !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("scan error = %v, want ErrLimitExceeded", err)
-	}
-}
-
-func TestTarScanRejectsOversizedDeclaredEntry(t *testing.T) {
-	path := writeRawTarGzip(t, func(tw *tar.Writer) {
-		if err := tw.WriteHeader(&tar.Header{Name: "huge.jar", Mode: 0o644, Size: maxFileBytes + 1}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	a := openTarTest(t, path, maxExtractedBytes)
-	if err := a.scan(t.Context()); !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("scan error = %v, want ErrLimitExceeded", err)
-	}
-}
-
 func TestTarScanHonorsContextCancellation(t *testing.T) {
 	path := writeTarball(t, map[string]string{"a.txt": "a", "b.txt": "b"})
 
@@ -453,9 +382,13 @@ func TestTarScanHonorsContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	a := openTarTest(t, path, maxExtractedBytes)
+	a, err := openArchive(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.file.Close()
 	calls := 0
-	err := a.visit(ctx, false, func(_ entry, _ io.Reader) error {
+	err = a.visit(ctx, false, func(_ entry, _ io.Reader) error {
 		calls++
 		cancel()
 		return nil
@@ -486,6 +419,7 @@ func mrpackDownload(rel string, payload []byte, urls ...string) *item {
 	return &item{
 		rel:  rel,
 		mode: 0o644,
+		size: int64(len(payload)),
 		download: &mrpackFile{
 			urls:      urls,
 			algorithm: cache.HashSHA512,
@@ -494,135 +428,12 @@ func mrpackDownload(rel string, payload []byte, urls ...string) *item {
 	}
 }
 
-func TestMrpackFailingDownloadDoesNotStarveAnother(t *testing.T) {
-	for _, mode := range []string{"content length", "streaming", "cache hit"} {
-		t.Run(mode, func(t *testing.T) {
-			const budget = 1000
-			payload := []byte(strings.Repeat("g", 600))
-			started := make(chan struct{})
-			finish := make(chan struct{})
-			release := sync.OnceFunc(func() { close(finish) })
-			defer release()
-			var requests atomic.Int64
-			mux := http.NewServeMux()
-			mux.HandleFunc("/truncated", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Length", strconv.Itoa(len(payload)+1))
-				_, _ = w.Write(payload)
-				if err := http.NewResponseController(w).Flush(); err != nil {
-					t.Errorf("flush partial response: %v", err)
-					return
-				}
-				select {
-				case <-finish:
-				case <-r.Context().Done():
-				}
-			})
-			mux.HandleFunc("/good", func(w http.ResponseWriter, _ *http.Request) {
-				requests.Add(1)
-				if mode != "streaming" {
-					w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-				} else if err := http.NewResponseController(w).Flush(); err != nil {
-					t.Errorf("flush response headers: %v", err)
-					return
-				}
-				_, _ = w.Write(payload)
-			})
-			srv := httptest.NewServer(mux)
-			t.Cleanup(srv.Close)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-
-			client := newImportCache(t)
-			good := mrpackDownload("mods/good.jar", payload, srv.URL+"/good")
-			if mode == "cache hit" {
-				warm := &materializer{network: client, budget: &byteBudget{left: budget}}
-				if _, err := warm.downloadFrom(ctx, good.download.urls[0], good, t.TempDir()); err != nil {
-					t.Fatalf("warm cache: %v", err)
-				}
-			}
-			bad := mrpackDownload("mods/truncated.jar", payload, srv.URL+"/truncated")
-			m := &materializer{
-				network: client,
-				budget:  &byteBudget{left: budget},
-				progress: func(event Event) {
-					progress, ok := event.(FileProgress)
-					if ok && progress.Name == bad.rel && progress.Read == int64(len(payload)) {
-						close(started)
-					}
-				},
-			}
-			failed := make(chan error, 1)
-			badDir := t.TempDir()
-			go func() {
-				_, err := m.downloadFrom(ctx, bad.download.urls[0], bad, badDir)
-				failed <- err
-			}()
-			select {
-			case <-started:
-			case err := <-failed:
-				t.Fatalf("first request finished before streaming: %v", err)
-			case <-ctx.Done():
-				t.Fatal("first response did not stream before the deadline")
-			}
-
-			path, err := m.downloadFrom(ctx, good.download.urls[0], good, t.TempDir())
-			if err != nil {
-				t.Fatalf("second download failed while the first attempt was in flight: %v", err)
-			}
-			release()
-			if err := <-failed; !errors.Is(err, io.ErrUnexpectedEOF) {
-				t.Fatalf("first download error = %v, want unexpected EOF", err)
-			}
-			data, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(data, payload) {
-				t.Fatalf("retained file has %d bytes, want %d verified bytes (read error: %v)", len(data), len(payload), err)
-			}
-			if got := m.budget.total(); got != int64(len(payload)) {
-				t.Fatalf("aggregate retained %d bytes, want %d", got, len(payload))
-			}
-			if got := requests.Load(); got != 1 {
-				t.Fatalf("requests for the good file = %d, want 1", got)
-			}
-		})
-	}
-}
-
-// TestMrpackDownloadStillEnforcesAggregate checks that charging on retention
-// keeps the shared limit: a file that does not fit after earlier files is
-// rejected and leaves nothing behind.
-func TestMrpackDownloadStillEnforcesAggregate(t *testing.T) {
-	payload := []byte(strings.Repeat("a", 600))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-		_, _ = w.Write(payload)
-	}))
-	defer srv.Close()
-
-	client := newImportCache(t)
-	download := mrpackDownload("mods/too-much.jar", payload, srv.URL+"/payload")
-	m := &materializer{
-		network: client,
-		budget:  &byteBudget{left: int64(len(payload)) - 1},
-	}
-	dir := t.TempDir()
-	if _, err := m.downloadFrom(t.Context(), srv.URL+"/payload", download, dir); !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("download error = %v, want ErrLimitExceeded", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("staged files after a rejected file = %v", entries)
-	}
-}
-
-func TestFetchTriesAnotherMirrorAfterAnOversizedResponse(t *testing.T) {
+func TestFetchTriesAnotherMirrorAfterTruncatedResponse(t *testing.T) {
 	var mirrorHits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/oversized":
-			w.Header().Set("Content-Length", strconv.FormatInt(maxFileBytes+1, 10))
+		case "/truncated":
+			w.Header().Set("Content-Length", "8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("partial"))
 		case "/mirror":
@@ -646,7 +457,7 @@ func TestFetchTriesAnotherMirrorAfterAnOversizedResponse(t *testing.T) {
 	download := mrpackDownload(
 		"mods/mirror.jar",
 		[]byte("x"),
-		srv.URL+"/oversized",
+		srv.URL+"/truncated",
 		srv.URL+"/mirror",
 	)
 	if err := m.fetch(t.Context(), download, 0); err != nil {

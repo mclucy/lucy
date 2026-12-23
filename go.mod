@@ -15,6 +15,7 @@ require (
 	github.com/charmbracelet/x/exp/slice v0.1.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/junegunn/fzf v0.76.0
+	github.com/klauspost/compress v1.20.5
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
