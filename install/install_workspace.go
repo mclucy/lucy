@@ -147,7 +147,7 @@ func (s *Service) stageInstall(
 	// A refresh request executes the bootstrap method again to publish a
 	// fresh snapshot.
 	if plan.refreshBootstrap {
-		bootstrapOK, current = false, false
+		bootstrapOK, current = false, nil
 	}
 	published := func(files FileChanges) {
 		result.Files = files
@@ -158,7 +158,7 @@ func (s *Service) stageInstall(
 	if plan.publishManifest {
 		manifest = plan.manifest
 	}
-	if current && mcdrWrapperCurrent(root, resolved) {
+	if current != nil && mcdrWrapperCurrent(root, resolved) {
 		s.logger.Info("installation already current", "root", root, "packages", len(resolved.Packages))
 		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
@@ -180,7 +180,7 @@ func (s *Service) stageInstall(
 		}
 		return s.tracker.Provision(ctx, root, resolved.Files, plan.acquisition.Offline)
 	}
-	if current {
+	if current != nil {
 		s.logger.Debug("reconciling MCDR wrapper through the installation transaction", "root", root)
 		if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 			return nil, err
