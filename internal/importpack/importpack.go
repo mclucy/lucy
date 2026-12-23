@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,20 +32,16 @@ func (Mrpack) isSource()     {}
 func (ServerTree) isSource() {}
 
 // Result reports what Materialize wrote and what it intentionally skipped.
-// ServerFiles counts the files written, Overrides those taken from override
-// folders, and Bytes their total size. Skipped lists the source paths of
-// client-only entries that were not written.
+// ServerFiles counts the files written. Overrides counts those taken from
+// override folders. Skipped lists the paths of omitted client-only entries.
 type Result struct {
 	Source        Source
-	Name          string
-	VersionID     string
 	Minecraft     string
 	Product       server.Product
 	CoreVersion   string
 	ServerFiles   int
 	SkippedClient int
 	Overrides     int
-	Bytes         int64
 	Skipped       []string
 	overridePaths map[string]struct{}
 }
@@ -201,18 +196,14 @@ type layout struct {
 	downloads int
 }
 
-func newLayout(items []*item, skipped []string) (*layout, error) {
+func newLayout(items []*item, skipped []string) *layout {
 	lay := &layout{items: items}
 	lay.result.Skipped = skipped
 	for _, it := range items {
 		if it.dir {
 			continue
 		}
-		if it.size > math.MaxInt64-lay.result.Bytes {
-			return nil, errors.New("server file sizes overflow the byte count")
-		}
 		lay.result.ServerFiles++
-		lay.result.Bytes += it.size
 		if it.layer != layerBase {
 			lay.result.Overrides++
 		}
@@ -221,7 +212,7 @@ func newLayout(items []*item, skipped []string) (*layout, error) {
 		}
 	}
 	lay.result.SkippedClient = len(skipped)
-	return lay, nil
+	return lay
 }
 
 // pathTable holds every planned destination path, keyed by its case-folded

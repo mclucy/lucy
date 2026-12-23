@@ -116,7 +116,7 @@ func TestInspectMrpackMapsServerFilesAndLoader(t *testing.T) {
 		plan.Product != server.ProductFabric || plan.CoreVersion != "0.16.9" {
 		t.Fatalf("plan = %+v", plan)
 	}
-	if plan.ServerFiles != 2 || plan.SkippedClient != 1 || plan.Bytes != 30 {
+	if plan.ServerFiles != 2 || plan.SkippedClient != 1 {
 		t.Fatalf("counts = %+v", plan)
 	}
 }

@@ -283,16 +283,11 @@ func buildMrpackLayout(a *archive, index *mrpackIndex) (*layout, error) {
 			return nil, err
 		}
 	}
-	lay, err := newLayout(table.items(), skipped)
-	if err != nil {
-		return nil, err
-	}
+	lay := newLayout(table.items(), skipped)
 	if lay.result.ServerFiles == 0 {
 		return nil, newFormatError(RejectionInvalidModpack, "%s contains no server files", filepath.Base(a.path))
 	}
 	lay.result.Source = Mrpack{index: index}
-	lay.result.Name = index.Name
-	lay.result.VersionID = index.VersionID
 	lay.result.Minecraft = minecraft
 	lay.result.Product = product
 	lay.result.CoreVersion = core

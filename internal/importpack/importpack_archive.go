@@ -47,7 +47,6 @@ func (tarGzipContainer) label() string { return "tar.gz" }
 // archive is an opened source container whose entries passed the safety checks.
 type archive struct {
 	path      string
-	stem      string
 	container container
 	file      *os.File
 	entries   []entry
@@ -137,19 +136,14 @@ func openArchive(ctx context.Context, path string) (*archive, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	base := filepath.Base(path)
-	lower := strings.ToLower(base)
+	lower := strings.ToLower(filepath.Base(path))
 	a := &archive{path: path}
-	var suffix string
 	switch {
 	case strings.HasSuffix(lower, ".tar.gz"):
-		a.container, suffix = tarGzipContainer{}, ".tar.gz"
-	case strings.HasSuffix(lower, ".mrpack"):
-		a.container, suffix = zipContainer{}, ".mrpack"
-	case strings.HasSuffix(lower, ".zip"):
-		a.container, suffix = zipContainer{}, ".zip"
+		a.container = tarGzipContainer{}
+	case strings.HasSuffix(lower, ".mrpack"), strings.HasSuffix(lower, ".zip"):
+		a.container = zipContainer{}
 	}
-	a.stem = strings.TrimSuffix(base, suffix)
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -417,7 +411,7 @@ func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
 	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	gz, err := gzip.NewReader(ctxReader{ctx: ctx, r: a.file})
+	gz, err := gzip.NewReader(CtxReader(ctx, a.file))
 	if err != nil {
 		return fmt.Errorf("read gzip stream: %w", err)
 	}
@@ -463,8 +457,11 @@ func (a *archive) visitTar(ctx context.Context, read bool, fn visitFunc) error {
 	}
 }
 
-// ctxReader fails each read once ctx is done, so decompression stops at the
-// next read after cancellation.
+// CtxReader checks ctx before each read from r.
+func CtxReader(ctx context.Context, r io.Reader) io.Reader {
+	return ctxReader{ctx: ctx, r: r}
+}
+
 type ctxReader struct {
 	ctx context.Context
 	r   io.Reader
@@ -720,17 +717,13 @@ func buildTreeLayout(a *archive) (*layout, error) {
 			return nil, err
 		}
 	}
-	lay, err := newLayout(table.items(), nil)
-	if err != nil {
-		return nil, err
-	}
+	lay := newLayout(table.items(), nil)
 	if lay.result.ServerFiles == 0 {
 		return nil, newFormatError(
 			RejectionUnrecognizedSource, "%s contains no server files", filepath.Base(a.path),
 		)
 	}
 	lay.result.Source = ServerTree{}
-	lay.result.Name = a.stem
 	return lay, nil
 }
 
@@ -749,7 +742,6 @@ func entryItem(e entry, rel string, layer int) *item {
 	}
 	if e.dir {
 		it.mode = dirMode
-		it.size = 0
 		it.ordinal = -1
 	}
 	return it
@@ -893,7 +885,7 @@ func (m *materializer) writeFile(ctx context.Context, it *item, body io.Reader) 
 	if err != nil {
 		return fmt.Errorf("create %s: %w", it.rel, err)
 	}
-	n, copyErr := io.Copy(file, ctxReader{ctx: ctx, r: body})
+	n, copyErr := io.Copy(file, CtxReader(ctx, body))
 	if err := errors.Join(copyErr, file.Chmod(it.mode), file.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", it.rel, err)
 	}
