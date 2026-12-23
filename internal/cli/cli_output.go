@@ -254,7 +254,7 @@ func writeMissingPackages(w io.Writer, missing []install.MissingPackage) {
 		return
 	}
 	for _, pkg := range missing {
-		fmt.Fprintf(w, "Missing %s: %s\n", pkg.Reference, pkg.Reason)
+		fmt.Fprintf(w, "Missing %s: %s\n", pkg.Name, pkg.Reason)
 		if len(pkg.RequiredBy) > 0 {
 			fmt.Fprintf(w, "  Required by: %s\n", strings.Join(pkg.RequiredBy, ", "))
 		}

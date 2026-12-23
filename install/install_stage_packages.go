@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mclucy/lucy/bootstrap"
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fsutil"
 )
@@ -84,9 +85,13 @@ func (s *Service) stagePackages(
 	store.trace.phaseDone(PhaseInfo{Name: phase, Elapsed: time.Since(started), Count: completed, Total: len(jobs)})
 	s.logger.Debug("packages staged", "staged", completed, "active", len(jobs), "recorded", len(resolved.Packages))
 	stagedHashes := make(map[string]string, completed)
+	var names map[catalog.Ref]string
 	for _, j := range jobs {
 		if j.missing != nil {
-			result.addMissing(j.pkg, j.missing)
+			if names == nil && len(j.pkg.Dependents()) != 0 {
+				names = missingDependentNames(resolved.Packages)
+			}
+			result.addMissing(j.pkg, j.missing, names)
 			continue
 		}
 		key := filepath.ToSlash(filepath.Clean(filepath.FromSlash(j.destination)))

@@ -7,6 +7,9 @@
         "reference": {
           "type": "string"
         },
+        "name": {
+          "type": "string"
+        },
         "reason": {
           "type": "string"
         },
@@ -21,6 +24,7 @@
       "type": "object",
       "required": [
         "reference",
+        "name",
         "reason",
         "required_by"
       ]
