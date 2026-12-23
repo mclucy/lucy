@@ -30,7 +30,7 @@ func (p *Provider) getProject(
 	if raw == "" {
 		return nil, upstream.ErrProjectNotFound
 	}
-	if id, ok := hangarNumericProjectID(raw); ok {
+	if id, ok := providerapi.NumericProjectID(raw); ok {
 		project, err := p.getProjectByPath(ctx, strconv.FormatInt(id, 10))
 		if err != nil {
 			return nil, err
@@ -205,19 +205,6 @@ func searchEcosystem(ecosystem catalog.Ecosystem) string {
 		return ""
 	}
 	return platforms[0]
-}
-
-func hangarNumericProjectID(raw string) (int64, bool) {
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return 0, false
-	}
-	if strings.IndexFunc(raw, func(r rune) bool {
-		return r < '0' || r > '9'
-	}) >= 0 {
-		return 0, false
-	}
-	return id, true
 }
 
 func splitHangarProjectPath(raw string) (owner, slug string, ok bool) {

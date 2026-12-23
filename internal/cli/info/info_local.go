@@ -130,7 +130,7 @@ func lookupArtifactUpstream(
 		return result, nil
 	}
 
-	ref := *result.Ref
+	ref := result.Ref
 	providers, err := router.ResolveInfoProviders(ref.Ecosystem, ref.Provider)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
@@ -140,7 +140,8 @@ func lookupArtifactUpstream(
 		))
 		return result, nil
 	}
-	info, _, lookupErr := router.LookupInfo(ctx, providers, ref.Ref)
+	lookup := catalog.Ref{Provider: ref.Provider, Name: catalog.Name(projectID)}
+	info, _, lookupErr := router.LookupInfo(ctx, providers, lookup)
 	if err := ctx.Err(); err != nil {
 		return result, infoCancellation(err)
 	}
@@ -155,11 +156,7 @@ func lookupArtifactUpstream(
 		))
 		return result, nil
 	}
-	sameProject := info.Ref == ref.Ref
-	if projectID != "" && info.ProjectID != "" {
-		sameProject = info.Ref.Provider == ref.Provider && info.ProjectID == projectID
-	}
-	if !sameProject {
+	if info.Ref.Provider != ref.Provider || info.ProjectID != projectID {
 		result.Warnings = append(result.Warnings,
 			"the project metadata does not match the file hash result for "+ref.StringBase())
 		return result, nil

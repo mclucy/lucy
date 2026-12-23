@@ -240,8 +240,7 @@ func (p *Package) ProjectReferences(ecosystem catalog.Ecosystem) iter.Seq[catalo
 	}
 }
 
-// SameProject distinguishes separate installations of one upstream project
-// while allowing several files from one project in the same environment.
+// SameProject compares provider IDs within one environment and ecosystem.
 func (p *Package) SameProject(other *Package) bool {
 	return p.Environment == other.Environment && p.Ecosystem == other.Ecosystem &&
 		p.Provider == other.Provider && p.ProjectID == other.ProjectID

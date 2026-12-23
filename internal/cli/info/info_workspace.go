@@ -42,7 +42,8 @@ func infoInstalledAt(
 	var installed *infoInstalled
 	for i := range lock.Packages {
 		pkg := &lock.Packages[i]
-		if !infoLockPackageMatches(pkg, project) || !filepath.IsLocal(pkg.Filename) {
+		if pkg.Provider != project.Ref.Provider || pkg.ProjectID != project.ProjectID ||
+			!filepath.IsLocal(pkg.Filename) {
 			continue
 		}
 		path, err := lock.PackageDestination(pkg)
@@ -63,20 +64,4 @@ func infoInstalledAt(
 		}
 	}
 	return installed, ""
-}
-
-func infoLockPackageMatches(pkg *document.Package, project catalog.Project) bool {
-	if pkg.Provider != project.Ref.Provider {
-		return false
-	}
-	// A name can be reassigned to another project.
-	if project.ProjectID != "" && pkg.ProjectID != "" {
-		return pkg.ProjectID == project.ProjectID
-	}
-	for ref := range pkg.ProjectReferences(catalog.EcosystemUnspecified) {
-		if ref == project.Ref {
-			return true
-		}
-	}
-	return false
 }

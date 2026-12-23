@@ -3,10 +3,11 @@ package curseforge
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"math"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 // lookupBatchSize bounds one array-lookup request. CurseForge documents no cap
@@ -32,8 +33,11 @@ func (p *Provider) resolveProjectID(
 }
 
 func numericModID(name string) (int32, bool) {
-	id, err := strconv.ParseUint(name, 10, 31)
-	return int32(id), err == nil && id > 0
+	id, ok := providerapi.NumericProjectID(name)
+	if !ok || id > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(id), true
 }
 
 func (p *Provider) resolveMod(ctx context.Context, name catalog.Name, classID int) (*modResponse, error) {

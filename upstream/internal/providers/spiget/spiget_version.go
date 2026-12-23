@@ -6,6 +6,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
 
 // Spiget identifies resources by numeric ID. Resource titles are not unique.
@@ -13,7 +14,7 @@ func (p *Provider) resolveCatalogueResource(
 	ctx context.Context,
 	name catalog.Name,
 ) (*resourceResponse, error) {
-	id, ok := parseNumericResourceID(name)
+	id, ok := providerapi.NumericProjectID(name.String())
 	if !ok {
 		return nil, fmt.Errorf("spiget: %w: use a numeric resource ID", upstream.ErrProjectNotFound)
 	}

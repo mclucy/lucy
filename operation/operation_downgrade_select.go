@@ -22,16 +22,6 @@ type downgradeTarget struct {
 	Candidate upstream.Candidate
 }
 
-// downgradePreviousKey identifies one locked upstream package. Two manifest
-// references that share it name the same package and cannot be downgraded
-// separately.
-type downgradePreviousKey struct {
-	Provider    catalog.Provider
-	Project     string
-	Environment serverpkg.Environment
-	Ecosystem   catalog.Ecosystem
-}
-
 // selectDowngradeTargets resolves each argument to an enabled direct manifest
 // root and picks the older build the requested step count names.
 func (s *Service) selectDowngradeTargets(
@@ -51,8 +41,7 @@ func (s *Service) selectDowngradeTargets(
 		return nil, err
 	}
 	targets := make([]downgradeTarget, 0, len(args))
-	seen := map[string]bool{}
-	seenPrevious := map[downgradePreviousKey]string{}
+	seen := make(map[*document.Package]string, len(args))
 	for _, raw := range args {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -71,10 +60,6 @@ func (s *Service) selectDowngradeTargets(
 			return nil, fmt.Errorf("downgrade targets name packages, not versions: %s", raw)
 		}
 		ref := request.StringBase()
-		if seen[ref] {
-			return nil, fmt.Errorf("package %s is named more than once", ref)
-		}
-		seen[ref] = true
 		environment, requirement, declared := manifestRootRequirement(d, ecosystem, ref)
 		if !declared {
 			return nil, fmt.Errorf(
@@ -85,24 +70,26 @@ func (s *Service) selectDowngradeTargets(
 		if requirement.State == document.RequirementDisabled {
 			return nil, fmt.Errorf("package %s is disabled in the manifest; enable it before downgrading", ref)
 		}
-		root, err := newRootChoice(environment, ecosystem, ref, requirement, old, false)
-		if err != nil {
+		root := rootChoice{
+			Environment: environment,
+			Ecosystem:   ecosystem,
+			Reference:   ref,
+			Requirement: requirement,
+		}
+		if err := root.bind(old); err != nil {
 			return nil, err
 		}
 		previous := root.Previous
-		identity := downgradePreviousKey{
-			Provider:    previous.Provider,
-			Project:     previous.ProjectID,
-			Environment: previous.Environment,
-			Ecosystem:   previous.Ecosystem,
-		}
-		if prior, exists := seenPrevious[identity]; exists {
+		if prior, exists := seen[previous]; exists {
+			if prior == ref {
+				return nil, fmt.Errorf("package %s is named more than once", ref)
+			}
 			return nil, fmt.Errorf(
 				"packages %s and %s are the same locked upstream package %s:%s; downgrade it once",
 				prior, ref, previous.Provider, previous.ProjectID,
 			)
 		}
-		seenPrevious[identity] = ref
+		seen[previous] = ref
 		targets = append(targets, downgradeTarget{rootChoice: root})
 	}
 	// Reject missing or ambiguous local roots before fetching any history.
@@ -177,12 +164,8 @@ func (s *Service) selectDowngradeVersion(
 	if err != nil {
 		return "", upstream.Candidate{}, fmt.Errorf("list %s builds: %w", ref, err)
 	}
-	id, err := upstream.CandidateProjectID(root.Provider, list)
-	if err != nil {
-		return "", upstream.Candidate{}, fmt.Errorf("list %s builds: %w", ref, err)
-	}
-	if id != "" && id != previous.ProjectID {
-		return "", upstream.Candidate{}, fmt.Errorf("%s: expected project ID %q, got %q", ref, previous.ProjectID, id)
+	if err := root.validateCandidates(list); err != nil {
+		return "", upstream.Candidate{}, err
 	}
 	records := map[versionpkg.Version]downgradeVersionRecord{}
 	for _, candidate := range list {
@@ -263,27 +246,16 @@ func betterDowngradeCandidate(a, b upstream.Candidate) bool {
 	return a.Filename < b.Filename
 }
 
-// downgradeCandidateSource pins a validated project ID, not the spelling
-// used to request it. Other spellings must resolve to that ID first.
+// Downgrade passes the complete lock to resolution, so target lookups
+// already use the locked project ID.
 func downgradeCandidateSource(
 	next resolve.CandidateSource,
 	targets []downgradeTarget,
-) (resolve.CandidateSource, error) {
+) resolve.CandidateSource {
 	chosen := make(map[candidateProjectKey]*downgradeTarget, len(targets))
 	for i := range targets {
 		target := &targets[i]
-		key := candidateProjectKey{
-			provider:  target.Provider,
-			ecosystem: target.Ecosystem,
-			id:        target.Candidate.ProjectID,
-		}
-		if prior := chosen[key]; prior != nil && !prior.Candidate.SamePublishedFile(&target.Candidate.Artifact) {
-			return nil, fmt.Errorf(
-				"packages %s and %s resolve to the same upstream project with different builds",
-				prior.Reference, target.Reference,
-			)
-		}
-		chosen[key] = target
+		chosen[target.projectKey()] = target
 	}
 	return func(
 		ctx context.Context,
@@ -291,24 +263,12 @@ func downgradeCandidateSource(
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error) {
-		key := candidateProjectKey{provider: provider, ecosystem: ecosystem, id: project}
+		key := candidateProjectKey{provider: provider, ecosystem: ecosystem, project: project}
 		if target := chosen[key]; target != nil {
 			return []upstream.Candidate{target.Candidate}, nil
 		}
-		list, err := next(ctx, provider, project, minecraft, ecosystem)
-		if err != nil {
-			return nil, err
-		}
-		id, err := upstream.CandidateProjectID(provider, list)
-		if err != nil {
-			return nil, err
-		}
-		key.id = id
-		if target := chosen[key]; target != nil {
-			return []upstream.Candidate{target.Candidate}, nil
-		}
-		return list, nil
-	}, nil
+		return next(ctx, provider, project, minecraft, ecosystem)
+	}
 }
 
 // verifyDowngradeSelection ensures resolution committed exactly the build the

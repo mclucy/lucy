@@ -121,10 +121,6 @@ func (s *Service) downgradeWorkspace(
 			Selector:         target.Version,
 		})
 	}
-	candidates, err := downgradeCandidateSource(s.source.Candidates, targets)
-	if err != nil {
-		return nil, err
-	}
 	dependencies := opts.Install.Dependencies.ResolveMode()
 	if dependencies == resolve.DependenciesDeclaredOnly {
 		dependencies = resolve.DependenciesRequired
@@ -135,7 +131,7 @@ func (s *Service) downgradeWorkspace(
 		Previous:       old.Packages,
 		PreviousTarget: lockTarget,
 		Target:         lockTarget,
-		Candidates:     candidates,
+		Candidates:     downgradeCandidateSource(s.source.Candidates, targets),
 		Materialize:    materialize,
 		Strictness:     opts.Install.Strictness,
 		Dependencies:   dependencies,

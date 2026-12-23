@@ -25,11 +25,11 @@ type runtimeObservation struct {
 	files       []install.AdoptedRuntimeFile
 }
 
-func captureRuntimeObservation(
-	root string,
-	installation *discovery.Installation,
-	coreAlgorithm string,
-) (*runtimeObservation, error) {
+func (o *runtimeObservation) needsBuildLookup() bool {
+	return o.coreVersion == version.Unknown && o.minecraft != version.Unknown
+}
+
+func captureRuntimeObservation(installation *discovery.Installation) (*runtimeObservation, error) {
 	observation := &runtimeObservation{
 		product:     installation.Identity.Product(),
 		minecraft:   installation.Identity.MinecraftVersion(),
@@ -37,7 +37,6 @@ func captureRuntimeObservation(
 		members:     make(map[string]discovery.FileRole, len(installation.Files)),
 		files:       make([]install.AdoptedRuntimeFile, 0, len(installation.Files)),
 	}
-	corePath := installation.AbsoluteCorePath(root)
 	for _, f := range installation.Files {
 		observation.members[f.Path] = f.Role
 		info, err := os.Lstat(f.Path)
@@ -52,14 +51,15 @@ func captureRuntimeObservation(
 			return nil, fmt.Errorf("runtime file %s is not a regular file", f.Path)
 		}
 		algorithms := map[string]string{"sha1": ""}
-		if f.Path == corePath && coreAlgorithm != "" {
-			algorithms[coreAlgorithm] = ""
+		if f.Path == installation.CorePath && observation.needsBuildLookup() {
+			// Purpur publishes only MD5. DigestFile already computes SHA-256.
+			algorithms["md5"] = ""
 		}
 		hashes, err := install.DigestFile(f.Path, algorithms)
 		if err != nil {
 			return nil, fmt.Errorf("digest runtime file %s: %w", f.Path, err)
 		}
-		if f.Path == corePath {
+		if f.Path == installation.CorePath {
 			observation.coreHashes = hashes
 		}
 		observation.files = append(observation.files, install.AdoptedRuntimeFile{

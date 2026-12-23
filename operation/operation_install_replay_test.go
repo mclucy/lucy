@@ -24,6 +24,7 @@ import (
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream"
+	"github.com/mclucy/lucy/version"
 )
 
 func isolateOperationHome(t *testing.T) {
@@ -131,8 +132,13 @@ func (s *replaySource) HashLookups() []upstream.HashLookup {
 	return nil
 }
 
-func (s *replaySource) BuildRecognizer(serverpkg.Product) upstream.BuildRecognizer {
-	return upstream.BuildRecognizer{}
+func (s *replaySource) IdentifyBuild(
+	context.Context,
+	serverpkg.Product,
+	version.Version,
+	map[string]string,
+) (version.Version, error) {
+	return "", nil
 }
 
 func (s *replaySource) ResolveArtifactsByHash(

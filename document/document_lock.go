@@ -104,9 +104,10 @@ func (l *Lock) Validate() error {
 			return err
 		}
 	}
+	owners := make(map[lockedReference]int, len(l.Packages))
 	for i := range l.Packages {
-		if err := validateLockedPackage(&l.Packages[i]); err != nil {
-			return err
+		if err := validateLockedPackage(&l.Packages[i], i, owners); err != nil {
+			return fmt.Errorf("packages[%d]: %w", i, err)
 		}
 	}
 	if err := NormalizeTrackedFiles(l.Files); err != nil {
@@ -125,7 +126,13 @@ func validateVersion(field string, v version.Version, allowSelector bool) error 
 	return nil
 }
 
-func validateLockedPackage(pkg *Package) error {
+type lockedReference struct {
+	environment server.Environment
+	ecosystem   catalog.Ecosystem
+	ref         catalog.Ref
+}
+
+func validateLockedPackage(pkg *Package, index int, owners map[lockedReference]int) error {
 	switch pkg.Environment {
 	case server.EnvironmentServer, server.EnvironmentMCDR:
 	case server.EnvironmentUnknown:
@@ -137,8 +144,23 @@ func validateLockedPackage(pkg *Package) error {
 	if !pkg.Ecosystem.Valid() || pkg.Ecosystem == catalog.EcosystemUnspecified {
 		return fmt.Errorf("package %s has unknown ecosystem %q", pkg.Artifact.ProjectID, pkg.Ecosystem)
 	}
-	if pkg.Artifact.Provider == catalog.ProviderUnspecified || pkg.Artifact.Provider == catalog.ProviderUnknown {
-		return fmt.Errorf("package %s has no provider", pkg.Artifact.ProjectID)
+	if pkg.ProjectID == "" {
+		return fmt.Errorf("package %s has no project ID", pkg.Filename)
+	}
+	if !pkg.Provider.IsPackageRegistry() {
+		return fmt.Errorf("%s is not a package source", pkg.Provider)
+	}
+	claim := func(name string) error {
+		ref := catalog.Ref{Provider: pkg.Provider, Name: catalog.Name(name)}
+		key := lockedReference{pkg.Environment, pkg.Ecosystem, ref}
+		if other, ok := owners[key]; ok && other != index {
+			return fmt.Errorf("%s in %s/%s already belongs to packages[%d]", ref, pkg.Environment, pkg.Ecosystem, other)
+		}
+		owners[key] = index
+		return nil
+	}
+	if err := claim(pkg.ProjectID); err != nil {
+		return err
 	}
 	if pkg.Artifact.Version == "" || pkg.Artifact.Version.CanInfer() || pkg.Artifact.Version.IsInvalid() {
 		return fmt.Errorf("package %s has no concrete version", pkg.Artifact.ProjectID)
@@ -168,8 +190,17 @@ func validateLockedPackage(pkg *Package) error {
 		}
 	}
 	for _, requirement := range pkg.Requirements() {
-		if requirement.Reference == "" {
-			return fmt.Errorf("package %s has an empty requirement reference", pkg.Artifact.ProjectID)
+		provider, name, err := ParseReference(requirement.Reference)
+		if err != nil {
+			return fmt.Errorf("package %s: %w", pkg.ProjectID, err)
+		}
+		if provider != pkg.Provider {
+			return fmt.Errorf("package %s:%s cannot bind %s", pkg.Provider, pkg.ProjectID, requirement.Reference)
+		}
+		if name != pkg.ProjectID {
+			if err := claim(name); err != nil {
+				return err
+			}
 		}
 		if requirement.Selector == "" {
 			return fmt.Errorf("package %s has an empty requirement selector", pkg.Artifact.ProjectID)

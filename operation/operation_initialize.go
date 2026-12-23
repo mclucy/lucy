@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -274,27 +275,33 @@ func (s *Service) applyRuntimeIdentity(
 			errNoServerDetected,
 		)
 	}
-	runtime := identify.Runtime(selection.Installation.Identity, s.source)
-	observation, err := captureRuntimeObservation(root, selection.Installation, runtime.DigestAlgorithm())
+	observation, err := captureRuntimeObservation(selection.Installation)
 	if err != nil {
 		return nil, err
 	}
-	build, err := runtime.Version(ctx, observation.coreHashes)
-	if err != nil {
-		return nil, err
+	product := cmp.Or(
+		observation.product,
+		serverpkg.Product(selection.Installation.Identity.PrimaryRef().Name.String()),
+	)
+	build := observation.coreVersion
+	if observation.needsBuildLookup() {
+		build, err = s.source.IdentifyBuild(ctx, product, observation.minecraft, observation.coreHashes)
+		if err != nil {
+			return nil, fmt.Errorf("identify installed %s build: %w", product, err)
+		}
+		if build != "" && !concreteVersion(build) {
+			return nil, fmt.Errorf(
+				"cannot identify the installed %s build; restore the "+
+					"published %s-<minecraft>-<build>.jar name or pin "+
+					"the core version in lucy.yaml",
+				product,
+				product,
+			)
+		}
 	}
-	if build == version.Unknown {
-		return nil, fmt.Errorf(
-			"cannot identify the installed %s build; restore the "+
-				"published %s-<minecraft>-<build>.jar name or pin "+
-				"the core version in lucy.yaml",
-			runtime.Product,
-			runtime.Product,
-		)
-	}
-	manifest.Server.Minecraft = runtime.Minecraft
-	manifest.Server.Core.Product = runtime.Product
-	if build != "" {
+	manifest.Server.Minecraft = observation.minecraft
+	manifest.Server.Core.Product = product
+	if build != version.Unknown {
 		manifest.Server.Core.ProductVersion = build
 	}
 	if observed.ServerDir == "" {

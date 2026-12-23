@@ -1,20 +1,10 @@
 package upstream
 
 import (
-	"context"
-
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/version"
 )
-
-// BuildRecognizer pairs a product's digest requirement with the upstream
-// matcher for a single Minecraft version. A nil Match means the product does
-// not support identification. A matcher reports false for an unknown digest.
-type BuildRecognizer struct {
-	Algorithm string
-	Match     func(ctx context.Context, minecraft version.Version, digest string) (version.Version, bool, error)
-}
 
 // ServerProductRequest describes a server product resolution request.
 type ServerProductRequest struct {

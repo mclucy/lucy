@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/upstream/internal/providers/providerapi"
 )
@@ -136,9 +135,4 @@ func versionsURL(resourceID int64, page int) string {
 	values.Set("page", strconv.Itoa(page))
 	values.Set("sort", "-releaseDate")
 	return resourceURL(resourceID) + "/versions?" + values.Encode()
-}
-
-func parseNumericResourceID(name catalog.Name) (int64, bool) {
-	id, err := strconv.ParseUint(name.String(), 10, 63)
-	return int64(id), err == nil && id > 0
 }

@@ -31,7 +31,12 @@ type serverProductRoute struct {
 		*upstream.ServerProductResolution,
 		string,
 	) error
-	recognizer upstream.BuildRecognizer
+	identify func(
+		context.Context,
+		server.Product,
+		version.Version,
+		map[string]string,
+	) (version.Version, error)
 }
 
 // serverProductRoutes binds every supported server product to its resolution
@@ -56,24 +61,15 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 		server.ProductPaper: {
 			latestMinecraft: r.latestPaperMinecraft,
 			resolve:         r.resolvePaper,
-			recognizer: upstream.BuildRecognizer{
-				Algorithm: "sha256",
-				Match:     r.identifyPaperBuild,
-			},
+			identify:        r.identifyFillBuild,
 		},
 		server.ProductFolia: {
-			recognizer: upstream.BuildRecognizer{
-				Algorithm: "sha256",
-				Match:     r.identifyFoliaBuild,
-			},
+			identify: r.identifyFillBuild,
 		},
 		server.ProductPurpur: {
 			latestMinecraft: r.latestPurpurMinecraft,
 			resolve:         r.resolvePurpur,
-			recognizer: upstream.BuildRecognizer{
-				Algorithm: "md5",
-				Match:     r.identifyPurpurBuild,
-			},
+			identify:        r.identifyPurpurBuild,
 		},
 	}
 	for product, metaProvider := range r.loaders {
@@ -109,9 +105,26 @@ func (r *Router) LatestMinecraftVersion(
 	return route.latestMinecraft(ctx)
 }
 
-// BuildRecognizer selects a capability without contacting the provider.
-func (r *Router) BuildRecognizer(product server.Product) upstream.BuildRecognizer {
-	return r.routes[product].recognizer
+// IdentifyBuild returns an empty version for an unsupported product and
+// version.Unknown when the captured hashes do not identify a published build.
+func (r *Router) IdentifyBuild(
+	ctx context.Context,
+	product server.Product,
+	minecraft version.Version,
+	hashes map[string]string,
+) (version.Version, error) {
+	identify := r.routes[product].identify
+	if identify == nil {
+		return "", nil
+	}
+	build, err := identify(ctx, product, minecraft, hashes)
+	if err != nil {
+		return "", err
+	}
+	if build == "" || build.IsInvalid() || build.CanInfer() {
+		return version.Unknown, nil
+	}
+	return build, nil
 }
 
 // CoreModules reports the descriptor modules the server core artifact ships.
