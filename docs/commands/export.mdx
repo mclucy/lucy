@@ -6,7 +6,7 @@ description: "Share a Lucy project or pack installed server files for another ho
 Run `lucy export` in a workspace to create a `.lucy` project. Preview the file list and warnings first:
 
 ```bash
-lucy export --dry-run
+lucy export --dry-run --long
 lucy export --output survival.lucy
 ```
 
@@ -87,8 +87,8 @@ These archives contain the installed runtime, managed packages, and selected fil
   Write to this path instead of `<name>.lucy`, `<name>.zip`, or `<name>.tar.gz`. Existing files are not overwritten.
 </ParamField>
 
-<ParamField query="--format" type="string" default="lucy">
-  Choose `lucy`, `zip`, or `tar.gz`. Without `--format`, Lucy infers the format from `--output` (`.lucy`, `.zip`, `.tar.gz`, or `.tgz`). For an unknown extension, specify `--format`.
+<ParamField query="--format" type="string">
+  Choose `lucy`, `zip`, or `tar.gz`. Without `--format`, Lucy infers the format from `--output` (`.lucy`, `.zip`, `.tar.gz`, or `.tgz`). It uses `lucy` if you omit `--output` or give a name without an extension. For an unknown extension, specify `--format`.
 </ParamField>
 
 <ParamField query="--world" type="string">

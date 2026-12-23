@@ -40,7 +40,7 @@ You can also pass a recorded SHA-256 hash as the second argument to `revert`, in
 
 ## Recover on another machine
 
-To move the project and its tracked files, run `lucy export --dry-run` and review the file list for private data. Write the archive with `lucy export --output server.lucy`, then copy it to the other machine and run `lucy import server.lucy --directory copy`. Earlier revisions stay in the original workspace.
+To move the project and its tracked files, run `lucy export --dry-run --long` and review the file list for private data. Write the archive with `lucy export --output server.lucy`, then copy it to the other machine and run `lucy import server.lucy --directory copy`. Earlier revisions stay in the original workspace.
 
 If you transfer only the manifest and lock, the recorded hash identifies the accepted contents but cannot restore them. Before installing, place the accepted file at its declared path or make it available at its configured `recover_url`.
 
