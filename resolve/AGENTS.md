@@ -1,33 +1,32 @@
 # Package `resolve`
 
-Resolves manifest and dependency requirements through candidate search, then validates the selected module graph against a target runtime.
+Selects artifacts for a manifest and checks their effective module graph against the target loader's preflight rules.
 
 ## Responsibilities & Boundaries
 
-- **Runtime dependency rule**: Match the target loader's preflight checks. Derive runtime requirements from the artifact descriptors the loader reads. Use provider metadata to find and acquire artifacts, never to add or override runtime requirements. Do not compensate for undeclared dependencies that the loader cannot detect before startup.
-- `Packages` runs candidate search, hard filtering, backtracking (`backtrack`), and module finalization (`finalizeModules`).
+- **Runtime dependency rule**: Only the target runtime and the descriptors it reads from verified bytes establish module identities, versions, requirements and conflicts. Complete records derived from those bytes can substitute for rereading them. Do not compensate for undeclared dependencies or predict behavior after startup.
+- `Packages` searches candidate selections. `EvaluateModules` checks a supplied selection for both search and adoption without mutating the input descriptors. Recompute bindings for that selection, including dependencies between direct roots. Never copy bindings from a previous graph.
 - Callers inject candidate listing (`CandidateSource`) and artifact materialization (`Materialize`). The package performs no network access and does not own routing, the network cache, or provider clients.
 - `AnalysisCache` reuses verified descriptor analysis by artifact identity, filename, loader and Minecraft version. Incoming hash expectations must agree. Without an injected cache, reuse ends with the current search. The cache is safe for concurrent use and is seeded from `Previous` only when `PreviousTarget` has the same Minecraft version and descriptor loader as `Target`, because a descriptor reader selects its files by both: a pinned package whose recorded key and hashes match then needs no materialization. A package with `ModuleCoverageFiltered` is never seeded, because finalization removed modules from its recorded list.
-- `CandidateCache` shares candidate listings across related searches in one command. A listing does not depend on a search's selectors, so it may be reused by every resolution of the same project, runtime, and ecosystem.
 
 ## Search
 
-- **Overlap**: The search is sequential and deterministic. A `prefetcher` starts bounded listings for requests the search has learned and analyzes each listing's top-ranked candidate in the background. The search consumes those results in its own order; an error from unused speculation is dropped, and closing the search cancels remaining work. Artifact materialization runs under the context of the work that asked for it, so a transfer that only speculation started is abandoned when the search closes instead of being awaited.
-- **Project Canonicalization**: A `<provider>:<slug>` request is rewritten to the provider's project ID, so a slug request and an ID request for one project share a selection key. The key is environment, ecosystem, provider, and project ID; at most one artifact is selected per key.
-- **Provider Substitution**: A pure dependency demand (no direct requirement, no release hint) binds to a selected package when that package ranks before the demanded package in the runtime's descriptor precedence, answers every module identity the demanded package exposes, and satisfies the module constraints of the selected graph. Substitutions and pins from release hints are branch-local, so backtracking undoes them.
-- **Demand Overrides Direct Bindings**: An active dependency demand overrides a disabled direct manifest requirement, forcing artifact selection and module validation.
-- **Lock Replay**: `Previous` supplies the project identity and locked file variant. `PinPreserve` keeps that file selectable while the target is unchanged. `PinPrefer` tries an eligible pin before listing alternatives unless optional dependency discovery needs the listing.
-- **Search budget**: Only a new candidate branch after a failed selection counts toward `backtrackLimit`. Cancellation, an exhausted budget, or a manifest request with no eligible build stops the search. A build is eligible when its filters, download, and descriptor accept it; a client-only artifact is not. Dependency demands are branch-local. A duplicate native identity between direct roots can backtrack to the responsible choice without trying unrelated selections again.
+- **Order**: Keep decisions deterministic. Prefetch only active requests. Consume results in search order, discard unused speculative errors, and cancel outstanding work when the search closes.
+- **Identity**: Keep the written reference separate from the provider's project ID. Merge bindings only for the same environment, ecosystem, provider and established project ID. Never turn a module ID, title, or filename into a project lookup.
+- **Discovery**: A missing mandatory module or an incompatible bundled copy can trigger acquisition. Try the requester's unambiguous lock edges and listed required projects. If the first inspected build declares none of the needed IDs, stop trying that project for this request. A release hint can order builds but cannot pin one. Prefer useful implicit pins over bundled replacements. Keep only packages reached by required loader edges from enabled roots.
+- **User intent**: Declared-only mode checks the supplied set without expansion. Optional discovery explicitly requests provider-listed optional projects and keeps existing direct rules. A required module can keep a package active despite a disabled direct binding.
+- **Lock replay**: `Previous` supplies project identity and the locked file variant. `PinPreserve` keeps an unpublished pin selectable on an unchanged target. `PinPrefer` tries an eligible pin before listing alternatives. Optional discovery requires listings.
+- **Backtracking**: Undo branch-local selections, demands and hints together. Skip decisions only when the proven blockers exclude them. A rejection for one graph is not a permanent file rejection. Never infer exhaustion from repeated failures.
+- **Operational abort**: `backtrackLimit` bounds work. Preserve `SearchLimitError` and the aborted rejection ledger on exhaustion. Neither an abort nor a failed acquisition proves incompatibility. Preserve cancellation and typed operational causes.
 
 ## Validation
 
-- **Module Identity**: Scoped by environment, module namespace, and normalized ID (`moduleKey`). Runtime modules (`runtimeModules`: Minecraft, loader, MCDR, `Target.CoreModules`) answer before package modules. Namespace and descriptor precedence come from the catalog (`Ecosystem.Loads`, `ModuleNamespace`); this package only applies them to the target.
-- **Precedence**: A native module (not nested) outranks a bundled copy. Bundled copies in one package are alternative variants; the one the target satisfies wins. Copies from different packages compare versions. Two native modules with one identity in different packages are an error.
-- **Conflicted Graphs**: Package-conflict acceptance reports package module problems and metadata conflicts as warnings. Runtime module problems, hard filters, materialization failures, and finalization errors remain fatal. An unreadable descriptor rejects that candidate.
-- **Broken Graphs**: Broken-graph acceptance keeps the first graph with module problems while it looks for a clean one in the same search. It returns the broken graph with warnings only if the search exhausts its alternatives without a clean result. Explicit metadata conflicts still reject a candidate.
+- **Module identity**: Use `Target.ModuleIdentity` to scope an ID by environment, loader namespace and normalized spelling. Runtime modules (Minecraft, loader, MCDR, `Target.CoreModules`) answer before package modules. Namespace and descriptor precedence come from the catalog (`Ecosystem.Loads`, `ModuleNamespace`).
+- **Precedence**: Select primary modules before exposing aliases or group-qualified identities. A native module outranks a bundled copy. Bundled variants in one package prefer the one the target satisfies. Copies from different packages compare versions. Two native modules with one identity in different packages are an error.
+- **Evidence**: `ModuleProblem.Missing` names absent mandatory alternatives, not mismatched versions or guessed projects. Keep the requester, constraint, selected version and underlying cause available to callers. Report distinct rejections and consequential selection changes through the trace.
+- **Acceptance**: Package-conflict acceptance allows package module problems as warnings, not runtime violations. Broken-graph acceptance prefers a clean graph. If later acquisition fails or the retry budget runs out, return the already accepted graph with an incomplete-search warning. Cancellation still aborts. Never waive filters or acquisition failures for the selected files.
 
 ## Targeted Tests
 
 - Candidate decision & ordering: `go test ./resolve -run 'Test(DecideCandidate|OrderCandidatesNewestFirst)'`
-- Metadata conflicts: `go test ./resolve -run TestMetadataConflict`
 - Selection and backtracking fuzzers: `go test ./resolve -run 'FuzzPackages(ProjectSelection|BacktrackDemand|ModuleGraph)'`

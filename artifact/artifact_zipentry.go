@@ -3,7 +3,6 @@ package artifact
 import (
 	"archive/zip"
 	"bytes"
-	"strings"
 
 	"github.com/mclucy/lucy/internal/fsutil"
 )
@@ -16,22 +15,6 @@ func readZipEntryBytes(zipRdr *zip.Reader, name string) ([]byte, error) {
 		fsutil.MaxZipEntryBytes,
 	)
 	return data, err
-}
-
-// nestedFilenameName matches a nested jar path against the dependency names a
-// loader bundles, using the filename convention Fabric wrappers write.
-func nestedFilenameName(path string, names []string) string {
-	base := path
-	if _, tail, ok := strings.CutLast(base, "/"); ok {
-		base = tail
-	}
-	base = strings.TrimSuffix(base, ".jar")
-	for _, name := range names {
-		if base == name || strings.HasPrefix(base, name+"-") {
-			return name
-		}
-	}
-	return ""
 }
 
 // nestedArchives visits each nested archive named by paths in order. An absent

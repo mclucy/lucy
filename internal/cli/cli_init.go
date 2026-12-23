@@ -110,7 +110,7 @@ func actionInit(
 			TotalPackages:     len(result.Lock.Packages),
 			PublishedManifest: true,
 			PublishedLock:     result.PublishedLock,
-			Warnings:          out.Warnings(),
+			Warnings:          out.warnings,
 		},
 		PublishedConfig: result.PublishedConfig,
 	}, nil

@@ -24,12 +24,13 @@ func FuzzPackagesBacktrackDemand(f *testing.F) {
 		fixture := newCatalogueFixture(t)
 		build := func(project string, index int, dependency, missingModule string) stubVersion {
 			entry := stubVersionEntry(project, index, selectionCandidateVersion(index), "release", true)
+			module := fabricModuleSpec{ID: "mod_" + project, Version: entry.VersionNumber}
 			if dependency != "" {
 				entry.Dependencies = []stubDependency{{ProjectID: dependency, DependencyType: "required"}}
+				module.Depends = append(module.Depends, "mod_"+dependency)
 			}
-			module := fabricModuleSpec{ID: project, Version: entry.VersionNumber}
 			if missingModule != "" {
-				module.Depends = []string{missingModule}
+				module.Depends = append(module.Depends, missingModule)
 			}
 			fixture.addArchive(t, entry.Files[0].ID, fabricArchive(t, module, nil))
 			return entry
@@ -42,7 +43,8 @@ func FuzzPackagesBacktrackDemand(f *testing.F) {
 			declarations["modrinth:"+name] = documentpkg.Requirement{Selector: version.Any}
 			fixture.addVersions(t, name, []stubVersion{build(name, 0, "b", "")})
 		}
-		// This root is last, so three or more B demands precede A's candidate search.
+		// All the other roots require B. The first build of A also requires
+		// B, but its missing module forces the resolver to try the next build.
 		roots = append(roots, "zz-wrapper")
 		declarations["modrinth:zz-wrapper"] = documentpkg.Requirement{Selector: version.Any}
 		fixture.addVersions(t, "zz-wrapper", []stubVersion{build("zz-wrapper", 0, "a", "")})
@@ -73,6 +75,18 @@ func FuzzPackagesBacktrackDemand(f *testing.F) {
 			wantFull[root] = "1.0.0"
 		}
 		checkResolvedPackages(t, packages, wantFull, "full graph")
+		for _, pkg := range packages {
+			if pkg.ProjectID != "b" {
+				continue
+			}
+			wantParents := make([]catalog.Ref, 0, count)
+			for _, root := range roots[:count] {
+				wantParents = append(wantParents, catalog.Ref{Provider: catalog.ProviderModrinth, Name: catalog.Name(root)})
+			}
+			if !sameRefSet(pkg.Dependents(), wantParents) {
+				t.Fatalf("B dependents after backtracking = %v, want %v", pkg.Dependents(), wantParents)
+			}
+		}
 		keep := roots[int(survivor)%len(roots)]
 		document.Server.Packages[catalog.EcosystemFabric] = map[string]documentpkg.Requirement{
 			"modrinth:" + keep: {Selector: version.Any},

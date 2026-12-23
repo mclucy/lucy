@@ -257,7 +257,7 @@ func FuzzReadInfoFabric(f *testing.F) {
 			}
 			embeddedDependencies := make(map[string]struct{}, 2)
 			switch nestedCase {
-			case 0, 1, 4:
+			case 0, 1:
 				embeddedDependencies["embedded-mod"] = struct{}{}
 			case 5:
 				embeddedDependencies["embedded-mod"] = struct{}{}
@@ -285,6 +285,13 @@ func FuzzReadInfoFabric(f *testing.F) {
 		}
 		if len(modules) != wantModules {
 			t.Fatalf("ReadModules() modules = %d, want %d: %+v", len(modules), wantModules, modules)
+		}
+		if nestedCase == 1 {
+			versions := modules[0].ClientOnlyVersions
+			got := versions["embedded-mod"]
+			if len(versions) != 1 || len(got) != 1 || got[0] != version.Version(nestedVersion) {
+				t.Fatalf("disabled Fabric candidates = %v, want only embedded-mod@%s", versions, nestedVersion)
+			}
 		}
 		checkFabricModule(t, modules[0], fabricModuleExpectation{
 			id:       modID,

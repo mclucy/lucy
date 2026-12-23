@@ -93,7 +93,9 @@ lucy status
 lucy install
 ```
 
-`lucy.yaml` 记录你的服务器配置，`lucy-lock.yaml` 记录满足该配置的精确制品。凭借 lock，lucy 可以重建任何服务器，无论其多么复杂。
+`lucy.yaml` 记录你需要的服务器配置和包，`lucy-lock.yaml` 锁定要安装的具体文件。
+
+Lucy 在启动前检查这些文件中声明的依赖和冲突。如果缺少必需的模块，请用 `lucy add` 添加提供该模块的项目。模块 ID 和项目名可能不同。检查无法发现未声明的依赖，也不能保证服务器一定能启动。
 
 ## Agent 支持
 
@@ -111,11 +113,11 @@ Use `lucy` to host a Technical Minecraft server with Minecraft 26.2 for me.
 | ---------------------- | ------------------------------------------------------------------------ |
 | `lucy create`          | 在目录中创建新服务器并安装；`--no-install` 只写入 manifest 与 lock       |
 | `lucy init`            | 从已有服务器目录生成 `lucy.yaml` 与 `lucy-lock.yaml`                     |
-| `lucy add <pkg>...`    | 记录需求、解析依赖闭包、更新 lock 并同步                                 |
+| `lucy add <pkg>...`    | 记录要添加的包，检查加载器的依赖要求，更新 lock 并同步                     |
 | `lucy remove <pkg>...` | 移除需求、重新解析，并清理不再需要的制品                                 |
 | `lucy deinit`          | 从服务器目录移除 lucy 的 manifest、lock 与本地状态                       |
 | `lucy install`         | 依据 lock 收敛服务器状态；lock 过期时重新解析，可通过 `--locked` 与 `--offline` 控制 |
-| `lucy upgrade [pkg...]` | 将所有启用的包（或指定的包）升级到最新的兼容版本                         |
+| `lucy upgrade [pkg...]` | 尝试升级所有已启用的直接依赖或指定的包，保持服务器版本不变               |
 | `lucy status`          | 显示实时服务器的身份、文件与包；`--from-lock` 渲染 lock                  |
 | `lucy search <query>`  | 搜索 Modrinth、CurseForge、Hangar、Spiget 与 MCDReforged 目录            |
 

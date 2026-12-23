@@ -2,7 +2,6 @@ package resolve
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	serverpkg "github.com/mclucy/lucy/server"
@@ -36,32 +35,6 @@ var loaderRuntimes = map[serverpkg.Product]loaderRuntime{
 		ecosystem: catalog.EcosystemNeoForge,
 		fml:       true,
 	},
-}
-
-// runtimeModuleAliases names runtime module identities that no loader table
-// entry answers directly.
-var runtimeModuleAliases = []string{
-	"minecraft", "java", "fml", "fabric", "fabric-loader", "quilt",
-	"quilt-loader", "bukkit", "paper", "spigot", "bungeecord", "velocity",
-	"sponge", "mcdreforged",
-}
-
-var runtimeModuleIdentities = func() map[string]struct{} {
-	identities := make(map[string]struct{}, len(runtimeModuleAliases)+len(loaderRuntimes))
-	for _, id := range runtimeModuleAliases {
-		identities[id] = struct{}{}
-	}
-	for _, runtime := range loaderRuntimes {
-		identities[strings.ToLower(runtime.id)] = struct{}{}
-	}
-	return identities
-}()
-
-// IsRuntimeModule reports whether a module identity belongs to the server
-// runtime rather than an installed package.
-func IsRuntimeModule(id string) bool {
-	_, ok := runtimeModuleIdentities[strings.ToLower(id)]
-	return ok
 }
 
 // runtimeModules reports the modules the runtime itself provides. They answer

@@ -64,7 +64,13 @@ func (p *Provider) Candidates(ctx context.Context, project, minecraft string, lo
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("modrinth project %s has no %s release for Minecraft %s", project, loader, minecraft)
+		return nil, fmt.Errorf(
+			"%w: modrinth project %s has no %s release for Minecraft %s",
+			upstream.ErrNoCompatibleBuilds,
+			project,
+			loader,
+			minecraft,
+		)
 	}
 	return out, nil
 }

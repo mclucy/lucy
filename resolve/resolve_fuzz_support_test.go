@@ -32,6 +32,8 @@ const (
 	depKindNone = iota
 	depKindRequired
 	depKindIncompatible
+	depKindMetadataRequired
+	depKindMetadataIncompatible
 )
 
 var (
@@ -73,6 +75,7 @@ type stubFile struct {
 
 type stubDependency struct {
 	ProjectID      string `json:"project_id"`
+	ReleaseID      string `json:"version_id"`
 	DependencyType string `json:"dependency_type"`
 }
 
@@ -264,6 +267,7 @@ func (f *catalogueFixture) candidates(
 				candidate.Dependencies = append(candidate.Dependencies, upstream.ProjectDependency{
 					Provider:  catalog.ProviderModrinth,
 					ProjectID: dependency.ProjectID,
+					ReleaseID: dependency.ReleaseID,
 					Role:      catalog.ParseDependencyRole(dependency.DependencyType),
 				})
 			}
@@ -271,14 +275,14 @@ func (f *catalogueFixture) candidates(
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("fixture project %s has no %s release for Minecraft %s", project, ecosystem, minecraft)
+		return nil, fmt.Errorf("fixture project %s for %s on Minecraft %s: %w",
+			project, ecosystem, minecraft, upstream.ErrNoCompatibleBuilds)
 	}
 	return out, nil
 }
 
 // fabricModuleSpec describes one descriptor module. Depends and Breaks name
-// module identities; their constraints are empty so the fixture exercises
-// presence and ownership rather than version-range matching.
+// module identities with wildcard constraints to exercise presence and ownership.
 type fabricModuleSpec struct {
 	ID       string
 	Version  string
@@ -287,7 +291,7 @@ type fabricModuleSpec struct {
 	Breaks   []string
 }
 
-func fabricArchive(t *testing.T, outer fabricModuleSpec, nested *fabricModuleSpec) []byte {
+func fabricArchive(t testing.TB, outer fabricModuleSpec, nested *fabricModuleSpec) []byte {
 	t.Helper()
 	var nestedBytes []byte
 	if nested != nil {
@@ -343,7 +347,7 @@ func fabricArchive(t *testing.T, outer fabricModuleSpec, nested *fabricModuleSpe
 func dependencyMap(ids []string) map[string]string {
 	out := make(map[string]string, len(ids))
 	for _, id := range ids {
-		out[id] = ""
+		out[id] = "*"
 	}
 	return out
 }

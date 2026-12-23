@@ -34,6 +34,8 @@ Init records the server name, software, Minecraft version, and server directory.
 
 Init also checks installed mods and plugins against published releases by file hash. A match alone does not put a package under management. Lucy also checks the package's own loader metadata. Later installs can replace or remove adopted packages. A package without a matching release stays unmanaged. If a lookup fails and no other provider identifies the file, the warning names the failed provider.
 
+Init checks the modules declared by the packages it adopts and reports unsatisfied requirements as warnings. It records the installed set rather than adding projects from a download page. Review the warnings and use [`lucy add`](/commands/add#how-lucy-finds-dependencies) to supply a missing module.
+
 The name is metadata. Init registers the workspace so the artifact store can retain the lock's artifacts; a registration failure fails the command. Registration warns when another registered server already uses the name, and `--server` cannot select an ambiguous name until one manifest is renamed.
 
 Init creates `lucy.yaml` and `.lucy/config.yaml`. An existing configuration file is preserved. See [`lucy config`](/commands/config).

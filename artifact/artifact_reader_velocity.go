@@ -115,7 +115,7 @@ func proxyDescriptorView(
 	authors []catalog.Person,
 	urls []catalog.URL,
 ) *decodedDescriptor {
-	return &decodedDescriptor{Modules: []decodedModule{packageView{
+	return &decodedDescriptor{Modules: []decodedModule{{
 		Module: catalog.DescriptorModule{
 			ID:             id,
 			Version:        version.Version(versionText),

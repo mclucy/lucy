@@ -28,6 +28,7 @@ func NewTreeCommand(
 		0,
 		"Limit dependency tree depth (0 = unlimited)",
 	)
+	AddLongFlag(treeCmd)
 	return registerGraphCommand(
 		contracts,
 		inv,
@@ -55,84 +56,74 @@ func renderTreeResult(
 	_ []string,
 	result treeOutput,
 ) error {
+	long, _ := cmd.Flags().GetBool(FlagLong)
 	maxDepth, _ := cmd.Flags().GetInt(flagTreeDepthName)
-	if result.graph == nil {
-		return nil
-	}
 	return output.Document(func(out io.Writer, _ style.Terminal) error {
-		roots := result.graph.Roots
-		for i, root := range roots {
-			writeGraphNode(
-				out,
-				root,
-				i == len(roots)-1,
-				"",
-				make(map[string]bool),
-				maxDepth,
-				0,
-			)
+		tree := treeRenderer{
+			out:      out,
+			theme:    &output.inv.Theme,
+			long:     long,
+			maxDepth: maxDepth,
+			path:     make(map[*depgraph.ArtifactNode]bool),
 		}
-		return nil
+		return tree.write(result.graph.Roots, "", 0)
 	})
 }
 
-// writeGraphNode renders one graph node as the human tree. Traversal keeps one
-// visited map per root, so memory follows the rendered depth rather than the
-// number of distinct paths through a shared dependency.
-func writeGraphNode(
-	w io.Writer,
-	node depgraph.Node,
-	isLast bool,
-	prefix string,
-	visited map[string]bool,
-	maxDepth int,
-	depth int,
-) {
-	branch := "├── "
-	if isLast {
-		branch = "└── "
-	}
-	label := treeNodeLabel(treeNodeFrom(node))
-	key := node.Key()
-	if visited[key] {
-		fmt.Fprintf(w, "%s%s%s [shown above]\n", prefix, branch, label)
-		return
-	}
-	fmt.Fprintf(w, "%s%s%s\n", prefix, branch, label)
-	if maxDepth > 0 && depth >= maxDepth {
-		return
-	}
-	visited[key] = true
-	childPrefix := prefix + "│   "
-	if isLast {
-		childPrefix = prefix + "    "
-	}
-	children := nodeChildren(node)
-	for i, child := range children {
-		writeGraphNode(
-			w,
-			child,
-			i == len(children)-1,
-			childPrefix,
-			visited,
-			maxDepth,
-			depth+1,
-		)
-	}
-	delete(visited, key)
+type treeRenderer struct {
+	out      io.Writer
+	theme    *style.Theme
+	long     bool
+	maxDepth int
+	path     map[*depgraph.ArtifactNode]bool
 }
 
-// treeNodeLabel renders one node from its explicit identity; nothing is
-// re-derived by parsing the label.
-func treeNodeLabel(node *treeNode) string {
-	if node.Module {
-		return fmt.Sprintf("%s@%s [module]", node.ID, node.Version)
+// Track only the current path so that shared dependencies appear under each
+// package but a cycle never expands twice.
+func (t *treeRenderer) write(artifacts []*depgraph.ArtifactNode, prefix string, depth int) error {
+	for i, artifact := range artifacts {
+		branch, indent := treeBranch(i == len(artifacts)-1)
+		label := graphPackageLabel(t.theme, artifact)
+		cycle := t.path[artifact]
+		if cycle {
+			label += " [shown above]"
+		}
+		if _, err := fmt.Fprintln(t.out, prefix+branch+label); err != nil {
+			return err
+		}
+		if cycle || (t.maxDepth > 0 && depth >= t.maxDepth) {
+			continue
+		}
+		if len(artifact.Dependencies) == 0 && (!t.long || len(artifact.Modules) == 0) {
+			continue
+		}
+		childPrefix := prefix + indent
+		if t.long {
+			for j, module := range artifact.Modules {
+				last := j == len(artifact.Modules)-1 && len(artifact.Dependencies) == 0
+				branch, _ := treeBranch(last)
+				detail := t.theme.Muted(module.Version + " [module]")
+				if _, err := fmt.Fprintln(t.out, childPrefix+branch+module.ID, detail); err != nil {
+					return err
+				}
+			}
+		}
+		if len(artifact.Dependencies) != 0 {
+			t.path[artifact] = true
+			if err := t.write(artifact.Dependencies, childPrefix, depth+1); err != nil {
+				return err
+			}
+			delete(t.path, artifact)
+		}
 	}
-	label := fmt.Sprintf("%s@%s", node.ID, node.Version)
-	if node.Provider != "" {
-		label += fmt.Sprintf(" (%s)", node.Provider)
+	return nil
+}
+
+func treeBranch(last bool) (branch, indent string) {
+	if last {
+		return "└── ", "    "
 	}
-	return label
+	return "├── ", "│   "
 }
 
 type treeNode struct {
@@ -147,10 +138,6 @@ type treeNode struct {
 	Module      bool        `json:"module,omitzero"`
 	Root        bool        `json:"root,omitzero"`
 	Children    []*treeNode `json:"children,omitempty"`
-
-	// shown marks a node whose subtree the document already expanded earlier
-	// in the same path. It is not encoded; an omitted child list states it.
-	shown bool
 }
 
 // treeOutput is the complete machine-readable `tree` result. The human view
@@ -167,10 +154,24 @@ func treeDocument(
 	graph *depgraph.Graph,
 	warnings []string,
 ) treeOutput {
-	visited := make(map[string]bool)
+	path := make(map[*depgraph.ModuleNode]bool)
 	jsonRoots := make([]*treeNode, 0, len(graph.Roots))
 	for _, root := range graph.Roots {
-		jsonRoots = append(jsonRoots, buildJSONNode(root, visited))
+		provider := root.Provider.String()
+		if root.Provider == catalog.ProviderUnspecified {
+			provider = ""
+		}
+		jsonRoots = append(jsonRoots, &treeNode{
+			ID:          root.Coordinate(),
+			Version:     root.Version,
+			Provider:    provider,
+			Project:     root.ProjectID,
+			Filename:    root.Filename,
+			Environment: string(root.Environment),
+			Ecosystem:   root.Ecosystem.String(),
+			Root:        root.Root,
+			Children:    treeModules(root.Modules, path),
+		})
 	}
 	return treeOutput{
 		Roots:    jsonRoots,
@@ -178,71 +179,25 @@ func treeDocument(
 	}
 }
 
-// buildJSONNode projects one graph node and its descendants. The machine
-// document is the complete graph.
-func buildJSONNode(
-	node depgraph.Node,
-	visited map[string]bool,
-) *treeNode {
-	t := treeNodeFrom(node)
-	key := node.Key()
-	if visited[key] {
-		t.shown = true
-		return t
-	}
-	visited[key] = true
-	children := nodeChildren(node)
-	if len(children) > 0 {
-		t.Children = make([]*treeNode, 0, len(children))
-		for _, child := range children {
-			t.Children = append(
-				t.Children,
-				buildJSONNode(child, visited),
-			)
-		}
-	}
-	delete(visited, key)
-	return t
-}
-
-// treeNodeFrom projects one graph node onto the machine result.
-func treeNodeFrom(node depgraph.Node) *treeNode {
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		provider := node.Provider.String()
-		if node.Provider == catalog.ProviderUnspecified {
-			provider = ""
-		}
-		return &treeNode{
-			ID:          node.Coordinate(),
-			Version:     node.Version,
-			Provider:    provider,
-			Project:     node.ProjectID,
-			Filename:    node.Filename,
-			Environment: string(node.Environment),
-			Ecosystem:   node.Ecosystem.String(),
-			Root:        node.Root,
-		}
-	case *depgraph.ModuleNode:
-		return &treeNode{
-			ID:          node.ID,
-			Version:     node.Version,
-			Artifact:    node.Artifact,
-			Filename:    node.Filename,
-			Environment: string(node.Environment),
-			Ecosystem:   node.Ecosystem.String(),
+// JSON follows each descriptor binding, including those within one artifact.
+func treeModules(modules []*depgraph.ModuleNode, path map[*depgraph.ModuleNode]bool) []*treeNode {
+	nodes := make([]*treeNode, len(modules))
+	for i, module := range modules {
+		artifact := module.Artifact
+		nodes[i] = &treeNode{
+			ID:          module.ID,
+			Version:     module.Version,
+			Artifact:    artifact.Coordinate(),
+			Filename:    artifact.Filename,
+			Environment: string(artifact.Environment),
+			Ecosystem:   module.Ecosystem.String(),
 			Module:      true,
 		}
+		if len(module.Requires) != 0 && !path[module] {
+			path[module] = true
+			nodes[i].Children = treeModules(module.Requires, path)
+			delete(path, module)
+		}
 	}
-	return &treeNode{}
-}
-
-func nodeChildren(node depgraph.Node) []depgraph.Node {
-	switch node := node.(type) {
-	case *depgraph.ArtifactNode:
-		return node.Children
-	case *depgraph.ModuleNode:
-		return node.Children
-	}
-	return nil
+	return nodes
 }

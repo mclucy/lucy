@@ -1,63 +1,112 @@
 package resolve
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
+	serverpkg "github.com/mclucy/lucy/server"
+	versionpkg "github.com/mclucy/lucy/version"
 )
 
-// lockedEdges restores only the relationships the lock selected from those
-// published upstream. In particular, an imported pack can use a different
-// provider or omit a client-only dependency. Only an additive change can
-// reuse that graph. Changed or removed bindings require fresh expansion.
-func (l lockIndex) lockedEdges(requests []projectRequest, packages []document.Package) map[projectKey][]projectRequest {
-	matched := 0
-	for _, r := range requests {
-		binding := r.requirements[0]
-		key := referenceKey{r.key.environment, r.key.ecosystem, binding.Reference}
-		if p := l.byReference[key]; p != nil {
-			if !slices.Contains(p.Requirements(), binding) {
-				return nil
-			}
-			matched++
-		}
-	}
-	if matched != len(l.byReference) {
+func packageKey(p *document.Package) projectKey {
+	return projectKey{p.Environment, p.Ecosystem, p.Provider, p.ProjectID}
+}
+
+func (k projectKey) ref() catalog.Ref {
+	return catalog.Ref{Provider: k.provider, Name: catalog.Name(k.project)}
+}
+
+// A locked edge locates a possible supplier, even when the current release
+// does not list it. Dependents contains the effective required edges but
+// omits the parent's ecosystem, so skip ambiguous parent references.
+func (l lockIndex) lockedEdges(packages []document.Package, target Target) map[projectKey][]projectKey {
+	if len(packages) == 0 {
 		return nil
 	}
-	// Dependents does not carry the parent's ecosystem. If two parent
-	// selections have the same reference, reconstruct neither by guessing.
-	parents := make(map[projectKey]projectKey, len(packages))
+	unique := make(map[projectKey]projectKey, len(l.byProject))
 	for key, pin := range l.byProject {
-		if pin == nil {
-			return nil
-		}
 		ref := key
 		ref.ecosystem = catalog.EcosystemUnspecified
-		if _, exists := parents[ref]; exists {
-			return nil
+		if _, exists := unique[ref]; exists || pin == nil {
+			unique[ref] = projectKey{}
+		} else {
+			unique[ref] = key
 		}
-		parents[ref] = key
 	}
-	edges := make(map[projectKey][]projectRequest)
+	edges := make(map[projectKey][]projectKey)
 	for i := range packages {
 		p := &packages[i]
+		key := packageKey(p)
+		if l.byProject[key] == nil || len(p.Dependents()) == 0 {
+			continue
+		}
+		if p.Environment == serverpkg.EnvironmentServer && !SupportsPackages(target, p.Ecosystem) {
+			continue
+		}
 		for _, ref := range p.Dependents() {
-			parent, ok := parents[projectKey{p.Environment, catalog.EcosystemUnspecified, ref.Provider, string(ref.Name)}]
-			if !ok {
-				return nil
+			parent := unique[projectKey{
+				environment: p.Environment,
+				provider:    ref.Provider,
+				project:     string(ref.Name),
+			}]
+			if parent.project != "" && key != parent {
+				edges[parent] = append(edges[parent], key)
 			}
-			child := projectRequest{
-				key:          projectKey{p.Environment, p.Ecosystem, p.Provider, p.ProjectID},
-				origin:       originDependency,
-				dependencyOf: ref,
-			}
-			if p.ReleaseID != "" {
-				child.releaseHints = []releaseHint{{releaseID: p.ReleaseID}}
-			}
-			edges[parent] = append(edges[parent], child)
 		}
 	}
+	for parent, children := range edges {
+		slices.SortFunc(children, func(a, b projectKey) int {
+			return cmp.Or(
+				cmp.Compare(a.ecosystem, b.ecosystem),
+				cmp.Compare(a.provider, b.provider),
+				cmp.Compare(a.project, b.project),
+			)
+		})
+		edges[parent] = slices.Compact(children)
+	}
 	return edges
+}
+
+// Optional projects are explicit requests. Required project records instead
+// supply alternatives for the missing descriptor requirements of this parent.
+func (s *packageSearch) dependencies(parent projectKey, missing []ModuleProblem) []projectRequest {
+	var requests []projectRequest
+	add := func(key projectKey, release string) {
+		if _, selected := s.chosen[key]; selected && len(missing) != 0 {
+			return
+		}
+		i := slices.IndexFunc(requests, func(r projectRequest) bool { return r.key == key })
+		if i == -1 {
+			r := projectRequest{
+				key: key, previous: s.previous.byProject[key], parent: parent, missing: missing,
+			}
+			if len(missing) == 0 {
+				r.requirements = []document.RequirementBinding{{
+					Reference: key.ref().String(),
+					Selector:  versionpkg.Stable,
+				}}
+			}
+			i = len(requests)
+			requests = append(requests, r)
+		}
+		if release != "" {
+			requests[i].releaseHints = append(requests[i].releaseHints, release)
+		}
+	}
+	role := catalog.DependencyOptional
+	if len(missing) != 0 {
+		role = catalog.DependencyRequired
+		for _, child := range s.locked[parent] {
+			add(child, s.previous.byProject[child].ReleaseID)
+		}
+	}
+	for _, dep := range s.chosen[parent].pkg.Dependencies {
+		if dep.Role != role || !dep.Provider.IsPackageRegistry() || dep.ProjectID == "" {
+			continue
+		}
+		add(projectKey{parent.environment, parent.ecosystem, dep.Provider, dep.ProjectID}, dep.ReleaseID)
+	}
+	return requests
 }

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/version"
 )
@@ -49,7 +48,7 @@ func decodeSpongeDescriptor(
 func spongePluginView(
 	metadata *fileschema.FileSpongePluginsIdentifier,
 	plugin fileschema.FileSpongePluginMetadata,
-) (*packageView, error) {
+) (*decodedModule, error) {
 	pluginVersion := strings.TrimSpace(plugin.Version)
 	if pluginVersion == "" {
 		pluginVersion = strings.TrimSpace(metadata.Global.Version)
@@ -61,7 +60,7 @@ func spongePluginView(
 		pluginVersion == "" {
 		return nil, nil
 	}
-	view := packageView{
+	view := decodedModule{
 		Module: catalog.DescriptorModule{
 			ID:             plugin.ID,
 			Version:        version.Version(pluginVersion),
@@ -154,7 +153,7 @@ func spongeDependencies(
 		dependencies = append(dependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
-					Name:     input.ToProjectName(id),
+					Name:     catalog.Name(id),
 					Provider: catalog.ProviderUnknown,
 				},
 				Ecosystem: catalog.EcosystemSponge,

@@ -1,6 +1,8 @@
 package resolve
 
 import (
+	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -46,7 +48,6 @@ func testRequest(selector versionpkg.Version, pattern string) projectRequest {
 			project:     "demo",
 		},
 		display: "demo",
-		origin:  originManifest,
 		requirements: []document.RequirementBinding{{
 			Reference:   "modrinth:demo",
 			Requirement: document.Requirement{Selector: selector, FilePattern: pattern},
@@ -67,7 +68,6 @@ func TestDecideCandidate(t *testing.T) {
 		want       bool
 		wantKind   string
 		wantDetail string
-		wantErr    bool
 	}{
 		{
 			name:      "stable accepts a release",
@@ -146,20 +146,19 @@ func TestDecideCandidate(t *testing.T) {
 		{
 			name:      "dependency request rejects a non-primary file",
 			candidate: unprimary,
-			request:   projectRequest{origin: originDependency},
+			request:   projectRequest{},
 			wantKind:  "not-primary-file",
 		},
 		{
 			name:      "release hint does not reject",
 			candidate: release,
-			request:   projectRequest{origin: originDependency, releaseHints: []releaseHint{{releaseID: "r9"}}},
+			request:   projectRequest{releaseHints: []string{"r9"}},
 			want:      true,
 		},
 		{
 			name:      "disabled requirement does not constrain",
 			candidate: release,
 			request: projectRequest{
-				origin: originManifest,
 				requirements: []document.RequirementBinding{{
 					Reference:   "modrinth:demo",
 					Requirement: document.Requirement{Selector: "9.9.9", State: document.RequirementDisabled},
@@ -176,38 +175,34 @@ func TestDecideCandidate(t *testing.T) {
 			request:   testRequest(versionpkg.Stable, ""),
 			wantKind:  "not-a-release",
 		},
-		{
-			name:      "invalid file pattern is an error",
-			candidate: release,
-			request:   testRequest(versionpkg.Any, "["),
-			wantErr:   true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := decideCandidate(tt.candidate, tt.request)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("decideCandidate() error = nil, want an error")
-				}
-				return
+			got := decideCandidate(tt.candidate, tt.request)
+			if (got == nil) != tt.want {
+				t.Fatalf("decideCandidate() rejection = %v, want eligible %v", got, tt.want)
 			}
-			if err != nil {
-				t.Fatalf("decideCandidate() error = %v", err)
-			}
-			if got.eligible != tt.want {
-				t.Fatalf("decideCandidate() eligible = %v, want %v", got.eligible, tt.want)
-			}
-			if tt.wantKind != "" && got.rejection == nil {
+			if tt.wantKind != "" && got == nil {
 				t.Fatalf("decideCandidate() rejection = nil, want %q", tt.wantKind)
 			}
-			if tt.wantKind != "" && got.rejection.Kind() != tt.wantKind {
-				t.Errorf("decideCandidate() kind = %q, want %q", got.rejection.Kind(), tt.wantKind)
+			if tt.wantKind != "" && got.Kind() != tt.wantKind {
+				t.Errorf("decideCandidate() kind = %q, want %q", got.Kind(), tt.wantKind)
 			}
-			if tt.wantDetail != "" && got.rejection.Describe() != tt.wantDetail {
-				t.Errorf("decideCandidate() detail = %q, want %q", got.rejection.Describe(), tt.wantDetail)
+			if tt.wantDetail != "" && got.Describe() != tt.wantDetail {
+				t.Errorf("decideCandidate() detail = %q, want %q", got.Describe(), tt.wantDetail)
 			}
 		})
+	}
+}
+
+func TestPackagesInvalidFilePattern(t *testing.T) {
+	request := PackagesRequest{Manifest: &document.Manifest{Server: document.ManifestServer{
+		Packages: map[catalog.Ecosystem]map[string]document.Requirement{
+			catalog.EcosystemFabric: {"modrinth:demo": {FilePattern: "["}},
+		},
+	}}}
+	if _, _, err := Packages(request); !errors.Is(err, filepath.ErrBadPattern) {
+		t.Fatalf("invalid pattern: %v", err)
 	}
 }
 
@@ -273,10 +268,8 @@ func TestPreferReleaseBuildsForAny(t *testing.T) {
 	}
 }
 
-// TestOrderCandidatesLockedBetaStillYieldsToRelease documents the current
-// behavior: the locked build moves first, then the `any` release preference
-// can move an older release ahead of it. The upgrade path must not inherit
-// this as an accidental downgrade.
+// The any selector prefers releases without excluding the locked prerelease
+// as a fallback if the release fails descriptor validation.
 func TestOrderCandidatesLockedBetaStillYieldsToRelease(t *testing.T) {
 	beta := testCandidate("1.2.0", "r2", "f2", "demo-1.2.0-beta.jar", time.Unix(2, 0), upstream.ReleaseChannelBeta, true)
 	release := testCandidate("1.0.0", "r1", "f1", "demo-1.0.0.jar", time.Unix(1, 0), upstream.ReleaseChannelRelease, true)
@@ -297,8 +290,8 @@ func TestOrderCandidatesLockedBetaStillYieldsToRelease(t *testing.T) {
 		request.requirements,
 		nil,
 	)
-	if got[0].ReleaseID != "r1" {
-		t.Fatalf("ordered candidates [0] = %q, want the older release under current behavior", got[0].ReleaseID)
+	if got[0].ReleaseID != "r1" || got[1].ReleaseID != "r2" {
+		t.Fatalf("ordered candidates = %+v, want release followed by the locked beta", got)
 	}
 }
 
@@ -309,67 +302,9 @@ func TestPreferReleaseHints(t *testing.T) {
 	got := preferCandidates(
 		[]upstream.Candidate{newer, older},
 		nil,
-		[]releaseHint{{releaseID: "r1"}},
+		[]string{"r1"},
 	)
 	if got[0].ReleaseID != "r1" {
 		t.Fatalf("preferCandidates()[0] = %q, want the hinted release", got[0].ReleaseID)
-	}
-}
-
-func TestMetadataConflict(t *testing.T) {
-	request := testRequest(versionpkg.Any, "")
-	candidate := testCandidate("2.0.0", "r2", "f2", "demo-2.0.0.jar", time.Unix(2, 0), upstream.ReleaseChannelRelease, true)
-	candidate.Dependencies = []upstream.ProjectDependency{{
-		Provider:  catalog.ProviderModrinth,
-		ProjectID: "target",
-		ReleaseID: "r1",
-		Role:      catalog.DependencyIncompatible,
-	}}
-	selected := document.Package{
-		Environment: serverpkg.EnvironmentServer,
-		Ecosystem:   catalog.EcosystemFabric,
-		Artifact: catalog.Artifact{
-			Provider:  catalog.ProviderModrinth,
-			ProjectID: "target",
-			ReleaseID: "r1",
-			Filename:  "target.jar",
-		},
-	}
-	chosen := map[projectKey]document.Package{{
-		environment: serverpkg.EnvironmentServer,
-		ecosystem:   catalog.EcosystemFabric,
-		provider:    catalog.ProviderModrinth,
-		project:     "target",
-	}: selected}
-
-	if detail, conflicting := metadataConflict(candidate, request, chosen, nil); !conflicting || detail != "modrinth:target@r1" {
-		t.Fatalf("metadataConflict() = %q, %v, want the selected release conflict", detail, conflicting)
-	}
-
-	selected.ReleaseID = "r0"
-	chosen[projectKey{
-		environment: serverpkg.EnvironmentServer,
-		ecosystem:   catalog.EcosystemFabric,
-		provider:    catalog.ProviderModrinth,
-		project:     "target",
-	}] = selected
-	if _, conflicting := metadataConflict(candidate, request, chosen, nil); conflicting {
-		t.Fatal("metadataConflict() reported a conflict against a different release")
-	}
-
-	chosen = map[projectKey]document.Package{}
-	conflicts := map[projectKey][]upstream.ProjectDependency{{
-		environment: serverpkg.EnvironmentServer,
-		ecosystem:   catalog.EcosystemFabric,
-		provider:    catalog.ProviderModrinth,
-		project:     "source",
-	}: {{
-		Provider:  catalog.ProviderModrinth,
-		ProjectID: "demo",
-		ReleaseID: "r2",
-		Role:      catalog.DependencyConflict,
-	}}}
-	if detail, conflicting := metadataConflict(candidate, request, chosen, conflicts); !conflicting || detail != "modrinth:demo@r2" {
-		t.Fatalf("metadataConflict() reverse = %q, %v, want the selected package conflict", detail, conflicting)
 	}
 }

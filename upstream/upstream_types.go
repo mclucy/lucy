@@ -53,6 +53,10 @@ type SearchResponse struct {
 // ErrProjectNotFound marks a clean miss. Transport and decoding errors stay distinct.
 var ErrProjectNotFound = errors.New("project not found")
 
+// ErrNoCompatibleBuilds marks a successful catalogue lookup with no usable
+// candidate for the requested Minecraft version and loader.
+var ErrNoCompatibleBuilds = errors.New("no compatible builds")
+
 // Info describes the project a provider resolved, not the spelling that requested it.
 type Info struct {
 	catalog.Project

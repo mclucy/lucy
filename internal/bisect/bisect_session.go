@@ -329,8 +329,8 @@ func syncWarnings(result *install.Result) []string {
 		)
 	}
 	for _, warning := range result.Warnings {
-		if warning != "" {
-			warnings = append(warnings, warning)
+		if message := warning.Error(); message != "" {
+			warnings = append(warnings, message)
 		}
 	}
 	return warnings

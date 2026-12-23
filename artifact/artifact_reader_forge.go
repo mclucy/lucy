@@ -5,7 +5,6 @@ import (
 	"cmp"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/internal/fsutil"
 	"github.com/mclucy/lucy/version"
@@ -231,27 +230,24 @@ func forgeDecodedDescriptor(
 			return nil, err
 		}
 		module.Dependencies = dependencies
-		var decoded decodedModule = moduleOnly{Module: module}
+		decoded := decodedModule{Module: module}
 		if view == packageDescriptors {
-			decoded = packageView{
-				Module: module,
-				Metadata: catalog.Metadata{
-					Title:       mod.DisplayName,
-					Description: mod.Description,
-					Authors:     trimmedPersons(mod.Authors),
-					License:     descriptor.Identifier.License,
-					URLs: []catalog.URL{
-						{Name: "URL", Type: catalog.URLHome, URL: mod.DisplayURL},
-						{
-							Name: "Issue Tracker",
-							Type: catalog.URLIssues,
-							URL:  descriptor.Identifier.IssueTrackerURL,
-						},
+			decoded.Metadata = catalog.Metadata{
+				Title:       mod.DisplayName,
+				Description: mod.Description,
+				Authors:     trimmedPersons(mod.Authors),
+				License:     descriptor.Identifier.License,
+				URLs: []catalog.URL{
+					{Name: "URL", Type: catalog.URLHome, URL: mod.DisplayURL},
+					{
+						Name: "Issue Tracker",
+						Type: catalog.URLIssues,
+						URL:  descriptor.Identifier.IssueTrackerURL,
 					},
 				},
-				Dependencies: append(packageDependencies, extras...),
-				Skip:         spec.loaderID == mod.ModID,
 			}
+			decoded.Dependencies = append(packageDependencies, extras...)
+			decoded.Skip = spec.loaderID == mod.ModID
 		}
 		modules = append(modules, decoded)
 	}
@@ -312,7 +308,7 @@ func forgeDependencies(
 		packageDependencies = append(packageDependencies, catalog.Dependency{
 			Ref: catalog.VersionedRef{
 				Ref: catalog.Ref{
-					Name:     input.ToProjectName(dep.ModID),
+					Name:     catalog.Name(dep.ModID),
 					Provider: catalog.ProviderUnknown,
 				},
 				Ecosystem: ecosystem,
@@ -327,7 +323,7 @@ func forgeDependencies(
 
 func isLoaderDependencyID(id string) bool {
 	switch id {
-	case "neoforge", "forge", "minecraft", "java":
+	case "neoforge", "minecraft", "java":
 		return true
 	default:
 		return false

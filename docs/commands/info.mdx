@@ -13,7 +13,7 @@ Use a package reference or a local `.jar`, `.pyz`, or `.mcdr` file. You can run 
 
 If you only know the title, use [`lucy search`](/commands/search) and copy the full `source:project` reference into `lucy info`.
 
-Builds are shown as the source reports them. Use `--json` to inspect the complete build history.
+Builds are shown as the source reports them. Use `--json` to inspect the complete build history. The source's dependency list can differ from the requirements the loader reads inside a particular file.
 
 Local files are inspected regardless of upstream matches. The optional upstream lookup uses the network. Archives containing several packages show each one separately.
 
