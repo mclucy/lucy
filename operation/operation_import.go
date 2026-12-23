@@ -22,6 +22,7 @@ import (
 	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/install"
 	"github.com/mclucy/lucy/internal/importpack"
+	"github.com/mclucy/lucy/internal/javaproperties"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	"github.com/mclucy/lucy/receipt"
 	serverpkg "github.com/mclucy/lucy/server"
@@ -257,13 +258,6 @@ func (s *Service) importSource(
 	}
 	defer releaseSource()
 	source := opts.Source.String()
-	if remote, ok := opts.Source.(URL); ok {
-		request, err := archiveDownload(remote, opts.SHA256)
-		if err != nil {
-			return nil, err
-		}
-		source = request.Source
-	}
 	if downloadPhase != install.PhaseNone {
 		opts.Trace.ReportPhase(install.PhaseInfo{
 			Name:    downloadPhase,
@@ -1508,18 +1502,13 @@ func importPropertyValues(file string, keys ...string) (map[string]string, error
 	if err != nil {
 		return nil, err
 	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] == '#' || line[0] == '!' {
-			continue
-		}
-		name, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		name = strings.TrimSpace(name)
-		if slices.Contains(keys, name) {
-			values[name] = strings.TrimSpace(value)
+	properties, err := javaproperties.Parse(string(data))
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if value, ok := properties[key]; ok {
+			values[key] = strings.TrimSpace(value)
 		}
 	}
 	return values, nil

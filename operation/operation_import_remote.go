@@ -51,7 +51,18 @@ func (Pack) isImportSource() {}
 
 func (s Local) String() string { return s.Path }
 
-func (s URL) String() string { return s.URL }
+// String omits user information, signed query parameters and fragments.
+func (s URL) String() string {
+	parsed, err := url.Parse(s.URL)
+	if err != nil {
+		return "invalid archive URL"
+	}
+	return archiveLabel(parsed)
+}
+
+func archiveLabel(parsed *url.URL) string {
+	return parsed.Scheme + "://" + parsed.Host + parsed.EscapedPath()
+}
 
 func (s Pack) String() string {
 	label := string(s.Provider) + ":" + s.Project
@@ -358,17 +369,14 @@ func archiveDownload(source URL, sha256 string) (importDownload, error) {
 		)
 	}
 	if parsed.Host == "" {
-		return importDownload{}, fmt.Errorf("import URL has no host: %s", source.URL)
+		return importDownload{}, fmt.Errorf("import URL has no host: %s", archiveLabel(parsed))
 	}
 	filename := path.Base(parsed.Path)
 	if filename == "" || filename == "." || filename == "/" {
 		filename = "import-source"
 	}
-	// A signed URL carries its token in the query, so errors name only the
-	// address a reader can act on. The request keeps the full URL.
-	label := parsed.Scheme + "://" + parsed.Host + parsed.Path
 	return importDownload{
-		Source:   label,
+		Source:   archiveLabel(parsed),
 		URL:      source.URL,
 		Filename: filename,
 		Direct:   true,
