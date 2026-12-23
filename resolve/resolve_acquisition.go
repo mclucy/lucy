@@ -1,11 +1,78 @@
 package resolve
 
 import (
+	"context"
 	"encoding/binary"
+	"slices"
 
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/upstream"
 )
+
+func (p ModuleProblem) acquirable() bool {
+	return len(p.Missing) != 0 || len(p.bundled) != 0
+}
+
+// This is only a filter. A declared alias or bundled identity can disappear
+// from the effective graph, so the projected binding must still prove supply.
+func (s *packageSearch) declaresNeeded(r projectRequest, modules []catalog.DescriptorModule) bool {
+	for _, m := range modules {
+		for _, id := range moduleIdentities(m) {
+			key := s.request.Target.ModuleIdentity(r.key.environment, m.Ecosystem, id)
+			for _, problem := range r.missing {
+				for _, ids := range [][]string{problem.Missing, problem.bundled} {
+					for _, needed := range ids {
+						if key == s.request.Target.ModuleIdentity(r.parent.environment, r.parent.ecosystem, needed) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// A bundle can hide demand for a previously installed file. Try the exact
+// pin before accepting that substitution, without listing other builds.
+func (s *packageSearch) retain(ctx context.Context, graph projectedGraph) (*searchFailure, bool) {
+	if !slices.ContainsFunc(graph.packages, func(p document.Package) bool {
+		return slices.ContainsFunc(p.Modules, func(m catalog.DescriptorModule) bool { return m.NestedPath != "" })
+	}) {
+		return nil, false
+	}
+	choices := &alternatives{}
+	for i := range graph.packages {
+		parent := packageKey(&graph.packages[i])
+		for _, key := range s.locked[parent] {
+			prior := s.previous.byProject[key]
+			if s.chosen[key] != nil || prior.Root() {
+				continue
+			}
+			pin, ok := LockedCandidate(prior)
+			if !ok {
+				continue
+			}
+			analysis := s.prefetch.analyze(ctx, pin, key.ecosystem)
+			if analysis.fatal != nil || analysis.descriptor != nil || len(analysis.modules) == 0 {
+				continue
+			}
+			pin.Hashes, pin.Modules = analysis.hashes, analysis.modules
+			r := projectRequest{key: key, parent: parent}
+			claims, failure := s.place(r, pin)
+			if failure != nil {
+				continue
+			}
+			failure = s.trySupplier(ctx, r, pin, choices)
+			s.remove(key, claims)
+			if failure == nil || failure.aborted {
+				return failure, true
+			}
+		}
+	}
+	return nil, false
+}
 
 // Acquisition order is irrelevant after all pending requests have been checked.
 // Keep this evidence within one search. Blockers belong to a particular descent

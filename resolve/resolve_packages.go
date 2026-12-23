@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 
 	"github.com/mclucy/lucy/catalog"
@@ -62,13 +63,6 @@ func indexLock(previous []document.Package) (lockIndex, error) {
 	return index, nil
 }
 
-func (l lockIndex) pin(r projectRequest) *document.Package {
-	if r.origin == originManifest {
-		return r.previous
-	}
-	return l.byProject[r.key]
-}
-
 // LockedCandidate reconstructs a locked artifact and its recorded metadata
 // for a resolution that keeps the same runtime target.
 func LockedCandidate(p *document.Package) (upstream.Candidate, bool) {
@@ -98,7 +92,7 @@ func appendLockedCandidate(
 	}) {
 		return list
 	}
-	return append(list, locked)
+	return append(slices.Clip(list), locked)
 }
 
 // repeatsTriedPin reports whether candidate repeats the locked artifact the pin
@@ -137,6 +131,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	}
 	var requests []projectRequest
 	appendRequest := func(environment serverpkg.Environment, ecosystem catalog.Ecosystem, ref string, r document.Requirement) error {
+		if r.State == document.RequirementEnabled && r.FilePattern != "" {
+			if _, err := filepath.Match(r.FilePattern, ""); err != nil {
+				return fmt.Errorf("%s: invalid file pattern %q: %w", ref, r.FilePattern, err)
+			}
+		}
 		provider, project, err := document.ParseReference(ref)
 		if err != nil {
 			return err
@@ -151,16 +150,12 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		} else {
 			pin = previous.byProject[key]
 		}
-		var lookup catalog.Name
 		if pin == nil && r.State == document.RequirementEnabled {
-			lookup = catalog.Name(project)
 			key.project = ""
 		}
 		requests = append(requests, projectRequest{
 			key:      key,
-			lookup:   lookup,
 			display:  project,
-			origin:   originManifest,
 			previous: pin,
 			requirements: []document.RequirementBinding{
 				{
@@ -202,10 +197,11 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		cache = NewAnalysisCache()
 	}
 	cache.SeedPrevious(request.Previous, request.PreviousTarget, target)
-	prefetch := newPrefetcher(ctx, request, cache, request.Listings)
+	prefetch := newPrefetcher(ctx, request, cache)
 	defer prefetch.close()
 	s := packageSearch{
 		request:    request,
+		rules:      newModuleRules(target),
 		previous:   previous,
 		prefetch:   prefetch,
 		candidates: make(map[projectKey][]upstream.Candidate),
@@ -218,16 +214,14 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		s.locked = previous.lockedEdges(request.Previous, target)
 	}
 	logger.Info("resolve: resolving package requirements", "requests", len(requests))
-	prefetch.prefetchRequests(requests, previous, request.PinPolicy)
+	prefetch.prefetchRequests(requests, request.PinPolicy)
 	// Resolve the active references before any branch can merge a spelling
 	// into a dependency or use a pin belonging to another project.
 	for i := range requests {
 		r := &requests[i]
-		if r.lookup == "" {
+		if r.key.project != "" {
+			s.ledger.noteDisplay(r.key, r.display)
 			continue
-		}
-		if request.Candidates == nil {
-			return nil, nil, errors.New("resolution requires a candidate source")
 		}
 		key := r.listingKey()
 		list, err := prefetch.list(ctx, key)
@@ -239,11 +233,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			return nil, nil, fmt.Errorf("%s:%s: %w", key.provider, r.display, err)
 		}
 		if id == "" {
-			s.ledger.record(r.key, r.display, "", RejectedEmpty{})
+			s.ledger.noteDisplay(r.key, r.display)
+			s.ledger.record(r.key, "", RejectedEmpty{})
 			s.ledger.markFailed(r.key)
 			return nil, nil, s.ledger.summary(target.Minecraft, nil)
 		}
-		r.key.project, r.lookup = id, ""
+		r.key.project = id
+		s.ledger.noteDisplay(r.key, r.display)
 		r.previous = previous.byProject[r.key]
 		if _, cached := s.candidates[r.key]; !cached {
 			s.cacheListing(*r, list, r.previous)
@@ -262,8 +258,16 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if failure != nil && (failure.aborted || failure.unavailable != nil || s.settled == nil) {
-		return nil, nil, s.failure(failure)
+	if failure != nil {
+		_, limited := errors.AsType[*SearchLimitError](failure.cause)
+		if s.settled == nil || (failure.aborted && !limited) {
+			return nil, nil, s.failure(failure)
+		}
+		if limited || failure.unavailable != nil {
+			s.warnings = append(s.warnings, fmt.Errorf(
+				"search for a compatible selection was incomplete: %w", cmp.Or(failure.unavailable, failure.cause),
+			))
+		}
 	}
 	out := s.settled
 	for i := range out {
@@ -271,6 +275,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Name, b.Name))
 		})
 		s.reportChange(&out[i])
+		p := &out[i]
+		if p.Knowledge&upstream.KnowledgeCompatibilityUnknown != 0 &&
+			(p.Provider == catalog.ProviderSpiget || p.Provider == catalog.ProviderHangar) {
+			s.warnings = append(s.warnings, fmt.Errorf(
+				"%s: no compatibility data for Minecraft %s", p.Filename, target.Minecraft,
+			))
+		}
 	}
 	logger.Info(
 		"resolve: selected packages",
@@ -289,7 +300,7 @@ func (s *packageSearch) cacheListing(
 	}
 	list = orderCandidates(list, prior)
 	s.candidates[r.key] = list
-	s.ledger.setCandidates(r.key, r.display, len(list))
+	s.ledger.setCandidates(r.key, len(list))
 	return list
 }
 
@@ -301,13 +312,7 @@ func (s *packageSearch) listCandidates(
 	if list, ok := s.candidates[r.key]; ok {
 		return list, nil
 	}
-	var list []upstream.Candidate
-	var err error
-	if s.request.Candidates == nil {
-		err = errors.New("resolution requires a candidate source")
-	} else {
-		list, err = s.prefetch.list(ctx, r.key)
-	}
+	list, err := s.prefetch.list(ctx, r.key)
 	if err != nil {
 		// An eligible pin can still succeed. If it fails, the listing was
 		// unavailable, not proof that the catalogue has no other build.
@@ -316,7 +321,7 @@ func (s *packageSearch) listCandidates(
 			return nil, err
 		}
 		locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
-		s.ledger.setCandidates(r.key, r.display, 1)
+		s.ledger.setCandidates(r.key, 1)
 		return []upstream.Candidate{locked}, err
 	}
 	id, err := upstream.CandidateProjectID(r.key.provider, list)

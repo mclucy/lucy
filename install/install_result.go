@@ -1,12 +1,10 @@
 package install
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"path/filepath"
 	"slices"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
@@ -281,87 +279,105 @@ func serverChange(before, after *document.Lock) ServerChange {
 }
 
 type packageView struct {
-	pin        *document.Package
-	requiredBy []string
-	name       string
-	direct     bool
-	version    versionpkg.Version
-	releaseID  string
-	fileID     string
-	dialect    versionpkg.Dialect
+	pin       *document.Package
+	name      string
+	reference string
 }
 
 func packageChanges(before, after *document.Lock, d *document.Manifest) []PackageChange {
-	declared := map[requirementKey]document.Requirement{}
+	var declared map[requirementKey]document.Requirement
 	if d != nil {
 		declared = declaredRequirements(d)
 	}
 	multiple := multiFileProjects(before, after)
-	oldPackages := packageViews(before, declared, multiple, false)
-	newPackages := packageViews(after, declared, multiple, true)
-	changes := make([]PackageChange, 0, len(oldPackages)+len(newPackages))
-	for id, current := range newPackages {
-		previous, existed := oldPackages[id]
-		change := PackageChange{
-			Reference:  declaredReference(current.pin, declared),
-			Provider:   current.pin.Provider,
-			ProjectID:  current.pin.ProjectID,
-			Name:       current.name,
-			Change:     Added{},
-			Direct:     current.direct,
-			RequiredBy: current.requiredBy,
-			Version:    current.version,
-			ReleaseID:  current.releaseID,
+	key := func(p *document.Package) packageIdentity {
+		id := lockedPackageKey(p)
+		if id.projectID == "" || multiple[id] {
+			id.filename = p.Filename
 		}
-		if existed {
-			switch {
-			case previous.version == current.version:
-				if previous.releaseID == current.releaseID && previous.fileID == current.fileID {
-					continue
-				}
-				change.Change = Rebuilt{Previous: previous.version, PreviousReleaseID: previous.releaseID}
-			default:
-				comparison, canCompare := comparePackageVersions(previous, current)
-				switch {
-				case !canCompare:
-					change.Change = Changed{Previous: previous.version}
-				case comparison < 0:
-					change.Change = Upgraded{Previous: previous.version}
-				case comparison > 0:
-					change.Change = Downgraded{Previous: previous.version}
-				default:
-					change.Change = Changed{Previous: previous.version}
-				}
-			}
-		}
-		changes = append(changes, change)
+		return id
 	}
-	for id, previous := range oldPackages {
-		if _, still := newPackages[id]; still {
+	oldPackages := packageViews(before, declared)
+	newPackages := packageViews(after, declared)
+	unmatched := make(map[packageIdentity]*document.Package, len(oldPackages))
+	for _, previous := range oldPackages {
+		unmatched[key(previous.pin)] = previous.pin
+	}
+	var dependents dependentIndex
+	changes := []PackageChange{}
+	for _, current := range newPackages {
+		p := current.pin
+		id := key(p)
+		kind := packageDelta(unmatched[id], p)
+		delete(unmatched, id)
+		if kind == nil {
 			continue
 		}
 		change := PackageChange{
-			Provider:  previous.pin.Provider,
-			ProjectID: previous.pin.ProjectID,
-			Name:      previous.name,
-			Change:    Removed{},
-			Direct:    previous.direct,
-			Version:   previous.version,
+			Reference: current.reference,
+			Provider:  p.Provider,
+			ProjectID: p.ProjectID,
+			Name:      current.name,
+			Change:    kind,
+			Direct:    len(p.Requirements()) != 0,
+			Version:   p.Version,
+			ReleaseID: p.ReleaseID,
 		}
-		if reference := enabledReference(previous.pin); reference != "" {
-			change.Reference = reference
-			change.Direct = true
+		if p.Demand() == document.DependencyRequired {
+			if dependents == nil {
+				dependents = indexDependents(after.Packages)
+			}
+			change.RequiredBy = dependents.requiredBy(p, newPackages)
 		}
 		changes = append(changes, change)
 	}
-	sort.SliceStable(changes, func(i, j int) bool {
-		a, b := &changes[i], &changes[j]
-		if a.Direct != b.Direct {
-			return a.Direct
+	for _, previous := range oldPackages {
+		p := previous.pin
+		if unmatched[key(p)] == nil {
+			continue
 		}
-		return a.Name < b.Name
+		changes = append(changes, PackageChange{
+			Reference: depgraph.PackageReference(p),
+			Provider:  p.Provider,
+			ProjectID: p.ProjectID,
+			Name:      previous.name,
+			Change:    Removed{},
+			Direct:    len(p.Requirements()) != 0,
+			Version:   p.Version,
+		})
+	}
+	slices.SortStableFunc(changes, func(a, b PackageChange) int {
+		switch {
+		case a.Direct == b.Direct:
+			return cmp.Compare(a.Name, b.Name)
+		case a.Direct:
+			return -1
+		default:
+			return 1
+		}
 	})
 	return changes
+}
+
+func packageDelta(previous, current *document.Package) Change {
+	if previous == nil {
+		return Added{}
+	}
+	if previous.Version == current.Version {
+		if previous.ReleaseID == current.ReleaseID && previous.FileID == current.FileID {
+			return nil
+		}
+		return Rebuilt{Previous: previous.Version, PreviousReleaseID: previous.ReleaseID}
+	}
+	comparison, ok := comparePackageVersions(previous, current)
+	switch {
+	case ok && comparison < 0:
+		return Upgraded{Previous: previous.Version}
+	case ok && comparison > 0:
+		return Downgraded{Previous: previous.Version}
+	default:
+		return Changed{Previous: previous.Version}
+	}
 }
 
 type packageIdentity struct {
@@ -405,87 +421,43 @@ func multiFileProjects(locks ...*document.Lock) map[packageIdentity]bool {
 func packageViews(
 	doc *document.Lock,
 	declared map[requirementKey]document.Requirement,
-	multiple map[packageIdentity]bool,
-	includeDependents bool,
-) map[packageIdentity]packageView {
+) []packageView {
 	if doc == nil {
 		return nil
 	}
-	key := func(p *document.Package) packageIdentity {
-		id := lockedPackageKey(p)
-		if id.projectID == "" || multiple[id] {
-			id.filename = p.Filename
-		}
-		return id
-	}
 	// Even an optional binding identifies the module to display for a pin.
-	names := make([]string, len(doc.Packages))
+	views := make([]packageView, len(doc.Packages))
 	for source, target := range depgraph.Bindings(doc.Packages) {
 		if source.Package == target.Package {
 			continue
 		}
-		names[target.Package] = doc.Packages[target.Package].Modules[target.Module].ID
+		views[target.Package].name = doc.Packages[target.Package].Modules[target.Module].ID
 	}
-	views := make(map[packageIdentity]packageView, len(doc.Packages))
 	for i := range doc.Packages {
 		p := &doc.Packages[i]
-		reference := declaredReference(p, declared)
-		if reference == "" {
-			reference = enabledReference(p)
-		}
-		if reference != "" {
-			names[i] = referenceName(reference)
-		} else if names[i] == "" {
-			names[i] = p.ProjectID
-			if names[i] == "" {
-				names[i] = strings.TrimSuffix(p.Filename, filepath.Ext(p.Filename))
-			}
-		}
-		direct := reference != ""
-		if len(declared) == 0 {
-			direct = len(p.Requirements()) > 0
-		}
-		views[key(p)] = packageView{
-			pin:       p,
-			name:      names[i],
-			direct:    direct,
-			version:   p.Version,
-			releaseID: p.ReleaseID,
-			fileID:    p.FileID,
-			dialect:   packageVersionDialect(p),
-		}
-	}
-	if !includeDependents {
-		return views
-	}
-	for source, target := range depgraph.RequiredBindings(doc.Packages) {
-		if source.Package == target.Package {
-			continue
-		}
-		id := key(&doc.Packages[target.Package])
-		view := views[id]
-		name := names[source.Package]
-		if i, found := slices.BinarySearch(view.requiredBy, name); !found {
-			view.requiredBy = slices.Insert(view.requiredBy, i, name)
-			views[id] = view
-		}
+		view := &views[i]
+		view.pin = p
+		view.reference = declaredReference(p, declared)
+		view.name = depgraph.PackageName(p, view.reference, view.name)
 	}
 	return views
 }
 
-// enabledReference returns the reference a package records for itself. A
-// package the current manifest no longer names, such as one being removed,
-// still carries the requirement that declared it.
-func enabledReference(p *document.Package) string {
-	for _, binding := range p.Requirements() {
-		if binding.State == document.RequirementEnabled {
-			return binding.Reference
+// The lock records the effective required projects, including the selected
+// alternative of a dependency group. Optional and load-order bindings only
+// identify modules, never dependents.
+func (index dependentIndex) requiredBy(p *document.Package, views []packageView) []string {
+	var names []string
+	for _, source := range p.Dependents() {
+		for _, parent := range index.parents(p, source) {
+			view := &views[parent]
+			if view.pin != p && view.pin.Enabled() {
+				names = append(names, view.name)
+			}
 		}
 	}
-	if len(p.Requirements()) > 0 {
-		return p.Requirements()[0].Reference
-	}
-	return ""
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func declaredReference(p *document.Package, declared map[requirementKey]document.Requirement) string {
@@ -495,14 +467,6 @@ func declaredReference(p *document.Package, declared map[requirementKey]document
 		}
 	}
 	return ""
-}
-
-func referenceName(reference string) string {
-	_, project, err := document.ParseReference(reference)
-	if err != nil {
-		return reference
-	}
-	return project
 }
 
 func countDeclared(d *document.Manifest) int {
@@ -536,19 +500,19 @@ func packageVersionDialect(p *document.Package) versionpkg.Dialect {
 	return p.Ecosystem.VersionDialect()
 }
 
-func comparePackageVersions(previous, current packageView) (int, bool) {
-	dialect := current.dialect
+func comparePackageVersions(previous, current *document.Package) (int, bool) {
+	dialect := packageVersionDialect(current)
 	if !dialect.Valid() {
-		dialect = previous.dialect
+		dialect = packageVersionDialect(previous)
 	}
 	if !dialect.Valid() {
 		return 0, false
 	}
-	before, err := versionpkg.ParseVersion(previous.version, dialect)
+	before, err := versionpkg.ParseVersion(previous.Version, dialect)
 	if err != nil {
 		return 0, false
 	}
-	after, err := versionpkg.ParseVersion(current.version, dialect)
+	after, err := versionpkg.ParseVersion(current.Version, dialect)
 	if err != nil {
 		return 0, false
 	}

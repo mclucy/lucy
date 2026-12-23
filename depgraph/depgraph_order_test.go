@@ -15,44 +15,32 @@ func TestOrderedArtifacts(t *testing.T) {
 		environment = server.EnvironmentServer
 		ecosystem   = catalog.EcosystemFabric
 	)
-	artifact := func(id string) *ArtifactNode {
-		return &ArtifactNode{
+	pin := func(id, dependency string) document.Package {
+		module := catalog.DescriptorModule{ID: id}
+		if dependency != "" {
+			module.Dependencies = []catalog.DescriptorDependency{{
+				ID:        dependency,
+				Role:      catalog.DependencyRequired,
+				Provider:  catalog.ProviderModrinth,
+				ProjectID: dependency,
+				ModuleID:  dependency,
+			}}
+		}
+		return document.Package{
 			Provider:    catalog.ProviderModrinth,
 			ProjectID:   id,
 			Environment: environment,
 			Ecosystem:   ecosystem,
+			Modules:     []catalog.DescriptorModule{module},
 		}
-	}
-	link := func(parent, child Node) {
-		switch parent := parent.(type) {
-		case *ArtifactNode:
-			parent.Children = append(parent.Children, child)
-		case *ModuleNode:
-			parent.Children = append(parent.Children, child)
-		}
-		switch child := child.(type) {
-		case *ArtifactNode:
-			child.Parents = append(child.Parents, parent)
-		case *ModuleNode:
-			child.Parents = append(child.Parents, parent)
-		}
-	}
-	buildGraph := func(nodes ...Node) *Graph {
-		built := &Graph{Nodes: make(map[string]Node, len(nodes))}
-		for _, node := range nodes {
-			built.Nodes[node.Key()] = node
-		}
-		return built
 	}
 	ids := func(nodes []*ArtifactNode) []string {
 		ids := make([]string, 0, len(nodes))
 		for _, node := range nodes {
-			ids = append(ids, node.Identifier())
+			ids = append(ids, node.Coordinate())
 		}
 		return ids
 	}
-	// The graph is map-backed, so callers rely on the same order on every call
-	// and on each artifact appearing exactly once.
 	stableArtifacts := func(t *testing.T, graph *Graph) []string {
 		t.Helper()
 		want := ids(graph.OrderedArtifacts())
@@ -125,21 +113,25 @@ func TestOrderedArtifacts(t *testing.T) {
 		}
 	})
 
-	t.Run("direct artifact edge is preserved", func(t *testing.T) {
-		provider := artifact("provider")
-		dependent := artifact("dependent")
-		link(dependent, provider)
-
-		order := stableArtifacts(t, buildGraph(provider, dependent))
-		requireBefore(t, order, provider.Identifier(), dependent.Identifier())
+	t.Run("dependencies of dependencies come first", func(t *testing.T) {
+		graph := Build(&document.Lock{Packages: []document.Package{
+			pin("app", "library"),
+			pin("library", "provider"),
+			pin("provider", ""),
+		}})
+		order := stableArtifacts(t, graph)
+		requireBefore(t, order, "modrinth:provider", "modrinth:library")
+		requireBefore(t, order, "modrinth:library", "modrinth:app")
 	})
 
 	t.Run("cycle still lists every artifact once", func(t *testing.T) {
-		provider := artifact("provider")
-		dependent := artifact("dependent")
-		link(dependent, provider)
-		link(provider, dependent)
-
-		stableArtifacts(t, buildGraph(provider, dependent))
+		graph := Build(&document.Lock{Packages: []document.Package{
+			pin("provider", "dependent"),
+			pin("dependent", "provider"),
+		}})
+		want := []string{"modrinth:dependent", "modrinth:provider"}
+		if got := stableArtifacts(t, graph); !slices.Equal(got, want) {
+			t.Fatalf("OrderedArtifacts() = %v, want %v", got, want)
+		}
 	})
 }

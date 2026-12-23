@@ -21,7 +21,7 @@ func clientOnlyVersions(
 	if target.Product != serverpkg.ProductFabric && target.Product != serverpkg.ProductQuilt {
 		return nil
 	}
-	identities := map[ModuleIdentity][]versionpkg.Version{}
+	var identities map[ModuleIdentity][]versionpkg.Version
 	add := func(
 		environment serverpkg.Environment,
 		module *catalog.DescriptorModule,
@@ -29,6 +29,9 @@ func clientOnlyVersions(
 		for name, versions := range module.ClientOnlyVersions {
 			key := target.ModuleIdentity(environment, module.Ecosystem, name)
 			if key.ID != "" {
+				if identities == nil {
+					identities = make(map[ModuleIdentity][]versionpkg.Version)
+				}
 				identities[key] = append(identities[key], versions...)
 			}
 		}
@@ -63,35 +66,47 @@ func EvaluateModules(
 	packages []document.Package,
 	target Target,
 ) ([]document.Package, []ModuleProblem, error) {
-	return evaluateModules(packages, target, nil)
+	graph, err := newModuleRules(target).evaluate(slices.Clone(packages))
+	return graph.packages, graph.problems, err
 }
 
-func evaluateModules(
-	packages []document.Package,
-	target Target,
-	required [][]int,
-) ([]document.Package, []ModuleProblem, error) {
-	runtime := runtimeModules(target)
-	index, err := buildModuleIndex(packages, target, runtime)
+// The target and its runtime modules stay fixed across search branches.
+type moduleRules struct {
+	target  Target
+	runtime map[string]catalog.DescriptorModule
+}
+
+func newModuleRules(target Target) moduleRules {
+	return moduleRules{target: target, runtime: runtimeModules(target)}
+}
+
+// evaluate owns the package slice, but not the descriptors shared with the
+// original candidates. Only selected modules need writable dependencies.
+func (rules moduleRules) evaluate(packages []document.Package) (projectedGraph, error) {
+	index, err := rules.buildModuleIndex(packages)
 	if err != nil {
-		return nil, nil, err
+		return projectedGraph{}, err
 	}
-	projected := slices.Clone(packages)
+	scope := moduleScope{moduleRules: rules, index: index, packages: packages}
 	for pi := range packages {
-		p := &projected[pi]
+		p := &packages[pi]
 		if !p.Enabled() {
 			continue
+		}
+		// Only implicit selections have provisional parents during search.
+		// Keep an empty graph for them even if all their edges disappear.
+		if scope.required == nil && len(p.Dependents()) != 0 {
+			scope.required = make([][]int, len(packages))
 		}
 		modules := make([]catalog.DescriptorModule, 0, len(p.Modules))
 		for mi := range p.Modules {
 			m := &p.Modules[mi]
-			owner := index[target.ModuleIdentity(p.Environment, m.Ecosystem, m.ID)]
+			owner := index[rules.target.ModuleIdentity(p.Environment, m.Ecosystem, m.ID)]
 			if owner.packageIndex != pi || owner.module != m {
 				continue
 			}
-			selected := *m
-			selected.Dependencies = slices.Clone(m.Dependencies)
-			modules = append(modules, selected)
+			modules = append(modules, *m)
+			modules[len(modules)-1].Dependencies = slices.Clone(m.Dependencies)
 		}
 		if len(modules) < len(p.Modules) {
 			p.ModuleCoverage = document.ModuleCoverageFiltered
@@ -99,18 +114,9 @@ func evaluateModules(
 		p.Modules = modules
 	}
 
-	scope := moduleScope{
-		target:     target,
-		runtime:    runtime,
-		index:      index,
-		clientOnly: clientOnlyVersions(projected, target),
-		packages:   projected,
-		dependents: make([][]catalog.Ref, len(projected)),
-		required:   required,
-	}
-	var problems []ModuleProblem
-	for pi := range projected {
-		p := &projected[pi]
+	scope.clientOnly = clientOnlyVersions(packages, rules.target)
+	for pi := range packages {
+		p := &packages[pi]
 		if !p.Enabled() {
 			continue
 		}
@@ -120,18 +126,25 @@ func evaluateModules(
 			scope.ecosystem = m.Ecosystem
 			scope.dialect = m.VersionDialect
 			scope.fabricSchema = m.FabricSchemaVersion
-			problems = append(problems, scope.checkModuleDependencies(pi, m)...)
+			scope.checkModuleDependencies(pi, m)
 		}
 	}
 	// A provisional demand can enable a disabled root during search. Replace
 	// it only after checking all modules, and only with actual loader edges.
-	for pi, dependents := range scope.dependents {
-		p := &projected[pi]
-		if p.Enabled() && (len(dependents) != 0 || len(p.Dependents()) != 0) {
+	if scope.dependents == nil && scope.required == nil {
+		return scope.projectedGraph, nil
+	}
+	for pi := range packages {
+		p := &packages[pi]
+		var dependents []catalog.Ref
+		if scope.dependents != nil {
+			dependents = scope.dependents[pi]
+		}
+		if len(dependents) != 0 || (len(p.Dependents()) != 0 && p.Enabled()) {
 			p.Binding = document.BindPackage(p.Requirements(), dependents, document.DependencyRequired)
 		}
 	}
-	return projected, problems, nil
+	return scope.projectedGraph, nil
 }
 
 // moduleIdentities lists every identity a module answers: its ID, the
@@ -177,12 +190,10 @@ func (t Target) ModuleIdentityKeys(
 // outranks a nested one; otherwise the higher version wins. It returns 0 when
 // the versions are equal or unparseable.
 func ModuleOrder(a, b catalog.DescriptorModule) int {
-	aNative := a.NestedPath == ""
-	bNative := b.NestedPath == ""
-	if aNative != bNative {
-		if aNative {
-			return 1
-		}
+	switch {
+	case a.NestedPath == "" && b.NestedPath != "":
+		return 1
+	case a.NestedPath != "" && b.NestedPath == "":
 		return -1
 	}
 	aVersion, err := versionpkg.ParseVersion(a.Version, a.VersionDialect)
@@ -202,23 +213,12 @@ func ModuleOrder(a, b catalog.DescriptorModule) int {
 
 // Choose primary declarations before publishing any aliases. A losing
 // bundled variant cannot provide a different name, a version, or a group.
-func buildModuleIndex(
-	packages []document.Package,
-	target Target,
-	runtime map[string]catalog.DescriptorModule,
-) (map[ModuleIdentity]moduleProvider, error) {
+func (rules moduleRules) buildModuleIndex(packages []document.Package) (map[ModuleIdentity]moduleProvider, error) {
+	target := rules.target
 	index := make(map[ModuleIdentity]moduleProvider, len(packages))
 	claim := func(owners map[ModuleIdentity]moduleProvider, key ModuleIdentity, candidate moduleProvider) error {
 		if previous, ok := owners[key]; ok {
-			keep, err := moduleWins(
-				previous,
-				candidate,
-				packages[previous.packageIndex].Filename,
-				packages[candidate.packageIndex].Filename,
-				key.ID,
-				target,
-				runtime,
-			)
+			keep, err := rules.moduleWins(previous, candidate, packages, key.ID)
 			if err != nil || keep {
 				return err
 			}
@@ -351,14 +351,10 @@ func duplicateNativeModule(name, candidate, previous string) error {
 }
 
 // moduleWins reports whether the module already indexed keeps the identity.
-func moduleWins(
-	previous moduleProvider,
-	candidate moduleProvider,
-	previousFile string,
-	candidateFile string,
+func (rules moduleRules) moduleWins(
+	previous, candidate moduleProvider,
+	packages []document.Package,
 	name string,
-	target Target,
-	runtime map[string]catalog.DescriptorModule,
 ) (bool, error) {
 	previousNative := previous.module.NestedPath == ""
 	candidateNative := candidate.module.NestedPath == ""
@@ -366,7 +362,11 @@ func moduleWins(
 		if previous.packageIndex == candidate.packageIndex {
 			return true, nil
 		}
-		return false, duplicateNativeModule(name, candidateFile, previousFile)
+		return false, duplicateNativeModule(
+			name,
+			packages[candidate.packageIndex].Filename,
+			packages[previous.packageIndex].Filename,
+		)
 	}
 	if previousNative {
 		return true, nil
@@ -375,8 +375,8 @@ func moduleWins(
 		return false, nil
 	}
 	if previous.packageIndex == candidate.packageIndex {
-		previousServes, previousKnown := servesTarget(*previous.module, target, runtime)
-		candidateServes, candidateKnown := servesTarget(*candidate.module, target, runtime)
+		previousServes, previousKnown := rules.servesTarget(previous.module)
+		candidateServes, candidateKnown := rules.servesTarget(candidate.module)
 		if previousKnown && candidateKnown && previousServes != candidateServes {
 			return previousServes, nil
 		}
@@ -412,17 +412,8 @@ func moduleWins(
 // disjoint requirements, and the loader loads the variant the running version
 // satisfies. The second result is false when a requirement cannot be
 // evaluated, so the caller keeps its version order instead of guessing.
-func servesTarget(
-	m catalog.DescriptorModule,
-	target Target,
-	runtime map[string]catalog.DescriptorModule,
-) (bool, bool) {
-	scope := moduleScope{
-		target:    target,
-		ecosystem: m.Ecosystem,
-		dialect:   m.VersionDialect,
-		runtime:   runtime,
-	}
+func (rules moduleRules) servesTarget(m *catalog.DescriptorModule) (bool, bool) {
+	scope := moduleScope{moduleRules: rules, ecosystem: m.Ecosystem, dialect: m.VersionDialect}
 	for di := range m.Dependencies {
 		dep := &m.Dependencies[di]
 		if dep.Role != catalog.DependencyRequired || !scope.checks(dep) {

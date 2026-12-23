@@ -42,7 +42,7 @@ func decodeForgeLegacyDescriptor(
 				continue
 			}
 
-			view := packageView{
+			view := decodedModule{
 				Module: catalog.DescriptorModule{
 					ID:        m.ModId,
 					Version:   version.Version(m.Version),

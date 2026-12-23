@@ -230,27 +230,24 @@ func forgeDecodedDescriptor(
 			return nil, err
 		}
 		module.Dependencies = dependencies
-		var decoded decodedModule = moduleOnly{Module: module}
+		decoded := decodedModule{Module: module}
 		if view == packageDescriptors {
-			decoded = packageView{
-				Module: module,
-				Metadata: catalog.Metadata{
-					Title:       mod.DisplayName,
-					Description: mod.Description,
-					Authors:     trimmedPersons(mod.Authors),
-					License:     descriptor.Identifier.License,
-					URLs: []catalog.URL{
-						{Name: "URL", Type: catalog.URLHome, URL: mod.DisplayURL},
-						{
-							Name: "Issue Tracker",
-							Type: catalog.URLIssues,
-							URL:  descriptor.Identifier.IssueTrackerURL,
-						},
+			decoded.Metadata = catalog.Metadata{
+				Title:       mod.DisplayName,
+				Description: mod.Description,
+				Authors:     trimmedPersons(mod.Authors),
+				License:     descriptor.Identifier.License,
+				URLs: []catalog.URL{
+					{Name: "URL", Type: catalog.URLHome, URL: mod.DisplayURL},
+					{
+						Name: "Issue Tracker",
+						Type: catalog.URLIssues,
+						URL:  descriptor.Identifier.IssueTrackerURL,
 					},
 				},
-				Dependencies: append(packageDependencies, extras...),
-				Skip:         spec.loaderID == mod.ModID,
 			}
+			decoded.Dependencies = append(packageDependencies, extras...)
+			decoded.Skip = spec.loaderID == mod.ModID
 		}
 		modules = append(modules, decoded)
 	}

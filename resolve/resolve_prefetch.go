@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"slices"
 	"sync"
 
 	"github.com/mclucy/lucy/artifact"
@@ -18,51 +17,6 @@ import (
 // The search itself stays sequential, so this only decides how much upstream
 // work may overlap.
 const prefetchLimit = 8
-
-// listingKey identifies one candidate listing. A listing answers the same
-// builds whatever selectors a search applies, so it does not name them.
-type listingKey struct {
-	provider  catalog.Provider
-	project   string
-	minecraft string
-	ecosystem catalog.Ecosystem
-}
-
-func listingKeyFor(key projectKey, minecraft string) listingKey {
-	return listingKey{key.provider, key.project, minecraft, key.ecosystem}
-}
-
-// CandidateCache shares candidate listings across related searches. It only
-// keeps listings that succeeded, because a failed listing may answer
-// differently after a transient upstream error.
-type CandidateCache struct {
-	mu      sync.Mutex
-	entries map[listingKey][]upstream.Candidate
-}
-
-func NewCandidateCache() *CandidateCache {
-	return &CandidateCache{entries: make(map[listingKey][]upstream.Candidate)}
-}
-
-func (c *CandidateCache) contains(key listingKey) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, ok := c.entries[key]
-	return ok
-}
-
-func (c *CandidateCache) lookup(key listingKey) ([]upstream.Candidate, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	list, ok := c.entries[key]
-	return slices.Clone(list), ok
-}
-
-func (c *CandidateCache) store(key listingKey, list []upstream.Candidate) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[key] = slices.Clone(list)
-}
 
 // analysisResult is the outcome of one candidate analysis. A fatal error ends
 // the enclosing branch; a descriptor error rejects only the candidate.
@@ -97,12 +51,11 @@ type prefetcher struct {
 	source      CandidateSource
 	materialize artifact.Materializer
 	cache       *AnalysisCache
-	shared      *CandidateCache
 	target      Target
 	slots       chan struct{}
 
 	mu       sync.Mutex
-	listings map[listingKey]*listingFuture
+	listings map[projectKey]*listingFuture
 	analyses map[analysisKey]*analysisFuture
 
 	wg sync.WaitGroup
@@ -112,22 +65,17 @@ func newPrefetcher(
 	ctx context.Context,
 	request PackagesRequest,
 	cache *AnalysisCache,
-	shared *CandidateCache,
 ) *prefetcher {
 	ctx, cancel := context.WithCancel(ctx)
-	if shared == nil {
-		shared = NewCandidateCache()
-	}
 	return &prefetcher{
 		ctx:         ctx,
 		cancel:      cancel,
 		source:      request.Candidates,
 		materialize: request.Materialize,
 		cache:       cache,
-		shared:      shared,
 		target:      request.Target,
 		slots:       make(chan struct{}, prefetchLimit),
-		listings:    make(map[listingKey]*listingFuture),
+		listings:    make(map[projectKey]*listingFuture),
 		analyses:    make(map[analysisKey]*analysisFuture),
 	}
 }
@@ -155,34 +103,32 @@ func (p *prefetcher) run(job func(error)) {
 // an eligible pin first.
 func (p *prefetcher) prefetchRequests(
 	requests []projectRequest,
-	previous lockIndex,
 	policy PinPolicy,
 ) {
 	for _, r := range requests {
 		if len(r.requirements) == 1 && r.requirements[0].State == document.RequirementDisabled {
 			continue
 		}
-		if policy == PinPrefer && r.lookup == "" {
-			prior := previous.pin(r)
-			if pin, found, err := pinAccepts(prior, r); err == nil && found {
+		if policy == PinPrefer && r.previous != nil {
+			if pin, found := pinAccepts(r); found {
 				p.startAnalysis(pin, r.key.ecosystem)
 				continue
 			}
 		}
-		p.startListing(listingKeyFor(r.listingKey(), string(p.target.Minecraft)))
+		p.startListing(r.listingKey())
 	}
 }
 
 // startListing registers one listing before it starts, so the search can
 // consume it whether it asks first or last.
-func (p *prefetcher) startListing(key listingKey) {
-	if p.source == nil || p.shared.contains(key) {
-		return
+func (p *prefetcher) startListing(key projectKey) *listingFuture {
+	if p.source == nil {
+		return nil
 	}
 	p.mu.Lock()
-	if _, ok := p.listings[key]; ok {
+	if prior := p.listings[key]; prior != nil {
 		p.mu.Unlock()
-		return
+		return prior
 	}
 	future := &listingFuture{done: make(chan struct{})}
 	p.listings[key] = future
@@ -193,28 +139,22 @@ func (p *prefetcher) startListing(key listingKey) {
 			future.err = slotErr
 			return
 		}
-		if list, ok := p.shared.lookup(key); ok {
-			future.list = list
-			return
-		}
 		list, err := p.source(
 			p.ctx,
 			key.provider,
 			key.project,
-			key.minecraft,
+			string(p.target.Minecraft),
 			key.ecosystem,
 		)
 		if errors.Is(err, upstream.ErrNoCompatibleBuilds) {
 			list, err = nil, nil
 		}
 		future.list, future.err = list, err
-		if err == nil {
-			p.shared.store(key, list)
-			if len(list) > 0 {
-				p.startAnalysis(list[0], key.ecosystem)
-			}
+		if err == nil && len(list) > 0 {
+			p.startAnalysis(list[0], key.ecosystem)
 		}
 	})
+	return future
 }
 
 // list returns the candidate listing for key, joining the speculative one
@@ -223,39 +163,16 @@ func (p *prefetcher) list(
 	ctx context.Context,
 	key projectKey,
 ) ([]upstream.Candidate, error) {
-	listing := listingKeyFor(key, string(p.target.Minecraft))
-	if list, ok := p.shared.lookup(listing); ok {
-		return list, nil
-	}
-	p.startListing(listing)
-	p.mu.Lock()
-	future := p.listings[listing]
-	p.mu.Unlock()
+	future := p.startListing(key)
 	if future == nil {
-		// Another search published the listing between the two lookups.
-		if list, ok := p.shared.lookup(listing); ok {
-			return list, nil
-		}
-		return p.source(
-			ctx,
-			listing.provider,
-			listing.project,
-			listing.minecraft,
-			listing.ecosystem,
-		)
+		return nil, errors.New("resolution requires a candidate source")
 	}
 	select {
 	case <-future.done:
+		return future.list, future.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if future.err != nil {
-		if list, ok := p.shared.lookup(listing); ok {
-			return list, nil
-		}
-		return nil, future.err
-	}
-	return slices.Clone(future.list), nil
 }
 
 // startAnalysis registers one artifact analysis and runs it in the background.
@@ -400,21 +317,14 @@ func (p *prefetcher) analyzeSerial(
 }
 
 // pinAccepts reports whether the search can try the locked file before listing.
-func pinAccepts(
-	prior *document.Package,
-	request projectRequest,
-) (upstream.Candidate, bool, error) {
-	pin, found := LockedCandidate(prior)
-	if !found {
-		return upstream.Candidate{}, false, nil
-	}
-	decision, err := decideCandidate(pin, request)
-	if err != nil || !decision.eligible {
-		return upstream.Candidate{}, false, err
+func pinAccepts(request projectRequest) (upstream.Candidate, bool) {
+	pin, found := LockedCandidate(request.previous)
+	if !found || decideCandidate(pin, request) != nil {
+		return upstream.Candidate{}, false
 	}
 	if len(request.releaseHints) != 0 &&
-		request.releaseHints[0].releaseID != pin.ReleaseID {
-		return upstream.Candidate{}, false, nil
+		request.releaseHints[0] != pin.ReleaseID {
+		return upstream.Candidate{}, false
 	}
-	return pin, true, nil
+	return pin, true
 }

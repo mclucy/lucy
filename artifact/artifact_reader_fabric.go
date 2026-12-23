@@ -64,16 +64,18 @@ func decodeFabricDescriptor(
 	for _, jar := range modInfo.Jars {
 		nested = append(nested, jar.File)
 	}
-	var decoded decodedModule = moduleOnly{Module: module}
+	decoded := decodedModule{Module: module}
 	if request.view == packageDescriptors {
 		embeddedNames, err := fabricEmbeddedModNames(zipRdr, nested)
 		if err != nil {
 			return nil, err
 		}
 		dependencies, err := packageDependenciesFromModule(
-			module,
-			catalog.EcosystemFabric,
-			fabricPackageRoles(module.Dependencies, embeddedNames),
+			&module,
+			embeddedNames,
+			"minecraft",
+			"java",
+			"fabricloader",
 		)
 		if err != nil {
 			return nil, err
@@ -82,16 +84,13 @@ func decodeFabricDescriptor(
 		for i, author := range modInfo.Authors {
 			authors[i] = string(author)
 		}
-		decoded = packageView{
-			Module: module,
-			Metadata: catalog.Metadata{
-				Title:       modInfo.Name,
-				Description: modInfo.Description,
-				License:     strings.Join(modInfo.License, ", "),
-				Authors:     persons(authors),
-				URLs:        contactURLs(modInfo.Contact),
-			},
-			Dependencies: dependencies,
+		decoded.Dependencies = dependencies
+		decoded.Metadata = catalog.Metadata{
+			Title:       modInfo.Name,
+			Description: modInfo.Description,
+			License:     strings.Join(modInfo.License, ", "),
+			Authors:     persons(authors),
+			URLs:        contactURLs(modInfo.Contact),
 		}
 	}
 	return &decodedDescriptor{
@@ -113,34 +112,6 @@ func readFabricDescriptor(
 		return nil, err
 	}
 	return modInfo, nil
-}
-
-func fabricPackageRoles(
-	dependencies []catalog.DescriptorDependency,
-	embeddedNames map[string]struct{},
-) map[string]catalog.DependencyRole {
-	roles := make(map[string]catalog.DependencyRole)
-	for _, dependency := range dependencies {
-		role := fabricPackageRole(dependency.ID, embeddedNames)
-		if role != catalog.DependencyUnknown {
-			roles[dependency.ID] = role
-		}
-	}
-	return roles
-}
-
-func fabricPackageRole(
-	id string,
-	embeddedNames map[string]struct{},
-) catalog.DependencyRole {
-	switch id {
-	case "minecraft", "java", "fabricloader":
-		return catalog.DependencyServerProvided
-	}
-	if _, embedded := embeddedNames[id]; embedded {
-		return catalog.DependencyEmbedded
-	}
-	return catalog.DependencyUnknown
 }
 
 func fabricEmbeddedModNames(

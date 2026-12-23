@@ -690,18 +690,19 @@ func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 	for _, group := range failure.Groups {
 		text := group.Rejection.Describe()
 		prefix := pluralBuilds(group.Count) + ": "
-		if rejection, ok := group.Rejection.(resolve.RejectedModules); ok && !failure.Aborted {
+		switch rejection := group.Rejection.(type) {
+		case resolve.RejectedEmpty:
+			prefix = ""
+		case resolve.RejectedModules:
+			if failure.Aborted {
+				break
+			}
 			if missing := rejection.Problem.Missing; len(missing) > 0 && detail.Hint == "" {
 				detail.Title = "cannot resolve " + failure.Project
 				detail.Hint = "Run lucy add <provider>:<project> with a compatible project that provides " +
 					strings.Join(missing, " or ") + "."
 			}
-		}
-		switch group.Rejection.(type) {
-		case resolve.RejectedEmpty:
-			prefix = ""
-		case resolve.RejectedModules, resolve.RejectedServer:
-			if !failure.Aborted && group.Count == failure.Candidates {
+			if group.Count == failure.Candidates {
 				prefix = fmt.Sprintf("all %d: ", group.Count)
 			}
 		case resolve.RejectedChannel, resolve.RejectedFilePattern,

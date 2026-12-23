@@ -5,30 +5,18 @@ package depgraph
 import (
 	"cmp"
 	"iter"
+	"path/filepath"
 	"slices"
-	"strconv"
+	"strings"
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/server"
 )
 
-// Node is one node of a resolved package graph: an upstream artifact or a
-// descriptor module an artifact ships. Identity is always an explicit field;
-// nothing is recovered by parsing a display string.
-//
-//sumtype:decl
-type Node interface {
-	isNode()
-	// Key is the scoped identity used to address the node within a graph.
-	Key() string
-	// Identifier is the artifact coordinate or the native module ID.
-	Identifier() string
-}
-
 // ArtifactNode is one upstream artifact the lock pins.
 type ArtifactNode struct {
-	position    int
+	Name        string
 	Version     string
 	Filename    string
 	Environment server.Environment
@@ -45,74 +33,65 @@ type ArtifactNode struct {
 	// Root reports that an enabled manifest requirement selects the artifact.
 	Root bool
 
-	Children []Node
-	Parents  []Node
+	Modules []*ModuleNode
+	// Dependencies lists each other artifact bound by these modules once.
+	Dependencies []*ArtifactNode
 }
 
 // ModuleNode is one descriptor module shipped by an artifact.
 type ModuleNode struct {
-	position int
-	ID       string
-	Version  string
-	Filename string
-
-	// Artifact is the provider:project coordinate of the shipping artifact.
-	Artifact    string
-	Environment server.Environment
-	Ecosystem   catalog.Ecosystem
-
-	Children []Node
-	Parents  []Node
+	ID        string
+	Version   string
+	Ecosystem catalog.Ecosystem
+	Artifact  *ArtifactNode
+	Requires  []*ModuleNode
 }
-
-func (*ArtifactNode) isNode() {}
-func (*ModuleNode) isNode()   {}
-
-// Key returns the scoped identity used to address the node within a graph.
-func (n *ArtifactNode) Key() string {
-	return nodeKey(n.Environment, n.Ecosystem, n.Coordinate(), n.position)
-}
-
-// Identifier returns the artifact's provider:project coordinate.
-func (n *ArtifactNode) Identifier() string { return n.Coordinate() }
 
 // Coordinate renders the artifact's explicit provider coordinates.
 func (n *ArtifactNode) Coordinate() string {
-	return artifactCoordinate(n.Provider, n.ProjectID)
+	return n.Provider.String() + ":" + n.ProjectID
 }
 
-// Key returns the scoped identity used to address the node within a graph.
-func (n *ModuleNode) Key() string {
-	return nodeKey(n.Environment, n.Ecosystem, n.ID, n.position)
-}
-
-// Identifier returns the native module ID.
-func (n *ModuleNode) Identifier() string { return n.ID }
-
-// Graph is one resolved package universe. Nodes are unique by scoped
-// identity, and Roots are the artifacts an enabled requirement selects.
+// Graph keeps distinct files and modules even when their coordinates match.
 type Graph struct {
-	// Nodes are keyed by the scoped node key, so identically named modules in
-	// different environments or ecosystems stay distinct.
-	Nodes map[string]Node
+	Artifacts []*ArtifactNode
 
 	// Roots are the artifacts an enabled manifest requirement selects.
 	Roots []*ArtifactNode
 }
 
-// The position in the lock projection distinguishes files of one project,
-// repeated module declarations and module IDs that look like coordinates.
-func nodeKey(
-	environment server.Environment,
-	ecosystem catalog.Ecosystem,
-	id string,
-	position int,
-) string {
-	return string(environment) + "|" + string(ecosystem) + "|" + id + "|" + strconv.Itoa(position)
+// PackageReference prefers an enabled declaration. A disabled package or a
+// removed pin can still carry the reference that originally selected it.
+func PackageReference(p *document.Package) string {
+	bindings := p.Requirements()
+	for _, binding := range bindings {
+		if binding.State == document.RequirementEnabled {
+			return binding.Reference
+		}
+	}
+	if len(bindings) != 0 {
+		return bindings[0].Reference
+	}
+	return ""
 }
 
-func artifactCoordinate(provider catalog.Provider, projectID string) string {
-	return provider.String() + ":" + projectID
+// PackageName uses the declared name before the module that other packages
+// bind to. Neither name changes the upstream project identity.
+func PackageName(p *document.Package, reference, moduleID string) string {
+	if reference == "" {
+		reference = PackageReference(p)
+	}
+	if reference != "" {
+		_, name, err := document.ParseReference(reference)
+		if err != nil {
+			return reference
+		}
+		return name
+	}
+	if name := cmp.Or(moduleID, p.ProjectID); name != "" {
+		return name
+	}
+	return strings.TrimSuffix(p.Filename, filepath.Ext(p.Filename))
 }
 
 // ModuleIndex locates a descriptor in packages[Package].Modules[Module].
@@ -133,16 +112,6 @@ type bindingKey struct {
 // necessarily the alias or alternative the descriptor requested. It omits the
 // target ecosystem, so the binding must be unique across the environment.
 func Bindings(packages []document.Package) iter.Seq2[ModuleIndex, ModuleIndex] {
-	return bindings(packages, false)
-}
-
-// RequiredBindings yields only descriptor bindings that the target lock
-// package records as required by the source project.
-func RequiredBindings(packages []document.Package) iter.Seq2[ModuleIndex, ModuleIndex] {
-	return bindings(packages, true)
-}
-
-func bindings(packages []document.Package, requiredOnly bool) iter.Seq2[ModuleIndex, ModuleIndex] {
 	return func(yield func(ModuleIndex, ModuleIndex) bool) {
 		targets := make(map[bindingKey]ModuleIndex, len(packages))
 		for pi := range packages {
@@ -186,18 +155,6 @@ func bindings(packages []document.Package, requiredOnly bool) iter.Seq2[ModuleIn
 					if !ok || target.Package < 0 || target == source {
 						continue
 					}
-					if requiredOnly {
-						supplier := &packages[target.Package]
-						parent := catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)}
-						// An alternative can supply the effective role of a group.
-						if (dep.Role != catalog.DependencyRequired && len(dep.AnyOf) == 0) ||
-							supplier.Demand() != document.DependencyRequired ||
-							!slices.Contains(supplier.Dependents(), parent) ||
-							(p.Ecosystem != supplier.Ecosystem &&
-								!slices.Contains(p.Ecosystem.LoadedAlongside(), supplier.Ecosystem)) {
-							continue
-						}
-					}
 					if !yield(source, target) {
 						return
 					}
@@ -210,12 +167,11 @@ func bindings(packages []document.Package, requiredOnly bool) iter.Seq2[ModuleIn
 // Build projects pinned artifacts, the modules each ships and their locked
 // bindings. Upstream project relationships are not module dependencies.
 func Build(lock *document.Lock) *Graph {
-	graph := &Graph{Nodes: make(map[string]Node, len(lock.Packages))}
 	artifacts := make([]*ArtifactNode, len(lock.Packages))
 	for pi := range lock.Packages {
 		p := &lock.Packages[pi]
 		artifact := &ArtifactNode{
-			position:    len(graph.Nodes),
+			Root:        p.Root(),
 			Version:     p.Version.String(),
 			Filename:    p.Filename,
 			Environment: p.Environment,
@@ -224,7 +180,7 @@ func Build(lock *document.Lock) *Graph {
 			ProjectID:   p.ProjectID,
 		}
 		artifacts[pi] = artifact
-		graph.Nodes[artifact.Key()] = artifact
+		artifact.Modules = make([]*ModuleNode, len(p.Modules))
 		for _, binding := range p.Requirements() {
 			if binding.Reference == "" {
 				continue
@@ -232,51 +188,47 @@ func Build(lock *document.Lock) *Graph {
 			if !slices.Contains(artifact.Requirements, binding.Reference) {
 				artifact.Requirements = append(artifact.Requirements, binding.Reference)
 			}
-			if binding.State == document.RequirementEnabled {
-				artifact.Root = true
-			}
 		}
-		if artifact.Root {
-			graph.Roots = append(graph.Roots, artifact)
-		}
-		coordinate := artifact.Coordinate()
-		artifact.Children = make([]Node, len(p.Modules))
 		for mi := range p.Modules {
 			m := &p.Modules[mi]
-			module := &ModuleNode{
-				position:    len(graph.Nodes),
-				ID:          m.ID,
-				Version:     m.Version.String(),
-				Filename:    p.Filename,
-				Artifact:    coordinate,
-				Environment: p.Environment,
-				Ecosystem:   cmp.Or(m.Ecosystem, p.Ecosystem),
-				Parents:     []Node{artifact},
+			artifact.Modules[mi] = &ModuleNode{
+				ID:        m.ID,
+				Version:   m.Version.String(),
+				Artifact:  artifact,
+				Ecosystem: cmp.Or(m.Ecosystem, p.Ecosystem),
 			}
-			graph.Nodes[module.Key()] = module
-			artifact.Children[mi] = module
 		}
 	}
 	for source, target := range Bindings(lock.Packages) {
-		parent := artifacts[source.Package].Children[source.Module].(*ModuleNode)
-		child := artifacts[target.Package].Children[target.Module].(*ModuleNode)
-		if !slices.Contains(parent.Children, Node(child)) {
-			parent.Children = append(parent.Children, child)
-			child.Parents = append(child.Parents, parent)
+		parent := artifacts[source.Package].Modules[source.Module]
+		child := artifacts[target.Package].Modules[target.Module]
+		if !slices.Contains(parent.Requires, child) {
+			parent.Requires = append(parent.Requires, child)
+		}
+		if parent.Artifact != child.Artifact {
+			child.Artifact.Name = child.ID
+			if !slices.Contains(parent.Artifact.Dependencies, child.Artifact) {
+				parent.Artifact.Dependencies = append(parent.Artifact.Dependencies, child.Artifact)
+			}
 		}
 	}
-	sortArtifacts(graph.Roots)
+	for i, artifact := range artifacts {
+		artifact.Name = PackageName(&lock.Packages[i], "", artifact.Name)
+	}
+	slices.SortStableFunc(artifacts, compareArtifacts)
+	graph := &Graph{Artifacts: artifacts}
+	for _, artifact := range artifacts {
+		if artifact.Root {
+			graph.Roots = append(graph.Roots, artifact)
+		}
+	}
 	return graph
 }
 
-// sortArtifacts orders artifacts by identifier, then by scoped identity.
-func sortArtifacts(nodes []*ArtifactNode) {
-	slices.SortFunc(nodes, compareArtifacts)
-}
-
 func compareArtifacts(a, b *ArtifactNode) int {
-	if c := cmp.Compare(a.Identifier(), b.Identifier()); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.Key(), b.Key())
+	return cmp.Or(
+		cmp.Compare(a.Coordinate(), b.Coordinate()),
+		cmp.Compare(a.Environment, b.Environment),
+		cmp.Compare(a.Ecosystem, b.Ecosystem),
+	)
 }

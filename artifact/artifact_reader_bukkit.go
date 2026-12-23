@@ -108,24 +108,20 @@ func bukkitDecodedDescriptor(
 		Provides:       descriptor.Provides,
 		Dependencies:   bukkitModuleDependencies(descriptor),
 	}
-	if view != packageDescriptors {
-		return &decodedDescriptor{
-			Modules: []decodedModule{moduleOnly{Module: module}},
-		}, nil
-	}
-	return &decodedDescriptor{Modules: []decodedModule{packageView{
-		Module:  module,
-		Version: version.Version(strings.TrimSpace(descriptor.Version)),
-		Metadata: catalog.Metadata{
+	decoded := decodedModule{Module: module}
+	if view == packageDescriptors {
+		decoded.Version = version.Version(strings.TrimSpace(descriptor.Version))
+		decoded.Metadata = catalog.Metadata{
 			Title:       strings.TrimSpace(descriptor.Name),
 			Description: strings.TrimSpace(descriptor.Description),
 			Authors: trimmedPersons(
 				append([]string{descriptor.Author}, descriptor.Authors...),
 			),
 			URLs: bukkitDescriptorURLs(descriptor.Website),
-		},
-		Dependencies: bukkitPackageDependencies(descriptor),
-	}}}, nil
+		}
+		decoded.Dependencies = bukkitPackageDependencies(descriptor)
+	}
+	return &decodedDescriptor{Modules: []decodedModule{decoded}}, nil
 }
 
 func bukkitModuleDependencies(

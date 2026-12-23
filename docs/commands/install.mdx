@@ -37,7 +37,7 @@ When resolving a new lock, lucy checks the requirements and conflicts the loader
 
 If a required module is missing, [add the project that supplies it](/commands/add#how-lucy-finds-dependencies). The module ID may differ from the project's name. A failed lookup or download means lucy could not check the file, not that the file is incompatible.
 
-Use `--accept-broken` only if you want to install despite unresolved module problems. During resolution, lucy still prefers a selection that passes the checks. Review any warnings before starting the server. The flag does not bypass download or checksum failures.
+Use `--accept-broken` only if you want to install despite unresolved module problems. Lucy still looks for a compatible selection. If a later download fails or the search reaches its retry limit, lucy can use an earlier selection and warns that the search was incomplete. All files it installs must still pass download and checksum checks. Review warnings before starting the server.
 
 `--with-optional` requests projects the source lists as optional and writes the selected ones into `lucy.yaml` as explicit packages. It resolves again even when the lock is current.
 

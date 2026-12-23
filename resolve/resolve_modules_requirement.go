@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/document"
 	serverpkg "github.com/mclucy/lucy/server"
 
 	versionpkg "github.com/mclucy/lucy/version"
@@ -16,19 +15,16 @@ import (
 // a graph selects. Identities are scoped by the environment of the declaring
 // package and by the target's module namespace for the module's ecosystem.
 type moduleScope struct {
-	target       Target
+	moduleRules
 	environment  serverpkg.Environment
 	ecosystem    catalog.Ecosystem
 	dialect      versionpkg.Dialect
-	runtime      map[string]catalog.DescriptorModule
 	fabricSchema int
 	// The package graph is absent when comparing variants against the runtime.
 	index      map[ModuleIdentity]moduleProvider
 	clientOnly map[ModuleIdentity][]versionpkg.Version
-	packages   []document.Package
+	projectedGraph
 	dependents [][]catalog.Ref
-	// Search needs exact package indexes. Persisted parent references omit the ecosystem.
-	required [][]int
 }
 
 // requirementOutcome is the state of the selected graph that one dependency
@@ -46,17 +42,18 @@ type requirementOutcome struct {
 	owner     moduleProvider
 	matchedID string
 	role      catalog.DependencyRole
+	bundled   []string
 	missing   []string
 }
 
-func (s moduleScope) key(id string) ModuleIdentity {
+func (s *moduleScope) key(id string) ModuleIdentity {
 	return s.target.ModuleIdentity(s.environment, s.ecosystem, id)
 }
 
 // lookup returns the selected version of an identity and the package module
 // that answers it. A runtime module answers before any package and has no
 // owner.
-func (s moduleScope) lookup(id string) (string, moduleProvider, bool) {
+func (s *moduleScope) lookup(id string) (string, moduleProvider, bool) {
 	if module, ok := s.runtime[normalizeModuleID(s.ecosystem, id)]; ok {
 		return string(module.Version), moduleProvider{}, true
 	}
@@ -68,7 +65,7 @@ func (s moduleScope) lookup(id string) (string, moduleProvider, bool) {
 // one of its AnyOf alternatives holds, and every AllOf node holds too. A
 // holding Unless condition waives the node; a waived break does not apply.
 // grouped marks a node that is an alternative of an any-of group.
-func (s moduleScope) evaluate(
+func (s *moduleScope) evaluate(
 	dep *catalog.DescriptorDependency,
 	grouped bool,
 ) (requirementOutcome, error) {
@@ -94,6 +91,7 @@ func (s moduleScope) evaluate(
 			break
 		}
 		outcome.missing = append(outcome.missing, alternative.missing...)
+		outcome.bundled = append(outcome.bundled, alternative.bundled...)
 		if !outcome.present && alternative.present {
 			outcome.present = true
 			outcome.value = alternative.value
@@ -116,7 +114,7 @@ func (s moduleScope) evaluate(
 }
 
 // leaf decides the identity a node names, without its alternatives.
-func (s moduleScope) leaf(
+func (s *moduleScope) leaf(
 	dep *catalog.DescriptorDependency,
 	grouped bool,
 ) (requirementOutcome, error) {
@@ -162,15 +160,19 @@ func (s moduleScope) leaf(
 			}
 		}
 	}
-	if !present && s.index != nil && dep.Role == catalog.DependencyRequired {
-		outcome.missing = []string{dep.ID}
+	if s.index != nil && dep.Role == catalog.DependencyRequired {
+		if !present {
+			outcome.missing = []string{dep.ID}
+		} else if owner.module != nil && owner.module.NestedPath != "" {
+			outcome.bundled = []string{dep.ID}
+		}
 	}
 	return outcome, nil
 }
 
 // exempted reports whether an Unless condition of dep holds. A condition
 // holds only when a selected module answers it.
-func (s moduleScope) exempted(dep *catalog.DescriptorDependency) (bool, error) {
+func (s *moduleScope) exempted(dep *catalog.DescriptorDependency) (bool, error) {
 	for i := range dep.Unless {
 		condition, err := s.evaluate(&dep.Unless[i], false)
 		if err != nil {
@@ -206,12 +208,12 @@ func matchModuleConstraint(
 	return matchesLoaderCompatibility(dep.Constraint, dep.ID, target, dialect)
 }
 
-func (s moduleScope) checks(dep *catalog.DescriptorDependency) bool {
+func (s *moduleScope) checks(dep *catalog.DescriptorDependency) bool {
 	return dep.Role != catalog.DependencyPython &&
 		(dep.ID != "java" || s.target.JavaMajor != 0)
 }
 
-func (s moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
+func (s *moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
 	if s.runtime[normalizeModuleID(s.ecosystem, dep.ID)].Version == "" {
 		return false
 	}
@@ -227,9 +229,8 @@ func (s moduleScope) fixedByRuntime(dep *catalog.DescriptorDependency) bool {
 
 // checkModuleDependencies reports the problems of one module's dependencies
 // and binds each holding dependency to the package module that answers it.
-func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule) []ModuleProblem {
+func (s *moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule) {
 	p := &s.packages[pi]
-	var problems []ModuleProblem
 	for di := range m.Dependencies {
 		dep := &m.Dependencies[di]
 		// A lock may supply descriptor analysis, never an answer from a prior graph.
@@ -249,7 +250,7 @@ func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule
 			)
 			entry.dependencyIndex = di
 			entry.cause = err
-			problems = append(problems, entry)
+			s.problems = append(s.problems, entry)
 			continue
 		}
 		if problem := dependencyProblem(m.ID, dep, outcome); problem != nil {
@@ -264,6 +265,7 @@ func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule
 			entry.cause = problem
 			entry.dependencyIndex = di
 			entry.Missing = outcome.missing
+			entry.bundled = outcome.bundled
 			// Only native modules are guaranteed to survive later additions.
 			if m.NestedPath == "" {
 				simple := len(dep.AnyOf)+len(dep.AllOf)+len(dep.Unless) == 0
@@ -283,7 +285,7 @@ func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule
 					}
 				}
 			}
-			problems = append(problems, entry)
+			s.problems = append(s.problems, entry)
 		}
 		if !outcome.matched || outcome.waived {
 			continue
@@ -303,13 +305,15 @@ func (s moduleScope) checkModuleDependencies(pi int, m *catalog.DescriptorModule
 		if s.required != nil {
 			s.required[pi] = append(s.required[pi], owner.packageIndex)
 		}
+		if s.dependents == nil {
+			s.dependents = make([][]catalog.Ref, len(s.packages))
+		}
 		ref := catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)}
 		dependents := s.dependents[owner.packageIndex]
 		if !slices.Contains(dependents, ref) {
 			s.dependents[owner.packageIndex] = append(dependents, ref)
 		}
 	}
-	return problems
 }
 
 // dependencyProblem describes the problem an evaluated dependency causes, or

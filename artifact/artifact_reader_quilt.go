@@ -28,25 +28,24 @@ func decodeQuiltDescriptor(
 	if err != nil {
 		return nil, err
 	}
-	var decoded decodedModule = moduleOnly{Module: module}
+	decoded := decodedModule{Module: module}
 	if request.view == packageDescriptors {
 		embeddedNames, err := quiltEmbeddedNames(zipRdr, loader)
 		if err != nil {
 			return nil, err
 		}
 		dependencies, err := packageDependenciesFromModule(
-			module,
-			catalog.EcosystemQuilt,
-			quiltPackageRoles(module.Dependencies, embeddedNames),
+			&module,
+			embeddedNames,
+			"minecraft",
+			"java",
+			"quilt_loader",
 		)
 		if err != nil {
 			return nil, err
 		}
-		decoded = packageView{
-			Module:       module,
-			Metadata:     quiltArtifactMetadata(loader.Metadata),
-			Dependencies: dependencies,
-		}
+		decoded.Metadata = quiltArtifactMetadata(loader.Metadata)
+		decoded.Dependencies = dependencies
 	}
 	return &decodedDescriptor{
 		Modules:    []decodedModule{decoded},
@@ -197,23 +196,6 @@ func quiltDescriptorConditions(
 	return conditions, nil
 }
 
-func quiltPackageRoles(
-	dependencies []catalog.DescriptorDependency,
-	embeddedNames map[string]struct{},
-) map[string]catalog.DependencyRole {
-	roles := make(map[string]catalog.DependencyRole, len(dependencies))
-	for _, dependency := range dependencies {
-		_, embedded := embeddedNames[dependency.ID]
-		switch {
-		case quiltDependencyServerID(dependency.ID):
-			roles[dependency.ID] = catalog.DependencyServerProvided
-		case embedded:
-			roles[dependency.ID] = catalog.DependencyEmbedded
-		}
-	}
-	return roles
-}
-
 // A Quilt provides entry inherits the module's group unless it specifies
 // its own. Dependencies can require the exact group or omit it.
 func quiltIdentityNames(group, id string) [2]string {
@@ -224,15 +206,6 @@ func quiltIdentityNames(group, id string) [2]string {
 		return [2]string{id}
 	}
 	return [2]string{id, group + ":" + id}
-}
-
-func quiltDependencyServerID(name string) bool {
-	switch name {
-	case "minecraft", "java", "quilt_loader":
-		return true
-	default:
-		return false
-	}
 }
 
 func quiltArtifactMetadata(metadata *quiltMetadata) catalog.Metadata {

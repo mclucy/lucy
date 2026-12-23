@@ -127,8 +127,8 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 			FirstVersion: factText(group.FirstVersion),
 			LastVersion:  factText(group.LastVersion),
 		}
-		if module, ok := group.Rejection.(resolve.ModuleRejection); ok {
-			problem := module.ModuleProblem()
+		if module, ok := group.Rejection.(resolve.RejectedModules); ok {
+			problem := &module.Problem
 			facts.RequiredBy = factText(problem.RequiredBy)
 			facts.Dependency = factText(problem.Dependency)
 			facts.Constraint = factText(problem.Constraint)

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
 	"github.com/mclucy/lucy/internal/cli/help"
 	"github.com/mclucy/lucy/terminal/style"
@@ -28,16 +27,14 @@ func renderLeavesResult(
 	result leavesOutput,
 ) error {
 	return output.Document(func(out io.Writer, _ style.Terminal) error {
-		if len(result.Leaves) == 0 {
+		if len(result.artifacts) == 0 {
 			_, err := fmt.Fprintln(out, "No leaf packages found")
 			return err
 		}
-		for _, leaf := range result.Leaves {
-			label := leaf.ID + "@" + leaf.Version
-			if leaf.Provider != catalog.ProviderUnspecified.String() {
-				label += " (" + leaf.Provider + ")"
+		for _, leaf := range result.artifacts {
+			if _, err := fmt.Fprintln(out, graphPackageLabel(&output.inv.Theme, leaf)); err != nil {
+				return err
 			}
-			fmt.Fprintln(out, label)
 		}
 		return nil
 	})
@@ -57,10 +54,15 @@ type leafNode struct {
 type leavesOutput struct {
 	Leaves   []leafNode `json:"leaves"`
 	Warnings []string   `json:"warnings,omitempty"`
+
+	artifacts []*depgraph.ArtifactNode
 }
 
-func leavesDocument(_ *cobra.Command, _ *Output, graph *depgraph.Graph, warnings []string) leavesOutput {
+func leavesDocument(_ *cobra.Command, output *Output, graph *depgraph.Graph, warnings []string) leavesOutput {
 	leaves := graph.Leaves()
+	if !output.JSON() {
+		return leavesOutput{artifacts: leaves, Warnings: warnings}
+	}
 	jsonLeaves := make([]leafNode, 0, len(leaves))
 	for _, leaf := range leaves {
 		jsonLeaves = append(jsonLeaves, leafNode{

@@ -79,7 +79,9 @@ func (s *packageSearch) dependencies(parent projectKey, missing []ModuleProblem)
 		}
 		i := slices.IndexFunc(requests, func(r projectRequest) bool { return r.key == key })
 		if i == -1 {
-			r := projectRequest{key: key, origin: originDependency, parent: parent, missing: missing}
+			r := projectRequest{
+				key: key, previous: s.previous.byProject[key], parent: parent, missing: missing,
+			}
 			if len(missing) == 0 {
 				r.requirements = []document.RequirementBinding{{
 					Reference: key.ref().String(),
@@ -90,7 +92,7 @@ func (s *packageSearch) dependencies(parent projectKey, missing []ModuleProblem)
 			requests = append(requests, r)
 		}
 		if release != "" {
-			requests[i].releaseHints = append(requests[i].releaseHints, releaseHint{releaseID: release})
+			requests[i].releaseHints = append(requests[i].releaseHints, release)
 		}
 	}
 	role := catalog.DependencyOptional

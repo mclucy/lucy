@@ -14,27 +14,11 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-// candidateDecision records the first reason a candidate cannot answer a
-// request. A later rule may also fail; the first failure is the one reported.
-type candidateDecision struct {
-	eligible  bool
-	rejection Rejection
-}
-
 // decideCandidate applies the request's hard filters to one candidate.
 func decideCandidate(
 	candidate upstream.Candidate,
 	request projectRequest,
-) (candidateDecision, error) {
-	decision := candidateDecision{eligible: true}
-	reject := func(rejection Rejection) {
-		decision.eligible = false
-		if decision.rejection == nil {
-			decision.rejection = rejection
-		}
-	}
-	// Remote release hints are advisory. They order candidates, but a build
-	// the dependent did not name can still satisfy the dependency.
+) Rejection {
 	constrained := false
 	for _, requirement := range request.requirements {
 		if requirement.State == document.RequirementDisabled {
@@ -44,7 +28,7 @@ func decideCandidate(
 		switch requirement.Selector {
 		case versionpkg.Stable:
 			if candidate.Channel != upstream.ReleaseChannelRelease {
-				reject(RejectedChannel{})
+				return RejectedChannel{}
 			}
 		case versionpkg.Any, versionpkg.Beta, "":
 		default:
@@ -52,16 +36,12 @@ func decideCandidate(
 				candidate.ReleaseID != string(requirement.Selector) &&
 				candidate.FileID != string(requirement.Selector) &&
 				candidate.Filename != string(requirement.Selector) {
-				reject(RejectedVersionMismatch{Selector: string(requirement.Selector)})
+				return RejectedVersionMismatch{Selector: string(requirement.Selector)}
 			}
 		}
 		if requirement.FilePattern != "" {
-			match, err := filepath.Match(requirement.FilePattern, candidate.Filename)
-			if err != nil {
-				return decision, err
-			}
-			if !match {
-				reject(RejectedFilePattern{Pattern: requirement.FilePattern})
+			if match, _ := filepath.Match(requirement.FilePattern, candidate.Filename); !match {
+				return RejectedFilePattern{Pattern: requirement.FilePattern}
 			}
 		} else if candidate.FileRole != upstream.FilePrimary &&
 			(request.previous == nil || !candidate.SamePublishedFile(&request.previous.Artifact)) {
@@ -69,7 +49,7 @@ func decideCandidate(
 			// lock records the file an earlier resolution or adoption chose,
 			// and that variant must stay eligible so a later resolution does
 			// not silently swap in the release's primary file.
-			reject(RejectedPrimaryFile{})
+			return RejectedPrimaryFile{}
 		}
 	}
 	// A dependency request carries no requirement of its own, so no enabled
@@ -77,9 +57,9 @@ func decideCandidate(
 	// jars carry a readable descriptor and would otherwise win the version race
 	// on publication date alone.
 	if !constrained && candidate.FileRole != upstream.FilePrimary {
-		reject(RejectedPrimaryFile{})
+		return RejectedPrimaryFile{}
 	}
-	return decision, nil
+	return nil
 }
 
 // orderCandidates applies the cache order: newest publication first, then the
@@ -115,7 +95,7 @@ func orderCandidates(
 func preferCandidates(
 	list []upstream.Candidate,
 	requirements []document.RequirementBinding,
-	hints []releaseHint,
+	hints []string,
 ) []upstream.Candidate {
 	prefer := false
 	for _, requirement := range requirements {
@@ -140,8 +120,8 @@ func preferCandidates(
 	}
 	hinted := make(map[string]bool, len(hints))
 	for _, hint := range hints {
-		if hint.releaseID != "" {
-			hinted[hint.releaseID] = true
+		if hint != "" {
+			hinted[hint] = true
 		}
 	}
 	if len(hinted) == 0 {

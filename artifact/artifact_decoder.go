@@ -9,22 +9,8 @@ import (
 	"github.com/mclucy/lucy/version"
 )
 
-// decodedModule is one descriptor module in either the resolver view or the
-// reader view.
-//
-//sumtype:decl
-type decodedModule interface {
-	isDecodedModule()
-	descriptor() catalog.DescriptorModule
-}
-
-// moduleOnly is the resolver view of one descriptor module.
-type moduleOnly struct {
-	Module catalog.DescriptorModule
-}
-
-// packageView is the reader view of one descriptor module.
-type packageView struct {
+// A package read adds the fields ReadInfo needs to the resolver's module.
+type decodedModule struct {
 	Module catalog.DescriptorModule
 	// Version overrides the version ReadInfo reports. Empty keeps the module's.
 	Version      version.Version
@@ -33,13 +19,6 @@ type packageView struct {
 	// Skip keeps the module in the resolver inventory while ReadInfo omits it.
 	Skip bool
 }
-
-func (moduleOnly) isDecodedModule()  {}
-func (packageView) isDecodedModule() {}
-func (m moduleOnly) descriptor() catalog.DescriptorModule {
-	return m.Module
-}
-func (m packageView) descriptor() catalog.DescriptorModule { return m.Module }
 
 // decodedDescriptor is one descriptor file together with the archive entries
 // that carry further descriptors.
@@ -52,15 +31,15 @@ type decodedDescriptor struct {
 }
 
 func (d decodedDescriptor) catalogModules() []catalog.DescriptorModule {
-	modules := make([]catalog.DescriptorModule, 0, len(d.Modules))
-	for _, decoded := range d.Modules {
-		modules = append(modules, decoded.descriptor())
+	modules := make([]catalog.DescriptorModule, len(d.Modules))
+	for i := range d.Modules {
+		modules[i] = d.Modules[i].Module
 	}
 	return modules
 }
 
 // packageInfo projects the reader view into a discovered package.
-func (view packageView) packageInfo(filePath string) PackageInfo {
+func (view *decodedModule) packageInfo(filePath string) PackageInfo {
 	return PackageInfo{
 		Ref: catalog.VersionedRef{
 			Ref: catalog.Ref{
@@ -76,12 +55,11 @@ func (view packageView) packageInfo(filePath string) PackageInfo {
 	}
 }
 
-// packageDependenciesFromModule converts module dependencies into the reader
-// view. Roles override delivery for dependencies the loader satisfies locally.
+// Server identities take precedence over aliases provided by nested archives.
 func packageDependenciesFromModule(
-	module catalog.DescriptorModule,
-	ecosystem catalog.Ecosystem,
-	roles map[string]catalog.DependencyRole,
+	module *catalog.DescriptorModule,
+	embedded map[string]struct{},
+	serverIDs ...string,
 ) ([]catalog.Dependency, error) {
 	dependencies := make([]catalog.Dependency, 0, len(module.Dependencies))
 	for _, dependency := range module.Dependencies {
@@ -94,16 +72,15 @@ func packageDependenciesFromModule(
 		}
 		role := dependency.Role
 		mandatory := role == catalog.DependencyRequired
-		delivery := roles[dependency.ID]
-		switch role {
-		case catalog.DependencyIncompatible, catalog.DependencyConflict:
+		delivery := catalog.DependencyUnknown
+		if slices.Contains(serverIDs, dependency.ID) {
+			delivery = catalog.DependencyServerProvided
+		} else if _, ok := embedded[dependency.ID]; ok {
+			delivery = catalog.DependencyEmbedded
+		}
+		if role == catalog.DependencyIncompatible || role == catalog.DependencyConflict {
 			constraint = constraint.Negate()
-		case catalog.DependencyUnknown, catalog.DependencyRequired,
-			catalog.DependencyOptional, catalog.DependencyRecommended,
-			catalog.DependencySuggested, catalog.DependencyEmbedded,
-			catalog.DependencyServerProvided, catalog.DependencyPython:
-			role = cmp.Or(delivery, role)
-		default:
+		} else {
 			role = cmp.Or(delivery, role)
 		}
 		dependencies = append(dependencies, catalog.Dependency{
@@ -112,7 +89,7 @@ func packageDependenciesFromModule(
 					Name:     catalog.Name(dependency.ID),
 					Provider: catalog.ProviderUnknown,
 				},
-				Ecosystem: ecosystem,
+				Ecosystem: module.Ecosystem,
 			},
 			Constraint: constraint,
 			Role:       role,
@@ -133,9 +110,9 @@ func packageInfosFromDecoded(
 		return nil
 	}
 	infos := make([]PackageInfo, 0, len(decoded.Modules))
-	for _, module := range decoded.Modules {
-		view, ok := module.(packageView)
-		if !ok || view.Skip {
+	for i := range decoded.Modules {
+		view := &decoded.Modules[i]
+		if view.Skip {
 			continue
 		}
 		infos = append(infos, view.packageInfo(filePath))

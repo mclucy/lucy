@@ -37,20 +37,18 @@ func ReadModulesFor(
 	return normalizeModules(modules, loader), nil
 }
 
-// descriptorSideResult distinguishes an unknown side from a descriptor that
-// permits the server to load the artifact.
-func descriptorSideResult(modules []catalog.DescriptorModule) (clientOnly, known bool) {
+func clientOnlyDescriptor(modules []catalog.DescriptorModule) bool {
 	if len(modules) == 0 {
-		return false, false
+		return false
 	}
 	for _, module := range modules {
 		// Forge and NeoForge descriptors carry no mod-level side, and a Fabric
 		// or Quilt parent without an environment stays server-side.
 		if !module.ClientSideOnly {
-			return false, true
+			return false
 		}
 	}
-	return true, true
+	return true
 }
 
 func readModulesFor(

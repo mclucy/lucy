@@ -161,46 +161,47 @@ func rebindRequirements(d *document.Manifest, resolved *document.Lock) error {
 	return nil
 }
 
+type dependentIndex map[packageIdentity][]int
+
+// A dependent reference omits both filename and ecosystem. Index every file
+// of the project in each ecosystem that can load alongside it.
+func indexDependents(packages []document.Package) dependentIndex {
+	index := make(dependentIndex, len(packages))
+	peers := make(map[catalog.Ecosystem][]catalog.Ecosystem)
+	for i := range packages {
+		p := &packages[i]
+		if peers[p.Ecosystem] == nil {
+			peers[p.Ecosystem] = p.Ecosystem.LoadedAlongside()
+		}
+		key := lockedPackageKey(p)
+		for _, ecosystem := range peers[p.Ecosystem] {
+			key.ecosystem = ecosystem
+			index[key] = append(index[key], i)
+		}
+	}
+	return index
+}
+
+func (index dependentIndex) parents(p *document.Package, source catalog.Ref) []int {
+	return index[packageIdentity{
+		environment: p.Environment,
+		ecosystem:   p.Ecosystem,
+		provider:    source.Provider,
+		projectID:   source.Name.String(),
+	}]
+}
+
 // retainDeclared keeps pins reachable from remaining declarations or ambient
 // packages. Disabled declarations retain pins without activating their dependencies.
 func retainDeclared(
 	packages []document.Package,
 	declared map[requirementKey]document.Requirement,
 ) []document.Package {
-	type identity struct {
-		environment string
-		ecosystem   catalog.Ecosystem
-		reference   catalog.Ref
-	}
-	identityOf := func(p *document.Package) identity {
-		return identity{
-			string(p.Environment),
-			p.Ecosystem,
-			catalog.Ref{Provider: p.Provider, Name: catalog.Name(p.ProjectID)},
-		}
-	}
-	indices := make(map[identity]int, len(packages))
-
-	// dependents lists the packages a dependency edge of p names. The
-	// reference carries no ecosystem, so the named dependent may be recorded
-	// under any ecosystem that can share p's module namespace.
-	dependents := func(p *document.Package, source catalog.Ref) []int {
-		key := identityOf(p)
-		key.reference = source
-		var parents []int
-		for _, ecosystem := range p.Ecosystem.LoadedAlongside() {
-			key.ecosystem = ecosystem
-			if parent, ok := indices[key]; ok {
-				parents = append(parents, parent)
-			}
-		}
-		return parents
-	}
+	dependents := indexDependents(packages)
 	retained := make([]bool, len(packages))
 	enabled := make([]bool, len(packages))
 	for i := range packages {
 		p := &packages[i]
-		indices[identityOf(p)] = i
 		ambient := p.Binding.IsZero()
 		retained[i], enabled[i] = ambient, ambient
 		bindings := p.Requirements()[:0]
@@ -218,7 +219,7 @@ func retainDeclared(
 	for i := range packages {
 		p := &packages[i]
 		for _, source := range p.Dependents() {
-			for _, parent := range dependents(p, source) {
+			for _, parent := range dependents.parents(p, source) {
 				children[parent] = append(children[parent], i)
 			}
 		}
@@ -251,7 +252,7 @@ func retainDeclared(
 		sources := p.Dependents()[:0]
 		for _, source := range p.Dependents() {
 			kept := false
-			for _, parent := range dependents(&p, source) {
+			for _, parent := range dependents.parents(&p, source) {
 				if retained[parent] {
 					kept = true
 					if enabled[parent] {

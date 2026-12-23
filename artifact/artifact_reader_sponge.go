@@ -48,7 +48,7 @@ func decodeSpongeDescriptor(
 func spongePluginView(
 	metadata *fileschema.FileSpongePluginsIdentifier,
 	plugin fileschema.FileSpongePluginMetadata,
-) (*packageView, error) {
+) (*decodedModule, error) {
 	pluginVersion := strings.TrimSpace(plugin.Version)
 	if pluginVersion == "" {
 		pluginVersion = strings.TrimSpace(metadata.Global.Version)
@@ -60,7 +60,7 @@ func spongePluginView(
 		pluginVersion == "" {
 		return nil, nil
 	}
-	view := packageView{
+	view := decodedModule{
 		Module: catalog.DescriptorModule{
 			ID:             plugin.ID,
 			Version:        version.Version(pluginVersion),

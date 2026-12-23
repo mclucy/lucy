@@ -266,10 +266,14 @@ func (p Package) Demand() DependencyDemand {
 
 // Enabled reports whether the package is selected for installation.
 func (p Package) Enabled() bool {
-	return p.Binding.IsZero() || p.Demand() == DependencyRequired ||
-		slices.ContainsFunc(p.Requirements(), func(r RequirementBinding) bool {
-			return r.State == RequirementEnabled
-		})
+	return p.Binding.IsZero() || p.Demand() == DependencyRequired || p.Root()
+}
+
+// Root reports whether an enabled declaration selects this package directly.
+func (p Package) Root() bool {
+	return slices.ContainsFunc(p.Requirements(), func(r RequirementBinding) bool {
+		return r.State == RequirementEnabled
+	})
 }
 
 func (p *Package) CloneBinding() {

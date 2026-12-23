@@ -165,7 +165,7 @@ func (s *Service) adoptInstalledPackages(
 	}
 	for _, path := range observed.UnidentifiedPackageFiles {
 		if lookupErrors := lookupFailures(known[path]); len(lookupErrors) != 0 {
-			adopter.warn(importWarningNone, "", "%v", incompleteHashLookupWarning("package", path, lookupErrors))
+			adopter.warn("%v", incompleteHashLookupWarning("package", path, lookupErrors))
 		}
 	}
 	// Derive the receipt entries and the resolver input from the accepted
@@ -357,66 +357,82 @@ func (a *packageAdopter) probeDescriptor(
 ) {
 	p := proposal.pkg
 	ecosystem := p.ID.Ecosystem
-	if ecosystem != catalog.EcosystemMCDR {
-		if !slices.Contains(a.served, ecosystem) {
-			var adopted bool
-			ecosystem, adopted = servedEcosystemForFile(
-				ctx, proposal.analysis, a.served, string(a.manifest.Server.Minecraft),
+	if ecosystem != catalog.EcosystemMCDR && !slices.Contains(a.served, ecosystem) {
+		var adopted bool
+		ecosystem, adopted = servedEcosystemForFile(
+			ctx,
+			proposal.analysis,
+			a.served,
+			string(a.manifest.Server.Minecraft),
+		)
+		if !adopted {
+			a.report(
+				proposal, importWarningNone,
+				"package %s is not managed by Lucy: the server does not load %s",
+				p.Path, p.ID.Ecosystem,
 			)
-			if !adopted {
-				proposal.warnings = append(proposal.warnings, a.warning(
-					importWarningNone, p.Path,
-					"package %s is not managed by Lucy: the server does not load %s",
-					p.Path, p.ID.Ecosystem,
-				))
-				return
-			}
+			return
 		}
 	}
 	proposal.ecosystem = ecosystem
-	loader := a.target.DescriptorLoader(ecosystem)
-	view, err := proposal.analysis.Descriptor(ctx, loader, string(a.manifest.Server.Minecraft))
-	if err != nil {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
-			"package %s is not managed by Lucy: could not read its descriptor: %v",
-			p.Path, err,
-		))
+	proposal.modules = a.serverModules(ctx, proposal, ecosystem, nil)
+	if len(proposal.modules) == 0 {
 		return
 	}
-	if view.ClientOnly {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
-			"package %s is not managed by Lucy: it is client-only for %s",
-			p.Path, loader,
-		))
-		return
-	}
-	if len(view.Modules) == 0 {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNoServerModule, p.Path,
-			"package %s is not managed by Lucy: its descriptor declares no server-side module",
-			p.Path,
-		))
-		return
-	}
-	proposal.modules = view.Modules
 	if ecosystem == catalog.EcosystemMCDR {
 		a.probeMCDR(ctx, proposal, lookupErrors)
 		return
 	}
 	if len(lookupErrors) != 0 {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path, "%v",
+		a.report(
+			proposal, importWarningNone, "%v",
 			incompleteHashLookupWarning("package", p.Path, lookupErrors),
-		))
+		)
 		return
 	}
-	proposal.warnings = append(proposal.warnings, a.warning(
-		importWarningNoProvider, p.Path,
+	a.report(
+		proposal, importWarningNoProvider,
 		"package %s is not managed by Lucy: no configured provider identifies its hash",
 		p.Path,
-	))
+	)
+}
+
+// A loader mismatch is advisory when the file declares a server module.
+// Without one, report the mismatch instead of a second warning for the file.
+func (a *packageAdopter) serverModules(
+	ctx context.Context,
+	proposal *adoptionProposal,
+	ecosystem catalog.Ecosystem,
+	mismatch *upstream.Resolved,
+) []catalog.DescriptorModule {
+	loader := a.target.DescriptorLoader(ecosystem)
+	view, err := proposal.analysis.Descriptor(ctx, loader, string(a.manifest.Server.Minecraft))
+	if err != nil {
+		a.report(
+			proposal, importWarningNone,
+			"package %s is not managed by Lucy: could not read its descriptor: %v",
+			proposal.pkg.Path, err,
+		)
+		return nil
+	}
+	if view.ClientOnly {
+		a.report(
+			proposal, importWarningNone,
+			"package %s is not managed by Lucy: it is client-only for %s",
+			proposal.pkg.Path, loader,
+		)
+		return nil
+	}
+	if mismatch != nil {
+		a.loaderMismatch(proposal, mismatch, ecosystem)
+	} else if len(view.Modules) == 0 {
+		a.report(
+			proposal, importWarningNoServerModule,
+			"package %s is not managed by Lucy: its descriptor declares no server-side module",
+			proposal.pkg.Path,
+		)
+	}
+	return view.Modules
 }
 
 func (a *packageAdopter) probeMCDR(
@@ -428,21 +444,21 @@ func (a *packageAdopter) probeMCDR(
 	moduleID := proposal.modules[0].ID
 	if a.manifest.MCDR == nil {
 		proposal.modules = nil
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
+		a.report(
+			proposal, importWarningNone,
 			"plugin %s is not managed by Lucy: MCDReforged is not configured",
 			p.Path,
-		))
+		)
 		return
 	}
 	pluginDirectory := filepath.Join(a.root, a.manifest.MCDR.Directory, "plugins")
 	if filepath.Clean(filepath.Dir(p.Path)) != filepath.Clean(pluginDirectory) {
 		proposal.modules = nil
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
+		a.report(
+			proposal, importWarningNone,
 			"plugin %s is not managed by Lucy: MCDReforged loads it outside its plugins directory",
 			filepath.Base(p.Path),
-		))
+		)
 		return
 	}
 	candidates, err := a.service.source.Candidates(
@@ -450,11 +466,11 @@ func (a *packageAdopter) probeMCDR(
 		string(a.manifest.Server.Minecraft), catalog.EcosystemMCDR,
 	)
 	if err != nil {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
+		a.report(
+			proposal, importWarningNone,
 			"plugin %s is not managed by Lucy: MCDReforged catalogue lookup failed: %v",
 			p.Path, err,
-		))
+		)
 		return
 	}
 	sha256, err := proposal.analysis.SHA256()
@@ -482,17 +498,17 @@ func (a *packageAdopter) probeMCDR(
 		return
 	}
 	if len(lookupErrors) != 0 {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path, "%v",
+		a.report(
+			proposal, importWarningNone, "%v",
 			incompleteHashLookupWarning("plugin", p.Path, lookupErrors),
-		))
+		)
 		return
 	}
-	proposal.warnings = append(proposal.warnings, a.warning(
-		importWarningNone, p.Path,
+	a.report(
+		proposal, importWarningNone,
 		"plugin %s is not managed by Lucy: no listed release matches its bytes",
 		p.Path,
-	))
+	)
 }
 
 func incompleteHashLookupWarning(kind, path string, failures []upstream.ProviderError) error {
@@ -503,87 +519,58 @@ func incompleteHashLookupWarning(kind, path string, failures []upstream.Provider
 	return fmt.Errorf("%s %s is not managed by Lucy: the provider hash lookup did not finish: %s", kind, path, strings.Join(reasons, "; "))
 }
 
-// The hash match supplies the release. A loader label mismatch is advisory
-// when the installed file declares a server-visible module.
 func (a *packageAdopter) adoptMapped(
 	ctx context.Context,
 	proposal *adoptionProposal,
 	resolution upstream.Resolved,
 ) {
 	p := proposal.pkg
-	release := resolution.Release
+	release := &resolution.Release
 	provider := resolution.Provider
 	ecosystem, local := a.descriptorEcosystem(ctx, p, proposal.analysis)
 	if !local {
 		served, ok := a.releaseEcosystem(p, release)
 		if !ok {
-			a.loaderMismatch(proposal, provider, release, a.serverEcosystem())
+			a.loaderMismatch(proposal, &resolution, a.serverEcosystem())
 			return
 		}
 		ecosystem = served
 	}
-	loader := a.target.DescriptorLoader(ecosystem)
-	view, err := proposal.analysis.Descriptor(ctx, loader, string(a.manifest.Server.Minecraft))
-	loaderMismatch := !release.SupportsLoader(ecosystem)
-	if err != nil {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
-			"package %s is not managed by Lucy: could not read its descriptor: %v",
-			p.Path, err,
-		))
-		return
+	var mismatch *upstream.Resolved
+	if !release.SupportsLoader(ecosystem) {
+		mismatch = &resolution
 	}
-	if view.ClientOnly {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
-			"package %s is not managed by Lucy: it is client-only for %s",
-			p.Path, loader,
-		))
-		return
-	}
-	if loaderMismatch {
-		a.loaderMismatch(proposal, provider, release, ecosystem)
-		if !view.Known {
-			return
-		}
-	}
-	if len(view.Modules) == 0 {
-		// A descriptor without a server module is not evidence the server
-		// can load the file; resolution cannot satisfy the locked build.
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
-			"package %s is not managed by Lucy: its descriptor declares no server-side module",
-			p.Path,
-		))
+	proposal.modules = a.serverModules(ctx, proposal, ecosystem, mismatch)
+	if len(proposal.modules) == 0 {
 		return
 	}
 	proposal.ecosystem = ecosystem
-	proposal.modules = view.Modules
+
 	if release.Candidate.ProjectID == "" {
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
+		a.report(
+			proposal, importWarningNone,
 			"package %s matched %s but its release has no project ID",
 			p.Path, provider,
-		))
+		)
 		return
 	}
 	if release.Candidate.URL == "" {
 		// A lock needs a source for replay when its store object is missing.
-		proposal.warnings = append(proposal.warnings, a.warning(
-			importWarningNone, p.Path,
+		a.report(
+			proposal, importWarningNone,
 			"package %s matched %s but its release has no download URL",
 			p.Path, provider,
-		))
+		)
 		return
 	}
 	candidate := release.Candidate
 	if !release.Supports(string(a.manifest.Server.Minecraft), ecosystem) {
-		if !loaderMismatch {
-			proposal.warnings = append(proposal.warnings, a.warning(
-				importWarningNone, p.Path,
+		if mismatch == nil {
+			a.report(
+				proposal, importWarningNone,
 				"package %s: %s lists release %s for another server; adopting the installed file",
 				p.Path, provider, release.Ref.Version,
-			))
+			)
 		}
 		candidate.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	}
@@ -629,21 +616,16 @@ func (a *packageAdopter) serverEcosystem() catalog.Ecosystem {
 	return catalog.EcosystemMinecraft
 }
 
-// loaderMismatch reports a release whose loader labels do not include the
-// loader the server runs. The message is reporting only: a local descriptor
-// that proves the file loads still lets adoption manage it.
 func (a *packageAdopter) loaderMismatch(
 	proposal *adoptionProposal,
-	provider catalog.Provider,
-	release upstream.Release,
+	resolution *upstream.Resolved,
 	ecosystem catalog.Ecosystem,
 ) {
-	proposal.warnings = append(proposal.warnings, a.warning(
-		importWarningLoaderMismatch,
-		proposal.pkg.Path,
+	a.report(
+		proposal, importWarningLoaderMismatch,
 		"package %s matched %s but its release targets %s while the server runs %s",
-		proposal.pkg.Path, provider, strings.Join(release.Loaders, ", "), ecosystem,
-	))
+		proposal.pkg.Path, resolution.Provider, strings.Join(resolution.Release.Loaders, ", "), ecosystem,
+	)
 }
 
 // releaseEcosystem selects the served ecosystem a release belongs to. The
@@ -652,7 +634,7 @@ func (a *packageAdopter) loaderMismatch(
 // belongs to any served ecosystem.
 func (a *packageAdopter) releaseEcosystem(
 	p workspace.DiscoveredPackage,
-	release upstream.Release,
+	release *upstream.Release,
 ) (catalog.Ecosystem, bool) {
 	if slices.Contains(a.served, p.ID.Ecosystem) && release.SupportsLoader(p.ID.Ecosystem) {
 		return p.ID.Ecosystem, true
@@ -675,16 +657,16 @@ func (a *packageAdopter) apply(proposal adoptionProposal) {
 	}
 	if a.conflicts[proposal.key] {
 		a.warn(
-			importWarningNone, "",
 			"package %s is not managed by Lucy: several installed files identify the same project",
 			proposal.pkg.Path,
 		)
 		return
 	}
-	if _, exists := a.index[proposal.key]; exists {
-		prior := a.markConflict(proposal.key)
+	if index, exists := a.index[proposal.key]; exists {
+		a.conflicts[proposal.key] = true
+		prior := a.accepted[index].Path
+		a.unclaim(index)
 		a.warn(
-			importWarningNone, "",
 			"package %s is not managed by Lucy: installed jars %s and %s identify the same project",
 			proposal.reference, prior, proposal.pkg.Path,
 		)
@@ -784,7 +766,6 @@ func (a *packageAdopter) warnModuleCollision(
 		impact = "MCDReforged loads both plugins under the same ID"
 	}
 	a.warn(
-		importWarningNone, "",
 		"package %s is not managed by Lucy: it declares %s module %q, which %s already provides; %s. To keep it instead, remove %s and run `lucy add <file>`.",
 		loserPath, ecosystem, identity.ID, winnerPath, impact, winnerPath,
 	)
@@ -793,13 +774,7 @@ func (a *packageAdopter) warnModuleCollision(
 // unclaim invalidates a recorded package and removes its project index,
 // module claims, and requirement.
 func (a *packageAdopter) unclaim(index int) {
-	if index < 0 || index >= len(a.accepted) {
-		return
-	}
 	accepted := &a.accepted[index]
-	if !accepted.valid {
-		return
-	}
 	accepted.valid = false
 	delete(a.index, packageKey(accepted.Ecosystem, accepted.PackageID))
 	if accepted.Ecosystem == catalog.EcosystemMCDR {
@@ -814,19 +789,6 @@ func (claims moduleClaims) drop(index int) {
 	maps.DeleteFunc(claims, func(_ resolve.ModuleIdentity, claim moduleClaim) bool {
 		return claim.index == index
 	})
-}
-
-// markConflict invalidates a project key, removes its earlier claim, and
-// returns the path that claim had recorded.
-func (a *packageAdopter) markConflict(key string) string {
-	a.conflicts[key] = true
-	index, exists := a.index[key]
-	if !exists {
-		return ""
-	}
-	prior := a.accepted[index].Path
-	a.unclaim(index)
-	return prior
 }
 
 func (a *packageAdopter) record(proposal adoptionProposal) {
@@ -902,29 +864,6 @@ func installedPackages(
 	return slices.DeleteFunc(installed, func(p documentpkg.Package) bool { return len(p.Modules) == 0 })
 }
 
-// The resolver uses the published filename, which can differ from the
-// installed path. Files without a project identity must stay distinct.
-type adoptionProblemKey struct {
-	requester resolve.ModuleIdentity
-	provider  catalog.Provider
-	project   string
-	filename  string
-	message   string
-}
-
-func adoptionProblem(target resolve.Target, problem resolve.ModuleProblem) adoptionProblemKey {
-	key := adoptionProblemKey{
-		requester: target.ModuleIdentity(problem.Environment, problem.Ecosystem, problem.RequiredBy),
-		provider:  problem.Provider,
-		project:   problem.ProjectID,
-		message:   problem.Message,
-	}
-	if problem.ProjectID == "" {
-		key.filename = problem.Filename
-	}
-	return key
-}
-
 // Evaluate with the resolved core and loader, even when a replay supplied no warnings.
 func reportAdoptionWarnings(
 	root string,
@@ -943,36 +882,31 @@ func reportAdoptionWarnings(
 		observed.Warnings = append(observed.Warnings, resolution.Warnings...)
 		return
 	}
-	reported := make(map[resolve.ModuleIdentity][]*missingModuleWarning)
-	reportedProblems := map[adoptionProblemKey]bool{}
-	for _, problem := range problems {
-		if len(problem.Missing) == 0 || problem.Selected != "" {
-			observed.Warnings = append(observed.Warnings, problem)
-			if len(resolution.Warnings) != 0 {
-				reportedProblems[adoptionProblem(target, problem)] = true
-			}
+	// A nil value marks a problem reported individually, without a group.
+	reported := make(map[string]*missingModuleWarning)
+	for i := range problems {
+		problem := &problems[i]
+		key, ids := adoptionWarningKey(target, problem)
+		if len(ids) == 0 {
+			observed.Warnings = append(observed.Warnings, *problem)
+			reported[key] = nil
 			continue
 		}
-		key, ids := missingIdentities(target, problem)
-		group := findMissingGroup(reported[key], ids)
+		group := reported[key]
 		if group == nil {
 			group = &missingModuleWarning{ids: ids}
-			reported[key] = append(reported[key], group)
+			reported[key] = group
 			observed.Warnings = append(observed.Warnings, group)
 		}
 		if !slices.Contains(group.paths, problem.Filename) {
 			group.paths = append(group.paths, problem.Filename)
 		}
-		group.problems = append(group.problems, problem)
+		group.problems = append(group.problems, *problem)
 	}
 	for _, warning := range resolution.Warnings {
 		if problem, ok := errors.AsType[resolve.ModuleProblem](warning); ok {
-			if len(problem.Missing) != 0 && problem.Selected == "" {
-				key, ids := missingIdentities(target, problem)
-				if findMissingGroup(reported[key], ids) != nil {
-					continue
-				}
-			} else if reportedProblems[adoptionProblem(target, problem)] {
+			key, _ := adoptionWarningKey(target, &problem)
+			if _, seen := reported[key]; seen {
 				continue
 			}
 		}
@@ -980,30 +914,41 @@ func reportAdoptionWarnings(
 	}
 }
 
-// Alternatives form one requirement. A separate requirement for just one
-// of them must not hide the others.
-func missingIdentities(target resolve.Target, problem resolve.ModuleProblem) (resolve.ModuleIdentity, []string) {
-	key := target.ModuleIdentity(problem.Environment, problem.Ecosystem, problem.Missing[0])
-	if len(problem.Missing) == 1 && key.ID == problem.Missing[0] {
-		return key, problem.Missing
-	}
-	ids := make([]string, len(problem.Missing))
-	ids[0] = key.ID
-	for i, id := range problem.Missing[1:] {
-		ids[i+1] = target.ModuleIdentity(problem.Environment, problem.Ecosystem, id).ID
-	}
-	slices.Sort(ids)
-	key.ID = ids[0]
-	return key, slices.Compact(ids)
-}
-
-func findMissingGroup(groups []*missingModuleWarning, ids []string) *missingModuleWarning {
-	for _, group := range groups {
-		if slices.Equal(group.ids, ids) {
-			return group
+func adoptionWarningKey(target resolve.Target, problem *resolve.ModuleProblem) (string, []string) {
+	if len(problem.Missing) == 0 || problem.Selected != "" {
+		// The published filename can differ from the installed path. Only
+		// files without a project identity need the filename to distinguish them.
+		var filename string
+		if problem.ProjectID == "" {
+			filename = problem.Filename
 		}
+		requester := target.ModuleIdentity(problem.Environment, problem.Ecosystem, problem.RequiredBy)
+		return fmt.Sprintf(
+			"problem %q %q %q %q %q %q %s",
+			requester.Environment,
+			string(requester.Namespace),
+			requester.ID,
+			string(problem.Provider),
+			problem.ProjectID,
+			filename,
+			problem.Message,
+		), nil
 	}
-	return nil
+
+	// Alternatives form one requirement. A separate requirement for just one
+	// of them must not hide the others. Keep the original IDs on the cause.
+	first := target.ModuleIdentity(problem.Environment, problem.Ecosystem, problem.Missing[0])
+	ids := problem.Missing
+	if len(ids) > 1 || ids[0] != first.ID {
+		ids = make([]string, len(problem.Missing))
+		ids[0] = first.ID
+		for i, id := range problem.Missing[1:] {
+			ids[i+1] = target.ModuleIdentity(problem.Environment, problem.Ecosystem, id).ID
+		}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+	}
+	return fmt.Sprintf("missing %q %q %q", first.Environment, string(first.Namespace), ids), ids
 }
 
 type missingModuleWarning struct {
@@ -1053,20 +998,23 @@ func displayPath(root, path string) string {
 	return filepath.ToSlash(relative)
 }
 
-// warning builds a warning whose message and example path are relative to the
-// workspace. It does not record the warning, so a parallel probe can hand it to
-// the sequential apply pass.
+// Probes run in parallel. Keep their warnings on each proposal until apply
+// can publish them in file order.
+func (a *packageAdopter) report(proposal *adoptionProposal, kind importWarningKind, format string, args ...any) {
+	warning := a.warning(kind, proposal.pkg.Path, format, args...)
+	proposal.warnings = append(proposal.warnings, warning)
+}
+
 func (a *packageAdopter) warning(kind importWarningKind, path, format string, args ...any) *importWarning {
 	message := fmt.Sprintf(format, args...)
 	if a.root != "" {
 		message = strings.ReplaceAll(message, a.root+string(filepath.Separator), "")
 	}
-	return &importWarning{kind: kind, path: displayPath(a.root, path), message: message}
+	return newImportWarning(kind, displayPath(a.root, path), message)
 }
 
-// warn records one adoption warning on the observed workspace.
-func (a *packageAdopter) warn(kind importWarningKind, path, format string, args ...any) {
-	warning := a.warning(kind, path, format, args...)
+func (a *packageAdopter) warn(format string, args ...any) {
+	warning := a.warning(importWarningNone, "", format, args...)
 	a.observed.Warnings = append(a.observed.Warnings, warning)
 	a.service.logger.Debug("package adoption warning", "message", warning.message)
 }
