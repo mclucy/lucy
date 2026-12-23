@@ -114,6 +114,12 @@ func (s *packageSearch) backtrack(ctx context.Context, pending []projectRequest)
 	if !found {
 		return s.choose(ctx, r, rest)
 	}
+	return s.reuse(ctx, r, rest, prior)
+}
+
+func (s *packageSearch) reuse(
+	ctx context.Context, r projectRequest, rest []projectRequest, prior *selection,
+) *searchFailure {
 	// Two references can resolve to the same project. Recheck the second
 	// selector against the original file role, including locked variants.
 	selected := upstream.Candidate{Artifact: prior.pkg.Artifact, FileRole: prior.role, Channel: prior.pkg.Channel}

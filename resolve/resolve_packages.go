@@ -168,6 +168,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	}
 	for _, ecosystem := range slices.Sorted(maps.Keys(d.Server.Packages)) {
 		packages := d.Server.Packages[ecosystem]
+		requests = slices.Grow(requests, len(packages))
 		for _, ref := range slices.Sorted(maps.Keys(packages)) {
 			if err := appendRequest(serverpkg.EnvironmentServer, ecosystem, ref, packages[ref]); err != nil {
 				return nil, nil, err
@@ -175,6 +176,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 	}
 	if d.MCDR != nil {
+		requests = slices.Grow(requests, len(d.MCDR.Packages))
 		for _, ref := range slices.Sorted(maps.Keys(d.MCDR.Packages)) {
 			if err := appendRequest(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, d.MCDR.Packages[ref]); err != nil {
 				return nil, nil, err
@@ -207,7 +209,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		candidates: make(map[projectKey][]upstream.Candidate),
 		ledger:     newRejectionLedger(),
 		chosen:     make(map[projectKey]*selection, len(requests)),
-		native:     make(map[ModuleIdentity]nativeOwner),
+		native:     make(map[ModuleIdentity]nativeOwner, len(requests)),
 		disabled:   make(map[projectKey][]document.RequirementBinding),
 	}
 	if request.Dependencies != DependenciesDeclaredOnly {
