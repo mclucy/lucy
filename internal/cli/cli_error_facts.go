@@ -42,16 +42,21 @@ type ResolveFact struct {
 }
 
 type RejectionFact struct {
-	Kind         string   `json:"kind"`
-	Detail       string   `json:"detail,omitempty"`
-	Count        int      `json:"count,omitzero"`
-	FirstVersion string   `json:"first_version,omitempty"`
-	LastVersion  string   `json:"last_version,omitempty"`
-	RequiredBy   string   `json:"required_by,omitempty"`
-	Dependency   string   `json:"dependency,omitempty"`
-	Constraint   string   `json:"constraint,omitempty"`
-	Selected     string   `json:"selected,omitempty"`
-	Missing      []string `json:"missing,omitempty"`
+	Kind             string   `json:"kind"`
+	Detail           string   `json:"detail,omitempty"`
+	Count            int      `json:"count,omitzero"`
+	FirstVersion     string   `json:"first_version,omitempty"`
+	LastVersion      string   `json:"last_version,omitempty"`
+	RequiredBy       string   `json:"required_by,omitempty"`
+	Dependency       string   `json:"dependency,omitempty"`
+	Constraint       string   `json:"constraint,omitempty"`
+	Selected         string   `json:"selected,omitempty"`
+	Missing          []string `json:"missing,omitempty"`
+	DuplicateModule  string   `json:"duplicate_module,omitempty"`
+	ConflictingRoots []string `json:"conflicting_roots,omitempty"`
+	Optional         bool     `json:"optional,omitzero"`
+	Supplier         string   `json:"supplier,omitempty"`
+	ConflictingRoot  string   `json:"conflicting_root,omitempty"`
 }
 
 func collectFacts(err error) Facts {
@@ -122,7 +127,7 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 	for _, group := range failure.Groups[:min(len(failure.Groups), maxFactRejections)] {
 		facts := RejectionFact{
 			Kind:         group.Rejection.Kind(),
-			Detail:       factText(group.Rejection.Describe()),
+			Detail:       factText(group.Rejection.Reason()),
 			Count:        max(0, group.Count),
 			FirstVersion: factText(group.FirstVersion),
 			LastVersion:  factText(group.LastVersion),
@@ -133,8 +138,19 @@ func (c *factCollector) addFailure(failure *resolve.Failure) {
 			facts.Dependency = factText(problem.Dependency)
 			facts.Constraint = factText(problem.Constraint)
 			facts.Selected = factText(problem.Selected)
+			facts.Optional = problem.Optional
+			if conflict := problem.SupplierConflict; conflict != nil {
+				facts.Supplier = factText(conflict.Supplier)
+				facts.ConflictingRoot = factText(conflict.Root)
+			}
 			for _, id := range problem.Missing {
 				facts.Missing = append(facts.Missing, factText(id))
+			}
+			if duplicate := problem.Duplicate; duplicate != nil {
+				facts.DuplicateModule = factText(duplicate.ID)
+				for _, ref := range duplicate.Roots {
+					facts.ConflictingRoots = append(facts.ConflictingRoots, factText(ref))
+				}
 			}
 		}
 		entry.Rejections = append(entry.Rejections, facts)
@@ -149,7 +165,7 @@ func failureKey(failure *resolve.Failure) string {
 		failure.Project, string(failure.Minecraft), fmt.Sprint(failure.Aborted),
 	}
 	for _, group := range failure.Groups {
-		parts = append(parts, group.Rejection.Kind(), group.Rejection.Describe())
+		parts = append(parts, group.Rejection.Kind(), group.Rejection.Reason())
 	}
 	return strings.Join(parts, "\x00")
 }

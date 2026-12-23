@@ -34,6 +34,10 @@ Backtracking restores selections, requests, and hints together. A fixed runtime 
 
 Typed rejections preserve the module requirement, requester, constraint, and selected version when available. Tracing distinguishes a rejected choice from a change that affects the final selection. If no usable alternative resolves the graph, a failed listing or materialization retains its operational cause. An aborted search does not establish incompatibility. Cancellation stops the search.
 
+When two direct packages supply the same native module, the failure groups rejected builds by module and package pair. `duplicate_module` identifies the collision and `conflicting_roots` names the enabled manifest references for both owners. The conflict applies to the inspected builds, not every release of either project.
+
+If an inspected supplier collides with a declared root, the original `missing` requirement can carry `supplier` and `conflicting_root`. The `optional` flag identifies a problem involving a project added by `--with-optional`. A synthesized optional request never counts as a manifest reference.
+
 Strict resolution rejects unsatisfied module requirements and conflicts. Forced downgrade can report package-only problems as warnings, but runtime requirements still apply. Broken-graph acceptance keeps a usable selection while looking for a clean one. A later acquisition failure or retry limit returns that selection with an incomplete-search warning. Cancellation still aborts. All selected files must pass hard filters and integrity checks.
 
 Upstream interfaces separate repository candidates and build listing, search, project metadata, and hash identification. Workspace identification and initialization use the release returned by hash identification instead of listing releases. Workflows submit fingerprints in input order and receive one result per input. Duplicate digests share one upstream lookup, but each input keeps its result. Files that fail local hashing are never sent upstream.
@@ -68,6 +72,8 @@ Initialization carries each hash lookup into adoption with its release, file ide
 ## From pins to installed files
 
 Synchronization and adoption capture the manifest, lock, and receipt after journal recovery. Both transactions check that the captured bytes and modes still match, including for documents they leave in place. Installation plans also check that the documents still describe the intent and resolution the caller selected.
+
+A package can lose its last enabled direct declaration and remain a required dependency. The installation result reports the remaining roots in `retained_by`, distinct from the immediate dependents in `required_by`. An `unchanged` build can therefore appear in the package changes even when the operation rewrites only the manifest and lock.
 
 Staging materializes locked server inputs and enabled packages, selects Java, and prepares the server tree through bootstrap adapters. Package destinations must not alias on the target filesystem. Installation uses `.lucy/commit.yaml` to commit staged files, prunes, and documents. In-place adoption uses the same journal for documents only. The receipt (`.lucy/install.yaml`) records committed runtime ownership, origins, and separate bootstrap and package fingerprints. Its validity survives tracked-file declarations and Java requirements.
 

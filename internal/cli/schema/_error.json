@@ -274,6 +274,24 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "duplicate_module": {
+          "type": "string"
+        },
+        "conflicting_roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "supplier": {
+          "type": "string"
+        },
+        "conflicting_root": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
