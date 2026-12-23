@@ -244,7 +244,9 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 	}
 	// Keep actual paths for the post-install ownership check. The declared
 	// entry count is untrusted and must not determine the allocation.
-	names = []string{document.ManifestFilename, document.LockFilename}
+	if !a.imported.NoInstall {
+		names = []string{document.ManifestFilename, document.LockFilename}
+	}
 	remaining := a.payloadBytes
 	// Sparse tar entries can produce bytes without reading the compressed source.
 	body := importpack.CtxReader(ctx, a.tar)
@@ -276,7 +278,9 @@ func (a *projectArchive) extract(ctx context.Context, stage string) (names []str
 		); err != nil {
 			return nil, fmt.Errorf("restore %q: %w", name, err)
 		}
-		names = append(names, name)
+		if !a.imported.NoInstall {
+			names = append(names, name)
+		}
 		remaining -= h.Size
 	}
 	if len(tracked) != 0 || remaining != 0 {

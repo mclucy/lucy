@@ -35,6 +35,12 @@ Installation also refuses a server with unsatisfied mod dependencies; `--accept-
 
 Files tracked with [`lucy file`](/commands/file) are not overwritten. If an immutable tracked file differs from its accepted contents, lucy warns and leaves your copy in place.
 
+## When a locked package is unavailable
+
+Use `lucy install --allow-partial` to install the rest of a current lock. Lucy skips packages it cannot download or verify, lists what needs them, and exits successfully. The server may not start until those packages are available. A missing server core or a failed bootstrap still stops installation.
+
+Lucy keeps the lock unchanged and removes obsolete, unmodified packages it previously installed. Run `lucy install` again to retry the missing packages.
+
 ## Offline
 
 `lucy install --offline` uses only files already present in the global artifact store or the shared network cache. It replays a current lock in a new workspace when every required artifact is available and the required local prerequisites are present, such as a Java runtime for a step that runs Java. It fails when the manifest needs a new resolution, an artifact is unavailable, or a prerequisite is missing. A file whose contents differ from the lock counts as missing, even if it exists. If the lock records multiple checksums, each must match.

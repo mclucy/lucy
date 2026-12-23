@@ -2,6 +2,33 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$ref": "#/$defs/github.com.mclucy.lucy.operation.ImportResult",
   "$defs": {
+    "github.com.mclucy.lucy.install.MissingPackage": {
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "required_by": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "reference",
+        "name",
+        "reason",
+        "required_by"
+      ]
+    },
     "github.com.mclucy.lucy.operation.ImportCore": {
       "properties": {
         "filename": {
@@ -152,6 +179,15 @@
             },
             "dry_run": {
               "type": "boolean"
+            },
+            "no_install": {
+              "type": "boolean"
+            },
+            "missing": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.install.MissingPackage"
+              },
+              "type": "array"
             },
             "worlds": {
               "items": {

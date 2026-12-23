@@ -27,6 +27,7 @@ const (
 	flagImportDirectoryName = "directory"
 	flagImportSHA256Name    = "sha256"
 	flagImportDryRunName    = "dry-run"
+	flagImportNoInstallName = "no-install"
 )
 
 // importArchiveSuffixes are removed from a source basename before it becomes
@@ -60,6 +61,10 @@ func NewImportCommand(
 		"Expected SHA-256 of the source archive, as 64 hexadecimal characters")
 	cmd.Flags().Bool(flagImportDryRunName, false,
 		"Preview a .lucy project's index and documents without installing or creating a workspace")
+	cmd.Flags().Bool(flagImportNoInstallName, false,
+		"Restore a .lucy project without installing its server or packages")
+	cmd.Flags().Bool(flagAllowPartialName, false,
+		"Install a .lucy project even if some locked packages cannot be downloaded")
 	cmd.ValidArgsFunction = func(
 		cmd *cobra.Command,
 		args []string,
@@ -192,13 +197,15 @@ func importOptions(cmd *cobra.Command, inv *Invocation, source string) (operatio
 	}
 	mcdrVersion, _ := cmd.Flags().GetString(flagServerMCDRVersionName)
 	return operation.ImportOptions{
-		Source:      parsed,
-		Directory:   target,
-		Name:        name,
-		MCDRVersion: mcdrVersion,
-		SHA256:      sha,
-		Expectation: expectation,
-		DryRun:      dryRun,
+		Source:       parsed,
+		Directory:    target,
+		Name:         name,
+		MCDRVersion:  mcdrVersion,
+		SHA256:       sha,
+		Expectation:  expectation,
+		DryRun:       dryRun,
+		NoInstall:    flagBool(cmd, flagImportNoInstallName),
+		AllowPartial: flagBool(cmd, flagAllowPartialName),
 	}, nil
 }
 
@@ -299,7 +306,7 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 			fmt.Fprintln(w, "  No workspace was created or installed.")
 		}
 		fmt.Fprintf(w, "  Server: %s\n", importServerLabel(result))
-		if result.DryRun && result.Core != nil {
+		if (result.DryRun || result.NoInstall) && result.Core != nil {
 			if err := writeImportCore(w, *result.Core); err != nil {
 				return err
 			}
@@ -312,6 +319,12 @@ func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResu
 				result.ServerFiles, result.SkippedClient)
 		}
 		fmt.Fprintf(w, "  Managed: %s\n", packageCountLabel(result.ManagedPackages))
+		if result.NoInstall && !result.DryRun {
+			fmt.Fprintln(w, "  Installation skipped. Run lucy install in the imported workspace.")
+		}
+		if len(result.Missing) > 0 {
+			writeMissingPackages(w, result.Missing)
+		}
 		writeImportFindings(w, result.ImportFacts)
 	}
 	return nil

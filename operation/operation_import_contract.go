@@ -26,11 +26,16 @@ type ImportOptions struct {
 	PromptRuntime func(discovery.Result) (*discovery.Installation, error)
 	Trace         *install.Trace
 	// BeforeInstall runs just before installing a Lucy project's locked
-	// artifacts. Returning an error stops the import. Previews skip this hook.
+	// artifacts. Returning an error stops the import. DryRun and NoInstall skip it.
 	BeforeInstall func(ImportCore) error
 	// DryRun reads only a Lucy project's index, manifest and lock. It does
 	// not check payload contents, install artifacts or publish a workspace.
 	DryRun bool
+	// NoInstall restores a Lucy project without installing locked artifacts.
+	NoInstall bool
+	// AllowPartial permits missing package downloads during locked installation.
+	// It applies only to Lucy projects and cannot be combined with NoInstall.
+	AllowPartial bool
 }
 
 // ImportFacts are the workspace facts both import outcomes report.
@@ -75,15 +80,17 @@ type ImportCore struct {
 // Imported reports an adopted workspace or a preview of a Lucy project.
 type Imported struct {
 	ImportFacts
-	Minecraft       string             `json:"minecraft"`
-	Product         string             `json:"product"`
-	CoreVersion     string             `json:"core_version"`
-	Core            *ImportCore        `json:"core,omitempty"`
-	ManagedPackages int                `json:"managed_packages"`
-	DryRun          bool               `json:"dry_run,omitzero"`
-	Worlds          []string           `json:"worlds,omitempty"`
-	Manifest        *document.Manifest `json:"-"`
-	Lock            *document.Lock     `json:"-"`
+	Minecraft       string                   `json:"minecraft"`
+	Product         string                   `json:"product"`
+	CoreVersion     string                   `json:"core_version"`
+	Core            *ImportCore              `json:"core,omitempty"`
+	ManagedPackages int                      `json:"managed_packages"`
+	DryRun          bool                     `json:"dry_run,omitzero"`
+	NoInstall       bool                     `json:"no_install,omitzero"`
+	Missing         []install.MissingPackage `json:"missing,omitempty"`
+	Worlds          []string                 `json:"worlds,omitempty"`
+	Manifest        *document.Manifest       `json:"-"`
+	Lock            *document.Lock           `json:"-"`
 }
 
 func (*Extracted) isImportResult() {}

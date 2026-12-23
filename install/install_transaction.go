@@ -191,6 +191,7 @@ type commitInput struct {
 	manifest            *document.Manifest
 	lock                *document.Lock
 	publishManifest     bool
+	preserveLock        bool
 	overwritePaths      map[string]bool
 	stagedPackageHashes map[string]string
 	stagedOutputs       map[string]bootstrap.Output
@@ -290,7 +291,13 @@ func applyCommit(input commitInput, memo *fileidentity.Memo, logger *log.Logger)
 			if err != nil {
 				continue
 			}
-			packageByDest[filepath.ToSlash(filepath.Clean(dest))] = p.Artifact.Provider.String() + ":" + p.Artifact.ProjectID
+			key := filepath.ToSlash(filepath.Clean(dest))
+			// A partial stage claims only verified destinations. The receipt
+			// still answers the full lock, so an absent entry needs a retry.
+			if input.stagedPackageHashes != nil && input.stagedPackageHashes[key] == "" {
+				continue
+			}
+			packageByDest[key] = p.Artifact.Provider.String() + ":" + p.Artifact.ProjectID
 		}
 	}
 	tracked := trackedPaths(l)
@@ -474,7 +481,7 @@ func applyCommit(input commitInput, memo *fileidentity.Memo, logger *log.Logger)
 	}
 	documentWrites, err := input.documents.documentWrites(
 		documentCandidate{
-			name: document.LockFilename, mode: 0o644, publish: true,
+			name: document.LockFilename, mode: 0o644, publish: !input.preserveLock,
 			snapshot: func() ([]byte, error) { return document.LockFile(root).Snapshot(l) },
 			merge:    l.MergeBytes,
 		},
@@ -500,7 +507,7 @@ func applyCommit(input commitInput, memo *fileidentity.Memo, logger *log.Logger)
 	}
 	actions = append(actions, documentWrites...)
 	for name, expected := range pruneExpected {
-		if installPathMatchesReserved(root, name, document.ManifestFilename) {
+		if installPathReserved(root, name) {
 			return FileChanges{}, fmt.Errorf("installation receipt path %s is reserved", name)
 		}
 		actions = append(actions, filePrune{path: name, expected: expected})

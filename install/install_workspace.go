@@ -35,6 +35,7 @@ type commitPlan struct {
 	store            *downloadStore
 	acquisition      Acquisition
 	overwrite        bool
+	allowPartial     bool
 	publishManifest  bool
 	publishLock      bool
 	refreshBootstrap bool
@@ -53,6 +54,13 @@ func (s *Service) syncInstall(
 	// Report before recovery, resolution, or replay so a failure or
 	// cancellation still carries the workload this operation started from.
 	m.Trace.reportPackageCount(m.Previous)
+	if m.AllowPartial {
+		if m.PublishManifest {
+			return nil, fmt.Errorf("partial installation requires an unchanged manifest")
+		}
+		m.Locking = LockedRefused
+		m.RequirementChange = false
+	}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -99,6 +107,7 @@ func (s *Service) syncInstall(
 		store:            store,
 		acquisition:      m.Acquisition,
 		overwrite:        m.Overwrite,
+		allowPartial:     m.AllowPartial,
 		publishManifest:  m.PublishManifest || m.Dependencies == OptionalDependencies,
 		publishLock:      publishLock,
 		refreshBootstrap: m.RefreshBootstrap,
@@ -117,11 +126,10 @@ func (s *Service) stageInstall(
 	result *Result,
 ) ([]filetrack.Diagnostic, error) {
 	resolved := plan.resolved
-	// A replay commits the lock it resolved, but staging may enrich that lock
-	// with digests. Capture its identity so the result reports the bytes the
-	// commit actually wrote.
+	// Ordinary replay can add verified digests. Partial replay keeps the
+	// captured lock and computes both receipt fingerprints from its pins.
 	lockBefore := ""
-	if !plan.publishManifest && !plan.publishLock {
+	if !plan.allowPartial && !plan.publishManifest && !plan.publishLock {
 		fingerprint, err := resolved.Fingerprint()
 		if err != nil {
 			return nil, err
@@ -196,6 +204,7 @@ func (s *Service) stageInstall(
 		mcdrOutputs := mcdrWrapperOutputs(resolved)
 		counts, err := applyCommit(commitInput{
 			root: root, stage: stage, manifest: manifest, lock: resolved,
+			preserveLock:    plan.allowPartial,
 			publishManifest: plan.publishManifest, mcdrOutputs: mcdrOutputs,
 			stagedOutputs: mcdrOutputs, mode: commitOverlay, documents: plan.documents,
 		}, memo, s.logger)
@@ -258,7 +267,12 @@ func (s *Service) stageInstall(
 		stagedOutputs[path] = output
 	}
 	overwritePaths, stagedPackageHashes, err := s.stagePackages(
-		ctx, root, stage, resolved, plan.store, stagedOutputs, plan.overwrite,
+		ctx,
+		root,
+		stage,
+		plan,
+		stagedOutputs,
+		result,
 	)
 	if err != nil {
 		return nil, err
@@ -271,8 +285,12 @@ func (s *Service) stageInstall(
 	if err := validateUnmanagedArtifacts(ctx, root, resolved, plan.overwrite, s.logger); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	counts, err := applyCommit(commitInput{
 		root: root, stage: stage, manifest: plan.manifest, lock: resolved,
+		preserveLock:    plan.allowPartial,
 		publishManifest: plan.publishManifest, overwritePaths: overwritePaths,
 		stagedPackageHashes: stagedPackageHashes, stagedOutputs: stagedOutputs,
 		mcdrOutputs: mcdrOutputs, stagedBootstrap: stagedBootstrap,
@@ -366,22 +384,24 @@ func (s *Service) stageServerTree(
 		return nil, err
 	}
 	core := materialized[0]
-	resolved.Server.Artifact.Hashes = core.Hashes
 	inputs := make([]string, len(resolved.Server.Inputs))
 	for i := range resolved.Server.Inputs {
 		if file := materialized[i+1]; file.Path != "" {
-			resolved.Server.Inputs[i].Hashes = file.Hashes
+			if !plan.allowPartial {
+				resolved.Server.Inputs[i].Hashes = file.Hashes
+			}
 			inputs[i] = file.Path
 		}
 	}
-	// Acquisition can add a stronger digest than the lock pinned, and the key
-	// names the strongest one. Publication and a second lookup use the key
-	// that later runs with the enriched lock compute.
-	if enriched, enrichedErr := snapshot.Key(resolved.Server); keyErr != nil ||
-		(enrichedErr == nil && enriched != key) {
-		key, keyErr = enriched, enrichedErr
-		if outputs, restored, err := lookup(); err != nil || restored {
-			return outputs, err
+	if !plan.allowPartial {
+		resolved.Server.Artifact.Hashes = core.Hashes
+		// A stronger digest changes the key later runs compute.
+		if enriched, enrichedErr := snapshot.Key(resolved.Server); keyErr != nil ||
+			(enrichedErr == nil && enriched != key) {
+			key, keyErr = enriched, enrichedErr
+			if outputs, restored, err := lookup(); err != nil || restored {
+				return outputs, err
+			}
 		}
 	}
 	if err := bootstrap.PrepareLocked(

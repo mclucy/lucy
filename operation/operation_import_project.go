@@ -68,6 +68,7 @@ func (a *projectArchive) inspect(opts ImportOptions, source string) error {
 		},
 		ManagedPackages: len(lock.Packages),
 		DryRun:          opts.DryRun,
+		NoInstall:       opts.NoInstall,
 		Worlds:          a.index.Worlds,
 		Manifest:        manifest,
 		Lock:            lock,
@@ -207,11 +208,15 @@ func (s *Service) restoreProject(
 		Elapsed: time.Since(started),
 		Count:   result.ServerFiles,
 	})
+	if opts.NoInstall {
+		return ctx.Err()
+	}
 	mode := install.Converge{
 		Manifest:     result.Manifest,
 		Previous:     result.Lock,
 		Trace:        opts.Trace,
 		Locking:      install.LockedRefused,
+		AllowPartial: opts.AllowPartial,
 		Registration: install.Unregistered,
 	}
 	if err := pinWorkspaceDocuments(&mode.Basis, result.Manifest, result.Lock); err != nil {
@@ -226,6 +231,7 @@ func (s *Service) restoreProject(
 	if err != nil {
 		return fmt.Errorf("install locked Lucy project: %w", err)
 	}
+	result.Missing = installed.Missing
 	result.Warnings = installed.Warnings
 	for _, diagnostic := range installed.Diagnostics {
 		result.Warnings = append(result.Warnings, diagnostic.Path+": "+diagnostic.Message)

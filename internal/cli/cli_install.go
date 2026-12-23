@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	flagAllowPartialName    = "allow-partial"
 	flagInstallJavaName     = "java"
 	flagInstallJavaRepoName = "add-java-repository"
 )
@@ -30,9 +31,14 @@ func NewInstallCommand(
 		"Do not resolve new versions; fail when the lock cannot satisfy",
 	)
 	cmd.Flags().Bool(
+		flagAllowPartialName,
+		false,
+		"Replay the current lock and skip packages that cannot be downloaded or verified",
+	)
+	cmd.Flags().Bool(
 		flagOfflineName,
 		false,
-		"Disallow network acquisition; fail if any file is missing or mismatched",
+		"Use only locally available artifacts",
 	)
 	cmd.Flags().Bool(
 		flagWithOptionalName,
@@ -102,6 +108,10 @@ func actionInstall(
 		policy.acceptBroken()
 	}
 	mode := policy.converge()
+	mode.AllowPartial = flagBool(cmd, flagAllowPartialName)
+	if mode.AllowPartial && mode.Dependencies == install.OptionalDependencies {
+		return nil, fmt.Errorf("--%s cannot be combined with --%s", flagAllowPartialName, flagWithOptionalName)
+	}
 	java := javaPolicy(javaUnmanaged{})
 	if installJava {
 		java = javaProvisioned{allowRepository: allowRepository}

@@ -35,6 +35,30 @@ var (
 	errSourceUnreadable = errors.New("artifact source unreadable")
 )
 
+// sourceError distinguishes a failed transfer from a failure to store the
+// verified bytes. Only the former can leave a package missing on replay.
+type sourceError struct{ error }
+
+func (e sourceError) Unwrap() error { return e.error }
+
+func isAcquisitionError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, errSourceUnreadable) || errors.Is(err, errOfflineArtifactUnavailable) {
+		return true
+	}
+	// The download client also writes a private stage and the network cache.
+	if _, ok := errors.AsType[*os.PathError](err); ok {
+		return false
+	}
+	if _, ok := errors.AsType[*os.LinkError](err); ok || errors.Is(err, io.ErrShortWrite) {
+		return false
+	}
+	_, transfer := errors.AsType[sourceError](err)
+	return transfer || errors.Is(err, errArtifactDigestMismatch) || errors.Is(err, cas.ErrCorrupt)
+}
+
 type downloadStore struct {
 	offline     bool
 	storeOnly   bool
@@ -329,10 +353,13 @@ func (s *downloadStore) injectedMaterialize(
 	materialized, err := s.injected(ctx, &input)
 	s.injectedMu.Unlock()
 	if err != nil {
-		return artifact.MaterializedFile{}, err
+		if errors.Is(err, os.ErrNotExist) {
+			return artifact.MaterializedFile{}, fmt.Errorf("%w: %w", errSourceUnreadable, err)
+		}
+		return artifact.MaterializedFile{}, sourceError{error: err}
 	}
 	if materialized.Path == "" {
-		return artifact.MaterializedFile{}, fmt.Errorf("injected artifact %s has no path", a.Filename)
+		return artifact.MaterializedFile{}, sourceError{error: fmt.Errorf("injected artifact %s has no path", a.Filename)}
 	}
 	store, err := s.artifactStore()
 	if err != nil {
@@ -455,7 +482,7 @@ func (s *downloadStore) downloadArtifact(
 			return "", cleanup, err
 		}
 		if !hit || cached == nil {
-			return "", cleanup, fmt.Errorf("offline artifact unavailable: %s", a.URL)
+			return "", cleanup, fmt.Errorf("%w: %s", errOfflineArtifactUnavailable, a.URL)
 		}
 		destination := filepath.Join(directory, a.Filename)
 		out, err := os.Create(destination)
@@ -473,14 +500,19 @@ func (s *downloadStore) downloadArtifact(
 	}
 	var read int64
 	var total int64
+	var fetching bool
+	// A bad response must not become the next replay's cache hit.
 	options := cache.DownloadOptions{
-		Kind:       cache.KindArtifact,
-		Filename:   a.Filename,
-		RequestURL: proxiedDownloadURL(a.URL, s.githubProxy),
-		FileMode:   0o600,
+		Kind:          cache.KindArtifact,
+		HashAlgorithm: cache.HashSHA256,
+		ExpectedHash:  strings.ToLower(a.Hashes["sha256"]),
+		Filename:      a.Filename,
+		RequestURL:    proxiedDownloadURL(a.URL, s.githubProxy),
+		FileMode:      0o600,
 	}
 	options.WrapReader = func(reader io.Reader, size int64) io.Reader {
 		total = size
+		fetching = true
 		s.progressMu.Lock()
 		s.trace.fetchStarted(transferName, size)
 		s.progressMu.Unlock()
@@ -490,7 +522,12 @@ func (s *downloadStore) downloadArtifact(
 	started := time.Now()
 	result, err := s.network.CachedDownload(ctx, identity, directory, options)
 	if err != nil {
-		return "", cleanup, err
+		if fetching {
+			s.progressMu.Lock()
+			s.trace.fetchDone(transferName, false)
+			s.progressMu.Unlock()
+		}
+		return "", cleanup, sourceError{error: err}
 	}
 	source := result.File.Name()
 	if err := result.File.Close(); err != nil {

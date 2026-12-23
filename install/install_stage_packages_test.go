@@ -44,7 +44,15 @@ func TestStagePackagesReportsProgressDuringConcurrentFetches(t *testing.T) {
 		artifacts: adoptedTestArtifacts(t),
 	}
 	service := &Service{}
-	if _, _, err := service.stagePackages(t.Context(), t.TempDir(), t.TempDir(), locked, store, nil, false); err != nil {
+	plan := commitPlan{resolved: locked, store: store}
+	if _, _, err := service.stagePackages(
+		t.Context(),
+		t.TempDir(),
+		t.TempDir(),
+		plan,
+		nil,
+		newResult(),
+	); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(counts, []int{1, 2, 3, 4}) || len(active) != 0 {

@@ -126,6 +126,77 @@ type PackageChange struct {
 	RequiredBy []string           `json:"required_by,omitempty"`
 }
 
+// MissingPackage is a locked package that could not be acquired during replay.
+type MissingPackage struct {
+	Reference  string   `json:"reference"`
+	Name       string   `json:"name"`
+	Reason     string   `json:"reason"`
+	RequiredBy []string `json:"required_by"`
+}
+
+func packageReference(pkg *document.Package) string {
+	if bindings := pkg.Requirements(); len(bindings) != 0 {
+		return bindings[0].Reference
+	}
+	if pkg.ProjectID == "" {
+		return pkg.Filename
+	}
+	return catalog.Ref{Provider: pkg.Provider, Name: catalog.Name(pkg.ProjectID)}.String()
+}
+
+func missingPackageName(pkg *document.Package) string {
+	if bindings := pkg.Requirements(); len(bindings) != 0 {
+		if _, name, err := document.ParseReference(bindings[0].Reference); err == nil {
+			return name
+		}
+	}
+	if len(pkg.Modules) != 0 && pkg.Modules[0].ID != "" {
+		return pkg.Modules[0].ID
+	}
+	if pkg.ProjectID != "" {
+		return pkg.ProjectID
+	}
+	return pkg.Filename
+}
+
+func missingDependentNames(packages []document.Package) map[catalog.Ref]string {
+	names := make(map[catalog.Ref]string, len(packages))
+	for i := range packages {
+		pkg := &packages[i]
+		if !pkg.Provider.IsPackageRegistry() {
+			continue
+		}
+		name := missingPackageName(pkg)
+		if pkg.ProjectID != "" {
+			names[catalog.Ref{Provider: pkg.Provider, Name: catalog.Name(pkg.ProjectID)}] = name
+		}
+		for _, binding := range pkg.Requirements() {
+			provider, project, err := document.ParseReference(binding.Reference)
+			if err == nil && provider == pkg.Provider {
+				names[catalog.Ref{Provider: provider, Name: catalog.Name(project)}] = name
+			}
+		}
+	}
+	return names
+}
+
+func (r *Result) addMissing(pkg *document.Package, cause error, names map[catalog.Ref]string) {
+	dependents := pkg.Dependents()
+	requiredBy := make([]string, len(dependents))
+	for i, ref := range dependents {
+		requiredBy[i] = names[ref]
+		if requiredBy[i] == "" {
+			requiredBy[i] = ref.String()
+		}
+	}
+	r.Missing = append(r.Missing, MissingPackage{
+		Reference:  packageReference(pkg),
+		Name:       missingPackageName(pkg),
+		Reason:     cause.Error(),
+		RequiredBy: requiredBy,
+	})
+}
+
 // ManifestChange records a declared selector that the operation rewrites.
 type ManifestChange struct {
 	Reference        string             `json:"reference"`
@@ -172,6 +243,7 @@ type Result struct {
 	Outcome         Outcome                `json:"outcome"`
 	Server          ServerChange           `json:"server"`
 	Packages        []PackageChange        `json:"packages"`
+	Missing         []MissingPackage       `json:"missing,omitempty"`
 	ManifestChanges []ManifestChange       `json:"manifest_changes,omitempty"`
 	Files           FileChanges            `json:"files"`
 	Fetch           FetchSummary           `json:"fetch"`
@@ -210,6 +282,18 @@ func warningStrings(warnings []error) []string {
 	}
 	return messages
 }
+
+// PackageDownloadError identifies a failed package acquisition during lock replay.
+type PackageDownloadError struct {
+	Reference string
+	Cause     error
+}
+
+func (e *PackageDownloadError) Error() string {
+	return "cannot download " + e.Reference + ": " + e.Cause.Error()
+}
+
+func (e *PackageDownloadError) Unwrap() error { return e.Cause }
 
 // CommittedError marks a failure after the installation was committed. The
 // published files and documents stay in place; nothing is rolled back.

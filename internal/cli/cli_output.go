@@ -212,7 +212,7 @@ func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *instal
 		return nil
 	}
 	o.Progress()
-	if !result.Changed() {
+	if !result.Changed() && len(result.Missing) == 0 {
 		if !result.PublishedManifest && !result.PublishedLock {
 			line := o.inv.Theme.Success("✓") + " Already up to date"
 			if result.TotalPackages > 0 {
@@ -239,6 +239,7 @@ func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *instal
 	}
 	// Flush the summary before warnings so the two surfaces cannot interleave.
 	o.renderer.Close()
+	writeMissingPackages(o.Human(), result.Missing)
 	for _, warning := range result.Warnings {
 		o.Warn(errors.New(warning))
 	}
@@ -246,6 +247,19 @@ func renderInstallResult(_ *cobra.Command, o *Output, _ []string, result *instal
 		o.Warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))
 	}
 	return nil
+}
+
+func writeMissingPackages(w io.Writer, missing []install.MissingPackage) {
+	if len(missing) == 0 {
+		return
+	}
+	for _, pkg := range missing {
+		fmt.Fprintf(w, "Missing %s: %s\n", pkg.Name, pkg.Reason)
+		if len(pkg.RequiredBy) > 0 {
+			fmt.Fprintf(w, "  Required by: %s\n", strings.Join(pkg.RequiredBy, ", "))
+		}
+	}
+	fmt.Fprintln(w, "Run lucy install to retry the missing packages.")
 }
 
 // Failure converts an operation error into the detail the command framework
@@ -272,6 +286,14 @@ func (o *installOutput) Failure(err error) error {
 			lines = []string{"The installation was committed, but file provisioning was interrupted.", "Run lucy install again to finish."}
 		}
 		return &report.Detail{Title: title, Lines: detailLines(note, lines...), Cause: err}
+	}
+	if download, ok := errors.AsType[*install.PackageDownloadError](err); ok {
+		return &report.Detail{
+			Title: "Cannot download " + download.Reference,
+			Lines: detailLines(note, download.Cause.Error()),
+			Hint:  "Retry with --allow-partial to skip unavailable packages, or use lucy import --no-install to restore a project without installing it.",
+			Cause: err,
+		}
 	}
 	if errors.Is(err, bootstrap.ErrNoJava) {
 		return &report.Detail{
