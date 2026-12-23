@@ -57,8 +57,8 @@ const (
 		"to bundle the installed server and packages instead.\n\n" +
 		"Worlds are excluded by default. Stop the server before including a world. " +
 		"Use lucy status to see world names. Worlds can contain private player data.\n\n" +
-		"Use --dry-run to review the plan before sharing. Suspected credentials block " +
-		"export, but the checks cannot detect every secret. Replacements and exclusions " +
+		"Use --dry-run --long to review the file list before sharing. Lucy warns about " +
+		"possible secrets but cannot detect every one. Replacements and exclusions " +
 		"affect only the archive, not your workspace."
 
 	InfoShort = "Display information of a package"
@@ -71,8 +71,8 @@ const (
 		"and project documents without checking the file payloads or installing anything.\n\n" +
 		"Also accepts a server archive, a direct archive URL, or a modpack on Modrinth or " +
 		"CurseForge. Specify a modpack by identifier (modrinth:<slug>[@<version>], " +
-		"curseforge:<slug-or-id>[@<file-id>]) or project page URL. CurseForge sources " +
-		"need a CurseForge API key in the curseforge.api_key setting."
+		"curseforge:<slug-or-id>[@<file-id>]) or project page URL. Public releases include " +
+		"a CurseForge API key. Set curseforge.api_key to override it or if your build has no key."
 
 	InitShort = "Generate a manifest file for an existing server directory"
 
