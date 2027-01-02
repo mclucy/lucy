@@ -209,7 +209,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		candidates: make(map[projectKey][]upstream.Candidate),
 		ledger:     newRejectionLedger(),
 		chosen:     make(map[projectKey]*selection, len(requests)),
-		native:     make(map[ModuleIdentity]nativeOwner, len(requests)),
+		native:     make(map[ModuleIdentity]projectKey, len(requests)),
 		disabled:   make(map[projectKey][]document.RequirementBinding),
 	}
 	if request.Dependencies != DependenciesDeclaredOnly {
@@ -236,7 +236,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 		if id == "" {
 			s.ledger.noteDisplay(r.key, r.display)
-			s.ledger.record(r.key, "", RejectedEmpty{})
+			s.ledger.record(r.key, buildKey{}, RejectedEmpty{})
 			s.ledger.markFailed(r.key)
 			return nil, nil, s.ledger.summary(target.Minecraft, nil)
 		}

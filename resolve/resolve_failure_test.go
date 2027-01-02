@@ -32,21 +32,21 @@ func TestSummaryTieBreakIgnoresNestedRejections(t *testing.T) {
 
 	ledger.record(
 		deep,
-		"1.8.0",
+		buildKey{version: "1.8.0"},
 		RejectedModules{Problem: ModuleProblem{Message: "missing required module"}},
 	)
 	for i := range 8 {
-		ledger.record(deep, fmt.Sprintf("1.%d.0", i), RejectedNested{})
+		ledger.record(deep, buildKey{version: fmt.Sprintf("1.%d.0", i)}, RejectedNested{})
 	}
 	ledger.markFailed(deep)
 
 	ledger.record(
 		shallow,
-		"1.0.0",
+		buildKey{version: "1.0.0"},
 		RejectedModules{Problem: ModuleProblem{Message: "requires a module the server cannot satisfy"}},
 	)
-	ledger.record(shallow, "1.1.0", RejectedVersionMismatch{Selector: "1.2.x"})
-	ledger.record(shallow, "1.2.0", RejectedVersionMismatch{Selector: "1.2.x"})
+	ledger.record(shallow, buildKey{version: "1.1.0"}, RejectedVersionMismatch{Selector: "1.2.x"})
+	ledger.record(shallow, buildKey{version: "1.2.0"}, RejectedVersionMismatch{Selector: "1.2.x"})
 	ledger.markFailed(shallow)
 
 	failure := ledger.summary(versionpkg.Version("1.21.4"), errors.New("resolution failed"))
@@ -70,12 +70,12 @@ func TestSummaryNestedOnlyProjectsKeepTotalComparison(t *testing.T) {
 	ledger.noteDisplay(few, "Few")
 	ledger.noteDisplay(many, "Many")
 
-	ledger.record(few, "1.0.0", RejectedNested{})
-	ledger.record(few, "1.1.0", RejectedNested{})
+	ledger.record(few, buildKey{version: "1.0.0"}, RejectedNested{})
+	ledger.record(few, buildKey{version: "1.1.0"}, RejectedNested{})
 	ledger.markFailed(few)
 
 	for i := range 5 {
-		ledger.record(many, fmt.Sprintf("1.%d.0", i), RejectedNested{})
+		ledger.record(many, buildKey{version: fmt.Sprintf("1.%d.0", i)}, RejectedNested{})
 	}
 	ledger.markFailed(many)
 
@@ -102,11 +102,11 @@ func TestSummaryDirectEvidenceOutranksNestedRejections(t *testing.T) {
 	ledger.noteDisplay(direct, "Direct")
 
 	for i := range 9 {
-		ledger.record(nestedOnly, fmt.Sprintf("1.%d.0", i), RejectedNested{})
+		ledger.record(nestedOnly, buildKey{version: fmt.Sprintf("1.%d.0", i)}, RejectedNested{})
 	}
 	ledger.markFailed(nestedOnly)
 
-	ledger.record(direct, "1.0.0", RejectedVersionMismatch{Selector: "1.2.x"})
+	ledger.record(direct, buildKey{version: "1.0.0"}, RejectedVersionMismatch{Selector: "1.2.x"})
 	ledger.markFailed(direct)
 
 	failure := ledger.summary(versionpkg.Version("1.21.4"), errors.New("resolution failed"))

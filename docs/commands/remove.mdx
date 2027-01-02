@@ -10,7 +10,9 @@ lucy remove modrinth:lithium
 lucy remove modrinth:fabric-api modrinth:lithium
 ```
 
-Removing a declaration can leave its file installed if it still supplies a module another package requires. A dependency listed only on a download page does not keep a file installed. Lucy removes managed files that are no longer needed but leaves your manually placed files, worlds, and server configuration alone. If removal fails, the manifest and lock remain unchanged.
+If another package still needs the file, Lucy keeps it installed and names the packages that need it. For example, removing ViaVersion while ViaBackwards requires it removes the ViaVersion entry from `lucy.yaml` but keeps the plugin. Remove both declarations if you no longer want either plugin.
+
+Lucy removes managed files that are no longer needed but leaves your manually placed files, worlds, and server configuration alone. A dependency listed only on a download page does not keep a file installed. If removal fails, the manifest and lock remain unchanged.
 
 Lucy normally infers the mod or plugin type from the server; use `--ecosystem` to select it explicitly. `--locked` prevents new version resolution, and `--offline` prevents network access. See [`lucy add`](/commands/add) to add a package again; specify a version if you want to pin it.
 

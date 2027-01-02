@@ -29,7 +29,7 @@ type packageSearch struct {
 
 	// Only these two indexes change on descent and roll back on return.
 	chosen map[projectKey]*selection
-	native map[ModuleIdentity]nativeOwner
+	native map[ModuleIdentity]projectKey
 
 	settled  []document.Package
 	warnings []error
@@ -159,7 +159,7 @@ type alternatives struct {
 
 type supplierMismatch struct {
 	key     projectKey
-	version string
+	build   buildKey
 	problem ModuleProblem
 }
 
@@ -219,7 +219,7 @@ func (s *packageSearch) builds(ctx context.Context, r projectRequest, failed *se
 			}
 			failed.unavailable = cmp.Or(failed.unavailable, err)
 		} else if len(list) == 0 {
-			s.ledger.record(r.key, "", RejectedEmpty{})
+			s.ledger.record(r.key, buildKey{}, RejectedEmpty{})
 		}
 		for _, candidate := range preferCandidates(list, r.requirements, r.releaseHints) {
 			if pinned && repeatsTriedPin(candidate, pin) {
@@ -252,7 +252,7 @@ func (s *packageSearch) choose(ctx context.Context, r projectRequest, rest []pro
 			return child
 		}
 		if problem, ok := errors.AsType[ModuleProblem](child.cause); ok && problemKey(problem) != r.key {
-			s.ledger.record(r.key, string(candidate.Version), RejectedNested{})
+			s.ledger.record(r.key, buildOf(&candidate.Artifact), RejectedNested{})
 		}
 		failed.combine(r.key, child)
 	}
@@ -266,7 +266,7 @@ func (s *packageSearch) choose(ctx context.Context, r projectRequest, rest []pro
 }
 
 func (s *packageSearch) reject(r projectRequest, c upstream.Candidate, reason Rejection) {
-	s.ledger.record(r.key, string(c.Version), reason)
+	s.ledger.record(r.key, buildOf(&c.Artifact), reason)
 	s.request.Trace.rejected(cmp.Or(r.display, r.key.project), string(c.Version), reason.Reason())
 	s.request.Logger.Debug(
 		"resolve: candidate rejected",
@@ -298,18 +298,12 @@ func (s *packageSearch) place(r projectRequest, candidate upstream.Candidate) *s
 		Channel:      candidate.Channel,
 	}
 	claims, other, duplicate := claimNativeModules(s.native, r.key, pkg, s.request.Target)
-	if duplicate != nil {
-		problem := ModuleProblem{
-			Environment: pkg.Environment,
-			Ecosystem:   pkg.Ecosystem,
-			Provider:    pkg.Provider,
-			ProjectID:   pkg.ProjectID,
-			Filename:    pkg.Filename,
-			Message:     duplicate.Error(),
-			cause:       duplicate,
-		}
-		if !implicit {
-			s.recordProblem(r.key, string(pkg.Version), problem)
+	if duplicate != "" {
+		problem := duplicateNativeModule(duplicate, &pkg, &s.chosen[other].pkg, s.request.Manifest)
+		if implicit {
+			s.noteSupplierConflict(r, pkg.Modules, other)
+		} else {
+			s.recordProblem(r.key, buildOf(&pkg.Artifact), problem)
 			s.remember(other, string(s.chosen[other].pkg.Version), problem)
 		}
 		return &searchFailure{blockers: map[projectKey]bool{r.key: true, other: true}, cause: problem}
@@ -343,7 +337,7 @@ func (s *packageSearch) tryHint(ctx context.Context, r projectRequest, choices *
 	failed := &searchFailure{}
 	first := true
 	for candidate := range s.builds(ctx, r, failed) {
-		if first && !s.declaresNeeded(r, candidate.Modules) {
+		if first && s.declaredNeed(r, candidate.Modules) == nil {
 			break
 		}
 		first = false
@@ -377,10 +371,24 @@ func (s *packageSearch) trySupplier(
 	if !graph.supplies(r) {
 		if mismatch := graph.supplyMismatch(r); mismatch != nil {
 			choices.mismatches = append(choices.mismatches, supplierMismatch{
-				key: r.key, version: string(candidate.Version), problem: *mismatch,
+				key: r.key, build: buildOf(&candidate.Artifact), problem: *mismatch,
 			})
 		}
 		return &searchFailure{}
+	}
+	if s.request.Strictness == StrictnessStrict && len(r.missing) > 0 {
+		for _, problem := range graph.problems {
+			if problem.fixedProvider == nil {
+				continue
+			}
+			a, b := problemKey(problem), *problem.fixedProvider
+			if b == r.key {
+				a, b = b, a
+			}
+			if a == r.key && s.noteSupplierConflict(r, candidate.Modules, b) {
+				return &searchFailure{}
+			}
+		}
 	}
 	next := s.withOptional(r.key, nil)
 	var state string
@@ -607,11 +615,16 @@ func (s *packageSearch) resolveSelection(ctx context.Context, graph projectedGra
 		s.settled = graph.packages
 		s.warnings = problemErrors(rejected)
 	}
-	for _, problem := range rejected {
-		key := problemKey(problem)
-		s.recordProblem(key, string(s.chosen[key].pkg.Version), problem)
+	for i := range rejected {
+		problem := &rejected[i]
+		key := problemKey(*problem)
+		if s.request.Dependencies == DependenciesOptional {
+			problem.Optional = s.optionalProject(key) ||
+				problem.fixedProvider != nil && s.optionalProject(*problem.fixedProvider)
+		}
+		s.recordProblem(key, buildOf(&s.chosen[key].pkg.Artifact), *problem)
 		if other := problem.fixedProvider; other != nil {
-			s.remember(*other, string(s.chosen[*other].pkg.Version), problem)
+			s.remember(*other, string(s.chosen[*other].pkg.Version), *problem)
 		}
 	}
 	return &searchFailure{blockers: blockers, cause: errors.Join(problemErrors(rejected)...)}
@@ -657,7 +670,7 @@ func (s *packageSearch) acquire(ctx context.Context, problems []ModuleProblem) *
 	failed.cause = choices.rejection
 	if failed.cause == nil && len(choices.mismatches) != 0 && s.request.Strictness != StrictnessAcceptBroken {
 		for _, mismatch := range choices.mismatches {
-			s.ledger.recordMismatch(mismatch.key, mismatch.version, mismatch.problem)
+			s.ledger.recordMismatch(mismatch.key, mismatch.build, mismatch.problem)
 		}
 		failed.cause = choices.mismatches[0].problem
 	}
@@ -687,12 +700,17 @@ type rejectedSelection struct {
 	problem ModuleProblem
 }
 
-func (s *packageSearch) recordProblem(key projectKey, version string, problem ModuleProblem) {
-	first := s.ledger.record(key, version, RejectedModules{Problem: problem})
+func (s *packageSearch) optionalProject(key projectKey) bool {
+	p := &s.chosen[key].pkg
+	return p.Root() && len(declaredReferences(p, s.request.Manifest)) == 0
+}
+
+func (s *packageSearch) recordProblem(key projectKey, build buildKey, problem ModuleProblem) {
+	first := s.ledger.record(key, build, RejectedModules{Problem: problem})
 	s.ledger.markFailed(key)
-	s.remember(key, version, problem)
+	s.remember(key, build.version, problem)
 	if first && s.request.Trace.ModuleRejected != nil {
-		s.request.Trace.moduleRejected(s.ledger.displayFor(key), version, problem)
+		s.request.Trace.moduleRejected(s.ledger.displayFor(key), build.version, problem)
 	}
 }
 

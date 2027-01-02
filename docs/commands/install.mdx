@@ -39,7 +39,7 @@ If a required module is missing, [add the project that supplies it](/commands/ad
 
 Use `--accept-broken` only if you want to install despite unresolved module problems. Lucy still looks for a compatible selection. If a later download fails or the search reaches its retry limit, lucy can use an earlier selection and warns that the search was incomplete. All files it installs must still pass download and checksum checks. Review warnings before starting the server.
 
-`--with-optional` requests projects the source lists as optional and writes the selected ones into `lucy.yaml` as explicit packages. It resolves again even when the lock is current.
+`--with-optional` requests projects the source lists as optional and writes the selected ones into `lucy.yaml` as explicit packages. It resolves again even when the lock is current. If a newly requested optional package conflicts with your selection, retry without `--with-optional`.
 
 ## Offline
 

@@ -221,6 +221,12 @@ func FuzzPackagesModuleGraph(f *testing.F) {
 			return
 		}
 
+		if demand && !acceptBroken && demandBlocked(declarations, claims) {
+			// The supplier cannot join the roots. Check every problem on the
+			// remaining graph, including the unsatisfied demand alias.
+			declarations = slices.DeleteFunc(declarations, func(d moduleDeclaration) bool { return d.project == 1 })
+			claims = moduleClaims(declarations)
+		}
 		problems, oracleErr := moduleExpectedProblems(declarations, claims)
 		if oracleErr != nil {
 			t.Fatalf("module oracle: %v", oracleErr)
@@ -551,6 +557,28 @@ func moduleExpectedOutput(
 		})
 	}
 	return expected, nil
+}
+
+// A native break between roots or against the runtime stops acquisition.
+// A break between the hinted supplier and a root rules out that supplier.
+func demandBlocked(declarations []moduleDeclaration, claims map[string][]int) bool {
+	for _, d := range declarations {
+		for _, dep := range d.deps {
+			if !dep.incompatible {
+				continue
+			}
+			if d.project != 1 && moduleRuntimeIDs[dep.id] != "" {
+				return true
+			}
+			for _, index := range claims[dep.id] {
+				other := declarations[index]
+				if other.nestedPath == "" && (d.project != 1 || other.project != 1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func moduleExpectedProblems(

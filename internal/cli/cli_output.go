@@ -546,7 +546,11 @@ func packageChangeLines(changes []install.PackageChange, theme style.Theme) []st
 		line := fmt.Sprintf("  %s %-*s  %s",
 			changeGlyph(change.Change, theme), width, change.Name,
 			changeVersion(change))
-		if _, added := change.Change.(install.Added); added && !change.Direct && len(change.RequiredBy) > 0 {
+		_, added := change.Change.(install.Added)
+		switch {
+		case len(change.RetainedBy) > 0:
+			line += "   " + theme.Muted("still installed as a dependency of "+joinLimited(change.RetainedBy, 2))
+		case added && !change.Direct && len(change.RequiredBy) > 0:
 			line += "   " + theme.Muted("dependency of "+joinLimited(change.RequiredBy, 2))
 		}
 		lines = append(lines, line)
@@ -678,8 +682,8 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 	detail.Title = fmt.Sprintf("no build of %s works on this server", failure.Project)
 	if failure.Candidates > 0 {
 		detail.Lines = append(detail.Lines, fmt.Sprintf(
-			"checked %d builds for Minecraft %s on %s",
-			failure.Candidates, failure.Minecraft, failure.Ecosystem))
+			"checked %s for Minecraft %s on %s",
+			pluralBuilds(failure.Candidates), failure.Minecraft, failure.Ecosystem))
 	}
 	appendRejectionGroups(detail, failure)
 	return detail
@@ -687,9 +691,10 @@ func resolutionDetail(failure *resolve.Failure) *report.Detail {
 
 // appendRejectionGroups reports each aggregated rejection on its own line.
 func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
-	for _, group := range failure.Groups {
-		text := group.Rejection.Describe()
+	for i, group := range failure.Groups {
+		text := group.Rejection.Reason()
 		prefix := pluralBuilds(group.Count) + ": "
+		var conflict *resolve.SupplierConflict
 		switch rejection := group.Rejection.(type) {
 		case resolve.RejectedEmpty:
 			prefix = ""
@@ -697,17 +702,34 @@ func appendRejectionGroups(detail *report.Detail, failure *resolve.Failure) {
 			if failure.Aborted {
 				break
 			}
+			conflict = rejection.Problem.SupplierConflict
+			if rejection.Problem.Optional && detail.Hint == "" {
+				detail.Hint = "Retry without --with-optional."
+			}
+			duplicate := rejection.Problem.Duplicate
+			if i == 0 && duplicate != nil && len(duplicate.Roots) > 1 {
+				detail.Title = "conflicting packages: " + strings.Join(duplicate.Roots, ", ")
+				detail.Hint = "Remove or disable conflicting packages in lucy.yaml so only one provides " +
+					duplicate.ID + "."
+				text = "duplicate native module " + duplicate.ID
+			}
 			if missing := rejection.Problem.Missing; len(missing) > 0 && detail.Hint == "" {
 				detail.Title = "cannot resolve " + failure.Project
 				detail.Hint = "Run lucy add <provider>:<project> with a compatible project that provides " +
 					strings.Join(missing, " or ") + "."
 			}
 			if group.Count == failure.Candidates {
-				prefix = fmt.Sprintf("all %d: ", group.Count)
+				prefix = ""
+				if group.Count > 1 {
+					prefix = fmt.Sprintf("all %d: ", group.Count)
+				}
 			}
 		case resolve.RejectedChannel, resolve.RejectedFilePattern,
 			resolve.RejectedNested, resolve.RejectedPrimaryFile, resolve.RejectedVersionMismatch:
 		}
 		detail.Lines = append(detail.Lines, prefix+text)
+		if conflict != nil {
+			detail.Lines = append(detail.Lines, "Tried "+conflict.Supplier+"; its build conflicts with "+conflict.Root+".")
+		}
 	}
 }
