@@ -15,8 +15,7 @@ func (l lockIndex) lockedEdges(requests []projectRequest, packages []document.Pa
 	matched := 0
 	for _, r := range requests {
 		binding := r.requirements[0]
-		key := r.key
-		key.project = binding.Reference
+		key := referenceKey{r.key.environment, r.key.ecosystem, binding.Reference}
 		if p := l.byReference[key]; p != nil {
 			if !slices.Contains(p.Requirements(), binding) {
 				return nil
@@ -30,7 +29,10 @@ func (l lockIndex) lockedEdges(requests []projectRequest, packages []document.Pa
 	// Dependents does not carry the parent's ecosystem. If two parent
 	// selections have the same reference, reconstruct neither by guessing.
 	parents := make(map[projectKey]projectKey, len(packages))
-	for key := range l.byProject {
+	for key, pin := range l.byProject {
+		if pin == nil {
+			return nil
+		}
 		ref := key
 		ref.ecosystem = catalog.EcosystemUnspecified
 		if _, exists := parents[ref]; exists {

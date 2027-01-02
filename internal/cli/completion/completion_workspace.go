@@ -122,38 +122,37 @@ func listServersForCompletion(
 // LockPackageCandidates lists the packages the current lock resolves, both as
 // "provider:project" references and as bare project names that resolve to one
 // reference.
-func LockPackageCandidates(root string) []CompletionCandidate {
+func LockPackageCandidates(root string, ecosystem catalog.Ecosystem) []CompletionCandidate {
 	lock, ok := readLock(root)
 	if !ok {
 		return nil
 	}
-	references := make(map[string]map[string]struct{}, len(lock.Packages))
-	for _, pkg := range lock.Packages {
-		if pkg.Provider == catalog.ProviderUnspecified || pkg.ProjectID == "" {
-			continue
-		}
-		if references[pkg.ProjectID] == nil {
-			references[pkg.ProjectID] = make(map[string]struct{})
-		}
-		references[pkg.ProjectID][pkg.Provider.String()+":"+pkg.ProjectID] = struct{}{}
-	}
+	unique := make(map[catalog.Name]*document.Package, len(lock.Packages))
 	candidates := make([]CompletionCandidate, 0, len(lock.Packages)*2)
-	for _, pkg := range lock.Packages {
-		if pkg.Provider == catalog.ProviderUnspecified || pkg.ProjectID == "" {
-			continue
-		}
-		description := string(pkg.Environment) + "/" +
-			pkg.Ecosystem.String() + " " + pkg.Version.String()
-		candidates = append(candidates, CompletionCandidate{
-			Value:       pkg.Provider.String() + ":" + pkg.ProjectID,
-			Description: description,
-		})
-		if len(references[pkg.ProjectID]) == 1 {
+	for i := range lock.Packages {
+		pkg := &lock.Packages[i]
+		for ref := range pkg.ProjectReferences(ecosystem) {
+			description := string(pkg.Environment) + "/" +
+				pkg.Ecosystem.String() + " " + pkg.Version.String()
 			candidates = append(candidates, CompletionCandidate{
-				Value:       pkg.ProjectID,
+				Value:       ref.String(),
 				Description: description,
 			})
+			if other, seen := unique[ref.Name]; !seen {
+				unique[ref.Name] = pkg
+			} else if other != nil && !other.SameProject(pkg) {
+				unique[ref.Name] = nil
+			}
 		}
+	}
+	for name, pkg := range unique {
+		if pkg == nil || strings.ContainsRune(name.String(), ':') {
+			continue
+		}
+		candidates = append(candidates, CompletionCandidate{
+			Value:       name.String(),
+			Description: string(pkg.Environment) + "/" + pkg.Ecosystem.String() + " " + pkg.Version.String(),
+		})
 	}
 	return sortedUniqueCandidates(candidates)
 }
@@ -228,12 +227,15 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 		slices.Sort(keys)
 		for _, key := range keys {
 			requirement := packages[key]
-			if key == "" || requirement.State == document.RequirementDisabled {
+			if key == "" {
 				continue
 			}
 			_, project, _ := strings.Cut(key, ":")
 			if project != "" {
 				projectCounts[project]++
+			}
+			if requirement.State == document.RequirementDisabled {
+				continue
 			}
 			roots = append(roots, manifestRoot{
 				key:         key,
@@ -256,7 +258,7 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 		})
 		if declaredRoot.project != "" &&
 			projectCounts[declaredRoot.project] == 1 &&
-			manifestBareReference(lock, declaredRoot.project, declaredRoot.key) {
+			manifestBareReference(lock, catalog.Ecosystem(filter), declaredRoot.project, declaredRoot.key) {
 			candidates = append(candidates, CompletionCandidate{
 				Value:       declaredRoot.project,
 				Description: description,
@@ -266,18 +268,18 @@ func ManifestRootCandidates(root, ecosystem string) []CompletionCandidate {
 	return sortedUniqueCandidates(candidates)
 }
 
-// manifestBareReference reports whether a bare project name resolves to the
-// exact manifest root, which is what remove and upgrade match. Without a lock
-// the name is not provably unambiguous, so it stays out.
+// A unique manifest name is safe unless the lock identifies a different
+// package or several packages with that name.
 func manifestBareReference(
 	lock *document.Lock,
+	ecosystem catalog.Ecosystem,
 	project, key string,
 ) bool {
 	if lock == nil {
-		return false
+		return true
 	}
-	reference, err := lock.LookupReference(project)
-	return err == nil && reference == key
+	reference, err := lock.LookupReference(project, ecosystem)
+	return err == nil && (reference.Provider == catalog.ProviderUnspecified || reference.String() == key)
 }
 
 // CompletePackageToken completes a package reference at the token's current
@@ -295,7 +297,7 @@ func CompletePackageToken(
 		}
 		resolvable := false
 		for _, candidate := range candidates {
-			if strings.EqualFold(candidate.Value, base) {
+			if candidate.Value == base {
 				resolvable = true
 				break
 			}
@@ -341,7 +343,7 @@ func CompletePackageToken(
 	bareProjects := make(map[string]bool, len(bare))
 	for _, candidate := range bare {
 		add(candidate)
-		bareProjects[strings.ToLower(candidate.Value)] = true
+		bareProjects[candidate.Value] = true
 	}
 	// A project without a unique bare alias is still reachable through its
 	// full references, so offer those rather than hiding it.
@@ -351,7 +353,7 @@ func CompletePackageToken(
 			continue
 		}
 		if hasPrefixFold(project, token) &&
-			!bareProjects[strings.ToLower(project)] {
+			!bareProjects[project] {
 			add(candidate)
 		}
 	}

@@ -1286,11 +1286,12 @@ func TestFileTrackRejectsManagedOutputCollisions(t *testing.T) {
 			Environment: serverpkg.EnvironmentServer,
 			Ecosystem:   catalog.EcosystemFabric,
 			Artifact: catalog.Artifact{
-				Provider: catalog.ProviderModrinth,
-				Version:  "0.6.0",
-				Filename: "sodium.jar",
-				URL:      "https://example.invalid/sodium.jar",
-				Hashes:   map[string]string{"sha256": behaviorHex(jar)},
+				Provider:  catalog.ProviderModrinth,
+				ProjectID: "sodium",
+				Version:   "0.6.0",
+				Filename:  "sodium.jar",
+				URL:       "https://example.invalid/sodium.jar",
+				Hashes:    map[string]string{"sha256": behaviorHex(jar)},
 			},
 		}}
 		if err := documentpkg.LockFile(root).Write(lock); err != nil {

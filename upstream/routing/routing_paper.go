@@ -85,17 +85,21 @@ type paperBuild struct {
 // its build number.
 func (r *Router) identifyFillBuild(
 	ctx context.Context,
-	project string,
+	product server.Product,
 	minecraft version.Version,
-	sha256 string,
-) (version.Version, bool, error) {
+	hashes map[string]string,
+) (version.Version, error) {
+	sha256 := hashes["sha256"]
+	if sha256 == "" {
+		return "", nil
+	}
 	// Fill has no digest lookup, and GraphQL only moves the same build list
 	// behind an experimental schema, so the version's build list is the
 	// narrowest documented request for matching a jar's checksum.
 	var builds []paperBuild
-	endpoint := fillBuildsEndpoint(project, minecraft.String(), "")
+	endpoint := fillBuildsEndpoint(product.String(), minecraft.String(), "")
 	if err := r.fillMetadata(ctx, endpoint, &builds); err != nil {
-		return "", false, err
+		return "", err
 	}
 	for _, build := range builds {
 		asset, ok := build.Downloads["server:default"]
@@ -103,26 +107,10 @@ func (r *Router) identifyFillBuild(
 			continue
 		}
 		if strings.EqualFold(asset.Checksums["sha256"], sha256) {
-			return version.Version(strconv.Itoa(build.ID)), true, nil
+			return version.Version(strconv.Itoa(build.ID)), nil
 		}
 	}
-	return "", false, nil
-}
-
-func (r *Router) identifyPaperBuild(
-	ctx context.Context,
-	minecraft version.Version,
-	sha256 string,
-) (version.Version, bool, error) {
-	return r.identifyFillBuild(ctx, "paper", minecraft, sha256)
-}
-
-func (r *Router) identifyFoliaBuild(
-	ctx context.Context,
-	minecraft version.Version,
-	sha256 string,
-) (version.Version, bool, error) {
-	return r.identifyFillBuild(ctx, "folia", minecraft, sha256)
+	return "", nil
 }
 
 // resolvePaper selects a Paper build for one Minecraft version. A pinned build

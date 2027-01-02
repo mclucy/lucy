@@ -9,9 +9,9 @@ import (
 func TestSearchResponseToSearchResults(t *testing.T) {
 	resp := &searchResponse{
 		Data: []modResponse{
-			{Slug: "jei"},
-			{Slug: "just-enough-items"},
-			{Slug: "rei"},
+			{ID: 1, Slug: "jei"},
+			{ID: 2, Slug: "just-enough-items"},
+			{ID: 3, Slug: "rei"},
 		},
 	}
 
@@ -23,8 +23,8 @@ func TestSearchResponseToSearchResults(t *testing.T) {
 	if len(results.Items) != 3 {
 		t.Fatalf("expected 3 projects, got %d", len(results.Items))
 	}
-	if results.Items[0].ProjectName != "jei" {
-		t.Errorf("expected 'jei', got '%s'", results.Items[0].ProjectName)
+	if item := results.Items[0]; item.Reference != "curseforge:jei" || item.ProjectID != "1" {
+		t.Errorf("expected curseforge:jei with project ID 1, got %+v", item)
 	}
 	if results.Items[1].ProjectName != "just-enough-items" {
 		t.Errorf(

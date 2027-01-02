@@ -156,14 +156,17 @@ func (p *prefetcher) prefetchRequests(
 	policy PinPolicy,
 ) {
 	for _, r := range requests {
-		if policy == PinPrefer {
-			prior := previous.byProject[r.key]
+		if len(r.requirements) == 1 && r.requirements[0].State == document.RequirementDisabled {
+			continue
+		}
+		if policy == PinPrefer && r.lookup == "" {
+			prior := previous.pin(r)
 			if pin, found, err := pinAccepts(prior, r); err == nil && found {
 				p.startAnalysis(pin, r.key.ecosystem)
 				continue
 			}
 		}
-		p.startListing(listingKeyFor(r.key, string(p.target.Minecraft)))
+		p.startListing(listingKeyFor(r.listingKey(), string(p.target.Minecraft)))
 	}
 }
 

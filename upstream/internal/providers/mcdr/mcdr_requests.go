@@ -113,6 +113,9 @@ func (p *Provider) getReleaseHistory(
 	); err != nil {
 		return nil, err
 	}
+	if releaseHistory.ID != "" && releaseHistory.ID != id {
+		return nil, fmt.Errorf("%w: expected plugin %s, got %s", ErrorCatalogueApi, id, releaseHistory.ID)
+	}
 	return &releaseHistory, nil
 }
 
@@ -146,6 +149,9 @@ func (p *Provider) getPluginDocument(
 	document string,
 	out any,
 ) error {
+	if !validPluginID(id) {
+		return ErrPluginNotFound(id)
+	}
 	rawURL := mcdrCatalogueEndpoint + url.PathEscape(id) + "/" + document
 	return p.reader().GetJSON(ctx, rawURL, out, ErrPluginNotFound(id))
 }

@@ -1,6 +1,10 @@
 package catalog
 
-import "github.com/mclucy/lucy/version"
+import (
+	"strings"
+
+	"github.com/mclucy/lucy/version"
+)
 
 // Artifact records one upstream file. Descriptor module identities do not
 // replace its provider coordinates.
@@ -15,6 +19,29 @@ type Artifact struct {
 	URL       string             `yaml:"url,omitempty" json:"url,omitempty"`
 	Hashes    map[string]string  `yaml:"hashes" json:"hashes"`
 	Modules   []DescriptorModule `yaml:"modules,omitempty" json:"modules,omitempty"`
+}
+
+// SamePublishedFile compares provider coordinates, not version labels or
+// filenames. Some providers publish digests instead of per-file IDs.
+func (a *Artifact) SamePublishedFile(other *Artifact) bool {
+	if a.Provider != other.Provider || a.ProjectID == "" || a.ProjectID != other.ProjectID ||
+		a.ReleaseID == "" || a.ReleaseID != other.ReleaseID {
+		return false
+	}
+	matched := a.FileID != "" && other.FileID != ""
+	if matched && a.FileID != other.FileID {
+		return false
+	}
+	for _, algorithm := range [...]string{"sha256", "sha512"} {
+		left, right := a.Hashes[algorithm], other.Hashes[algorithm]
+		if left != "" && right != "" {
+			if !strings.EqualFold(left, right) {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
 }
 
 type DescriptorModule struct {

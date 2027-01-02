@@ -59,29 +59,13 @@ func declaredRequirements(d *document.Manifest) map[requirementKey]document.Requ
 	return declared
 }
 
-// lockPackageFor reports whether a reference names one locked package. The
-// binding a previous resolution recorded is authoritative once the provider
-// matches: providers such as Modrinth name a project by an opaque ID and a
-// jar's module ID need not match the project slug (ferrite-core is provided by
-// ferritecore), so identity matching alone cannot recover the declaration.
-func lockPackageFor(ref string, p document.Package) bool {
+func lockPackageFor(ref string, p *document.Package) bool {
 	provider, name, err := document.ParseReference(ref)
-	if err != nil {
+	if err != nil || p.Provider != provider {
 		return false
 	}
-	if p.Provider != provider {
-		return false
-	}
-	for _, binding := range p.Requirements() {
-		if binding.Reference == ref {
-			return true
-		}
-	}
-	if p.ProjectID == name {
-		return true
-	}
-	for _, module := range p.Modules {
-		if module.ID == name || slices.Contains(module.Provides, name) {
+	for candidate := range p.ProjectReferences(p.Ecosystem) {
+		if candidate.Name.String() == name {
 			return true
 		}
 	}
@@ -140,14 +124,17 @@ func rebindRequirements(d *document.Manifest, resolved *document.Lock) error {
 	slices.SortFunc(keys, compareRequirementKeys)
 	for _, key := range keys {
 		requirement := declared[key]
-		pinned := false
+		var pinned *document.Package
 		for i := range resolved.Packages {
 			p := &resolved.Packages[i]
 			if p.Environment != key.environment || p.Ecosystem != key.ecosystem {
 				continue
 			}
-			if !lockPackageFor(key.reference, *p) {
+			if !lockPackageFor(key.reference, p) {
 				continue
+			}
+			if pinned != nil && !pinned.SameProject(p) {
+				return fmt.Errorf("lucy-lock.yaml pins %s to multiple projects in %s", key.reference, key.ecosystem)
 			}
 			// A disabled declaration keeps its dormant pin without
 			// constraining resolution, so that pin need not answer the
@@ -160,10 +147,10 @@ func rebindRequirements(d *document.Manifest, resolved *document.Lock) error {
 					requirement.Selector,
 				)
 			}
-			pinned = true
+			pinned = p
 			bindRequirement(p, key.reference, requirement)
 		}
-		if !pinned && (requirement.State == document.RequirementEnabled) {
+		if pinned == nil && requirement.State == document.RequirementEnabled {
 			return fmt.Errorf(
 				"lucy-lock.yaml does not pin %s; install it without --locked first",
 				key.reference,

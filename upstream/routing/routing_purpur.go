@@ -99,15 +99,17 @@ func (r *Router) purpurBuilds(
 // never matches.
 func (r *Router) identifyPurpurBuild(
 	ctx context.Context,
+	_ server.Product,
 	minecraft version.Version,
-	md5 string,
-) (version.Version, bool, error) {
+	hashes map[string]string,
+) (version.Version, error) {
+	md5 := hashes["md5"]
 	if md5 == "" {
-		return "", false, nil
+		return "", nil
 	}
 	builds, err := r.purpurBuilds(ctx, minecraft)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	for index := len(builds) - 1; index >= 0; index-- {
 		build := builds[index]
@@ -118,8 +120,8 @@ func (r *Router) identifyPurpurBuild(
 			continue
 		}
 		if strings.EqualFold(build.MD5, md5) {
-			return version.Version(build.Build), true, nil
+			return version.Version(build.Build), nil
 		}
 	}
-	return "", false, nil
+	return "", nil
 }

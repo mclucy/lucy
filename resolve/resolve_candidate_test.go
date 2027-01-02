@@ -24,6 +24,8 @@ func testCandidate(
 	}
 	return upstream.Candidate{
 		Artifact: catalog.Artifact{
+			Provider:  catalog.ProviderModrinth,
+			ProjectID: "demo",
 			Version:   versionpkg.Version(version),
 			ReleaseID: releaseID,
 			FileID:    fileID,
@@ -317,8 +319,6 @@ func TestPreferReleaseHints(t *testing.T) {
 func TestMetadataConflict(t *testing.T) {
 	request := testRequest(versionpkg.Any, "")
 	candidate := testCandidate("2.0.0", "r2", "f2", "demo-2.0.0.jar", time.Unix(2, 0), upstream.ReleaseChannelRelease, true)
-	candidate.Provider = catalog.ProviderModrinth
-	candidate.ProjectID = "demo"
 	candidate.Dependencies = []upstream.ProjectDependency{{
 		Provider:  catalog.ProviderModrinth,
 		ProjectID: "target",

@@ -36,7 +36,7 @@ func (p *Provider) Builds(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resource, err := p.resolveResourceByProjectName(ctx, catalog.Name(project))
+	resource, err := p.resolveCatalogueResource(ctx, catalog.Name(project))
 	if err != nil {
 		return nil, err
 	}
@@ -73,18 +73,18 @@ func (p *Provider) Search(
 func (p *Provider) Info(
 	ctx context.Context,
 	ref catalog.Ref,
-) (catalog.Metadata, error) {
-	resource, err := p.resolveResourceByProjectName(ctx, ref.Name)
+) (upstream.Info, error) {
+	resource, err := p.resolveCatalogueResource(ctx, ref.Name)
 	if err != nil {
-		return catalog.Metadata{}, err
+		return upstream.Info{}, err
 	}
-	return resource.ToProjectInformation(), nil
+	return upstream.Info{
+		Project:  resource.project(p.Provider()),
+		Metadata: resource.ToProjectInformation(),
+	}, nil
 }
 
-var (
-	ErrNoProject = errors.New("spiget: project not found")
-	ErrNoVersion = errors.New("spiget: version not found")
-)
+var ErrNoVersion = errors.New("spiget: version not found")
 
 func unexpectedStatusError(url string, statusCode int) error {
 	return fmt.Errorf("spiget: unexpected status %d for %s", statusCode, url)

@@ -8,13 +8,8 @@ import (
 
 const projectUrlPrefix = "https://api.modrinth.com/v2/project/"
 
-func versionsUrl(slug catalog.Name) (urlString string) {
-	urlString, _ = url.JoinPath(
-		projectUrlPrefix,
-		string(slug),
-		"version",
-	)
-	return
+func versionsUrl(slug catalog.Name) string {
+	return projectUrl(slug.String()) + "/version"
 }
 
 const versionUrlPrefix = `https://api.modrinth.com/v2/version/`

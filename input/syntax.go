@@ -7,7 +7,6 @@ package input
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -45,41 +44,6 @@ func Parse(s string) (catalog.VersionedRef, error) {
 	}, nil
 }
 
-// ProjectNameCandidates lists the spellings a provider may try for a written
-// project name, most literal first: the trimmed name, its slug form, and the
-// slug form with underscores instead of hyphens. A provider tries them in
-// order and stops at the first hit, so an exact upstream identifier always
-// wins and a separator variant is used only after the written spelling misses.
-// A name of ASCII letters and digits is an opaque project ID and is returned
-// verbatim: changing its case could address a different project.
-func ProjectNameCandidates(s string) []catalog.Name {
-	written := catalog.Name(strings.TrimSpace(s))
-	if isProjectID(written.String()) {
-		return []catalog.Name{written}
-	}
-	candidates := []catalog.Name{written}
-	slug := ToProjectName(written.String())
-	for _, candidate := range []catalog.Name{
-		slug,
-		catalog.Name(strings.ReplaceAll(slug.String(), "-", "_")),
-	} {
-		if candidate == "" || slices.Contains(candidates, candidate) {
-			continue
-		}
-		candidates = append(candidates, candidate)
-	}
-	return candidates
-}
-
-// isProjectID reports whether name consists only of ASCII letters and digits.
-// A lowercase slug can share that shape, but lowercasing it changes nothing,
-// so the rule only prevents case changes on input that may be an ID.
-func isProjectID(name string) bool {
-	return name != "" && strings.IndexFunc(name, func(r rune) bool {
-		return !asciiAlphanumeric(r)
-	}) < 0
-}
-
 // ToProjectName lowercases a project name and replaces each run of spaces and
 // underscores with one hyphen, so spelling variants compare equal. Other
 // punctuation is preserved: names may also be Maven coordinates or provider
@@ -102,13 +66,6 @@ func Slug(s string) string {
 func UnicodeSlug(s string) string {
 	return normalizeName(s, '-', func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-}
-
-// PythonName gives the lookup alias for a Python package. Try its literal ID first.
-func PythonName(s string) string {
-	return normalizeName(s, '_', func(r rune) bool {
-		return r == '-' || r == '_' || r == '.' || unicode.IsSpace(r)
 	})
 }
 

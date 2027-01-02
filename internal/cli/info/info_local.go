@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mclucy/lucy/artifact"
 	"github.com/mclucy/lucy/catalog"
@@ -19,6 +20,11 @@ import (
 func isArtifactPath(root, path string) (bool, error) {
 	if !artifact.SupportsPath(path) {
 		return false, nil
+	}
+	if prefix, _, ok := strings.Cut(path, ":"); ok {
+		if provider, known := catalog.ParseProvider(prefix); known && provider.IsPackageRegistry() {
+			return false, nil
+		}
 	}
 	resolved := resolveInfoPath(root, path)
 	info, err := os.Stat(resolved)
@@ -76,6 +82,7 @@ func lookupArtifactUpstream(
 	ctx context.Context,
 	router *routing.Router,
 	filePath string,
+	infos []artifact.PackageInfo,
 ) (artifactLookup, error) {
 	result := artifactLookup{}
 	hashLookup := router.ResolveArtifactByHash(ctx, artifact.File{Path: filePath})
@@ -83,6 +90,7 @@ func lookupArtifactUpstream(
 		return result, infoCancellation(err)
 	}
 
+	var projectID string
 	switch lookup := hashLookup.(type) {
 	case upstream.Resolved:
 		for _, providerErr := range lookup.Errors {
@@ -93,6 +101,19 @@ func lookupArtifactUpstream(
 			))
 		}
 		ref := lookup.Release.Ref
+		ref.Provider = lookup.Provider
+		// Different loaders can describe the same package in one archive.
+		for i := 1; i < len(infos); i++ {
+			if infos[i].Ref.Name == infos[0].Ref.Name {
+				continue
+			}
+			result.Warnings = append(result.Warnings, fmt.Sprintf(
+				"the file hash matches %s, but does not identify individual packages in this archive",
+				ref.String(),
+			))
+			return result, nil
+		}
+		projectID = lookup.Release.Candidate.ProjectID
 		result.Ref = &ref
 	case upstream.Miss:
 		result.Warnings = append(result.Warnings, "no upstream project publishes a file with this hash")
@@ -109,7 +130,7 @@ func lookupArtifactUpstream(
 		return result, nil
 	}
 
-	ref := *result.Ref
+	ref := result.Ref
 	providers, err := router.ResolveInfoProviders(ref.Ecosystem, ref.Provider)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
@@ -119,28 +140,25 @@ func lookupArtifactUpstream(
 		))
 		return result, nil
 	}
-	info, providerErrors, lookupErr := router.GetInfoFirstSuccess(ctx, providers, ref.Ref)
+	lookup := catalog.Ref{Provider: ref.Provider, Name: catalog.Name(projectID)}
+	info, _, lookupErr := router.LookupInfo(ctx, providers, lookup)
 	if err := ctx.Err(); err != nil {
 		return result, infoCancellation(err)
-	}
-	for _, providerErr := range providerErrors {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"could not retrieve metadata from %s: %v",
-			providerErr.Provider.Title(),
-			providerErr.Err,
-		))
 	}
 	if lookupErr != nil {
 		if failure := infoOperationFailure(ctx, lookupErr); failure != nil {
 			return result, failure
 		}
-		if len(providerErrors) == 0 {
-			result.Warnings = append(result.Warnings, fmt.Sprintf(
-				"cannot retrieve upstream metadata for %s: %v",
-				ref.StringBase(),
-				lookupErr,
-			))
-		}
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
+			"cannot retrieve upstream metadata for %s: %v",
+			ref.StringBase(),
+			lookupErr,
+		))
+		return result, nil
+	}
+	if info.Ref.Provider != ref.Provider || info.ProjectID != projectID {
+		result.Warnings = append(result.Warnings,
+			"the project metadata does not match the file hash result for "+ref.StringBase())
 		return result, nil
 	}
 	result.Info = &info
@@ -154,34 +172,20 @@ func buildArtifactDocument(
 	filePath string,
 	infos []artifact.PackageInfo,
 ) (infoDocument, []string, error) {
-	lookup, err := lookupArtifactUpstream(ctx, router, filePath)
+	lookup, err := lookupArtifactUpstream(
+		ctx,
+		router,
+		filePath,
+		infos,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
-	warnings := append([]string{}, lookup.Warnings...)
-	single := len(infos) == 1
-	attributed := 0
 	entries := make([]infoArchiveDocumentEntry, 0, len(infos))
 	for _, info := range infos {
-		var upstreamRef *catalog.VersionedRef
-		var match *upstream.Info
-		if lookup.Ref != nil && (single ||
-			infoNormalizedName(info.Ref.Name.String()) ==
-				infoNormalizedName(lookup.Ref.Name.String())) {
-			upstreamRef, match = lookup.Ref, lookup.Info
-		}
-		if upstreamRef != nil {
-			attributed++
-		}
-		entries = append(entries, newInfoArchiveEntry(info, upstreamRef, match))
+		entries = append(entries, newInfoArchiveEntry(info, lookup.Ref, lookup.Info))
 	}
-	if lookup.Ref != nil && !single && attributed == 0 {
-		warnings = append(warnings, fmt.Sprintf(
-			"the upstream match %s names no package in this archive; upstream details were left out",
-			lookup.Ref.String(),
-		))
-	}
-	return newInfoArtifactDocument(infoDisplayPath(root, filePath), entries), warnings, nil
+	return newInfoArtifactDocument(infoDisplayPath(root, filePath), entries), lookup.Warnings, nil
 }
 
 func infoArtifactPathFailure(root, path string, err error) *report.Detail {

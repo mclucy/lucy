@@ -28,6 +28,12 @@
         "provider": {
           "type": "string"
         },
+        "project_id": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
         "title": {
           "type": "string"
         },
@@ -47,6 +53,8 @@
       "required": [
         "project",
         "provider",
+        "project_id",
+        "reference",
         "downloads"
       ]
     }

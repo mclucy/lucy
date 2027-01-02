@@ -53,28 +53,19 @@ func EcosystemSupportedBy(
 	return slices.Contains(searchEcosystems[provider], ecosystem)
 }
 
-// autoProviders is the default candidate list for an unspecified platform.
-// curseforge reports whether the configured provider instances include it.
-func autoProviders(curseforge bool) []catalog.Provider {
-	providers := []catalog.Provider{catalog.ProviderModrinth}
-	if curseforge {
-		providers = append(providers, catalog.ProviderCurseForge)
-	}
-	return append(providers, catalog.ProviderMCDR)
-}
-
 // providersForEcosystem returns the ordered providers that serve ecosystem,
 // filtered by configured credentials.
 func providersForEcosystem(
 	ecosystem catalog.Ecosystem,
 	curseforge bool,
 ) []catalog.Provider {
-	if ecosystem == catalog.EcosystemUnspecified {
-		return autoProviders(curseforge)
-	}
 	providers := make([]catalog.Provider, 0, len(providersInPriorityOrder))
 	for _, provider := range providersInPriorityOrder {
-		if !EcosystemSupportedBy(provider, ecosystem) {
+		if ecosystem == catalog.EcosystemUnspecified {
+			if provider == catalog.ProviderHangar || provider == catalog.ProviderSpiget {
+				continue
+			}
+		} else if !EcosystemSupportedBy(provider, ecosystem) {
 			continue
 		}
 		if provider == catalog.ProviderCurseForge && !curseforge {

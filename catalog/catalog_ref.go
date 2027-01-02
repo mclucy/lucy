@@ -2,15 +2,14 @@ package catalog
 
 import "github.com/mclucy/lucy/version"
 
-// Name is a package name. User input may be untrusted; normalize it
-// before using it as an identity.
+// Name preserves the spelling of a package reference, including case and separators.
 type Name string
 
 func (n Name) String() string {
 	return string(n)
 }
 
-// Ref identifies one package supplied by a provider.
+// Ref is a lookup request. Different references may resolve to one project.
 type Ref struct {
 	Name     Name     `json:"name" yaml:"name"`
 	Provider Provider `json:"provider,omitempty" yaml:"provider,omitempty"`
@@ -25,6 +24,20 @@ func (p Ref) StringBase() string {
 		return p.Name.String()
 	}
 	return p.Provider.String() + ":" + p.Name.String()
+}
+
+// Project pairs an installable reference with the provider's stable project ID.
+// Only the provider and ProjectID identify the project across lookups.
+type Project struct {
+	Ref       Ref
+	ProjectID string
+}
+
+func NewProject(provider Provider, id, name string) Project {
+	return Project{
+		Ref:       Ref{Provider: provider, Name: Name(name)},
+		ProjectID: id,
+	}
 }
 
 // VersionedRef identifies a package selection for one ecosystem.
@@ -44,8 +57,7 @@ func (p VersionedRef) String() string {
 	return p.Ref.String() + suffix
 }
 
-// StringBase is the stable provider-qualified package identity used by graph
-// and provenance keys.
+// StringBase returns the written reference without its version.
 func (p VersionedRef) StringBase() string {
 	return p.Ref.StringBase()
 }

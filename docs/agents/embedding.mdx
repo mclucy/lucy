@@ -16,7 +16,7 @@ Everything a consumer needs is public. Packages under `internal/` and the comman
 | `install` | Installation pipeline, installation modes, results, errors, and progress tracing. |
 | `resolve` | One package-resolution search over injected candidate lookup and artifact materialization. |
 | `document` | Manifest and lock models, fingerprints, decoding, and safe document writes. |
-| `workspace` | Local-only observation of a server directory. `workspace/discovery` holds the installation model and selection; `workspace/identify` performs explicit upstream identification. |
+| `workspace` | Local-only observation of a server directory. `workspace/discovery` holds the installation model and selection; `workspace/identify` identifies packages by hash through injected providers. |
 | `upstream` and `upstream/routing` | Provider-neutral capability interfaces and the configured router. |
 | `catalog`, `artifact`, `server`, `version`, `linkmode`, `log` | Domain models and shared value types. |
 | `cache`, `artifactstore`, `cas` | Network cache, durable artifact store, and content-addressed storage. |

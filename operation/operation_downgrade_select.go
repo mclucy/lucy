@@ -9,7 +9,6 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/resolve"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream"
@@ -21,16 +20,6 @@ type downgradeTarget struct {
 	rootChoice
 	Version   versionpkg.Version
 	Candidate upstream.Candidate
-}
-
-// downgradePreviousKey identifies one locked upstream package. Two manifest
-// references that share it name the same package and cannot be downgraded
-// separately.
-type downgradePreviousKey struct {
-	Provider    catalog.Provider
-	Project     string
-	Environment serverpkg.Environment
-	Ecosystem   catalog.Ecosystem
 }
 
 // selectDowngradeTargets resolves each argument to an enabled direct manifest
@@ -47,14 +36,22 @@ func (s *Service) selectDowngradeTargets(
 	if err != nil {
 		return nil, err
 	}
+	packages, err := manifestPackages(d, ecosystem, false)
+	if err != nil {
+		return nil, err
+	}
 	targets := make([]downgradeTarget, 0, len(args))
-	seen := map[string]bool{}
-	seenPrevious := map[downgradePreviousKey]string{}
+	seen := make(map[*document.Package]string, len(args))
 	for _, raw := range args {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		request, err := input.Parse(raw)
+		request, err := commandReference(
+			old,
+			packages,
+			raw,
+			ecosystem,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -62,14 +59,7 @@ func (s *Service) selectDowngradeTargets(
 			(request.Version != "" && request.Version != versionpkg.Any) {
 			return nil, fmt.Errorf("downgrade targets name packages, not versions: %s", raw)
 		}
-		ref, _, err := commandReference(old, raw, ecosystem)
-		if err != nil {
-			return nil, err
-		}
-		if seen[ref] {
-			return nil, fmt.Errorf("package %s is named more than once", ref)
-		}
-		seen[ref] = true
+		ref := request.StringBase()
 		environment, requirement, declared := manifestRootRequirement(d, ecosystem, ref)
 		if !declared {
 			return nil, fmt.Errorf(
@@ -80,46 +70,40 @@ func (s *Service) selectDowngradeTargets(
 		if requirement.State == document.RequirementDisabled {
 			return nil, fmt.Errorf("package %s is disabled in the manifest; enable it before downgrading", ref)
 		}
-		previous := lockedRootPackage(old, environment, ecosystem, ref)
-		if previous == nil {
-			return nil, fmt.Errorf("lock has no package for manifest root %s; run lucy install first", ref)
+		root := rootChoice{
+			Environment: environment,
+			Ecosystem:   ecosystem,
+			Reference:   ref,
+			Requirement: requirement,
 		}
-		identity := downgradePreviousKey{
-			Provider:    previous.Provider,
-			Project:     previous.ProjectID,
-			Environment: previous.Environment,
-			Ecosystem:   previous.Ecosystem,
+		if err := root.bind(old); err != nil {
+			return nil, err
 		}
-		if prior, exists := seenPrevious[identity]; exists {
+		previous := root.Previous
+		if prior, exists := seen[previous]; exists {
+			if prior == ref {
+				return nil, fmt.Errorf("package %s is named more than once", ref)
+			}
 			return nil, fmt.Errorf(
 				"packages %s and %s are the same locked upstream package %s:%s; downgrade it once",
 				prior, ref, previous.Provider, previous.ProjectID,
 			)
 		}
-		seenPrevious[identity] = ref
-		provider, project, err := document.ParseReference(ref)
-		if err != nil {
-			return nil, err
-		}
-		name, candidate, err := s.selectDowngradeVersion(
-			ctx, old, ref, ecosystem, requirement, previous, steps,
+		seen[previous] = ref
+		targets = append(targets, downgradeTarget{rootChoice: root})
+	}
+	// Reject missing or ambiguous local roots before fetching any history.
+	for i := range targets {
+		target := &targets[i]
+		target.Version, target.Candidate, err = s.selectDowngradeVersion(
+			ctx,
+			old,
+			target.rootChoice,
+			steps,
 		)
 		if err != nil {
 			return nil, err
 		}
-		targets = append(targets, downgradeTarget{
-			rootChoice: rootChoice{
-				Environment: environment,
-				Ecosystem:   ecosystem,
-				Reference:   ref,
-				Requirement: requirement,
-				Provider:    provider,
-				Project:     project,
-				Previous:    previous,
-			},
-			Version:   name,
-			Candidate: candidate,
-		})
 	}
 	return targets, nil
 }
@@ -151,12 +135,11 @@ type downgradeVersionRecord struct {
 func (s *Service) selectDowngradeVersion(
 	ctx context.Context,
 	old *document.Lock,
-	ref string,
-	ecosystem catalog.Ecosystem,
-	requirement document.Requirement,
-	previous *document.Package,
+	root rootChoice,
 	steps int,
 ) (versionpkg.Version, upstream.Candidate, error) {
+	ecosystem, ref := root.Ecosystem, root.Reference
+	requirement, previous := root.Requirement, root.Previous
 	dialect := upgradeArtifactDialect(ecosystem)
 	if !dialect.Valid() || dialect == versionpkg.DialectOpaque {
 		return "", upstream.Candidate{}, fmt.Errorf(
@@ -171,18 +154,18 @@ func (s *Service) selectDowngradeVersion(
 			previous.Version, ref, dialect, err,
 		)
 	}
-	provider, project, err := document.ParseReference(ref)
-	if err != nil {
-		return "", upstream.Candidate{}, err
-	}
-	if !provider.IsPackageRegistry() {
-		return "", upstream.Candidate{}, fmt.Errorf("provider %s has no package catalogue", provider)
-	}
 	list, err := s.source.Candidates(
-		ctx, provider, project, string(old.Server.Minecraft), ecosystem,
+		ctx,
+		root.Provider,
+		previous.ProjectID,
+		string(old.Server.Minecraft),
+		ecosystem,
 	)
 	if err != nil {
 		return "", upstream.Candidate{}, fmt.Errorf("list %s builds: %w", ref, err)
+	}
+	if err := root.validateCandidates(list); err != nil {
+		return "", upstream.Candidate{}, err
 	}
 	records := map[versionpkg.Version]downgradeVersionRecord{}
 	for _, candidate := range list {
@@ -263,54 +246,16 @@ func betterDowngradeCandidate(a, b upstream.Candidate) bool {
 	return a.Filename < b.Filename
 }
 
-type downgradeCandidateKey struct {
-	Provider  catalog.Provider
-	Ecosystem catalog.Ecosystem
-	Project   string
-}
-
-type downgradeCandidateChoice struct {
-	Candidate upstream.Candidate
-	Reference string
-}
-
-// downgradeCandidateSource restricts each target project to its chosen build,
-// under both the manifest slug and the canonical upstream identity. Another
-// version of the same project can never answer the downgrade request.
+// Downgrade passes the complete lock to resolution, so target lookups
+// already use the locked project ID.
 func downgradeCandidateSource(
 	next resolve.CandidateSource,
 	targets []downgradeTarget,
-) (resolve.CandidateSource, error) {
-	chosen := map[downgradeCandidateKey]downgradeCandidateChoice{}
-	for _, target := range targets {
-		if !target.Provider.IsPackageRegistry() {
-			return nil, fmt.Errorf("provider %s has no package catalogue", target.Provider)
-		}
-		for _, project := range []string{
-			target.Candidate.ProjectID,
-			target.Project,
-			target.Previous.ProjectID,
-		} {
-			if project == "" {
-				continue
-			}
-			key := downgradeCandidateKey{
-				Provider:  target.Provider,
-				Ecosystem: target.Ecosystem,
-				Project:   project,
-			}
-			if prior, exists := chosen[key]; exists &&
-				!sameDowngradeCandidate(prior.Candidate, target.Candidate) {
-				return nil, fmt.Errorf(
-					"packages %s and %s resolve to the same upstream project with different builds",
-					prior.Reference, target.Reference,
-				)
-			}
-			chosen[key] = downgradeCandidateChoice{
-				Candidate: target.Candidate,
-				Reference: target.Reference,
-			}
-		}
+) resolve.CandidateSource {
+	chosen := make(map[candidateProjectKey]*downgradeTarget, len(targets))
+	for i := range targets {
+		target := &targets[i]
+		chosen[target.projectKey()] = target
 	}
 	return func(
 		ctx context.Context,
@@ -318,24 +263,12 @@ func downgradeCandidateSource(
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error) {
-		if choice, ok := chosen[downgradeCandidateKey{
-			Provider:  provider,
-			Ecosystem: ecosystem,
-			Project:   project,
-		}]; ok {
-			return []upstream.Candidate{choice.Candidate}, nil
+		key := candidateProjectKey{provider: provider, ecosystem: ecosystem, project: project}
+		if target := chosen[key]; target != nil {
+			return []upstream.Candidate{target.Candidate}, nil
 		}
 		return next(ctx, provider, project, minecraft, ecosystem)
-	}, nil
-}
-
-func sameDowngradeCandidate(a, b upstream.Candidate) bool {
-	return a.Provider == b.Provider &&
-		a.ProjectID == b.ProjectID &&
-		a.ReleaseID == b.ReleaseID &&
-		a.FileID == b.FileID &&
-		a.Version == b.Version &&
-		a.Filename == b.Filename
+	}
 }
 
 // verifyDowngradeSelection ensures resolution committed exactly the build the
@@ -347,11 +280,7 @@ func verifyDowngradeSelection(packages []document.Package, targets []downgradeTa
 			return fmt.Errorf("resolution did not select %s", target.Reference)
 		}
 		candidate := target.Candidate
-		if selected.Version != candidate.Version ||
-			selected.Provider != candidate.Provider ||
-			selected.ProjectID != candidate.ProjectID ||
-			selected.ReleaseID != candidate.ReleaseID ||
-			selected.FileID != candidate.FileID {
+		if selected.Version != candidate.Version || !selected.SamePublishedFile(&candidate.Artifact) {
 			return fmt.Errorf(
 				"resolution selected %s %s (%s:%s/%s) instead of requested %s (%s:%s/%s)",
 				target.Reference,

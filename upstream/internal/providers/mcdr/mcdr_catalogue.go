@@ -17,7 +17,7 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 	if loader != catalog.EcosystemMCDR {
 		return nil, fmt.Errorf("MCDR catalogue requires the mcdr loader")
 	}
-	name, history, err := withPluginNameFallback(ctx, project, p.getReleaseHistory)
+	history, err := p.getReleaseHistory(ctx, project)
 	if err != nil {
 		return nil, err
 	}
@@ -27,14 +27,10 @@ func (p *Provider) Candidates(ctx context.Context, project, _ string, loader cat
 		if rel.Asset.HashSha256 != "" {
 			hashes["sha256"] = rel.Asset.HashSha256
 		}
-		projectID := history.ID
-		if projectID == "" {
-			projectID = name
-		}
 		c := upstream.Candidate{
 			Artifact: catalog.Artifact{
 				Provider:  catalog.ProviderMCDR,
-				ProjectID: projectID,
+				ProjectID: project,
 				ReleaseID: rel.TagName,
 				FileID:    strconv.Itoa(rel.Asset.ID),
 				Version:   version.Version(rel.Meta.Version),

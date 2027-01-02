@@ -19,7 +19,7 @@ import (
 	logpkg "github.com/mclucy/lucy/log"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/upstream"
-	versionpkg "github.com/mclucy/lucy/version"
+	"github.com/mclucy/lucy/version"
 	"github.com/mclucy/lucy/workspace"
 	"github.com/mclucy/lucy/workspace/discovery"
 	"go.yaml.in/yaml/v4"
@@ -29,6 +29,14 @@ import (
 // initialization consumes. Synthetic layouts carry no upstream identity, so
 // every lookup stays empty and no network is involved.
 type initializeTestSource struct{}
+
+func (initializeTestSource) ResolveProjectProvider(
+	context.Context,
+	catalog.Ecosystem,
+	catalog.Name,
+) (catalog.Provider, error) {
+	return catalog.ProviderUnspecified, errors.New("unexpected project lookup")
+}
 
 func (initializeTestSource) Candidates(
 	context.Context,
@@ -47,10 +55,10 @@ func (initializeTestSource) HashLookups() []upstream.HashLookup {
 func (initializeTestSource) IdentifyBuild(
 	context.Context,
 	serverpkg.Product,
-	versionpkg.Version,
-	string,
-) (versionpkg.Version, bool, error) {
-	return versionpkg.Unknown, false, nil
+	version.Version,
+	map[string]string,
+) (version.Version, error) {
+	return "", nil
 }
 
 func (initializeTestSource) ResolveArtifactsByHash(

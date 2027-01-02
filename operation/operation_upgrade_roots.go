@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -32,49 +31,38 @@ type rootChoice struct {
 	Previous    *document.Package
 }
 
-// eachManifestRoot visits every declared root, server packages first.
-func eachManifestRoot(
-	d *document.Manifest,
-	fn func(serverpkg.Environment, catalog.Ecosystem, string, document.Requirement) error,
-) error {
-	for _, ecosystem := range slices.Sorted(maps.Keys(d.Server.Packages)) {
-		for ref, requirement := range d.Server.Packages[ecosystem] {
-			if err := fn(serverpkg.EnvironmentServer, ecosystem, ref, requirement); err != nil {
-				return err
-			}
-		}
-	}
-	if d.MCDR == nil {
-		return nil
-	}
-	for ref, requirement := range d.MCDR.Packages {
-		if err := fn(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, ref, requirement); err != nil {
-			return err
-		}
-	}
-	return nil
+// Candidate sources receive the ecosystem, which also distinguishes MCDR
+// from server packages. Only a provider or a lock establishes a project ID.
+type candidateProjectKey struct {
+	provider  catalog.Provider
+	ecosystem catalog.Ecosystem
+	project   string
 }
 
 func rootChoices(d *document.Manifest, old *document.Lock) ([]rootChoice, error) {
 	var roots []rootChoice
-	err := eachManifestRoot(d, func(
+	collect := func(
 		environment serverpkg.Environment,
 		ecosystem catalog.Ecosystem,
-		ref string,
-		requirement document.Requirement,
-	) error {
-		if requirement.State == document.RequirementDisabled {
-			return nil
+		packages map[string]document.Requirement,
+	) {
+		for ref, requirement := range packages {
+			if requirement.State == document.RequirementDisabled {
+				continue
+			}
+			roots = append(roots, rootChoice{
+				Environment: environment,
+				Ecosystem:   ecosystem,
+				Reference:   ref,
+				Requirement: requirement,
+			})
 		}
-		root, err := newRootChoice(environment, ecosystem, ref, requirement, old)
-		if err != nil {
-			return err
-		}
-		roots = append(roots, root)
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+	for ecosystem, packages := range d.Server.Packages {
+		collect(serverpkg.EnvironmentServer, ecosystem, packages)
+	}
+	if d.MCDR != nil {
+		collect(serverpkg.EnvironmentMCDR, catalog.EcosystemMCDR, d.MCDR.Packages)
 	}
 	slices.SortFunc(roots, func(a, b rootChoice) int {
 		return cmp.Or(
@@ -83,74 +71,42 @@ func rootChoices(d *document.Manifest, old *document.Lock) ([]rootChoice, error)
 			strings.Compare(a.Reference, b.Reference),
 		)
 	})
+	for i := range roots {
+		if err := roots[i].bind(old); err != nil {
+			return nil, err
+		}
+	}
 	return roots, nil
 }
 
-func newRootChoice(
-	environment serverpkg.Environment,
-	ecosystem catalog.Ecosystem,
-	ref string,
-	requirement document.Requirement,
-	old *document.Lock,
-) (rootChoice, error) {
-	provider, project, err := document.ParseReference(ref)
+func (r *rootChoice) bind(old *document.Lock) error {
+	var err error
+	r.Provider, r.Project, err = document.ParseReference(r.Reference)
 	if err != nil {
-		return rootChoice{}, err
+		return err
 	}
-	previous := lockedRootPackage(old, environment, ecosystem, ref)
-	if previous == nil {
-		previous = lockedProjectPackage(old, environment, ecosystem, provider, project)
-	}
-	if previous == nil {
-		return rootChoice{}, fmt.Errorf("lock has no package for manifest root %s; run lucy install first", ref)
-	}
-	return rootChoice{
-		Environment: environment,
-		Ecosystem:   ecosystem,
-		Reference:   ref,
-		Requirement: requirement,
-		Provider:    provider,
-		Project:     project,
-		Previous:    previous,
-	}, nil
-}
-
-// lockedRootPackage finds the package whose binding names ref.
-func lockedRootPackage(
-	old *document.Lock,
-	environment serverpkg.Environment,
-	ecosystem catalog.Ecosystem,
-	ref string,
-) *document.Package {
-	for i := range old.Packages {
-		p := &old.Packages[i]
-		if p.Environment != environment || p.Ecosystem != ecosystem {
-			continue
-		}
-		for _, binding := range p.Requirements() {
-			if binding.Reference == ref {
-				return p
-			}
-		}
+	r.Previous = selectedRootPackage(old.Packages, *r)
+	if r.Previous == nil {
+		return fmt.Errorf("lock has no package for manifest root %s; run lucy install first", r.Reference)
 	}
 	return nil
 }
 
-// lockedProjectPackage finds a package by its upstream identity, for a
-// manifest root whose reference spelling differs from the locked binding.
-func lockedProjectPackage(
-	old *document.Lock,
-	environment serverpkg.Environment,
-	ecosystem catalog.Ecosystem,
-	provider catalog.Provider,
-	project string,
-) *document.Package {
-	for i := range old.Packages {
-		p := &old.Packages[i]
-		if p.Environment == environment && p.Ecosystem == ecosystem &&
-			p.Provider == provider && p.ProjectID == project {
-			return p
-		}
+func (r *rootChoice) projectKey() candidateProjectKey {
+	return candidateProjectKey{
+		provider:  r.Provider,
+		ecosystem: r.Ecosystem,
+		project:   r.Previous.ProjectID,
+	}
+}
+
+func (r *rootChoice) validateCandidates(list []upstream.Candidate) error {
+	id, err := upstream.CandidateProjectID(r.Provider, list)
+	if err != nil {
+		return fmt.Errorf("list %s builds: %w", r.Reference, err)
+	}
+	if id != "" && id != r.Previous.ProjectID {
+		return fmt.Errorf("%s: expected project ID %q, got %q", r.Reference, r.Previous.ProjectID, id)
 	}
 	return nil
 }
@@ -177,7 +133,7 @@ func upgradeTargets(roots []rootChoice, targets []string) (map[string]bool, erro
 			if request.Provider != catalog.ProviderUnspecified && request.Provider != root.Provider {
 				continue
 			}
-			if !strings.EqualFold(string(request.Name), root.Project) {
+			if string(request.Name) != root.Project {
 				continue
 			}
 			matched = append(matched, root.Reference)
@@ -202,13 +158,13 @@ func upgradePreviousPackages(
 	roots []rootChoice,
 	selected map[string]bool,
 ) []document.Package {
-	drop := make(map[*document.Package]bool, len(roots))
+	drop := make(map[*document.Package]bool, len(selected))
 	for _, root := range roots {
 		if selected[root.Reference] {
 			drop[root.Previous] = true
 		}
 	}
-	kept := make([]document.Package, 0, len(previous))
+	kept := make([]document.Package, 0, len(previous)-len(drop))
 	for i := range previous {
 		if !drop[&previous[i]] {
 			kept = append(kept, previous[i])
@@ -314,24 +270,17 @@ func upgradeCandidateSource(
 	selected map[string]bool,
 	catalogue *upgradeCatalogue,
 ) resolve.CandidateSource {
-	type key struct {
-		provider  catalog.Provider
-		ecosystem catalog.Ecosystem
-		project   string
-	}
-	floors := make(map[key]*document.Package, len(selected))
-	pins := make(map[key]*document.Package, len(roots))
-	for _, root := range roots {
-		identities := []key{
-			{root.Provider, root.Ecosystem, root.Project},
-			{root.Provider, root.Ecosystem, root.Previous.ProjectID},
+	byProject := make(map[candidateProjectKey]*rootChoice, len(roots))
+	for i := range roots {
+		root := &roots[i]
+		key := root.projectKey()
+		// An unselected spelling still pins the shared file.
+		if byProject[key] == nil || !selected[root.Reference] {
+			byProject[key] = root
 		}
-		for _, identity := range identities {
-			if selected[root.Reference] {
-				floors[identity] = root.Previous
-			} else {
-				pins[identity] = root.Previous
-			}
+		if root.Project != key.project {
+			key.project = root.Project
+			byProject[key] = root
 		}
 	}
 	return func(
@@ -340,33 +289,34 @@ func upgradeCandidateSource(
 		project, minecraft string,
 		ecosystem catalog.Ecosystem,
 	) ([]upstream.Candidate, error) {
-		list, err := next(ctx, provider, project, minecraft, ecosystem)
+		key := candidateProjectKey{provider: provider, ecosystem: ecosystem, project: project}
+		bound := byProject[key]
+		if bound == nil {
+			return next(ctx, provider, project, minecraft, ecosystem)
+		}
+		// The manifest slug can change owners after the lock is written.
+		key.project = bound.Previous.ProjectID
+		root := byProject[key]
+		list, err := next(
+			ctx,
+			provider,
+			key.project,
+			minecraft,
+			ecosystem,
+		)
 		if err != nil {
-			return catalogue.fallbackListing(
-				ctx,
-				err,
-				floors[key{provider, ecosystem, project}],
-			)
-		}
-		identity := key{provider, ecosystem, project}
-		floor, pin := floors[identity], pins[identity]
-		if (floor == nil || pin == nil) && len(list) > 0 {
-			canonical := key{provider, ecosystem, list[0].ProjectID}
-			if floor == nil {
-				floor = floors[canonical]
+			if !selected[root.Reference] {
+				return nil, err
 			}
-			if pin == nil {
-				pin = pins[canonical]
-			}
+			return catalogue.fallbackListing(ctx, err, root.Previous)
 		}
-		switch {
-		case floor != nil:
-			return newerUpgradeCandidates(list, floor, provider), nil
-		case pin != nil:
-			return lockedUpgradeCandidates(list, pin), nil
-		default:
-			return list, nil
+		if err := bound.validateCandidates(list); err != nil {
+			return nil, err
 		}
+		if selected[root.Reference] {
+			return newerUpgradeCandidates(list, root.Previous, provider), nil
+		}
+		return lockedUpgradeCandidates(list, root.Previous), nil
 	}
 }
 
@@ -398,9 +348,9 @@ func lockedUpgradeCandidates(
 	previous *document.Package,
 ) []upstream.Candidate {
 	kept := make([]upstream.Candidate, 0, 1)
-	for _, candidate := range list {
-		if lockedUpgradeFile(candidate, previous) {
-			kept = append(kept, candidate)
+	for i := range list {
+		if previous.SamePublishedFile(&list[i].Artifact) {
+			kept = append(kept, list[i])
 		}
 	}
 	if len(kept) > 0 {
@@ -412,15 +362,6 @@ func lockedUpgradeCandidates(
 	}
 	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	return []upstream.Candidate{locked}
-}
-
-func lockedUpgradeFile(candidate upstream.Candidate, previous *document.Package) bool {
-	if previous.FileID != "" {
-		return candidate.FileID == previous.FileID
-	}
-	return candidate.ReleaseID == previous.ReleaseID &&
-		candidate.Version == previous.Version &&
-		candidate.Filename == previous.Filename
 }
 
 func newerUpgradeCandidates(

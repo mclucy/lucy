@@ -31,12 +31,12 @@ type serverProductRoute struct {
 		*upstream.ServerProductResolution,
 		string,
 	) error
-	// identify matches a core digest against the published builds.
 	identify func(
 		context.Context,
+		server.Product,
 		version.Version,
-		string,
-	) (version.Version, bool, error)
+		map[string]string,
+	) (version.Version, error)
 }
 
 // serverProductRoutes binds every supported server product to its resolution
@@ -61,10 +61,10 @@ func (r *Router) serverProductRoutes() map[server.Product]serverProductRoute {
 		server.ProductPaper: {
 			latestMinecraft: r.latestPaperMinecraft,
 			resolve:         r.resolvePaper,
-			identify:        r.identifyPaperBuild,
+			identify:        r.identifyFillBuild,
 		},
 		server.ProductFolia: {
-			identify: r.identifyFoliaBuild,
+			identify: r.identifyFillBuild,
 		},
 		server.ProductPurpur: {
 			latestMinecraft: r.latestPurpurMinecraft,
@@ -105,22 +105,26 @@ func (r *Router) LatestMinecraftVersion(
 	return route.latestMinecraft(ctx)
 }
 
-// IdentifyBuild matches an installed core digest against the published builds
-// of its server product.
+// IdentifyBuild returns an empty version for an unsupported product and
+// version.Unknown when the captured hashes do not identify a published build.
 func (r *Router) IdentifyBuild(
 	ctx context.Context,
 	product server.Product,
 	minecraft version.Version,
-	digest string,
-) (version.Version, bool, error) {
-	route, ok := r.routes[product]
-	if !ok || route.identify == nil {
-		return "", false, fmt.Errorf(
-			"server product %q has no build identification",
-			product,
-		)
+	hashes map[string]string,
+) (version.Version, error) {
+	identify := r.routes[product].identify
+	if identify == nil {
+		return "", nil
 	}
-	return route.identify(ctx, minecraft, digest)
+	build, err := identify(ctx, product, minecraft, hashes)
+	if err != nil {
+		return "", err
+	}
+	if build == "" || build.IsInvalid() || build.CanInfer() {
+		return version.Unknown, nil
+	}
+	return build, nil
 }
 
 // CoreModules reports the descriptor modules the server core artifact ships.

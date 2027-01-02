@@ -30,7 +30,9 @@ If no server is detected, init fails.
 
 ## What gets recorded
 
-Init records the server name, software, Minecraft version, server directory, and the installed mods and plugins it recognizes. Packages it recognizes are managed from then on: later installs can replace or remove them. A package without a matching release stays unmanaged. If a provider lookup fails and no other provider identifies the file, the warning names the failed provider so you can distinguish an incomplete lookup from a search that found no match.
+Init records the server name, software, Minecraft version, and server directory. Lucy scans local files first. If the exact server build is unknown, init can contact the server provider to identify it.
+
+Init also checks installed mods and plugins against published releases by file hash. A match alone does not put a package under management. Lucy also checks the package's own loader metadata. Later installs can replace or remove adopted packages. A package without a matching release stays unmanaged. If a lookup fails and no other provider identifies the file, the warning names the failed provider.
 
 The name is metadata. Init registers the workspace so the artifact store can retain the lock's artifacts; a registration failure fails the command. Registration warns when another registered server already uses the name, and `--server` cannot select an ambiguous name until one manifest is renamed.
 

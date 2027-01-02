@@ -178,13 +178,6 @@ func (m fakeHashLookup) ReleasesByHash(
 	return answers
 }
 
-func (m fakeHashLookup) ServerSideByName(
-	context.Context,
-	string,
-) (upstream.ProjectServerSide, bool, error) {
-	return upstream.ProjectServerSide{}, false, nil
-}
-
 // releaseCandidate is one published release of a project, as the upstream
 // catalogue lists it.
 func releaseCandidate(

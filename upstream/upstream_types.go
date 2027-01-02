@@ -3,6 +3,7 @@ package upstream
 import (
 	"context"
 	"crypto/sha1"
+	"errors"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
@@ -13,7 +14,7 @@ import (
 type Registry interface {
 	Provider() catalog.Provider
 	Search(ctx context.Context, query Query) (SearchResponse, error)
-	Info(ctx context.Context, ref catalog.Ref) (catalog.Metadata, error)
+	Info(ctx context.Context, ref catalog.Ref) (Info, error)
 	Builds(ctx context.Context, project string) ([]Build, error)
 	Candidates(
 		ctx context.Context,
@@ -49,10 +50,12 @@ type SearchResponse struct {
 	Items    []SearchResult   `json:"items"`
 }
 
-// Info is a project description from one upstream. Ref identifies the
-// upstream project that answered. Metadata is the content it returned.
+// ErrProjectNotFound marks a clean miss. Transport and decoding errors stay distinct.
+var ErrProjectNotFound = errors.New("project not found")
+
+// Info describes the project a provider resolved, not the spelling that requested it.
 type Info struct {
-	Ref      catalog.Ref
+	catalog.Project
 	Metadata catalog.Metadata
 }
 
@@ -62,10 +65,21 @@ type Info struct {
 type SearchResult struct {
 	ProjectName string           `json:"project"`
 	Provider    catalog.Provider `json:"provider"`
+	ProjectID   string           `json:"project_id"`
+	Reference   string           `json:"reference"`
 
 	// Optional metadata — zero value means unavailable.
 	Title       string    `json:"title,omitempty"`
 	Description string    `json:"description,omitempty"`
 	Downloads   int64     `json:"downloads,omitempty"`
 	LastUpdated time.Time `json:"last_updated,omitzero"`
+}
+
+func NewSearchResult(project catalog.Project) SearchResult {
+	return SearchResult{
+		ProjectName: project.Ref.Name.String(),
+		Provider:    project.Ref.Provider,
+		ProjectID:   project.ProjectID,
+		Reference:   project.Ref.String(),
+	}
 }

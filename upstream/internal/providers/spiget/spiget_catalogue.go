@@ -2,7 +2,6 @@ package spiget
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,10 +10,6 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/upstream"
 )
-
-// ErrAmbiguousProject reports a display-name lookup that matches more than one
-// Spiget resource.
-var ErrAmbiguousProject = errors.New("spiget: project name is ambiguous")
 
 // Candidates lists the downloadable version of one Spiget resource.
 //

@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,7 +30,7 @@ import (
 // runtime and packages, resolves the lock, and publishes the manifest, lock,
 // and installation receipt as one workspace transaction.
 func (s *Service) Initialize(ctx context.Context, root string, opts InitOptions) (*InitResult, error) {
-	return s.initialize(ctx, root, opts, new(artifact.Analyses), nil)
+	return s.initialize(ctx, root, opts, new(artifact.Analyses))
 }
 
 func (s *Service) initialize(
@@ -37,7 +38,6 @@ func (s *Service) initialize(
 	root string,
 	opts InitOptions,
 	analyses *artifact.Analyses,
-	known map[string]upstream.Lookup,
 ) (result *InitResult, resultErr error) {
 	root, err := absoluteRoot(root)
 	if err != nil {
@@ -53,7 +53,7 @@ func (s *Service) initialize(
 	defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
 	resultErr = s.withWorkspace(root, func(w *workspaceSession) error {
 		var initErr error
-		result, initErr = s.initializeWorkspace(ctx, w, opts, analyses, known)
+		result, initErr = s.initializeWorkspace(ctx, w, opts, analyses)
 		return initErr
 	})
 	return result, resultErr
@@ -66,7 +66,6 @@ func (s *Service) initializeWorkspace(
 	w *workspaceSession,
 	opts InitOptions,
 	analyses *artifact.Analyses,
-	known map[string]upstream.Lookup,
 ) (*InitResult, error) {
 	root := w.Root
 	// Pin the recovered documents before resolution reads the workspace.
@@ -95,17 +94,8 @@ func (s *Service) initializeWorkspace(
 	if err := promptRuntime(opts, observed); err != nil {
 		return initResult(observed), err
 	}
-	// Adoption checks the bytes and mode captured before resolution, so a
-	// replacement does not inherit the ownership of an observed file.
-	var runtimeInstallation *discovery.Installation
-	if selection := observed.Runtime(); selection != nil {
-		runtimeInstallation = selection.Installation
-	}
-	runtimeObserved, err := captureRuntimeObservation(runtimeInstallation)
+	runtimeObserved, err := s.applyRuntimeIdentity(ctx, root, manifest, observed)
 	if err != nil {
-		return initResult(observed), err
-	}
-	if err := s.applyRuntimeIdentity(ctx, root, manifest, observed); err != nil {
 		return initResult(observed), err
 	}
 	if err := verifyCoreVersionExpectation(opts.Expectation, manifest); err != nil {
@@ -118,7 +108,8 @@ func (s *Service) initializeWorkspace(
 
 	adoptionStarted := time.Now()
 	opts.Trace.ReportPhaseStarted(install.PhaseAdopt)
-	if known == nil && len(observed.UnidentifiedPackageFiles) > 0 {
+	var known map[string]upstream.Lookup
+	if len(observed.UnidentifiedPackageFiles) > 0 {
 		known = make(map[string]upstream.Lookup, len(observed.UnidentifiedPackageFiles))
 	}
 	identificationErrors := identify.Packages(
@@ -267,54 +258,50 @@ func (s *Service) applyRuntimeIdentity(
 	root string,
 	manifest *documentpkg.Manifest,
 	observed *workspace.Workspace,
-) error {
+) (*runtimeObservation, error) {
 	selection := observed.Runtime()
 	if selection == nil {
 		if selectionErr := observed.SelectionError(); selectionErr != nil {
-			var typed *discovery.SelectionError
-			noServer := errors.As(selectionErr, &typed)
+			typed, noServer := errors.AsType[*discovery.SelectionError](selectionErr)
 			if noServer {
 				_, noServer = typed.Outcome.(discovery.NoSelection)
 			}
 			if !noServer {
-				return selectionErr
+				return nil, selectionErr
 			}
 		}
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"%w; use `lucy create` to generate a new server",
 			errNoServerDetected,
 		)
 	}
-	identity := selection.Installation.Identity
-	primary := identity.PrimaryRef()
-	manifest.Server.Minecraft = selection.MinecraftVersion()
-	if detected := selection.Product(); detected != serverpkg.ProductUnknown {
-		manifest.Server.Core.Product = detected
-	} else {
-		manifest.Server.Core.Product = serverpkg.Product(primary.Name.String())
+	observation, err := captureRuntimeObservation(selection.Installation)
+	if err != nil {
+		return nil, err
 	}
-	if primary.Version != "" &&
-		!primary.Version.IsInvalid() &&
-		!primary.Version.CanInfer() {
-		manifest.Server.Core.ProductVersion = primary.Version
-	}
-	if paperLineageProduct(manifest.Server.Core.Product) &&
-		!concreteVersion(manifest.Server.Core.ProductVersion) {
-		build, found, err := s.identifyInstalledCoreBuild(
-			ctx, root, selection.Installation, manifest.Server.Core.Product,
-		)
+	product := cmp.Or(
+		observation.product,
+		serverpkg.Product(selection.Installation.Identity.PrimaryRef().Name.String()),
+	)
+	build := observation.coreVersion
+	if observation.needsBuildLookup() {
+		build, err = s.source.IdentifyBuild(ctx, product, observation.minecraft, observation.coreHashes)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("identify installed %s build: %w", product, err)
 		}
-		if !found {
-			return fmt.Errorf(
+		if build != "" && !concreteVersion(build) {
+			return nil, fmt.Errorf(
 				"cannot identify the installed %s build; restore the "+
 					"published %s-<minecraft>-<build>.jar name or pin "+
 					"the core version in lucy.yaml",
-				manifest.Server.Core.Product,
-				manifest.Server.Core.Product,
+				product,
+				product,
 			)
 		}
+	}
+	manifest.Server.Minecraft = observation.minecraft
+	manifest.Server.Core.Product = product
+	if build != version.Unknown {
 		manifest.Server.Core.ProductVersion = build
 	}
 	if observed.ServerDir == "" {
@@ -322,7 +309,7 @@ func (s *Service) applyRuntimeIdentity(
 	} else {
 		relative, err := filepath.Rel(root, observed.ServerDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		manifest.Server.Directory = filepath.ToSlash(relative)
 	}
@@ -333,7 +320,7 @@ func (s *Service) applyRuntimeIdentity(
 		"core-version", manifest.Server.Core.ProductVersion,
 		"directory", manifest.Server.Directory,
 	)
-	return nil
+	return observation, nil
 }
 
 // identificationOutcome separates a cancellation, which aborts
@@ -414,10 +401,6 @@ func (s *Service) resolveAdoptedLock(
 	releases []install.AdoptedRelease,
 	reportedMissing map[string]struct{},
 ) (*documentpkg.Lock, error) {
-	var localRuntime []install.AdoptedRuntimeFile
-	if runtimeObserved != nil {
-		localRuntime = runtimeObserved.files
-	}
 	resolution, err := s.install.Sync(ctx, root, install.Resolve{
 		Basis: install.Basis{
 			Manifest:    manifest,
@@ -426,7 +409,7 @@ func (s *Service) resolveAdoptedLock(
 			Acquisition: install.Acquisition{Trace: opts.Trace, Materialize: opts.Materialize},
 		},
 		Adopted:      releases,
-		LocalRuntime: localRuntime,
+		LocalRuntime: runtimeObserved.files,
 	})
 	if err != nil {
 		return nil, err
@@ -516,17 +499,13 @@ func (s *Service) publishInitialization(
 		Count:   len(image),
 	})
 
-	var runtimeFiles []install.AdoptedRuntimeFile
-	if runtimeObserved != nil {
-		// Re-discover from disk instead of trusting the in-memory selection
-		// that may predate the ambiguity prompt or network identification.
-		// Installation membership binds the same observed runtime without
-		// turning a member path into a selection key.
-		fresh := workspace.Observe(ctx, root, discovery.InferredRequest{}, nil)
-		if err := runtimeObserved.verify(fresh.Discovery.FindInstallation(runtimeObserved.members)); err != nil {
-			return initResult(observed), err
-		}
-		runtimeFiles = runtimeObserved.files
+	// Re-discover from disk instead of trusting the in-memory selection
+	// that may predate the ambiguity prompt or network identification.
+	// Installation membership binds the same observed runtime without
+	// turning a member path into a selection key.
+	fresh := workspace.Observe(ctx, root, discovery.InferredRequest{}, nil)
+	if err := runtimeObserved.verify(fresh.Discovery.FindInstallation(runtimeObserved.members)); err != nil {
+		return initResult(observed), err
 	}
 
 	var manifestMerge func([]byte) ([]byte, error)
@@ -544,7 +523,7 @@ func (s *Service) publishInitialization(
 	adoptResult, adoptErr := s.install.Sync(ctx, root, install.Adopt{
 		Manifest:         manifest,
 		Lock:             resolved,
-		Runtime:          install.ClaimedImage{Outputs: image, Files: runtimeFiles},
+		Runtime:          install.ClaimedImage{Outputs: image, Files: runtimeObserved.files},
 		Packages:         adoptedPackages,
 		Logger:           s.logger,
 		PublishLock:      publishLock,

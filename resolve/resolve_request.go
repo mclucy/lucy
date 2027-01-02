@@ -24,18 +24,28 @@ type (
 		project     string
 	}
 	projectRequest struct {
-		key          projectKey
+		key projectKey
+		// lookup is the written reference until a provider establishes key.project.
+		lookup       catalog.Name
 		display      string
 		origin       requestOrigin
 		requirements []document.RequirementBinding
 		dependencyOf catalog.Ref
-		// previousFileID keeps the locked file variant eligible, because only
-		// the primary file of a release answers an unconstrained requirement.
-		previousFileID string
+		// A locked variant can answer a request that would otherwise
+		// require the release's primary file.
+		previous *document.Package
 		// releaseHints order candidates but do not reject another build.
 		releaseHints []releaseHint
 	}
 )
+
+func (r projectRequest) listingKey() projectKey {
+	key := r.key
+	if r.lookup != "" {
+		key.project = r.lookup.String()
+	}
+	return key
+}
 
 const (
 	originManifest requestOrigin = iota

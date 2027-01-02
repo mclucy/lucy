@@ -1,41 +1,15 @@
 package mcdr
 
-import (
-	"context"
-	"errors"
-	"strings"
-
-	"github.com/mclucy/lucy/input"
-)
-
-// withPluginNameFallback reads the plugin id as written, then its Python
-// package name when the catalogue does not know that id. The literal id goes
-// first because consecutive and trailing underscores are part of a plugin id,
-// while a hyphen or dot spelling is only an alias.
-func withPluginNameFallback[T any](
-	ctx context.Context,
-	name string,
-	read func(context.Context, string) (T, error),
-) (string, T, error) {
-	var zero T
-	written := strings.TrimSpace(name)
-	value, err := read(ctx, written)
-	if err == nil {
-		return written, value, nil
+// MCDR plugin IDs are not Python distribution names. Every underscore
+// matters. See https://docs.mcdreforged.com/en/latest/plugin_dev/metadata.html#id.
+func validPluginID(id string) bool {
+	if id == "" || len(id) > 64 || id[0] < 'a' || id[0] > 'z' {
+		return false
 	}
-	if !errors.Is(err, errPluginNotFound) {
-		return "", zero, err
-	}
-	alias := input.PythonName(written)
-	if alias == written {
-		return "", zero, err
-	}
-	value, aliasErr := read(ctx, alias)
-	if aliasErr != nil {
-		if !errors.Is(aliasErr, errPluginNotFound) {
-			return "", zero, aliasErr
+	for _, r := range id[1:] {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') {
+			return false
 		}
-		return "", zero, err
 	}
-	return alias, value, nil
+	return true
 }

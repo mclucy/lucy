@@ -22,7 +22,7 @@ A server archive may contain a Forge or NeoForge installer. Import runs that ins
 
 Sources are a local path, a direct link to the archive, or a remote modpack reference described below. Relative local paths resolve against the current directory.
 
-Client packs are supported on a best-effort basis. Import keeps the files the server loader can read and removes files whose own descriptors declare client-only support. Expect missing features, and expect some overrides not to apply. Import continues and reports what it could not use.
+Client packs are supported on a best-effort basis. Import respects the pack's server file selections. For the remaining JARs, lucy checks the loader metadata inside each file and removes a JAR only when that metadata establishes that it is client-only. If the side is unclear, lucy keeps the file rather than guessing from its filename or a catalogue title. Expect missing features and some overrides not to apply.
 
 ## When no server is detected
 

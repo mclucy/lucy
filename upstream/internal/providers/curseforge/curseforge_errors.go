@@ -20,10 +20,8 @@ func (e ApiResponseError) HTTPStatus() int {
 }
 
 var (
-	ErrProjectNotFound = errors.New("curseforge: project not found")
-	ErrAmbiguousSlug   = errors.New("curseforge: ambiguous slug, multiple projects matched")
-	ErrNoApiKey        = errors.New("curseforge: API key not configured")
-	ErrApiResponse     = func(statusCode int) error {
+	ErrNoApiKey    = errors.New("curseforge: API key not configured")
+	ErrApiResponse = func(statusCode int) error {
 		return ApiResponseError{StatusCode: statusCode}
 	}
 )

@@ -140,27 +140,54 @@ func (s *selectionState) restoreAll(branches []selectionBranch) {
 	}
 }
 
-// Index both identities: manifest requests use references, dependencies use project IDs.
-type lockIndex struct {
-	byProject   map[projectKey]*document.Package
-	byReference map[projectKey]*document.Package
+type referenceKey struct {
+	environment serverpkg.Environment
+	ecosystem   catalog.Ecosystem
+	reference   string
 }
 
-func indexLock(previous []document.Package) lockIndex {
+type lockIndex struct {
+	byProject   map[projectKey]*document.Package
+	byReference map[referenceKey]*document.Package
+}
+
+func indexLock(previous []document.Package) (lockIndex, error) {
 	index := lockIndex{
 		byProject:   make(map[projectKey]*document.Package, len(previous)),
-		byReference: make(map[projectKey]*document.Package, len(previous)),
+		byReference: make(map[referenceKey]*document.Package, len(previous)),
 	}
 	for i := range previous {
 		p := &previous[i]
+		if !p.Provider.IsPackageRegistry() || p.ProjectID == "" {
+			continue
+		}
 		key := projectKey{p.Environment, p.Ecosystem, p.Provider, p.ProjectID}
-		index.byProject[key] = p
+		if _, exists := index.byProject[key]; exists {
+			// A project with several files has no unique file pin by ID alone.
+			index.byProject[key] = nil
+		} else {
+			index.byProject[key] = p
+		}
 		for _, binding := range p.Requirements() {
-			key.project = binding.Reference
+			provider, _, err := document.ParseReference(binding.Reference)
+			if err != nil || provider != p.Provider {
+				return lockIndex{}, fmt.Errorf("invalid locked reference %q for %s:%s", binding.Reference, p.Provider, p.ProjectID)
+			}
+			key := referenceKey{p.Environment, p.Ecosystem, binding.Reference}
+			if other := index.byReference[key]; other != nil && !p.SameProject(other) {
+				return lockIndex{}, fmt.Errorf("locked reference %q names both %s and %s", binding.Reference, other.ProjectID, p.ProjectID)
+			}
 			index.byReference[key] = p
 		}
 	}
-	return index
+	return index, nil
+}
+
+func (l lockIndex) pin(r projectRequest) *document.Package {
+	if r.origin == originManifest {
+		return r.previous
+	}
+	return l.byProject[r.key]
 }
 
 // LockedCandidate reconstructs a locked artifact and its recorded metadata
@@ -188,11 +215,7 @@ func appendLockedCandidate(
 	}
 	locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 	if slices.ContainsFunc(list, func(candidate upstream.Candidate) bool {
-		if locked.FileID != "" && candidate.FileID != "" {
-			return candidate.FileID == locked.FileID
-		}
-		return candidate.Version == locked.Version &&
-			candidate.Filename == locked.Filename
+		return candidate.SamePublishedFile(&locked.Artifact)
 	}) {
 		return list
 	}
@@ -203,12 +226,7 @@ func appendLockedCandidate(
 // branch already tried and carries no catalogue detail that could change the
 // decision. Dependency expansion and provenance differences keep their branch.
 func repeatsTriedPin(candidate, pin upstream.Candidate) bool {
-	switch {
-	case candidate.FileID != "" && pin.FileID != "":
-		if candidate.FileID != pin.FileID {
-			return false
-		}
-	case candidate.Version != pin.Version || candidate.Filename != pin.Filename:
+	if !candidate.SamePublishedFile(&pin.Artifact) {
 		return false
 	}
 	// A catalogue entry can repeat the same file identity at another URL, or
@@ -230,7 +248,10 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		ctx = context.Background()
 	}
 	d := request.Manifest
-	previous := indexLock(request.Previous)
+	previous, err := indexLock(request.Previous)
+	if err != nil {
+		return nil, nil, err
+	}
 	target := request.Target
 	withOptional := request.Dependencies == DependenciesOptional
 	expandDependencies := request.Dependencies != DependenciesDeclaredOnly
@@ -258,23 +279,27 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		if err != nil {
 			return err
 		}
-		// The slug the user wrote is the display name even when the lock lets
-		// resolution start from the project identity.
-		display := project
-		fileID := ""
-		if pin := previous.byReference[projectKey{environment, ecosystem, provider, ref}]; pin != nil {
-			project, fileID = pin.ProjectID, pin.FileID
+		key := projectKey{environment, ecosystem, provider, project}
+		pin := previous.byReference[referenceKey{environment, ecosystem, ref}]
+		if pin != nil {
+			if _, exists := previous.byProject[key]; exists && project != pin.ProjectID {
+				return fmt.Errorf("locked reference %q conflicts with project ID %q", ref, project)
+			}
+			key.project = pin.ProjectID
+		} else {
+			pin = previous.byProject[key]
+		}
+		var lookup catalog.Name
+		if pin == nil && r.State == document.RequirementEnabled {
+			lookup = catalog.Name(project)
+			key.project = ""
 		}
 		requests = append(requests, projectRequest{
-			key: projectKey{
-				environment,
-				ecosystem,
-				provider,
-				project,
-			},
-			display:        display,
-			origin:         originManifest,
-			previousFileID: fileID,
+			key:      key,
+			lookup:   lookup,
+			display:  project,
+			origin:   originManifest,
+			previous: pin,
 			requirements: []document.RequirementBinding{
 				{
 					Reference:   ref,
@@ -311,7 +336,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		}
 	}
 	candidates := map[projectKey][]upstream.Candidate{}
-	canonical := map[projectKey]projectKey{}
 	state := newSelectionState()
 	cache := request.Cache
 	if cache == nil {
@@ -360,6 +384,45 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 	// because one parent candidate selected it, and another candidate of that
 	// parent may not need the project at all, so its failures stay local.
 	stop := func(err error) searchOutcome { return fail(err, searchStopped) }
+	cacheListing := func(r projectRequest, list []upstream.Candidate, prior *document.Package) []upstream.Candidate {
+		if pinPolicy != PinIgnore {
+			list = appendLockedCandidate(list, prior)
+		}
+		list = orderCandidates(list, prior)
+		candidates[r.key] = list
+		ledger.setCandidates(r.key, r.display, len(list))
+		return list
+	}
+	// Resolve the active references before any branch can merge a spelling
+	// into a dependency or use a pin belonging to another project.
+	for i := range requests {
+		r := &requests[i]
+		if r.lookup == "" {
+			continue
+		}
+		if request.Candidates == nil {
+			return nil, nil, errors.New("resolution requires a candidate source")
+		}
+		key := r.listingKey()
+		list, err := prefetch.list(ctx, key)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s:%s: %w", key.provider, r.display, err)
+		}
+		id, err := upstream.CandidateProjectID(key.provider, list)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s:%s: %w", key.provider, r.display, err)
+		}
+		if id == "" {
+			ledger.record(r.key, r.display, "", RejectedEmpty{})
+			ledger.markFailed(r.key)
+			return nil, nil, ledger.summary(target.Minecraft, nil)
+		}
+		r.key.project, r.lookup = id, ""
+		r.previous = previous.byProject[r.key]
+		if _, cached := candidates[r.key]; !cached {
+			cacheListing(*r, list, r.previous)
+		}
+	}
 	listCandidates := func(r projectRequest, prior *document.Package) ([]upstream.Candidate, error) {
 		if list, ok := candidates[r.key]; ok {
 			return list, nil
@@ -381,13 +444,19 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 			)
 			locked.Knowledge |= upstream.KnowledgeCompatibilityUnknown
 			list = []upstream.Candidate{locked}
-		} else if pinPolicy != PinIgnore {
-			list = appendLockedCandidate(list, prior)
+			candidates[r.key] = list
+			ledger.setCandidates(r.key, r.display, len(list))
+			return list, nil
+		} else {
+			id, err := upstream.CandidateProjectID(r.key.provider, list)
+			if err != nil {
+				return nil, err
+			}
+			if id != "" && id != r.key.project {
+				return nil, fmt.Errorf("%s: expected project ID %q, got %q", r.key.provider, r.key.project, id)
+			}
 		}
-		list = orderCandidates(list, prior)
-		candidates[r.key] = list
-		ledger.setCandidates(r.key, r.display, len(list))
-		return list, nil
+		return cacheListing(r, list, prior), nil
 	}
 	var backtrack func([]projectRequest) searchOutcome
 	backtrack = func(pending []projectRequest) searchOutcome {
@@ -403,7 +472,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					all = append(all, p)
 				}
 			}
-			all = mergeArtifactSelections(all)
 			sortPackages(all)
 			problems, err := finalizeModules(all, target)
 			if err != nil {
@@ -484,9 +552,6 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 				lastErr = fmt.Errorf("no candidate satisfies %s:%s", r.key.provider, r.key.project)
 			}
 			ledger.markFailed(r.key)
-		}
-		if canonicalKey, ok := canonical[r.key]; ok {
-			r.key = canonicalKey
 		}
 		ledger.noteDisplay(r.key, r.display)
 		dependencyDemand := r.dependencyOf.Name != ""
@@ -572,7 +637,7 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 		if prior, ok := state.selection(r.key); ok && prior.Artifact.Filename == "" {
 			artifactless, replacingArtifactless = prior, true
 		}
-		prior := previous.byProject[r.key]
+		prior := previous.pin(r)
 		var pin upstream.Candidate
 		var tryPin bool
 		if pinPolicy == PinPrefer {
@@ -626,31 +691,13 @@ func Packages(request PackagesRequest) ([]document.Package, []error, error) {
 					list, err = listCandidates(r, prior)
 					if err != nil {
 						if r.origin == originManifest {
-							return stop(err)
+							return stop(fmt.Errorf("%s:%s: %w", r.key.provider, r.display, err))
 						}
 						return hardFail(err)
 					}
 					if len(list) == 0 {
 						ledger.record(r.key, r.display, "", RejectedEmpty{})
 						break
-					}
-					// A slug and its catalogue ID must use the same selection key.
-					if project := list[0].ProjectID; project != "" && project != r.key.project {
-						canonicalKey := r.key
-						canonicalKey.project = project
-						canonical[r.key] = canonicalKey
-						if _, cached := candidates[canonicalKey]; !cached {
-							candidates[canonicalKey] = list
-						}
-						ledger.setCandidates(canonicalKey, r.display, len(list))
-						logger.Debug(
-							"resolve: project identity canonicalized",
-							"provider", r.key.provider,
-							"reference", r.key.project,
-							"project", project,
-						)
-						pending[0].key = canonicalKey
-						return backtrack(pending)
 					}
 					list = preferCandidates(list, r.requirements, r.releaseHints)
 					listed = true
@@ -991,45 +1038,6 @@ func serverModuleProblems(problems []ModuleProblem) []ModuleProblem {
 		}
 	}
 	return fatal
-}
-
-func mergeArtifactSelections(packages []document.Package) []document.Package {
-	type key struct {
-		environment            serverpkg.Environment
-		ecosystem              catalog.Ecosystem
-		provider               catalog.Provider
-		project, release, file string
-	}
-	index := map[key]int{}
-	out := make([]document.Package, 0, len(packages))
-	for _, p := range packages {
-		k := key{
-			p.Environment,
-			p.Ecosystem,
-			p.Provider,
-			p.ProjectID,
-			p.ReleaseID,
-			p.FileID,
-		}
-		if i, ok := index[k]; ok {
-			requirements := append(out[i].Requirements(), p.Requirements()...)
-			sources, demand := out[i].Dependents(), out[i].Demand()
-			if p.Demand() == document.DependencyRequired {
-				demand = document.DependencyRequired
-			}
-			out[i].Knowledge |= p.Knowledge
-			for _, source := range p.Dependents() {
-				if !slices.Contains(sources, source) {
-					sources = append(sources, source)
-				}
-			}
-			out[i].Binding = document.BindPackage(requirements, sources, demand)
-			continue
-		}
-		index[k] = len(out)
-		out = append(out, p)
-	}
-	return out
 }
 
 // sortPackages orders packages by their persisted identity so validation

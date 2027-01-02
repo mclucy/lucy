@@ -9,8 +9,6 @@ import (
 // projectResponse is the Modrinth project schema, limited to the fields Lucy
 // reads. See https://api.modrinth.com/v2/project/P7dR8mSH.
 type projectResponse struct {
-	ClientSide  string `json:"client_side"`
-	ServerSide  string `json:"server_side"`
 	ID          string `json:"id"`
 	Slug        string `json:"slug"`
 	ProjectType string `json:"project_type"`
@@ -69,6 +67,7 @@ type searchResultResponse struct {
 }
 
 type hit struct {
+	ProjectID    string    `json:"project_id"`
 	Slug         string    `json:"slug"`
 	Title        string    `json:"title"`
 	Description  string    `json:"description"`

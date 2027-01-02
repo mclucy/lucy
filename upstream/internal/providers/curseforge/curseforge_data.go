@@ -1,6 +1,7 @@
 package curseforge
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/mclucy/lucy/catalog"
@@ -22,14 +23,25 @@ func (s *searchResponse) ToSearchResults(source catalog.Provider) upstream.Searc
 
 // SearchHit exposes one CurseForge project as a domain search hit.
 func (m modResponse) SearchHit(source catalog.Provider) (upstream.SearchResult, bool) {
-	return upstream.SearchResult{
-		ProjectName: m.Slug,
-		Provider:    source,
-		Title:       m.Name,
-		Description: m.Summary,
-		Downloads:   m.DownloadCount,
-		LastUpdated: parseCurseforgeDate(m.DateModified),
-	}, true
+	if m.ID <= 0 {
+		return upstream.SearchResult{}, false
+	}
+	item := upstream.NewSearchResult(m.project(source))
+	item.Title = m.Name
+	item.Description = m.Summary
+	item.Downloads = m.DownloadCount
+	item.LastUpdated = parseCurseforgeDate(m.DateModified)
+	return item, true
+}
+
+func (m *modResponse) project(source catalog.Provider) catalog.Project {
+	id := strconv.Itoa(int(m.ID))
+	name := m.Slug
+	// Numeric lookups address a mod ID, even if another project uses it as a slug.
+	if _, numeric := numericModID(name); numeric || name == "" {
+		name = id
+	}
+	return catalog.NewProject(source, id, name)
 }
 
 // parseCurseforgeDate parses CurseForge's RFC3339 timestamp.

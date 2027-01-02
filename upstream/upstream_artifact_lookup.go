@@ -32,12 +32,6 @@ type HashLookup interface {
 		ctx context.Context,
 		artifacts []ArtifactFingerprint,
 	) []ArtifactReleaseLookup
-	// ServerSideByName reports the dedicated-server label of a project the
-	// artifact descriptor names. Providers without side labels answer false.
-	ServerSideByName(
-		ctx context.Context,
-		name string,
-	) (ProjectServerSide, bool, error)
 }
 
 // ArtifactReleaseLookup is one provider's batch answer for one fingerprint.

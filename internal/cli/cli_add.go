@@ -30,9 +30,13 @@ func NewAddCommand(
 			toComplete string,
 		) ([]string, cobra.ShellCompDirective) {
 			root := completion.CompletionDirectory(cmd, inv.Directory)
+			ecosystem, _ := cmd.Flags().GetString(FlagEcosystem)
+			if ecosystem == "" {
+				ecosystem = completion.EffectivePackageEcosystem(root)
+			}
 			candidates := completion.PackageRegistryPrefixCandidates()
 			candidates = append(
-				candidates, completion.LockPackageCandidates(root)...)
+				candidates, completion.LockPackageCandidates(root, catalog.Ecosystem(ecosystem))...)
 			allowVersion := !cmd.Flags().Changed(flagDowngradeName)
 			offered := completion.CompletePackageToken(
 				toComplete, candidates, allowVersion)
