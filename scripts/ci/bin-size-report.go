@@ -54,8 +54,8 @@ func run() error {
 	}
 
 	var body strings.Builder
-	body.WriteString("### 📦 Binary Size Report (compared against `main`)\n\n")
-	body.WriteString("| Target | `main` | PR | Change |\n| :--- | :--- | :--- | :--- |\n")
+	body.WriteString("### 📦 Binary Size Report\n\n")
+	body.WriteString("| Target | Base | PR | Change |\n| :--- | :--- | :--- | :--- |\n")
 	for _, item := range targets {
 		base, err := fileSize(filepath.Join(mainBins, "lucy-"+item.name+item.ext))
 		if err != nil {
@@ -98,7 +98,6 @@ func run() error {
 			formatSize(head), groupDigits(head),
 			sign, formatSize(diff), pctSign, percent, indicator)
 	}
-	body.WriteString("\n*Automated check triggered by changes to `go.mod` / `go.sum`.*\n")
 	body.WriteString("<!-- lucy-binary-size-report -->\n")
 
 	if err := os.WriteFile(report, []byte(body.String()), 0o644); err != nil {
