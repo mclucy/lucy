@@ -22,7 +22,7 @@ import (
 	"time"
 
 	documentpkg "github.com/mclucy/lucy/document"
-	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/internal/testlock"
 	serverpkg "github.com/mclucy/lucy/server"
 	"go.yaml.in/yaml/v4"
 )
@@ -376,12 +376,9 @@ func TestFileHelperProcess(t *testing.T) {
 	}
 }
 
-// runSessionLockHelper holds the real world session lock with the production
-// locking primitive, announces readiness on stdout, and releases it when the
-// parent closes stdin. The helper never waits on a clock: the lock is held
-// exactly as long as the parent keeps the pipe open.
+// The parent closes stdin to release the session lock.
 func runSessionLockHelper() {
-	lock, err := fsutil.LockFile(os.Getenv(helperLockEnv))
+	lock, err := testlock.World(os.Getenv(helperLockEnv))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hold session lock: %v\n", err)
 		os.Exit(1)

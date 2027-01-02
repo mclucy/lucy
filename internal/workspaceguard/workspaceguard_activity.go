@@ -48,8 +48,12 @@ func CheckInactive(root string, during string) error {
 		directories[filepath.Join(root, directory)] = true
 	}
 	for directory := range directories {
-		if workspace.RunningAt(directory) {
-			return fmt.Errorf("stop the running Minecraft server before %s", during)
+		held, err := workspace.CheckRunningAt(directory)
+		if err != nil {
+			return fmt.Errorf("cannot confirm server inactivity before %s: %w", during, err)
+		}
+		if held != "" {
+			return fmt.Errorf("stop the running Minecraft server before %s: world %q is in use", during, held)
 		}
 	}
 	return nil

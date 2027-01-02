@@ -25,6 +25,7 @@ import (
 	"github.com/mclucy/lucy/catalog"
 	documentpkg "github.com/mclucy/lucy/document"
 	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/internal/testlock"
 	"github.com/mclucy/lucy/internal/workspacewrite"
 	serverpkg "github.com/mclucy/lucy/server"
 	"github.com/mclucy/lucy/workspace"
@@ -343,8 +344,10 @@ func TestRecoveryWaitsForDeclaredRunningServer(t *testing.T) {
 	requireTransaction(t, file.Close())
 	requireTransaction(t, os.WriteFile(filepath.Join(native, "server.properties"), []byte("level-name=world\n"), 0o600))
 	stopWorld := startTransactionProcess(t, root, "hold-world")
-	if !workspace.RunningAt(native) {
-		t.Fatal("fixture did not expose a live native session lock")
+	held, err := workspace.CheckRunningAt(native)
+	requireTransaction(t, err)
+	if held != "world" {
+		t.Fatalf("held world = %q, want world", held)
 	}
 	before := snapshotTransactionFiles(t, root)
 	if _, err := testFileService().Run(t.Context(), root, UnlockRequest{Paths: []string{"a.cfg"}}); err == nil {
@@ -409,10 +412,10 @@ func TestFileTransactionProcess(t *testing.T) {
 		return
 	}
 	root := os.Getenv("LUCY_TRANSACTION_ROOT")
-	var lock *fsutil.FileLock
+	var lock io.Closer
 	var err error
 	if mode == "hold-world" {
-		lock, err = fsutil.LockFile(filepath.Join(root, "native", "world", "session.lock"))
+		lock, err = testlock.World(filepath.Join(root, "native", "world", "session.lock"))
 	} else {
 		lock, err = workspacewrite.Lock(root, nil)
 	}

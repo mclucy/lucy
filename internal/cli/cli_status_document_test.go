@@ -71,7 +71,7 @@ func TestNewLiveStatusDocumentProjectsObservation(t *testing.T) {
 		},
 	}
 
-	document := newLiveStatusDocument(observed, root)
+	document := newLiveStatusDocument(observed, root, []workspace.World{})
 	if document.Schema != statusDocumentSchema ||
 		document.Kind != statusDocumentKind ||
 		document.Root != root {
@@ -150,7 +150,7 @@ func TestNewLiveStatusDocumentWithoutSelectedRuntime(t *testing.T) {
 		t.Fatalf("strict selection accepted competing runtimes")
 	}
 
-	document := newLiveStatusDocument(observed, root)
+	document := newLiveStatusDocument(observed, root, []workspace.World{})
 	if server := document.server(); server != nil {
 		t.Fatalf("unresolved layout reported a server: %+v", server)
 	}

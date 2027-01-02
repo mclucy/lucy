@@ -163,6 +163,12 @@
               },
               "type": "array"
             },
+            "worlds": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.workspace.World"
+              },
+              "type": "array"
+            },
             "mcdr": {
               "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusMCDR"
             },
@@ -212,6 +218,12 @@
               },
               "type": "array"
             },
+            "worlds": {
+              "items": {
+                "$ref": "#/$defs/github.com.mclucy.lucy.workspace.World"
+              },
+              "type": "array"
+            },
             "mcdr": {
               "$ref": "#/$defs/github.com.mclucy.lucy.internal.cli.statusMCDR"
             },
@@ -229,6 +241,33 @@
         {
           "type": "null"
         }
+      ]
+    },
+    "github.com.mclucy.lucy.workspace.World": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "running": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "primary",
+        "directories",
+        "running"
       ]
     }
   },

@@ -3,38 +3,32 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/windows"
 )
 
-// checkSessionLock reports whether another process holds an exclusive lock
-// on session.lock. A successful exclusive lock means nobody else holds the
-// file. A failed lock attempt means a live server holds the file.
-func checkSessionLock(lockPath string) bool {
-	file, err := os.OpenFile(lockPath, os.O_RDWR, 0o666)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-
-	err = windows.LockFileEx(
+func checkSessionLock(file *os.File) (bool, error) {
+	err := windows.LockFileEx(
 		windows.Handle(file.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		windows.LOCKFILE_FAIL_IMMEDIATELY,
 		0,
 		1,
 		0,
 		&windows.Overlapped{},
 	)
-	if err == nil {
-		_ = windows.UnlockFileEx(
-			windows.Handle(file.Fd()),
-			0,
-			1,
-			0,
-			&windows.Overlapped{},
-		)
-		return false
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return true, nil
 	}
-	return true
+	if err != nil {
+		return false, err
+	}
+	return false, windows.UnlockFileEx(
+		windows.Handle(file.Fd()),
+		0,
+		1,
+		0,
+		&windows.Overlapped{},
+	)
 }

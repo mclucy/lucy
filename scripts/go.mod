@@ -537,7 +537,6 @@ require (
 	sigs.k8s.io/kind v0.33.0 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 	software.sslmate.com/src/go-pkcs12 v0.8.0 // indirect
-	unknwon.dev/ini/v2 v2.0.0-beta.7 // indirect
 )
 
 tool (
