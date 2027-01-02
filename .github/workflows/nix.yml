@@ -1,0 +1,197 @@
+name: Nix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      updated: ${{ steps.update-flake.outputs.updated }}
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for Go dependency changes
+        id: go-deps
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- go.mod go.sum; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "go.mod and go.sum are unchanged."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "go.mod or go.sum has changed on this PR."
+          fi
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore and save Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'go.sum') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 2G
+
+      - name: Update flake vendorHash
+        id: update-flake
+        if: >-
+          github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && steps.go-deps.outputs.changed == 'true'
+        run: bash scripts/ci/update-flake-vendor-hash.sh
+
+      - name: Check flake
+        run: nix flake check -L
+
+      - name: Upload updated flake
+        if: steps.update-flake.outputs.updated == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: flake-update
+          path: flake.nix
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: evaluate
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && needs.evaluate.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Check out pull request head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download updated flake
+        uses: actions/download-artifact@v8
+        with:
+          name: flake-update
+          path: update
+
+      - name: Validate and apply flake update
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "Checked-out commit does not match the pull request head." >&2
+            exit 1
+          fi
+
+          if [ "$(grep -cE '^[[:space:]]*vendorHash = "[^"]+";' flake.nix || true)" != "1" ]; then
+            echo "flake.nix must contain exactly one vendorHash." >&2
+            exit 1
+          fi
+          if [ "$(grep -cE '^[[:space:]]*vendorHash = "[^"]+";' update/flake.nix || true)" != "1" ]; then
+            echo "Updated flake.nix must contain exactly one vendorHash." >&2
+            exit 1
+          fi
+
+          current="$(sed -n -E 's/^[[:space:]]*vendorHash = "([^"]+)";.*$/\1/p' flake.nix)"
+          proposed="$(sed -n -E 's/^[[:space:]]*vendorHash = "([^"]+)";.*$/\1/p' update/flake.nix)"
+          if ! [[ "$proposed" =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "Updated flake.nix carries an invalid vendorHash." >&2
+            exit 1
+          fi
+          if [ "$proposed" = "$current" ]; then
+            echo "Updated flake.nix does not change vendorHash." >&2
+            exit 1
+          fi
+
+          expected="$(mktemp)"
+          OLD_HASH="$current" NEW_HASH="$proposed" awk '
+            {
+              needle = "vendorHash = \"" ENVIRON["OLD_HASH"] "\""
+              pos = index($0, needle)
+              if (pos) {
+                print substr($0, 1, pos - 1) "vendorHash = \"" ENVIRON["NEW_HASH"] "\"" substr($0, pos + length(needle))
+                replaced = 1
+                next
+              }
+              print
+            }
+            END { if (!replaced) exit 1 }
+          ' flake.nix >"$expected"
+          if ! cmp -s "$expected" update/flake.nix; then
+            echo "Updated flake.nix changes more than vendorHash." >&2
+            exit 1
+          fi
+          cp "$expected" flake.nix
+          rm -f "$expected"
+
+      - name: Commit flake update
+        id: commit-flake
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add flake.nix
+          git -c core.hooksPath=/dev/null commit -m "chore(nix): update flake vendorHash"
+          echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Push flake update and comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COMMIT_SHA: ${{ steps.commit-flake.outputs.sha }}
+        run: |
+          git -c core.hooksPath=/dev/null push \
+            --force-with-lease="refs/heads/${HEAD_REF}:${HEAD_SHA}" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" \
+            "HEAD:refs/heads/${HEAD_REF}"
+
+          gh workflow run ci.yml --repo "$GH_REPO" --ref "$HEAD_REF"
+
+          body="$(mktemp)"
+          {
+            echo '<!-- lucy-nix-flake-update -->'
+            echo '### ❄️ Nix flake updated'
+            echo
+            echo "Go dependencies changed in \`go.mod\`/\`go.sum\`, so \`github-actions[bot]\` updated \`vendorHash\` in \`flake.nix\` and pushed the change."
+            echo
+            echo "Commit: \`${COMMIT_SHA}\`"
+            echo
+            echo "\`nix flake check -L\` passed on the updated flake, and CI was dispatched for the new commit."
+          } > "$body"
+
+          comment_id="$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- lucy-nix-flake-update -->"))) | .id' \
+            | head -n 1 || true)"
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${comment_id}" -F body=@"${body}"
+          else
+            gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" -F body=@"${body}"
+          fi

@@ -42,7 +42,11 @@
 
           src = ./.;
 
-          vendorHash = "sha256-IYVsW1OVWHtNvkt2q4QpwJKSZrpcKoQSetjIr6o94/A=";
+          vendorHash = "sha256-dj7OngmXlOjY2Mf+2blr0vDcwWnwp6DVK5U1cslG0vA=";
+
+          # Only build the root `lucy` binary; skip e2e sub-modules/tagged packages
+          # and internal build helpers such as cmd/cipher.
+          subPackages = [ "." ];
 
           # The suite needs a writable HOME and the network; CI runs it before the
           # release build instead.
