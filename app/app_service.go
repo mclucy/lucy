@@ -19,6 +19,7 @@ import (
 	"github.com/mclucy/lucy/linkmode"
 	"github.com/mclucy/lucy/log"
 	"github.com/mclucy/lucy/operation"
+	"github.com/mclucy/lucy/script"
 	"github.com/mclucy/lucy/serverregistry"
 	"github.com/mclucy/lucy/upstream/routing"
 )
@@ -52,6 +53,8 @@ type App struct {
 	Registry *serverregistry.Registry
 	// Operations runs workspace operations through the configured installer.
 	Operations *operation.Service
+	// Scripts plans workspace scripts and server launches without executing them.
+	Scripts *script.Service
 	// JavaHost plans and executes Java installations.
 	JavaHost *javainstall.Host
 
@@ -123,6 +126,7 @@ func New(options Options) (*App, error) {
 		JavaRoots:   []string{filepath.Join(paths.Data, "java")},
 	})
 	machine.Operations = operation.NewService(installer, router, registry, options.Logger)
+	machine.Scripts = script.NewService(installer.CheckJava)
 	machine.JavaHost = javainstall.NewHost(network, options.Logger, filepath.Join(paths.Data, "java"))
 	return machine, nil
 }

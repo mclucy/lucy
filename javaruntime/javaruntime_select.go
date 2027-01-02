@@ -172,10 +172,10 @@ func Select(
 			return Configured{
 				Home:       configured.Home,
 				ConfigPath: configured.ConfigPath,
-				Misses: []string{fmt.Sprintf(
+				Misses: append(conflicts(req), fmt.Sprintf(
 					"%s selects %s, which is not a usable Java runtime: %v",
 					configured.ConfigPath, configured.Home, err,
-				)},
+				)),
 				Goal: goal,
 			}, nil
 		}
@@ -195,7 +195,10 @@ func Select(
 		return nil, err
 	}
 	if len(runtimes) == 0 {
-		return Unavailable{Misses: []string{"no Java runtime is installed"}, Goal: goal}, nil
+		return Unavailable{
+			Misses: append(conflicts(req), "no Java runtime is installed"),
+			Goal:   goal,
+		}, nil
 	}
 	runtime := Choose(req, runtimes)
 	logger.Debug("java selected", "home", runtime.Home, "major", runtime.Major,

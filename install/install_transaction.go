@@ -195,6 +195,7 @@ type commitInput struct {
 	stagedPackageHashes map[string]string
 	stagedOutputs       map[string]bootstrap.Output
 	mcdrOutputs         map[string]bootstrap.Output
+	mcdrConfig          *fileWrite
 	stagedBootstrap     bool
 	mode                commitMode
 	documents           WorkspaceDocuments
@@ -295,6 +296,9 @@ func applyCommit(input commitInput, memo *fileidentity.Memo, logger *log.Logger)
 	}
 	tracked := trackedPaths(l)
 	staged := make(map[string]fileWrite)
+	if update := input.mcdrConfig; update != nil {
+		staged[update.path] = *update
+	}
 	var seedPaths []string
 	err := func() error {
 		if metadataOnly {
@@ -343,7 +347,9 @@ func applyCommit(input commitInput, memo *fileidentity.Memo, logger *log.Logger)
 				if input.stagedBootstrap {
 					seedPaths = append(seedPaths, relative)
 				}
-				if err == nil {
+				// A pending update keeps the captured seed as its precondition
+				// even if the file disappeared while staging.
+				if _, updating := staged[relative]; err == nil || updating {
 					return nil
 				}
 			}

@@ -103,6 +103,9 @@ type Resolve struct {
 // lock, stage the runtime, and commit.
 type Converge struct {
 	Basis
+	// Preconditions pins the exact documents a manifest edit was based on.
+	// Resolution fingerprints alone omit the workspace name and scripts.
+	Preconditions WorkspaceDocuments
 	// Dependencies names the catalogue dependencies the lock records.
 	Dependencies DependencySet
 	// Locking refuses resolution when the lock is stale.

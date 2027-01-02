@@ -243,6 +243,31 @@
         ]
       },
       "type": "array"
+    },
+    "scripts": {
+      "additionalProperties": {
+        "properties": {
+          "command": {
+            "not": {
+              "pattern": "\\u0000"
+            },
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "offline": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "command"
+        ]
+      },
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]*$"
+      },
+      "type": "object"
     }
   },
   "additionalProperties": false,

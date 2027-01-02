@@ -91,14 +91,14 @@ func prepareLoader(
 		unix := strings.Join(classpath, ":")
 		windows := strings.Join(classpath, ";")
 		if err := os.WriteFile(
-			filepath.Join(root, "run.sh"),
+			filepath.Join(root, unixLaunchScript),
 			[]byte("#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nexec java -cp '"+unix+"' "+layout.mainClass+" nogui \"$@\"\n"),
 			0o755,
 		); err != nil {
 			return err
 		}
 		if err := os.WriteFile(
-			filepath.Join(root, "run.bat"),
+			filepath.Join(root, windowsLaunchScript),
 			[]byte("@echo off\r\ncd /d %~dp0\r\njava -cp \""+windows+"\" "+layout.mainClass+" nogui %*\r\n"),
 			0o644,
 		); err != nil {
