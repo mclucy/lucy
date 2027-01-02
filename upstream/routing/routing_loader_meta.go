@@ -82,9 +82,6 @@ func loaderProfileInputs(
 	return inputs, nil
 }
 
-// resolveLoaderProduct resolves a loader product through the shared meta flow:
-// select the loader version, read its profile, pin the core artifact, and pin
-// every profile library.
 func (r *Router) resolveLoaderProduct(
 	ctx context.Context,
 	req upstream.ServerProductRequest,
@@ -101,12 +98,7 @@ func (r *Router) resolveLoaderProduct(
 	if err != nil {
 		return err
 	}
-	out.ProductVersion = selected.Version
-	profile, err := provider.ServerProfile(
-		ctx,
-		req.Minecraft,
-		out.ProductVersion,
-	)
+	profile, err := provider.ServerProfile(ctx, req.Minecraft, req.ProductVersion)
 	if err != nil {
 		return err
 	}
@@ -114,25 +106,17 @@ func (r *Router) resolveLoaderProduct(
 	if err != nil {
 		return err
 	}
-	if err := r.trustMavenChecksum(ctx, &artifact); err != nil {
+	if err := r.trustMavenChecksum(ctx, &artifact, "sha256"); err != nil {
 		return err
 	}
 	out.Artifact = artifact
 	out.Bootstrap = definition.bootstrap
-	inputs, err := loaderProfileInputs(provider, profile, out.ProductVersion)
+	inputs, err := loaderProfileInputs(provider, profile, req.ProductVersion)
 	if err != nil {
 		return err
 	}
-	errs := runBounded(
-		ctx,
-		len(inputs),
-		func(i int) string { return hostFromURL(inputs[i].URL) },
-		func(i int) error { return r.trustMavenChecksum(ctx, &inputs[i]) },
-	)
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
+	if err := r.trustMavenInputs(ctx, inputs, "sha256"); err != nil {
+		return err
 	}
 	out.Inputs = append(out.Inputs, inputs...)
 	return nil

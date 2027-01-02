@@ -47,7 +47,7 @@ func New(network *cache.Client, definition Definition) *Provider {
 	return &Provider{network: network, definition: definition}
 }
 
-// LoaderVersion is the loader entry a selector resolved to.
+// LoaderVersion holds the global index metadata for an exact loader pin.
 type LoaderVersion struct {
 	Version version.Version
 	Maven   string
@@ -62,6 +62,12 @@ type loaderVersionEntry struct {
 	Stable  bool              `json:"stable"`
 	Maven   string            `json:"maven"`
 	Hashes  map[string]string `json:"hashes"`
+}
+
+type gameLoader struct {
+	Loader struct {
+		Version string `json:"version"`
+	} `json:"loader"`
 }
 
 type gameVersionEntry struct {

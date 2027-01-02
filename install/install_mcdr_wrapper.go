@@ -18,7 +18,7 @@ func writeMCDRWrapper(base string, d *document.Lock) error {
 	if err := os.MkdirAll(wrapper, 0o755); err != nil {
 		return err
 	}
-	launch := bootstrap.LaunchFor(d.Server.Bootstrap)
+	launch := bootstrap.LaunchFor(d.Server)
 	relativeServer, err := filepath.Rel(m.Directory, d.Server.Directory)
 	if err != nil {
 		return err

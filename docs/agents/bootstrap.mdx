@@ -3,7 +3,7 @@ title: "Server bootstrap architecture"
 description: "How locked server products become launchable files"
 ---
 
-A server product is not always a single runnable JAR. Resolution records a product, Minecraft and core versions, a core artifact, a bootstrap method, and supporting inputs in the locked server. The manifest has no bootstrap field; resolution selects the method from the product. An input is a Maven library or a Mojang artifact. The lock does not record input placement; the bootstrap method decides the placement. These are server bootstrap inputs, not mod or plugin requirements.
+A server product is not always a single runnable JAR. Resolution records a product, Minecraft and core versions, a core artifact, a bootstrap method, and supporting inputs in the locked server. The manifest has no bootstrap field. Resolution selects the method from the product and installer profile. Inputs can be Maven libraries, Mojang artifacts, or an embedded Forge universal JAR. The bootstrap method determines their placement. These inputs are not mod or plugin requirements.
 
 Product resolution inspects upstream metadata to construct this locked definition, analyzing installer archives or Paperclip bundles prior to installation. For example, Paperclip download context identifies the expected Mojang server JAR and its SHA-256 hash, allowing verification that the bundle targets the requested Minecraft version. Forge-family installer metadata describes required libraries and execution processors. Resolution fails when a profile library declares a download path that differs from the Maven path of its coordinate. Locking these inputs allows staging to operate deterministically from selected artifacts instead of discovering a new product version while staging.
 
@@ -18,10 +18,16 @@ Server preparation operates in an installation staging tree. It copies or extrac
 | `fabric` | Place the loader in the library layout and generate launch scripts, a launcher shim, and launcher properties from the locked classpath. |
 | `quilt` | Place the loader in the library layout and generate the Quilt launcher JAR and launcher properties from the locked classpath. |
 | `forge` | Read the Forge or NeoForge installer's server profile and run its processors with the locked inputs. Both products share the installer profile format. |
+| `forge-jar` | Run Forge processors and start the server with `java -jar forge-<minecraft>-<build>.jar nogui`. The JAR manifest supplies the classpath and launch arguments. |
+| `forge-legacy` | Extract the universal JAR as `forge-universal.jar` and stage its classpath. Launch with Java 8 using `java -jar forge-universal.jar nogui`. |
 
 An empty or unknown method is invalid, and Lucy tells the user to resolve the server again.
 
-`InputPath` returns the placement of each input from the method: Maven libraries go to `libraries/<maven path>`; the Mojang server jar goes to `server.jar`, except Paperclip reads it from `cache/mojang_<minecraft>.jar`; server mappings go to `server-mappings.txt`. A Forge installer can carry libraries in itself; such an input names the embedded entry, and the installer digest addresses it.
+Maven libraries go to `libraries/<maven path>` and server mappings go to `server-mappings.txt`. Most methods place the Mojang server JAR at `server.jar`. Paperclip reads it from `cache/mojang_<minecraft>.jar` and legacy Forge from `minecraft_server.<minecraft>.jar`. An embedded input names its entry in the pinned installer.
+
+Forge for Minecraft 1.7.10 through 1.12.2 uses the legacy launch method. Older profiles mark server libraries with `serverreq`. Later profiles in this range use `version.json` and have no processors. The creation catalog excludes releases before 1.7.10.
+
+Forge for Minecraft 1.13.2 through 1.16.5 uses `forge-jar`. These installers name a root JAR and run processors without generating `unix_args.txt`. The launcher requires Java 8 through 15. Java 16 restricts access to JDK internals that ModLauncher uses.
 
 Paperclip and Forge installer processors execute Java when there is no reusable snapshot. Processor outputs with expected hashes are checked. Fabric and Quilt generate launchers from their locked classpaths.
 

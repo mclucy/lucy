@@ -2,42 +2,83 @@ package loadermeta
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
+	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/mclucy/lucy/cache"
+	"github.com/mclucy/lucy/catalog"
+	"github.com/mclucy/lucy/upstream"
 	"github.com/mclucy/lucy/version"
 )
 
 const metaTTL = 3 * 24 * time.Hour
 
-// ResolveLoaderVersion resolves a loader selector into the concrete loader
-// version the API publishes. Stable picks the newest release, Beta and Any
-// pick the newest entry, and any other value must match exactly.
+// Builds lists compatible loaders in the API's newest-first order.
+func (p *Provider) Builds(
+	ctx context.Context,
+	game version.Version,
+) (upstream.ServerProductBuilds, error) {
+	compatible, err := p.compatibleLoaders(ctx, game)
+	if err != nil || len(compatible) == 0 {
+		return upstream.ServerProductBuilds{}, err
+	}
+	// Quilt's game list is unordered. Both loaders publish release order
+	// and stability in the global index.
+	versions, err := p.loaderVersions(ctx)
+	if err != nil {
+		return upstream.ServerProductBuilds{}, err
+	}
+	builds := make([]upstream.ServerProductBuild, 0, min(len(compatible), len(versions)))
+	for _, entry := range versions {
+		if _, ok := compatible[entry.Version]; !ok {
+			continue
+		}
+		builds = append(builds, upstream.ServerProductBuild{
+			Version:   version.Version(entry.Version),
+			Stability: entry.stability(p.definition.StableFlag),
+		})
+	}
+	if len(builds) == 0 {
+		return upstream.ServerProductBuilds{}, fmt.Errorf(
+			"%s global index contains none of the loaders listed for Minecraft %s",
+			p.definition.ProjectID,
+			game,
+		)
+	}
+	return upstream.ServerProductBuilds{Builds: builds}, nil
+}
+
+// ResolveLoaderVersion uses the smaller global index for an exact pin.
+// The server profile then confirms compatibility with the game.
 func (p *Provider) ResolveLoaderVersion(
 	ctx context.Context,
-	selector version.Version,
+	exact version.Version,
 ) (LoaderVersion, error) {
+	if floating(exact) || exact.IsInvalid() {
+		return LoaderVersion{}, errors.New("expected an exact loader version")
+	}
 	versions, err := p.loaderVersions(ctx)
 	if err != nil {
 		return LoaderVersion{}, err
 	}
-	entry, err := selectLoaderVersion(
-		versions,
-		p.definition.StableFlag,
-		selector,
-	)
-	if err != nil {
-		return LoaderVersion{}, err
+	i := slices.IndexFunc(versions, func(entry loaderVersionEntry) bool {
+		return entry.Version == string(exact)
+	})
+	if i < 0 {
+		return LoaderVersion{}, fmt.Errorf("loader version %s not found", exact)
 	}
+	entry := versions[i]
 	return LoaderVersion{
-		Version: version.Version(entry.Version),
+		Version: exact,
 		Maven:   entry.Maven,
-		Hashes:  maps.Clone(entry.Hashes),
+		Hashes:  entry.Hashes,
 	}, nil
 }
 
@@ -57,14 +98,40 @@ func (p *Provider) LatestGameVersion(
 	return version.Version(entry.Version), nil
 }
 
-func (p *Provider) loaderVersions(
-	ctx context.Context,
-) ([]loaderVersionEntry, error) {
+func (p *Provider) loaderVersions(ctx context.Context) ([]loaderVersionEntry, error) {
 	var versions []loaderVersionEntry
 	if err := p.fetchVersionsMeta(ctx, "loader", &versions); err != nil {
 		return nil, err
 	}
 	return versions, nil
+}
+
+func (p *Provider) compatibleLoaders(
+	ctx context.Context,
+	game version.Version,
+) (map[string]struct{}, error) {
+	var rows []gameLoader
+	kind := "loader/" + url.PathEscape(game.String())
+	if err := p.fetchVersionsMeta(ctx, kind, &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	compatible := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		v := version.Version(row.Loader.Version)
+		if floating(v) || v.IsInvalid() || strings.TrimSpace(row.Loader.Version) != row.Loader.Version {
+			return nil, fmt.Errorf(
+				"invalid %s loader version %q for Minecraft %s",
+				p.definition.ProjectID,
+				row.Loader.Version,
+				game,
+			)
+		}
+		compatible[row.Loader.Version] = struct{}{}
+	}
+	return compatible, nil
 }
 
 func (p *Provider) gameVersions(
@@ -85,7 +152,7 @@ func (p *Provider) fetchVersionsMeta(
 ) error {
 	endpoint := p.definition.APIBase + "/" +
 		p.definition.APIVersion + "/versions/" + kind
-	data, err := p.network.CachedGetBytes(
+	res, err := p.network.CachedGetRequest(
 		ctx,
 		endpoint,
 		cache.BytesRequestOptions{
@@ -101,7 +168,21 @@ func (p *Provider) fetchVersionsMeta(
 			err,
 		)
 	}
-	if err := json.Unmarshal(data, target); err != nil {
+	if res.StatusCode != http.StatusOK {
+		if strings.HasPrefix(kind, "loader/") && p.unsupportedGame(res) {
+			return nil
+		}
+		return fmt.Errorf(
+			"fetch %s %s versions meta failed: status %d",
+			p.definition.ProjectID,
+			kind,
+			res.StatusCode,
+		)
+	}
+	if jsontext.Value(res.Data).Kind() == 'n' {
+		return fmt.Errorf("null %s %s versions meta", p.definition.ProjectID, kind)
+	}
+	if err := json.Unmarshal(res.Data, target); err != nil {
 		return fmt.Errorf(
 			"parse %s %s versions meta failed: %w",
 			p.definition.ProjectID,
@@ -112,52 +193,35 @@ func (p *Provider) fetchVersionsMeta(
 	return nil
 }
 
-// isStable reports whether a loader entry is a release. A loader that omits
-// the stable flag marks a prerelease with a version suffix.
-func isStable(entry loaderVersionEntry, stableFlag bool) bool {
-	if stableFlag {
-		return entry.Stable
+// Fabric returns an empty array with status 400. Quilt returns a structured
+// 404. A proxy error with the same status does not establish incompatibility.
+func (p *Provider) unsupportedGame(res *cache.BytesResponse) bool {
+	switch {
+	case p.definition.Provider == catalog.ProviderFabric && res.StatusCode == http.StatusBadRequest:
+		var rows []gameLoader
+		return json.Unmarshal(res.Data, &rows) == nil && rows != nil && len(rows) == 0
+	case p.definition.Provider == catalog.ProviderQuilt && res.StatusCode == http.StatusNotFound:
+		var body struct {
+			Code string `json:"code"`
+		}
+		return json.Unmarshal(res.Data, &body) == nil && body.Code == "not_found"
+	default:
+		return false
 	}
-	return !strings.Contains(entry.Version, "-")
 }
 
-// selectLoaderVersion picks from the newest-first loader list. Stable picks
-// the newest release, Beta and Any pick the newest entry, and any other value
-// must match exactly.
-func selectLoaderVersion(
-	versions []loaderVersionEntry,
-	stableFlag bool,
-	selector version.Version,
-) (loaderVersionEntry, error) {
-	if selector.IsInvalid() || selector == "" {
-		return loaderVersionEntry{}, errors.New("unknown loader selector")
+func (entry loaderVersionEntry) stability(stableFlag bool) upstream.BuildStability {
+	// Fabric marks the recommended loader, not every release, as stable.
+	if stableFlag && entry.Stable {
+		return upstream.BuildStable
 	}
-	if len(versions) == 0 {
-		return loaderVersionEntry{}, errors.New(
-			"no loader versions available",
-		)
+	if strings.Contains(entry.Version, "-") {
+		return upstream.BuildPrerelease
 	}
-	switch selector {
-	case version.Stable:
-		for _, entry := range versions {
-			if isStable(entry, stableFlag) {
-				return entry, nil
-			}
-		}
-		return loaderVersionEntry{}, errors.New(
-			"no stable loader version available",
-		)
-	case version.Beta, version.Any:
-		return versions[0], nil
+	if stableFlag {
+		return upstream.BuildUnknown
 	}
-	for _, entry := range versions {
-		if entry.Version == selector.String() {
-			return entry, nil
-		}
-	}
-	return loaderVersionEntry{}, fmt.Errorf(
-		"loader version %s not found", selector.String(),
-	)
+	return upstream.BuildStable
 }
 
 // selectGameVersion picks from the newest-first Minecraft version list.
