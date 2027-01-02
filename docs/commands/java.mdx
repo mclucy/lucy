@@ -9,7 +9,15 @@ List the Java runtimes lucy finds, the Java requirement the server declares, and
 lucy java list
 ```
 
-With a lock file, the list shows the requirements and which runtime lucy selected. Without one, it lists available runtimes. Lucy warns about mismatches; you can still start the server with your own Java command or script.
+With a lock file, the list shows the requirements and which runtime lucy selected. Without one, it lists available runtimes.
+
+## Java for startup and scripts
+
+[`lucy run`](/quickstart#start-the-server) requires a compatible runtime, even with a custom `scripts.run` command or `--default`. If the selection is missing or incompatible, startup stops and the error names each unmet requirement. Lucy won't substitute another `java` from your `PATH`. [Select a compatible installation](#select-a-runtime-on-this-machine) with `java.home` or use [`lucy install --java`](/commands/install#java) to install one.
+
+If the requirements conflict, for example a pin below Mojang's advisory or two packages with disjoint ranges, no runtime can satisfy them. Change the pin with `lucy java use` or remove a conflicting package, then run `lucy install`.
+
+When a compatible runtime is available, lucy sets `JAVA_HOME` and puts the runtime's `bin` directory first on `PATH` for the child process only. Scripts and their children inherit these settings, but can change them or call another executable explicitly. Scripts other than `run` can still run without compatible Java.
 
 ## Set a server requirement
 

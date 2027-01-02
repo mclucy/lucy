@@ -72,7 +72,7 @@ docker pull ghcr.io/mclucy/lucy
 
 Pre-built binaries are available on [Releases](https://github.com/mclucy/lucy/releases).
 
-The container image runs the CLI against a mounted server directory; it does not start the server. See [Containers](https://lucy.lc/docs/containers).
+The container image runs the CLI against a mounted server directory. It does not start the server automatically. See [Containers](https://lucy.lc/docs/containers).
 
 On NixOS or with home-manager, add the flake as an input, import `nixosModules.default` or `homeManagerModules.default`, and set `programs.lucy.enable = true;`.
 
@@ -97,6 +97,8 @@ lucy install
 
 `lucy.yaml` records your server setup. `lucy-lock.yaml` records the exact artifact that satisfies it. With the lock, lucy can recreate any server, no matter how complicated it is.
 
+Start the installed server with `lucy run`. No script is required. If `lucy.yaml` defines `scripts.run`, use `lucy run --default` to skip it. Only run trusted code: `--default` provides no isolation. See [shell scripts and startup](https://lucy.lc/docs/quickstart#start-the-server).
+
 ## Agent Support
 
 We treat agents as serious as we treat our human users. Agents can use lucy efficently and smoothly. You don't even need to configure a MCP server (they only fill up your context window with tool definitions), not even skills. Install lucy, and tell your agents to use it.
@@ -117,6 +119,8 @@ Use `lucy` to host a Technical Minecraft server with Minecraft 26.2 for me.
 | `lucy remove <pkg>...` | Drop requirements, re-resolve, and prune artifacts nothing needs                                    |
 | `lucy deinit`          | Remove lucy's manifest, lock, and local state from a server directory                               |
 | `lucy install`         | Converge the server with the lock; re-resolve when stale, with `--locked` and `--offline` controls  |
+| `lucy run`             | Start the server or run the workspace override. Use `--dry-run` to preview the command              |
+| `lucy exec <script>`   | Run a shell script from the workspace root. Short form: `lucy x <script>`                           |
 | `lucy upgrade [pkg...]` | Move every enabled package, or the named ones, to the newest compatible version                     |
 | `lucy status`          | Show the live server identity, files, and packages; `--from-lock` renders the lock                  |
 | `lucy search <query>`  | Search Modrinth, CurseForge, Hangar, Spiget, and the MCDReforged catalogue                          |

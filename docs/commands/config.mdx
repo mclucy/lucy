@@ -21,7 +21,7 @@ lucy config set --global java.home /usr/lib/jvm/temurin-21
 lucy config set java.home ""
 ```
 
-Lucy uses the configured runtime even when it falls short of the server's requirements. See [`lucy java`](/commands/java) to set requirements for the server itself.
+If `java.home` selects an incompatible runtime, `lucy run` stops instead of switching to another installation. Choose a compatible home or clear the setting. See [Java requirements](/commands/java) to change what the server requires.
 
 ## Choose how installed files share store content
 

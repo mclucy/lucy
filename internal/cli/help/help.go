@@ -51,6 +51,13 @@ const (
 		"matches, 1 when no line matches, and 2 on error."
 	DocsReadShort = "Print documentation pages"
 
+	ExecShort = "Run a workspace script"
+	ExecLong  = "Run a shell command from lucy.yaml in the workspace root. " +
+		"Use lucy <script> as a shortcut unless a built-in command has the same name. " +
+		"A script with offline: true refuses to run while the server is active. " +
+		"Use lucy exec run to start the server. Only run scripts from workspaces you trust. " +
+		"Use --dry-run to preview the command. Add --json or --json-compact for the exact execution plan."
+
 	InfoShort = "Display information of a package"
 	InfoLong  = "Pass a local .jar, .zip, .pyz, or .mcdr file or specify a " +
 		"package identifier. When no registry is specified, all registries are queried"
@@ -73,6 +80,12 @@ const (
 	LeavesShort = "List packages with no dependencies"
 
 	RemoveShort = "Remove packages"
+
+	RunShort = "Start the server"
+	RunLong  = "Start the installed server, or run scripts.run from lucy.yaml if defined. " +
+		"Use lucy run --default inside the script to start the server without calling the script again. " +
+		"Both forms require a stopped server, an up-to-date lucy-lock.yaml, and a compatible Java runtime. " +
+		"Use --dry-run to preview startup. Add --json or --json-compact for the exact execution plan."
 
 	SearchShort = "Search for mods and plugins"
 

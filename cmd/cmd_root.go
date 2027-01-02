@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -169,6 +170,7 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, se
 		cli.NewCreateCommand(contracts, invocation, services),
 		cli.NewDeinitCommand(contracts, invocation, services),
 		docs,
+		cli.NewExecCommand(contracts, invocation, services),
 		file.NewCommand(contracts, invocation, services),
 		cli.NewImportCommand(contracts, invocation, services),
 		cli.NewInitCommand(contracts, invocation, services),
@@ -176,6 +178,7 @@ func NewRootCommand(contracts *cli.JSONContracts, invocation *cli.Invocation, se
 		cli.NewJavaCommand(contracts, invocation, services),
 		cli.NewLeavesCommand(contracts, invocation, services),
 		cli.NewRemoveCommand(contracts, invocation, services),
+		cli.NewRunCommand(contracts, invocation, services),
 		cli.NewServerCommand(contracts, invocation, services),
 		cli.NewStoreCommand(contracts, invocation, services),
 		cli.NewTreeCommand(contracts, invocation, services),
@@ -237,10 +240,17 @@ func (r *Runner) persistentPreRunE(cmd *cobra.Command, _ []string) error {
 // composition for them.
 func isGuidanceCommand(cmd *cobra.Command) bool {
 	for current := cmd; current != nil; current = current.Parent() {
-		switch current.Name() {
-		case "help", "man", "completion", "__complete", "__completeNoDesc":
+		if isGuidanceName(current.Name()) {
 			return true
 		}
+	}
+	return false
+}
+
+func isGuidanceName(name string) bool {
+	switch name {
+	case "help", "man", "completion", "__complete", "__completeNoDesc":
+		return true
 	}
 	return false
 }
@@ -381,14 +391,26 @@ func (r *Runner) configureLogging(cmd *cobra.Command) error {
 // applyAgentDefaults makes the non-interactive and compact-JSON behaviors
 // implicit for detected agents. Explicit flags still win because parsing runs
 // after these defaults are installed.
-func (r *Runner) applyAgentDefaults() {
+func (r *Runner) applyAgentDefaults(cmd *cobra.Command) {
 	detected := agentDetected()
 	r.setPersistentBoolDefault(cli.FlagNoInteractive, detected)
 	r.setPersistentBoolDefault(cli.FlagJSONCompact, false)
-	if !detected || !r.contracts.Supports(r.invocationCommand()) {
+	if !detected || !r.contracts.Supports(cmd) {
 		return
 	}
-	if _, explicit := cli.JSONRequestFromArgs(r.invocationCommand(), r.args); !explicit {
+	// Live scripts own the terminal. Only a dry run returns a JSON result.
+	if cmd.Parent() == r.root && (cmd.Name() == "exec" || cmd.Name() == "run") {
+		var dryRun bool
+		cli.ScanArgs(cmd, r.args, func(name, value string) {
+			if name == "dry-run" {
+				dryRun, _ = strconv.ParseBool(value)
+			}
+		})
+		if !dryRun {
+			return
+		}
+	}
+	if _, explicit := cli.JSONRequestFromArgs(cmd, r.args); !explicit {
 		r.setPersistentBoolDefault(cli.FlagJSONCompact, true)
 	}
 }
@@ -551,6 +573,7 @@ func (*panicError) CommandPanicked() {}
 // Execute runs the invocation. Per-run state is reset first, so a runner
 // always starts from a clean parse result and output buffer.
 func (r *Runner) Execute(ctx context.Context) (err error) {
+	r.invocation.ScriptPlan = nil
 	r.runContext = ctx
 	started := r.startTelemetry()
 	defer func() { r.finishTelemetry(started, err) }()
@@ -578,9 +601,10 @@ func (r *Runner) Execute(ctx context.Context) (err error) {
 		r.app = nil
 	}
 	r.services = unconfiguredServices
-	r.applyAgentDefaults()
+	command := r.resolveScriptShortcut()
+	r.applyAgentDefaults(command)
 	r.injectAgentInstructions()
-	r.selectedJSON = r.effectiveRendering(r.invocationCommand())
+	r.selectedJSON = r.effectiveRendering(command)
 	r.root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		r.flagParseError = true
 		return err
