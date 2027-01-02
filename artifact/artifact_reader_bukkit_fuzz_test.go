@@ -11,7 +11,7 @@ import (
 
 // FuzzReadInfoBukkit exercises plugin.yml decoding through ReadInfo. The
 // generated descriptor keeps one required and one optional dependency while
-// varying the platform markers and descriptor validity.
+// varying unrelated platform hints and descriptor validity.
 func FuzzReadInfoBukkit(f *testing.F) {
 	f.Add("demo", "1.0.0", "com.example.Main", "dep", "opt", 0, 0, false)
 	f.Add("demo", " 2.0.0 ", "com.example.Main", "dep", "opt", 1, 0, true)
@@ -114,9 +114,6 @@ func FuzzReadInfoBukkit(f *testing.F) {
 			t.Fatalf("package version = %q, want %q", info.Ref.Version, trimmedVersion)
 		}
 		expectedPlatform := catalog.EcosystemBukkit
-		if signal != 0 {
-			expectedPlatform = catalog.EcosystemPaper
-		}
 		if info.Ref.Ecosystem != expectedPlatform {
 			t.Fatalf("package ecosystem = %q, want %q", info.Ref.Ecosystem, expectedPlatform)
 		}

@@ -157,7 +157,7 @@ func TestReadInfoQuiltIdentityAndMetadata(t *testing.T) {
 	})
 
 	info := quiltPackage(t, path)
-	if got, want := string(info.Ref.Name), "quilt-example-mod"; got != want {
+	if got, want := string(info.Ref.Name), "quilt_example_mod"; got != want {
 		t.Fatalf("package identity = %q, want %q", got, want)
 	}
 	if info.Ref.Ecosystem != catalog.EcosystemQuilt {
@@ -250,7 +250,7 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 		)
 	}
 
-	required := quiltDependency(t, info.Dependencies, "quilt-networking-api")
+	required := quiltDependency(t, info.Dependencies, "quilt_networking_api")
 	if required.Role != catalog.DependencyRequired {
 		t.Fatalf("dependency kind = %q, want required", required.Role)
 	}
@@ -266,7 +266,7 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 		"2.0.0": true,
 	})
 
-	rendering := quiltDependency(t, info.Dependencies, "quilt-rendering-api")
+	rendering := quiltDependency(t, info.Dependencies, "quilt_rendering_api")
 	if rendering.Role != catalog.DependencyRequired {
 		t.Fatalf("dependency kind = %q, want required", rendering.Role)
 	}
@@ -287,7 +287,7 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 		"1.0.0": false,
 	})
 
-	incompatible := quiltDependency(t, info.Dependencies, "old-lib")
+	incompatible := quiltDependency(t, info.Dependencies, "old_lib")
 	if incompatible.Role != catalog.DependencyIncompatible {
 		t.Fatalf("break kind = %q, want incompatible", incompatible.Role)
 	}
@@ -297,7 +297,7 @@ func TestReadInfoQuiltDependencyTranslation(t *testing.T) {
 		"2.0.0": true,
 	})
 
-	wildcardBreak := quiltDependency(t, info.Dependencies, "conflicting-mod")
+	wildcardBreak := quiltDependency(t, info.Dependencies, "conflicting_mod")
 	if wildcardBreak.Role != catalog.DependencyIncompatible {
 		t.Fatalf("break kind = %q, want incompatible", wildcardBreak.Role)
 	}
@@ -340,7 +340,7 @@ func TestReadInfoQuiltCompoundConstraints(t *testing.T) {
 			len(info.Dependencies), info.Dependencies,
 		)
 	}
-	anyRange := quiltDependency(t, info.Dependencies, "any-range")
+	anyRange := quiltDependency(t, info.Dependencies, "any_range")
 	assertQuiltConstraint(t, anyRange.Constraint, map[string]bool{
 		"0.1.0": true,
 		"0.7.0": false,
@@ -348,7 +348,7 @@ func TestReadInfoQuiltCompoundConstraints(t *testing.T) {
 		"2.0.0": true,
 	})
 
-	allRange := quiltDependency(t, info.Dependencies, "all-range")
+	allRange := quiltDependency(t, info.Dependencies, "all_range")
 	assertQuiltConstraint(t, allRange.Constraint, map[string]bool{
 		"0.5.0": false,
 		"1.0.0": true,
@@ -379,7 +379,7 @@ func TestReadInfoQuiltBareVersionSpecifier(t *testing.T) {
 	})
 
 	info := quiltPackage(t, path)
-	bare := quiltDependency(t, info.Dependencies, "bare-range")
+	bare := quiltDependency(t, info.Dependencies, "bare_range")
 	assertQuiltConstraint(t, bare.Constraint, map[string]bool{
 		"0.9.0": false,
 		"1.0.0": true,
@@ -387,7 +387,7 @@ func TestReadInfoQuiltBareVersionSpecifier(t *testing.T) {
 		"2.0.0": false,
 	})
 
-	exact := quiltDependency(t, info.Dependencies, "exact-range")
+	exact := quiltDependency(t, info.Dependencies, "exact_range")
 	assertQuiltConstraint(t, exact.Constraint, map[string]bool{
 		"1.0.0": true,
 		"1.0.1": false,
@@ -424,7 +424,7 @@ func TestReadInfoQuiltTakesPrecedenceOverFabric(t *testing.T) {
 	if info.Ref.Ecosystem != catalog.EcosystemQuilt {
 		t.Fatalf("package ecosystem = %q, want quilt", info.Ref.Ecosystem)
 	}
-	if got, want := string(info.Ref.Name), "quilt-first"; got != want {
+	if got, want := string(info.Ref.Name), "quilt_first"; got != want {
 		t.Fatalf("package identity = %q, want %q", got, want)
 	}
 	if info.Ref.Version != version.Version("1.2.3") {

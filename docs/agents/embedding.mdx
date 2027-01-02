@@ -61,7 +61,7 @@ Call operations on `machine.Operations`. Every workspace operation takes an abso
 - `Sync(ctx, root, install.Converge)` converges a workspace; `install.Resolve`, `install.Preview`, `install.Apply`, and `install.Adopt` are the other modes `install.Service.Sync` accepts.
 - `Initialize` adopts an existing server, `Create` writes a new one, and `Import` materializes an archive or remote source.
 - `Add`, `Remove`, `Downgrade`, `Deinitialize`, `RenameServer`, and `SetJava` change one workspace.
-- `PlanUpgrade` previews the newest compatible versions without staging or committing the upgrade. Planning still fetches artifacts into the store and recovers an interrupted workspace transaction first. `ApplyUpgrade` commits that preview through the ordinary installation transaction.
+- `PlanUpgrade` previews the selection for the locked runtime without staging or committing the upgrade. Planning still fetches artifacts into the store and recovers an interrupted workspace transaction first. `ApplyUpgrade` commits that preview through the ordinary installation transaction.
 
 Operations return typed results. `install.Result` carries the outcome union (`replayed`, `resolved`, `rebound`, `adopted`), per-package changes (`added`, `removed`, `upgraded`, `downgraded`, `rebuilt`, `changed`, `unchanged`), file and fetch counts, phases, diagnostics, the selected Java check, and warnings. `operation` results add workspace facts; `operation.Import` returns `Extracted` or `Imported`, and `operation.CreateFailure` distinguishes pre-publication from post-publication failures.
 
@@ -69,9 +69,17 @@ Results carry JSON tags, and the CLI renders them through the same types. A cons
 
 ## Errors and progress
 
-Errors are ordinary Go values. Structured errors are available where a caller can act on them: `resolve.Failure` carries the project, provider, candidate count, and typed rejection groups; `resolve.SearchLimitError` reports an exhausted search budget; `install.CommittedError` marks a failure after the workspace commit point, when files and documents stay in place and nothing is rolled back. `report.Detail` adds a title, code, and hint for a presentation boundary. No library API panics for a user-facing failure.
+`resolve.EvaluateModules` checks a supplied package set against a target without searching for more projects. It returns the effective packages with dependency bindings, module problems, and any graph construction error. Search and adoption use the same evaluator. Use `Target.ModuleIdentity` to scope a module ID to the environment and loader namespace before comparing it with another observation.
+
+`resolve.Failure` carries the project, provider, candidate count, and typed rejection groups. A `resolve.ModuleRejection` exposes the underlying `resolve.ModuleProblem`, including the requester, constraint, and selected version when available. `Missing` lists absent mandatory module alternatives, not registry projects. A rejected combination does not rule out either artifact in a different graph. Use `errors.Is` or `errors.As` to distinguish cancellation and operational causes from an exhausted selection.
+
+`resolve.SearchLimitError` reports an operational stop at the backtracking budget. The accompanying failures describe only the choices examined. Treat the result as incomplete, not as a verdict on all candidates.
+
+`install.Result.Warnings` preserves accepted module problems as errors for Go callers. Use their environment and loader namespace to distinguish identically named modules. Do not parse the warning strings rendered for CLI output. `install.CommittedError` marks a failure after the workspace commit point, when files and documents stay in place. `report.Detail` adds a title, code, and hint for presentation.
 
 Progress is opt-in through `install.Trace`. Its function fields report phase start, bounded phase progress, phase completion, transfer start/progress/completion, the package count an operation starts from, and subprocess output. A nil field reports nothing. Pass a trace through `install.Acquisition{Trace: trace}` or the operation's `Trace` option. Callbacks can run from worker goroutines, so keep them thread-safe and non-blocking. Cancelling the operation context cancels HTTP requests, subprocesses, staging, and the resolution search.
+
+Resolution tracing distinguishes `ModuleRejected`, which reports the reason for trying another choice, from `SelectionChanged`, which identifies a rejected version, the final version, and the module problem that led to the change. A rejected choice alone does not mean the operation failed. Machine-readable CLI output omits progress and reports consequential selection changes as warnings.
 
 ## Java provisioning
 

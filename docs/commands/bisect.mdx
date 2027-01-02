@@ -10,7 +10,7 @@ Use `lucy bisect` to narrow down an enabled package that breaks your server. Sto
 3. Repeat the check until lucy identifies a package or exhausts the candidates. Use `lucy bisect status` to see the current selection.
 4. Run `lucy bisect reset` to finish the session and restore the original manifest and installation.
 
-Lucy orders dependencies before their dependents when choosing each group. If the dependency graph contains a cycle, it uses a stable order instead.
+Lucy uses the module dependencies recorded in the lock to select dependencies before the packages that need them. If those dependencies form a cycle, lucy uses a stable order instead.
 
 Lucy syncs the installation after each selection. If a command fails during a sync, rerun the same command before recording another result. You can also run `lucy bisect reset` to restore the original configuration. A session, including a completed one, must be reset before starting another. Concurrent session commands wait for each other, including `status`, which waits for the lock before reading the session.
 

@@ -67,6 +67,12 @@ func (s *Service) lockedResolutionTarget(
 	if err != nil {
 		return resolve.Target{}, fmt.Errorf("read server core modules: %w", err)
 	}
+	target := targetFromLock(old)
+	target.CoreModules = coreModules
+	return target, nil
+}
+
+func targetFromLock(old *document.Lock) resolve.Target {
 	mcdrVersion := ""
 	if old.MCDR != nil {
 		mcdrVersion = string(old.MCDR.Version)
@@ -76,8 +82,8 @@ func (s *Service) lockedResolutionTarget(
 		Minecraft:   old.Server.Minecraft,
 		CoreVersion: old.Server.CoreVersion,
 		MCDRVersion: mcdrVersion,
-		CoreModules: coreModules,
-	}, nil
+		CoreModules: old.Server.Artifact.Modules,
+	}
 }
 
 // resolutionLock builds the lock a root change publishes from the runtime the
@@ -300,7 +306,7 @@ func (s *Service) planUpgrade(
 		result.PublishedLock = false
 	}
 	result.ManifestChanges = manifestChanges
-	result.Warnings = warningStrings(warnings)
+	result.Warnings = warnings
 	result.Fetch = *fetch
 	preview.Facts = result
 	return &UpgradePlan{

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/internal/fsutil"
+	"github.com/mclucy/lucy/version"
 )
 
 // ReadModules keeps each descriptor identity and nested container location
@@ -33,23 +34,21 @@ func ReadModulesFor(
 	if err != nil {
 		return nil, err
 	}
-	return normalizeModules(modules), nil
+	return normalizeModules(modules, loader), nil
 }
 
-// descriptorSideResult distinguishes an unknown side from a descriptor that
-// permits the server to load the artifact.
-func descriptorSideResult(modules []catalog.DescriptorModule) (clientOnly, known bool) {
+func clientOnlyDescriptor(modules []catalog.DescriptorModule) bool {
 	if len(modules) == 0 {
-		return false, false
+		return false
 	}
 	for _, module := range modules {
 		// Forge and NeoForge descriptors carry no mod-level side, and a Fabric
 		// or Quilt parent without an environment stays server-side.
 		if !module.ClientSideOnly {
-			return false, true
+			return false
 		}
 	}
-	return true, true
+	return true
 }
 
 func readModulesFor(
@@ -80,11 +79,10 @@ func readModulesFor(
 
 // normalizeModules makes descriptor order independent of map iteration. The
 // lock and plan hashes depend on this order.
-func normalizeModules(modules []catalog.DescriptorModule) []catalog.DescriptorModule {
-	modules = applyClientOnlyIdentities(modules)
+func normalizeModules(modules []catalog.DescriptorModule, loader catalog.Ecosystem) []catalog.DescriptorModule {
+	modules = applyClientOnlyIdentities(modules, loader)
 	for i := range modules {
 		slices.Sort(modules[i].Provides)
-		slices.Sort(modules[i].ClientOnly)
 		normalizeDescriptorDependencies(modules[i].Dependencies)
 	}
 	slices.SortFunc(modules, func(a, b catalog.DescriptorModule) int {
@@ -99,50 +97,49 @@ func normalizeModules(modules []catalog.DescriptorModule) []catalog.DescriptorMo
 	return modules
 }
 
-// applyClientOnlyIdentities drops client-only declarations from the server
-// inventory and records their identities on the modules that remain. A loader
-// excludes those candidates from a dedicated server, so a requirement whose
-// only candidate is client-only is filtered rather than reported missing.
+// The archive traversal emits the root before its children. Keep the filtered
+// versions once on that root, not on every surviving nested module.
 func applyClientOnlyIdentities(
 	modules []catalog.DescriptorModule,
+	loader catalog.Ecosystem,
 ) []catalog.DescriptorModule {
-	var kept []catalog.DescriptorModule
-	var clientOnly []string
-	for _, module := range modules {
-		if !module.ClientSideOnly {
-			kept = append(kept, module)
-			continue
+	var versions map[string][]version.Version
+	record := func(id string, v version.Version) {
+		if id == "" || v == "" {
+			return
 		}
-		clientOnly = append(clientOnly, descriptorModuleNames(module)...)
+		if versions == nil {
+			versions = make(map[string][]version.Version)
+		}
+		versions[id] = append(versions[id], v)
 	}
-	if len(clientOnly) == 0 {
-		return modules
-	}
+	kept := slices.DeleteFunc(modules, func(module catalog.DescriptorModule) bool {
+		if !module.ClientSideOnly {
+			return false
+		}
+		// Fabric indexes disabled candidates by primary ID only.
+		if loader == catalog.EcosystemFabric || loader == catalog.EcosystemQuilt {
+			record(module.ID, module.Version)
+		}
+		if loader == catalog.EcosystemQuilt {
+			if module.Group != "" {
+				record(module.Group+":"+module.ID, module.Version)
+			}
+			for _, id := range module.Provides {
+				record(id, module.ProvidedVersion(id))
+			}
+		}
+		return true
+	})
 	if len(kept) == 0 {
 		return nil
 	}
-	for i := range kept {
-		kept[i].ClientOnly = mergeModuleNames(kept[i].ClientOnly, clientOnly)
+	for id, values := range versions {
+		slices.Sort(values)
+		versions[id] = slices.Compact(values)
 	}
+	kept[0].ClientOnlyVersions = versions
 	return kept
-}
-
-func descriptorModuleNames(module catalog.DescriptorModule) []string {
-	names := make([]string, 0, len(module.Provides)+2)
-	if module.ID != "" {
-		names = append(names, module.ID)
-	}
-	names = append(names, module.Provides...)
-	if module.Group != "" && module.ID != "" {
-		names = append(names, module.Group+":"+module.ID)
-	}
-	return names
-}
-
-func mergeModuleNames(existing, added []string) []string {
-	merged := slices.Concat(existing, added)
-	slices.Sort(merged)
-	return slices.Compact(merged)
 }
 
 func normalizeDescriptorDependencies(deps []catalog.DescriptorDependency) {

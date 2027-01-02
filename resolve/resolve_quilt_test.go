@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,20 +134,23 @@ func quiltCrossPackages() []document.Package {
 	}
 }
 
-// TestFinalizeModulesQuiltSharesModuleNamespace covers model-level Fabric and
+// TestEvaluateModulesQuiltSharesModuleNamespace covers model-level Fabric and
 // Quilt module dependency resolution in both directions under a Quilt target.
-func TestFinalizeModulesQuiltSharesModuleNamespace(t *testing.T) {
+func TestEvaluateModulesQuiltSharesModuleNamespace(t *testing.T) {
 	t.Run("quilt target resolves both directions", func(t *testing.T) {
 		packages := quiltCrossPackages()
-		problems, err := finalizeModules(packages, quiltTestTarget())
+		projected, problems, err := EvaluateModules(packages, quiltTestTarget())
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 0)
+		if dep := packages[0].Modules[0].Dependencies[0]; dep.ModuleID != "" || dep.ProjectID != "" {
+			t.Fatalf("input descriptor was rebound: %+v", dep)
+		}
 
 		quiltCore := quiltTestModuleByID(
 			t,
-			packages[0].Modules,
+			projected[0].Modules,
 			"quilt-core",
 		)
 		fabricDep := quiltCore.Dependencies[0]
@@ -160,7 +162,7 @@ func TestFinalizeModulesQuiltSharesModuleNamespace(t *testing.T) {
 
 		fabricUser := quiltTestModuleByID(
 			t,
-			packages[1].Modules,
+			projected[1].Modules,
 			"fabric-user",
 		)
 		quiltDep := fabricUser.Dependencies[0]
@@ -178,9 +180,9 @@ func TestFinalizeModulesQuiltSharesModuleNamespace(t *testing.T) {
 			Minecraft:   versionpkg.Version("1.21.1"),
 			CoreVersion: versionpkg.Version("0.16.0"),
 		}
-		problems, err := finalizeModules(packages, target)
+		_, problems, err := EvaluateModules(packages, target)
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 2)
 		if problems[0].RequiredBy != "quilt-core" ||
@@ -194,7 +196,7 @@ func TestFinalizeModulesQuiltSharesModuleNamespace(t *testing.T) {
 	})
 }
 
-func TestFinalizeModulesQuiltOptionalPresence(t *testing.T) {
+func TestEvaluateModulesQuiltOptionalPresence(t *testing.T) {
 	tests := []struct {
 		name       string
 		libVersion string
@@ -243,9 +245,9 @@ func TestFinalizeModulesQuiltOptionalPresence(t *testing.T) {
 				))
 			}
 
-			problems, err := finalizeModules(packages, quiltTestTarget())
+			packages, problems, err := EvaluateModules(packages, quiltTestTarget())
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			requireQuiltProblems(t, problems, tt.want)
 			if tt.want == 1 {
@@ -272,7 +274,7 @@ func TestFinalizeModulesQuiltOptionalPresence(t *testing.T) {
 	}
 }
 
-func TestFinalizeModulesQuiltAnyOf(t *testing.T) {
+func TestEvaluateModulesQuiltAnyOf(t *testing.T) {
 	consumerDependency := func() catalog.DescriptorDependency {
 		dependency := quiltTestDependency(
 			"alt-a",
@@ -355,13 +357,14 @@ func TestFinalizeModulesQuiltAnyOf(t *testing.T) {
 				))
 			}
 
-			problems, err := finalizeModules(packages, quiltTestTarget())
+			packages, problems, err := EvaluateModules(packages, quiltTestTarget())
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			requireQuiltProblems(t, problems, tt.want)
 			if tt.want == 1 {
-				if !strings.Contains(problems[0].Message, "one of") {
+				if !strings.Contains(problems[0].Message, "one of") ||
+					!slices.Equal(problems[0].Missing, []string{"alt-b"}) {
 					t.Fatalf("problem = %+v", problems[0])
 				}
 				return
@@ -382,7 +385,7 @@ func TestFinalizeModulesQuiltAnyOf(t *testing.T) {
 	}
 }
 
-func TestFinalizeModulesQuiltAnyOfUnless(t *testing.T) {
+func TestEvaluateModulesQuiltAnyOfUnless(t *testing.T) {
 	packages := func(indium bool) []document.Package {
 		unless := []catalog.DescriptorDependency{
 			quiltTestDependency(
@@ -430,20 +433,23 @@ func TestFinalizeModulesQuiltAnyOfUnless(t *testing.T) {
 		return out
 	}
 
-	with, err := finalizeModules(packages(true), quiltTestTarget())
+	_, with, err := EvaluateModules(packages(true), quiltTestTarget())
 	if err != nil {
-		t.Fatalf("finalizeModules() error = %v", err)
+		t.Fatalf("EvaluateModules() error = %v", err)
 	}
 	requireQuiltProblems(t, with, 0)
 
-	without, err := finalizeModules(packages(false), quiltTestTarget())
+	_, without, err := EvaluateModules(packages(false), quiltTestTarget())
 	if err != nil {
-		t.Fatalf("finalizeModules() error = %v", err)
+		t.Fatalf("EvaluateModules() error = %v", err)
 	}
 	requireQuiltProblems(t, without, 1)
+	if !slices.Equal(without[0].Missing, []string{"alt-a", "alt-b"}) {
+		t.Fatalf("missing alternatives = %v", without[0].Missing)
+	}
 }
 
-func TestFinalizeModulesQuiltAnyOfMixedOptional(t *testing.T) {
+func TestEvaluateModulesQuiltAnyOfMixedOptional(t *testing.T) {
 	consumerDependency := func() catalog.DescriptorDependency {
 		dependency := quiltTestDependency(
 			"alt-a",
@@ -518,9 +524,9 @@ func TestFinalizeModulesQuiltAnyOfMixedOptional(t *testing.T) {
 				))
 			}
 
-			problems, err := finalizeModules(packages, quiltTestTarget())
+			packages, problems, err := EvaluateModules(packages, quiltTestTarget())
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			requireQuiltProblems(t, problems, tt.want)
 			if tt.want == 1 {
@@ -546,7 +552,7 @@ func TestFinalizeModulesQuiltAnyOfMixedOptional(t *testing.T) {
 	}
 }
 
-func TestFinalizeModulesAdvisoryKindsAreNotEnforced(t *testing.T) {
+func TestEvaluateModulesAdvisoryKindsAreNotEnforced(t *testing.T) {
 	tests := []struct {
 		name    string
 		kind    catalog.DependencyRole
@@ -607,9 +613,9 @@ func TestFinalizeModulesAdvisoryKindsAreNotEnforced(t *testing.T) {
 					),
 				))
 			}
-			problems, err := finalizeModules(packages, quiltTestTarget())
+			_, problems, err := EvaluateModules(packages, quiltTestTarget())
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			requireQuiltProblems(t, problems, 0)
 		})
@@ -632,9 +638,9 @@ func TestFinalizeModulesAdvisoryKindsAreNotEnforced(t *testing.T) {
 				),
 			),
 		}
-		problems, err := finalizeModules(packages, quiltTestTarget())
+		_, problems, err := EvaluateModules(packages, quiltTestTarget())
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 1)
 	})
@@ -790,14 +796,14 @@ func TestQuiltClientOnlyNestedDependencyCoverage(t *testing.T) {
 		t.Fatalf("client-only module survived into the server inventory: %+v", modules)
 	}
 	root := quiltModuleByID(t, modules, "quilted_fabric_api")
-	if !slices.Contains(root.ClientOnly, "quilt_client_command") {
-		t.Fatalf("root client-only identities = %v", root.ClientOnly)
+	if !slices.Contains(root.ClientOnlyVersions["quilt_client_command"], "6.1.1+1.20.1") {
+		t.Fatalf("root client-only versions = %v", root.ClientOnlyVersions)
 	}
 	quiltModuleByID(t, modules, "quilted_fabric_api_base")
 
 	target := quiltTestTarget()
 	target.Minecraft = versionpkg.Version("1.20.1")
-	problems, err := finalizeModules(
+	_, problems, err := EvaluateModules(
 		[]document.Package{
 			quiltTestPackage(
 				catalog.EcosystemQuilt,
@@ -808,18 +814,17 @@ func TestQuiltClientOnlyNestedDependencyCoverage(t *testing.T) {
 		target,
 	)
 	if err != nil {
-		t.Fatalf("finalizeModules() error = %v", err)
+		t.Fatalf("EvaluateModules() error = %v", err)
 	}
 	requireQuiltProblems(t, problems, 0)
 
 	// Without the client-only identity the same graph reports the requirement,
 	// which proves the waiver is driven by the real descriptor data.
-	stripped := make([]catalog.DescriptorModule, len(modules))
-	copy(stripped, modules)
+	stripped := slices.Clone(modules)
 	for i := range stripped {
-		stripped[i].ClientOnly = nil
+		stripped[i].ClientOnlyVersions = nil
 	}
-	problems, err = finalizeModules(
+	_, problems, err = EvaluateModules(
 		[]document.Package{
 			quiltTestPackage(
 				catalog.EcosystemQuilt,
@@ -830,7 +835,7 @@ func TestQuiltClientOnlyNestedDependencyCoverage(t *testing.T) {
 		target,
 	)
 	if err != nil {
-		t.Fatalf("finalizeModules() error = %v", err)
+		t.Fatalf("EvaluateModules() error = %v", err)
 	}
 	requireQuiltProblems(t, problems, 1)
 	if problems[0].Dependency != "quilt_client_command" {
@@ -838,7 +843,7 @@ func TestQuiltClientOnlyNestedDependencyCoverage(t *testing.T) {
 	}
 }
 
-func quiltSubstitutionFixture() (document.Package, document.Package) {
+func quiltProviderFixture() (document.Package, document.Package) {
 	qfapi := quiltTestPackage(
 		catalog.EcosystemQuilt,
 		"qsl",
@@ -892,15 +897,8 @@ func quiltBreakConsumer(constraint string) document.Package {
 	)
 }
 
-func TestProvidesFor(t *testing.T) {
-	qfapi, fabricAPI := quiltSubstitutionFixture()
-
-	partial := qfapi
-	partial.Modules = []catalog.DescriptorModule{qfapi.Modules[0]}
-	partial.Modules[0].Provides = []string{"fabric-api"}
-	partial.Modules[0].ProvidedVersions = map[string]versionpkg.Version{
-		"fabric-api": "0.87.0",
-	}
+func TestEvaluateModulesQuiltProviderConstraints(t *testing.T) {
+	qfapi, _ := quiltProviderFixture()
 
 	older := qfapi
 	older.Modules = []catalog.DescriptorModule{qfapi.Modules[0]}
@@ -923,216 +921,34 @@ func TestProvidesFor(t *testing.T) {
 		),
 	)
 
-	fabricProvider := quiltTestPackage(
-		catalog.EcosystemFabric,
-		"fabric-impl",
-		quiltTestModule("fabric-impl", "1.0.0", catalog.EcosystemFabric),
-	)
-	fabricProvider.Modules[0].Provides = qfapi.Modules[0].Provides
-	fabricProvider.Modules[0].ProvidedVersions = qfapi.Modules[0].ProvidedVersions
-
-	quiltTagged := fabricAPI
-	quiltTagged.Ecosystem = catalog.EcosystemQuilt
-
-	alpha := quiltTestPackage(
-		catalog.EcosystemQuilt,
-		"alpha-lib",
-		quiltTestModule("shared-lib", "1.0.0", catalog.EcosystemQuilt),
-	)
-	beta := quiltTestPackage(
-		catalog.EcosystemQuilt,
-		"beta-lib",
-		quiltTestModule("shared-lib", "1.0.0", catalog.EcosystemQuilt),
-	)
-
-	tests := []struct {
-		name       string
-		target     Target
-		provider   document.Package
-		dependency document.Package
-		others     []document.Package
-		want       bool
+	for _, tc := range []struct {
+		name     string
+		provider document.Package
+		consumer document.Package
+		want     int
 	}{
-		{
-			name:       "preferred descriptor covers every identity",
-			target:     quiltTestTarget(),
-			provider:   qfapi,
-			dependency: fabricAPI,
-			want:       true,
-		},
-		{
-			name: "fabric target loads no Quilt provider",
-			target: Target{
-				Product:   serverpkg.ProductFabric,
-				Minecraft: versionpkg.Version("1.20.1"),
-			},
-			provider:   qfapi,
-			dependency: fabricAPI,
-		},
-		{
-			name: "forge target loads neither package",
-			target: Target{
-				Product:   serverpkg.ProductForge,
-				Minecraft: versionpkg.Version("1.20.1"),
-			},
-			provider:   qfapi,
-			dependency: fabricAPI,
-		},
-		{
-			name:       "incomplete identity coverage",
-			target:     quiltTestTarget(),
-			provider:   partial,
-			dependency: fabricAPI,
-		},
-		{
-			name:       "provided version fails a selected constraint",
-			target:     quiltTestTarget(),
-			provider:   older,
-			dependency: fabricAPI,
-			others:     []document.Package{newerConsumer},
-		},
-		{
-			name:       "same descriptor precedence",
-			target:     quiltTestTarget(),
-			provider:   fabricProvider,
-			dependency: fabricAPI,
-		},
-		{
-			name:       "same descriptor precedence among Quilt packages",
-			target:     quiltTestTarget(),
-			provider:   alpha,
-			dependency: beta,
-		},
-		{
-			name:       "package ecosystem does not decide the descriptor",
-			target:     quiltTestTarget(),
-			provider:   qfapi,
-			dependency: quiltTagged,
-			want:       true,
-		},
-		{
-			name:       "non-matching break permits substitution",
-			target:     quiltTestTarget(),
-			provider:   qfapi,
-			dependency: fabricAPI,
-			others:     []document.Package{quiltBreakConsumer("<0.83.0+1.20.1")},
-			want:       true,
-		},
-		{
-			name:       "matching break blocks substitution",
-			target:     quiltTestTarget(),
-			provider:   qfapi,
-			dependency: fabricAPI,
-			others:     []document.Package{quiltBreakConsumer("<0.90.0")},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			selected := append(
-				[]document.Package{tt.provider, tt.dependency},
-				tt.others...,
-			)
-			got := providesFor(tt.target, tt.provider, tt.dependency, slices.Values(selected))
-			if got != tt.want {
-				t.Fatalf("providesFor() = %v, want %v", got, tt.want)
+		{"provided version matches", qfapi, newerConsumer, 0},
+		{"provided version fails a selected constraint", older, newerConsumer, 1},
+		{"break outside range", qfapi, quiltBreakConsumer("<0.83.0+1.20.1"), 0},
+		{"matching break", qfapi, quiltBreakConsumer("<0.90.0"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, problems, err := EvaluateModules([]document.Package{tc.provider, tc.consumer}, quiltTestTarget())
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireQuiltProblems(t, problems, tc.want)
+			if tc.want != 0 && len(problems[0].Missing) != 0 {
+				t.Fatalf("present provider reported missing: %+v", problems[0])
 			}
 		})
 	}
 }
 
-func TestSupersedeProvidedDependency(t *testing.T) {
-	qfapi, fabricAPI := quiltSubstitutionFixture()
-	target := quiltTestTarget()
-	qfapiKey := projectKey{
-		serverpkg.EnvironmentServer,
-		catalog.EcosystemQuilt,
-		catalog.ProviderModrinth,
-		"qsl",
-	}
-	fabricKey := projectKey{
-		serverpkg.EnvironmentServer,
-		catalog.EcosystemFabric,
-		catalog.ProviderModrinth,
-		"fabric-api",
-	}
-
-	t.Run("dependents move to the provider and back on restore", func(t *testing.T) {
-		state := newSelectionState()
-		state.install(fabricKey, fabricAPI, nil, false)
-		branches := []selectionBranch{state.install(qfapiKey, qfapi, nil, false)}
-		branches = append(branches, state.supersede(target, qfapiKey)...)
-		if _, ok := state.selection(fabricKey); ok {
-			t.Fatalf("superseded dependency stays selected")
-		}
-		provider, _ := state.selection(qfapiKey)
-		if provider.Demand() != document.DependencyRequired ||
-			!slices.Contains(provider.Dependents(), fabricAPI.Dependents()[0]) {
-			t.Fatalf("provider = %+v, want the dependency edge", provider)
-		}
-		state.restoreAll(branches)
-		if _, ok := state.selection(fabricKey); !ok {
-			t.Fatalf("restore did not reselect the dependency")
-		}
-		if _, ok := state.selection(qfapiKey); ok {
-			t.Fatalf("restore kept the provider")
-		}
-	})
-
-	t.Run("exact release demand is kept", func(t *testing.T) {
-		state := newSelectionState()
-		state.install(fabricKey, fabricAPI, nil, true)
-		state.install(qfapiKey, qfapi, nil, false)
-		if branches := state.supersede(target, qfapiKey); len(branches) != 0 {
-			t.Fatalf("pinned dependency superseded")
-		}
-	})
-
-	t.Run("merged exact release demand is kept", func(t *testing.T) {
-		state := newSelectionState()
-		state.install(fabricKey, fabricAPI, nil, false)
-		merged := state.install(fabricKey, fabricAPI, state.conflicts[fabricKey], true)
-		state.install(qfapiKey, qfapi, nil, false)
-		if branches := state.supersede(target, qfapiKey); len(branches) != 0 {
-			t.Fatalf("merged exact release demand superseded")
-		}
-		state.restore(merged)
-		if branches := state.supersede(target, qfapiKey); len(branches) == 0 {
-			t.Fatalf("unpinned dependency kept after the merge was abandoned")
-		}
-	})
-
-	t.Run("abandoned pin does not survive its branch", func(t *testing.T) {
-		state := newSelectionState()
-		pinned := state.install(fabricKey, fabricAPI, nil, true)
-		state.restore(pinned)
-		state.install(fabricKey, fabricAPI, nil, false)
-		state.install(qfapiKey, qfapi, nil, false)
-		if branches := state.supersede(target, qfapiKey); len(branches) == 0 {
-			t.Fatalf("unpinned dependency kept after the pin was abandoned")
-		}
-	})
-
-	t.Run("direct requirement is kept", func(t *testing.T) {
-		direct := fabricAPI
-		direct.Binding = document.BindPackage([]document.RequirementBinding{{
-			Reference:   "modrinth:fabric-api",
-			Requirement: document.Requirement{Selector: versionpkg.Any},
-		}}, nil, document.DependencyDormant)
-		state := newSelectionState()
-		state.install(fabricKey, direct, nil, false)
-		state.install(qfapiKey, qfapi, nil, false)
-		if branches := state.supersede(target, qfapiKey); len(branches) != 0 {
-			t.Fatalf("direct requirement superseded")
-		}
-	})
-}
-
-// TestProvidedDependencyReplacesStandaloneModule reproduces the mixed
-// Quilt/Fabric collision: a Fabric API dependency and Quilted Fabric API both
-// answer the fabric module identity. Superseding the standalone dependency
-// leaves one provider and lets the module requirement bind to it.
+// A selected Quilt provider can satisfy a Fabric requirement without adding
+// a second package. Selecting both native providers is still an error.
 func TestProvidedDependencyReplacesStandaloneModule(t *testing.T) {
-	qfapi, standalone := quiltSubstitutionFixture()
+	qfapi, standalone := quiltProviderFixture()
 	fabricUser := quiltTestPackage(
 		catalog.EcosystemFabric,
 		"friends-and-foes",
@@ -1153,35 +969,19 @@ func TestProvidedDependencyReplacesStandaloneModule(t *testing.T) {
 	}}, nil, document.DependencyDormant)
 
 	both := []document.Package{qfapi, standalone, fabricUser}
-	if _, err := finalizeModules(both, quiltTestTarget()); err == nil {
+	if _, _, err := EvaluateModules(both, quiltTestTarget()); err == nil {
 		t.Fatalf("graph with both providers did not report the duplicate native module")
 	}
 
-	state := newSelectionState()
-	for _, p := range []document.Package{standalone, fabricUser, qfapi} {
-		state.install(projectKey{
-			p.Environment,
-			p.Ecosystem,
-			p.Provider,
-			p.ProjectID,
-		}, p, nil, false)
-	}
-	state.supersede(quiltTestTarget(), projectKey{
-		qfapi.Environment,
-		qfapi.Ecosystem,
-		qfapi.Provider,
-		qfapi.ProjectID,
-	})
-	packages := slices.Collect(maps.Values(state.chosen))
-	sortPackages(packages)
-	if len(packages) != 2 {
-		t.Fatalf("selected packages = %+v", packages)
-	}
-	problems, err := finalizeModules(packages, quiltTestTarget())
+	packages, problems, err := EvaluateModules([]document.Package{fabricUser, qfapi}, quiltTestTarget())
 	if err != nil {
-		t.Fatalf("finalizeModules() error = %v", err)
+		t.Fatalf("EvaluateModules() error = %v", err)
 	}
 	requireQuiltProblems(t, problems, 0)
+	want := catalog.Ref{Provider: fabricUser.Provider, Name: catalog.Name(fabricUser.ProjectID)}
+	if !slices.Equal(packages[1].Dependents(), []catalog.Ref{want}) || packages[1].Demand() != document.DependencyRequired {
+		t.Fatalf("provider binding = %+v", packages[1].Binding)
+	}
 
 	user := quiltTestModuleByID(t, packages[0].Modules, "friends_and_foes")
 	dependency := user.Dependencies[0]
@@ -1191,7 +991,7 @@ func TestProvidedDependencyReplacesStandaloneModule(t *testing.T) {
 	}
 }
 
-func TestFinalizeModulesQuiltBreakAllOf(t *testing.T) {
+func TestEvaluateModulesQuiltBreakAllOf(t *testing.T) {
 	breakDependency := func() catalog.DescriptorDependency {
 		dependency := quiltTestDependency(
 			"old-a",
@@ -1268,9 +1068,9 @@ func TestFinalizeModulesQuiltBreakAllOf(t *testing.T) {
 				))
 			}
 
-			problems, err := finalizeModules(packages, quiltTestTarget())
+			_, problems, err := EvaluateModules(packages, quiltTestTarget())
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			requireQuiltProblems(t, problems, tt.want)
 			if tt.want == 1 {
@@ -1283,7 +1083,7 @@ func TestFinalizeModulesQuiltBreakAllOf(t *testing.T) {
 	}
 }
 
-func TestFinalizeModulesQuiltUnless(t *testing.T) {
+func TestEvaluateModulesQuiltUnless(t *testing.T) {
 	t.Run("unless suppresses a break", func(t *testing.T) {
 		packages := func(indium bool) []document.Package {
 			dependency := quiltTestDependency(
@@ -1333,15 +1133,15 @@ func TestFinalizeModulesQuiltUnless(t *testing.T) {
 			return out
 		}
 
-		without, err := finalizeModules(packages(false), quiltTestTarget())
+		_, without, err := EvaluateModules(packages(false), quiltTestTarget())
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, without, 1)
 
-		with, err := finalizeModules(packages(true), quiltTestTarget())
+		_, with, err := EvaluateModules(packages(true), quiltTestTarget())
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, with, 0)
 	})
@@ -1380,9 +1180,9 @@ func TestFinalizeModulesQuiltUnless(t *testing.T) {
 				),
 			),
 		}
-		problems, err := finalizeModules(packages, quiltTestTarget())
+		_, problems, err := EvaluateModules(packages, quiltTestTarget())
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 1)
 		if problems[0].Dependency != "ghost" {
@@ -1391,7 +1191,7 @@ func TestFinalizeModulesQuiltUnless(t *testing.T) {
 	})
 }
 
-func TestFinalizeModulesQuiltProvidedAliasVersion(t *testing.T) {
+func TestEvaluateModulesQuiltProvidedAliasVersion(t *testing.T) {
 	tests := []struct {
 		name       string
 		provided   map[string]versionpkg.Version
@@ -1449,9 +1249,9 @@ func TestFinalizeModulesQuiltProvidedAliasVersion(t *testing.T) {
 					provider,
 				),
 			}
-			problems, err := finalizeModules(packages, quiltTestTarget())
+			packages, problems, err := EvaluateModules(packages, quiltTestTarget())
 			if err != nil {
-				t.Fatalf("finalizeModules() error = %v", err)
+				t.Fatalf("EvaluateModules() error = %v", err)
 			}
 			requireQuiltProblems(t, problems, tt.want)
 			if tt.want == 1 {
@@ -1479,7 +1279,7 @@ func TestFinalizeModulesQuiltProvidedAliasVersion(t *testing.T) {
 	}
 }
 
-func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
+func TestEvaluateModulesQuiltRuntimeModules(t *testing.T) {
 	t.Run("quilt loader satisfies a Quilt module", func(t *testing.T) {
 		packages := []document.Package{
 			quiltTestPackage(
@@ -1497,9 +1297,9 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 				),
 			),
 		}
-		problems, err := finalizeModules(packages, quiltTestTarget())
+		_, problems, err := EvaluateModules(packages, quiltTestTarget())
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 0)
 	})
@@ -1529,9 +1329,9 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 				),
 			),
 		}
-		problems, err := finalizeModules(packages, target)
+		_, problems, err := EvaluateModules(packages, target)
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 1)
 		if problems[0].Selected != "" ||
@@ -1577,9 +1377,9 @@ func TestFinalizeModulesQuiltRuntimeModules(t *testing.T) {
 				),
 			),
 		}
-		problems, err := finalizeModules(packages, target)
+		_, problems, err := EvaluateModules(packages, target)
 		if err != nil {
-			t.Fatalf("finalizeModules() error = %v", err)
+			t.Fatalf("EvaluateModules() error = %v", err)
 		}
 		requireQuiltProblems(t, problems, 0)
 	})

@@ -1,7 +1,12 @@
 package cli
 
 import (
+	"cmp"
+	"strings"
+
+	"github.com/mclucy/lucy/catalog"
 	"github.com/mclucy/lucy/depgraph"
+	"github.com/mclucy/lucy/terminal/style"
 	"github.com/spf13/cobra"
 )
 
@@ -33,4 +38,16 @@ func registerGraphCommand[R any](
 		},
 		Text: text,
 	}.Register(contracts, inv)
+}
+
+func graphPackageLabel(theme *style.Theme, artifact *depgraph.ArtifactNode) string {
+	name := cmp.Or(artifact.Name, artifact.Filename)
+	detail := artifact.Version
+	if artifact.Provider != catalog.ProviderUnspecified {
+		detail = strings.TrimSpace(detail + " (" + artifact.Provider.String() + ")")
+	}
+	if detail == "" {
+		return name
+	}
+	return name + " " + theme.Muted(detail)
 }

@@ -1,9 +1,9 @@
 ---
 title: "lucy upgrade"
-description: "Move packages to the newest compatible versions"
+description: "Try newer package builds without changing the server runtime"
 ---
 
-`lucy upgrade` advances packages declared in `lucy.yaml` to the newest versions compatible with the locked server. The server runtime and MCDReforged runtime stay fixed.
+`lucy upgrade` looks for newer builds of packages declared in `lucy.yaml`. The server runtime and MCDReforged runtime stay fixed.
 
 ```bash
 lucy upgrade
@@ -11,13 +11,15 @@ lucy upgrade modrinth:lithium modrinth:sodium
 lucy upgrade --dry-run
 ```
 
-`up` and `update` are aliases. With no package arguments, every enabled direct package is upgraded. Named packages must be enabled direct entries in `lucy.yaml`; use the same `modrinth:project`, `curseforge:project`, `hangar:owner/slug`, `spiget:id`, or `mcdr:project` references accepted by [`lucy add`](/commands/add). A bare name matches one enabled entry. Naming a version other than `@any`, a dependency, a disabled entry, or a name that matches several entries fails without applying an upgrade.
+`up` and `update` are aliases. With no package arguments, lucy checks every enabled direct package for updates. Named packages must be enabled direct entries in `lucy.yaml`; use the same `modrinth:project`, `curseforge:project`, `hangar:owner/slug`, `spiget:id`, or `mcdr:project` references accepted by [`lucy add`](/commands/add). A bare name matches one enabled entry. Naming a version other than `@any`, a dependency, a disabled entry, or a name that matches several entries fails without applying an upgrade.
 
 The lock must match the current manifest. Run [`lucy install`](/commands/install) first when it does not.
 
 ## What changes
 
-Upgrade resolves once and selects among compatible builds in publication order, not by version label: a build published more recently is tried first, even when its version label is lower. Releases come before prereleases unless the selector is `beta`; `stable` admits only releases. The locked version is a floor when release labels compare: a package never moves to a lower one. When labels do not compare, only the locked build and builds published after it can be chosen. One exception: Spiget lists only its current release, so when that release differs from the lock and the locked label does not compare, upgrade takes it without a date comparison and can select a build older than the lock. Packages that were not chosen stay at their locked builds; dependency packages resolve again and can change.
+Lucy tries eligible builds in publication order, not by version label. Releases come before prereleases unless the selector is `beta`. The `stable` selector admits only releases. If a build fails the loader's dependency or conflict checks, lucy can try another combination. This can leave a package at its locked version. A successful check does not guarantee startup.
+
+When release labels compare, lucy excludes versions below the locked one. Otherwise, it considers only the locked build and builds published after it. Spiget lists only its current release. If its label cannot be compared with the locked one, lucy can select that release without a date comparison, even if it is older. Unselected direct packages keep their locked builds. Dependencies can change.
 
 A chosen package declared with an exact version is rewritten in `lucy.yaml` to the selected build. The pin keeps the kind of identity it used, so a version pin changes only when the selected version differs, while a release or file pin follows the selected build even when its version label matches. A floating selector such as `any`, `stable`, or `beta` stays floating. When the selected build is the locked one, `lucy.yaml` is left alone.
 

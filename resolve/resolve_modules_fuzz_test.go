@@ -12,7 +12,10 @@ import (
 	versionpkg "github.com/mclucy/lucy/version"
 )
 
-const moduleDependencyCount = 10
+const (
+	moduleDependencyCount = 10
+	moduleDemandAlias     = "beta_api"
+)
 
 var (
 	moduleIdentities    = [5]string{"alpha", "beta", "gamma", "shared", "extras"}
@@ -73,10 +76,8 @@ type moduleProblemExpectation struct {
 // versions, two native claims in different packages are ambiguous) and checks
 // every required or incompatible module dependency independently.
 func FuzzPackagesModuleGraph(f *testing.F) {
-	// A required project dependency selects beta even though its direct
-	// manifest binding is disabled. Beta's module constraints must still be
-	// checked: its missing required module is a resolution failure. A package
-	// treated as disabled here skips finalizeModules and resolves silently.
+	// Alpha requires an alias supplied only by beta. Beta's disabled direct
+	// binding must not hide its own unsatisfied module requirement.
 	f.Add(
 		false,
 		true,
@@ -181,10 +182,13 @@ func FuzzPackagesModuleGraph(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, acceptBroken, demand bool, p0, p1, p2 []byte) {
 		scenario := decodeModuleScenario(acceptBroken, [3][]byte{p0, p1, p2})
-		declarations := moduleDeclarations(scenario)
+		declarations := moduleDeclarations(scenario, demand)
 		claims := moduleClaims(declarations)
 		duplicateIdentity, duplicate := moduleDuplicateNative(declarations, claims)
 		fixture := moduleFixture(t, scenario, demand)
+		// Require both sides of a duplicate directly. Otherwise the search
+		// can reject the hinted build and report the missing alias instead.
+		demand = demand && !duplicate
 
 		strictness := resolve.StrictnessStrict
 		if scenario.acceptBroken {
@@ -365,6 +369,14 @@ func moduleFixture(t *testing.T, scenario moduleScenario, demand bool) *catalogu
 				Version: moduleVersion(project.nestedVersion, p),
 			}
 		}
+		if demand {
+			switch p {
+			case 0:
+				outer.Depends = append(outer.Depends, moduleDemandAlias)
+			case 1:
+				outer.Provides = append(outer.Provides, moduleDemandAlias)
+			}
+		}
 		fixture.addArchive(t, selectionFileID(name, 0), fabricArchive(t, outer, nested))
 		version := stubVersionEntry(name, 0, selectionCandidateVersion(0), "release", true)
 		if demand && p == 0 {
@@ -397,7 +409,7 @@ func moduleManifest(demand bool) *document.Manifest {
 	}
 }
 
-func moduleDeclarations(scenario moduleScenario) []moduleDeclaration {
+func moduleDeclarations(scenario moduleScenario, demand bool) []moduleDeclaration {
 	declarations := make([]moduleDeclaration, 0, 2*len(fuzzProjectNames))
 	for p := range fuzzProjectNames {
 		project := scenario.projects[p]
@@ -408,6 +420,12 @@ func moduleDeclarations(scenario moduleScenario) []moduleDeclaration {
 		}
 		if project.provides >= 0 {
 			outer.provides = []string{moduleIdentities[project.provides]}
+		}
+		if demand && p == 0 {
+			outer.deps = append(outer.deps, moduleDependency{id: moduleDemandAlias})
+		}
+		if demand && p == 1 {
+			outer.provides = append(outer.provides, moduleDemandAlias)
 		}
 		for index, kind := range project.deps {
 			if kind == depKindNone {
@@ -594,7 +612,7 @@ func matchModuleProblems(
 			if used[index] || problem.ProjectID != want.owner {
 				continue
 			}
-			if !strings.Contains(problem.Message, want.dependency) {
+			if problem.Dependency != want.dependency {
 				continue
 			}
 			used[index] = true
@@ -652,6 +670,10 @@ func validateModuleBindings(demand bool, out []document.Package) error {
 		}
 		name := fuzzProjectNames[project]
 		if demand && project == 1 {
+			alpha := catalog.Ref{Name: catalog.Name(fuzzProjectNames[0]), Provider: catalog.ProviderModrinth}
+			if pkg.Demand() != document.DependencyRequired || !slices.Contains(pkg.Dependents(), alpha) {
+				return fmt.Errorf("%s does not record alpha's demand for %s", name, moduleDemandAlias)
+			}
 			// The disabled direct declaration stays on the package alongside
 			// the dependency demand that selected it.
 			direct := document.RequirementBinding{

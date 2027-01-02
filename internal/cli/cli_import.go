@@ -126,6 +126,10 @@ func actionImport(
 	}
 	output.EndProgress()
 	facts := importFacts(result)
+	if out.JSON() {
+		facts.Warnings = append(facts.Warnings, out.Warnings()...)
+		return result, nil
+	}
 	warnings := make([]error, len(facts.Warnings))
 	for index, message := range facts.Warnings {
 		warnings[index] = errors.New(message)
@@ -247,15 +251,15 @@ func validImportSHA256(value string) bool {
 	return err == nil
 }
 
-// importFacts reads the facts both import outcomes report.
-func importFacts(result operation.ImportResult) operation.ImportFacts {
+// importFacts gives the presenter access to the warnings on either outcome.
+func importFacts(result operation.ImportResult) *operation.ImportFacts {
 	switch result := result.(type) {
 	case *operation.Extracted:
-		return result.ImportFacts
+		return &result.ImportFacts
 	case *operation.Imported:
-		return result.ImportFacts
+		return &result.ImportFacts
 	}
-	return operation.ImportFacts{}
+	return nil
 }
 
 func writeImportReport(w io.Writer, inv *Invocation, result operation.ImportResult) {

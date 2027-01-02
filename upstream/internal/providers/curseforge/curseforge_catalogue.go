@@ -47,7 +47,13 @@ func (p *Provider) Candidates(ctx context.Context, project, minecraft string, lo
 		out = append(out, candidateFromCurseForgeFile(id, f))
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("curseforge project %s has no downloadable %s release for Minecraft %s", project, loader, minecraft)
+		return nil, fmt.Errorf(
+			"%w: curseforge project %s has no downloadable %s release for Minecraft %s",
+			upstream.ErrNoCompatibleBuilds,
+			project,
+			loader,
+			minecraft,
+		)
 	}
 	return out, nil
 }

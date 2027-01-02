@@ -22,23 +22,39 @@ type ModuleProblem struct {
 	Ecosystem   catalog.Ecosystem
 	Provider    catalog.Provider
 	ProjectID   string
+	Filename    string
 	// RequiredBy names the module that states the requirement, Dependency the
 	// module it requires, and Constraint the range that Selected fails.
 	RequiredBy string
 	Dependency string
 	Constraint string
 	Selected   string
+	// Missing lists absent alternatives of a required dependency. These are
+	// module IDs from the descriptor, not upstream project references.
+	Missing []string
 	// Server marks a requirement the server itself answers.
 	Server  bool
 	Message string
+	// A listed native supplier can replace a mismatched bundled version.
+	bundled []string
 	// fixedRuntime rules out this native module regardless of other modules.
 	fixedRuntime bool
+	// fixedProvider identifies the other native package in a conflict that
+	// cannot change while both selected builds remain in the graph.
+	fixedProvider *projectKey
+	// dependencyIndex identifies the declaration within RequiredBy.
+	dependencyIndex int
 	// cause keeps the typed cause, so callers can tell an absent module from
 	// a version mismatch without reading Message.
 	cause error
 }
 
-func (p ModuleProblem) Error() string { return p.Message }
+func (p ModuleProblem) Error() string {
+	if len(p.Missing) == 0 {
+		return p.Message
+	}
+	return p.Message + "; add a compatible package that provides " + strings.Join(p.Missing, " or ")
+}
 
 func (p ModuleProblem) Unwrap() error { return p.cause }
 
@@ -55,6 +71,7 @@ func moduleProblem(
 		Ecosystem:   owner.Ecosystem,
 		Provider:    owner.Provider,
 		ProjectID:   owner.ProjectID,
+		Filename:    owner.Filename,
 		RequiredBy:  requiredBy,
 		Dependency:  dependency.ID,
 		Constraint:  dependency.Constraint,
@@ -93,12 +110,6 @@ type Rejection interface {
 	priority() int
 }
 
-// ModuleRejection is a rejection that attributes the failure to a module.
-type ModuleRejection interface {
-	Rejection
-	ModuleProblem() ModuleProblem
-}
-
 // RejectedVersionMismatch reports a build that does not answer a selector.
 type RejectedVersionMismatch struct{ Selector string }
 
@@ -113,15 +124,8 @@ type RejectedPrimaryFile struct{}
 // RejectedChannel reports a prerelease that a stable selector excludes.
 type RejectedChannel struct{}
 
-// RejectedMetadataConflict reports a build that conflicts with a selected
-// package.
-type RejectedMetadataConflict struct{ Conflict string }
-
 // RejectedModules reports a build the module graph rejects.
 type RejectedModules struct{ Problem ModuleProblem }
-
-// RejectedServer reports a module requirement only the server can answer.
-type RejectedServer struct{ Problem ModuleProblem }
 
 // RejectedNested reports a dependency demand the search could not settle.
 type RejectedNested struct{}
@@ -129,37 +133,35 @@ type RejectedNested struct{}
 // RejectedEmpty reports a project with no published build for the target.
 type RejectedEmpty struct{}
 
-func (RejectedVersionMismatch) isRejection()  {}
-func (RejectedFilePattern) isRejection()      {}
-func (RejectedPrimaryFile) isRejection()      {}
-func (RejectedChannel) isRejection()          {}
-func (RejectedMetadataConflict) isRejection() {}
-func (RejectedModules) isRejection()          {}
-func (RejectedServer) isRejection()           {}
-func (RejectedNested) isRejection()           {}
-func (RejectedEmpty) isRejection()            {}
+func (RejectedVersionMismatch) isRejection() {}
+func (RejectedFilePattern) isRejection()     {}
+func (RejectedPrimaryFile) isRejection()     {}
+func (RejectedChannel) isRejection()         {}
+func (RejectedModules) isRejection()         {}
+func (RejectedNested) isRejection()          {}
+func (RejectedEmpty) isRejection()           {}
 
-func (RejectedVersionMismatch) Kind() string  { return "version-mismatch" }
-func (RejectedFilePattern) Kind() string      { return "file-pattern" }
-func (RejectedPrimaryFile) Kind() string      { return "not-primary-file" }
-func (RejectedChannel) Kind() string          { return "not-a-release" }
-func (RejectedMetadataConflict) Kind() string { return "metadata-conflict" }
-func (RejectedModules) Kind() string          { return "modules" }
-func (RejectedServer) Kind() string           { return "server" }
-func (RejectedNested) Kind() string           { return "nested" }
-func (RejectedEmpty) Kind() string            { return "empty" }
+func (RejectedVersionMismatch) Kind() string { return "version-mismatch" }
+func (RejectedFilePattern) Kind() string     { return "file-pattern" }
+func (RejectedPrimaryFile) Kind() string     { return "not-primary-file" }
+func (RejectedChannel) Kind() string         { return "not-a-release" }
+func (RejectedNested) Kind() string          { return "nested" }
+func (RejectedEmpty) Kind() string           { return "empty" }
+
+func (r RejectedModules) Kind() string {
+	if r.Problem.Server {
+		return "server"
+	}
+	return "modules"
+}
 
 func (r RejectedVersionMismatch) Describe() string { return r.Selector }
 func (r RejectedFilePattern) Describe() string     { return r.Pattern }
 func (RejectedPrimaryFile) Describe() string       { return "" }
 func (RejectedChannel) Describe() string           { return "requested a release build" }
-func (r RejectedMetadataConflict) Describe() string {
-	return r.Conflict
-}
-func (r RejectedModules) Describe() string { return r.Problem.Message }
-func (r RejectedServer) Describe() string  { return r.Problem.Message }
-func (RejectedNested) Describe() string    { return nestedReason }
-func (RejectedEmpty) Describe() string     { return emptyReason }
+func (r RejectedModules) Describe() string         { return r.Problem.Message }
+func (RejectedNested) Describe() string            { return nestedReason }
+func (RejectedEmpty) Describe() string             { return emptyReason }
 
 const (
 	nestedReason = "a required dependency could not be resolved"
@@ -170,26 +172,28 @@ func (r RejectedVersionMismatch) Reason() string { return "does not match " + r.
 func (r RejectedFilePattern) Reason() string     { return "filename does not match " + r.Pattern }
 func (RejectedPrimaryFile) Reason() string       { return "not the primary file" }
 func (RejectedChannel) Reason() string           { return "not a release build" }
-func (r RejectedMetadataConflict) Reason() string {
-	return "conflicts with " + r.Conflict
+func (r RejectedModules) Reason() string         { return r.Problem.Message }
+func (RejectedNested) Reason() string            { return nestedReason }
+func (RejectedEmpty) Reason() string             { return emptyReason }
+
+func (RejectedVersionMismatch) priority() int { return 1 }
+func (RejectedFilePattern) priority() int     { return 1 }
+func (RejectedPrimaryFile) priority() int     { return 1 }
+func (RejectedChannel) priority() int         { return 1 }
+func (RejectedNested) priority() int          { return 0 }
+func (RejectedEmpty) priority() int           { return 2 }
+
+func (r RejectedModules) priority() int {
+	if r.Problem.Server {
+		return 4
+	}
+	// A declared requirement explains more than an empty listing or an
+	// unreadable descriptor encountered while looking for a provider.
+	if r.Problem.RequiredBy != "" {
+		return 3
+	}
+	return 2
 }
-func (r RejectedModules) Reason() string { return r.Problem.Message }
-func (r RejectedServer) Reason() string  { return r.Problem.Message }
-func (RejectedNested) Reason() string    { return nestedReason }
-func (RejectedEmpty) Reason() string     { return emptyReason }
-
-func (RejectedVersionMismatch) priority() int  { return 1 }
-func (RejectedFilePattern) priority() int      { return 1 }
-func (RejectedPrimaryFile) priority() int      { return 1 }
-func (RejectedChannel) priority() int          { return 1 }
-func (RejectedMetadataConflict) priority() int { return 2 }
-func (RejectedModules) priority() int          { return 2 }
-func (RejectedServer) priority() int           { return 3 }
-func (RejectedNested) priority() int           { return 0 }
-func (RejectedEmpty) priority() int            { return 2 }
-
-func (r RejectedModules) ModuleProblem() ModuleProblem { return r.Problem }
-func (r RejectedServer) ModuleProblem() ModuleProblem  { return r.Problem }
 
 // RejectionGroup aggregates identical rejections of one project's candidates.
 type RejectionGroup struct {
@@ -226,21 +230,12 @@ func (f *Failure) Error() string {
 		}
 		return "package resolution stopped before it settled"
 	}
-	if len(f.Groups) > 0 {
-		if server, ok := f.Groups[0].Rejection.(RejectedServer); ok {
-			problem := server.Problem
-			return fmt.Sprintf(
-				"%s requires %s %s, but this server runs %s",
-				problem.RequiredBy,
-				problem.Dependency,
-				problem.Constraint,
-				problem.Selected,
-			)
-		}
-	}
 	var parts []string
 	for _, group := range f.Groups {
 		text := group.Rejection.Describe()
+		if module, ok := group.Rejection.(RejectedModules); ok {
+			text = module.Problem.Error()
+		}
 		if group.Count > 1 {
 			text = fmt.Sprintf("%s (%d builds)", text, group.Count)
 		}
@@ -261,20 +256,16 @@ type rejectionKey struct {
 }
 
 type rejectionGroup struct {
-	rejection    Rejection
-	count        int
-	versions     map[string]struct{}
-	firstVersion string
-	lastVersion  string
+	RejectionGroup
+	versions map[string]struct{}
 }
 
 type projectLedger struct {
-	display    string
-	provider   catalog.Provider
-	projectID  string
+	// A project can reject builds on the way to a successful selection.
+	failed     bool
 	candidates int
 	groups     map[rejectionKey]*rejectionGroup
-	order      []rejectionKey
+	order      []*rejectionGroup
 }
 
 // rejectionLedger records why candidates were discarded, grouped by project.
@@ -284,20 +275,16 @@ type rejectionLedger struct {
 	projects map[projectKey]*projectLedger
 	order    []projectKey
 	displays map[projectKey]string
-	// failed holds the projects whose resolution gave up. Projects that only
-	// rejected builds on the way to a selection are not failures.
-	failed map[projectKey]bool
 }
 
 func newRejectionLedger() *rejectionLedger {
 	return &rejectionLedger{
 		projects: map[projectKey]*projectLedger{},
 		displays: map[projectKey]string{},
-		failed:   map[projectKey]bool{},
 	}
 }
 
-func (l *rejectionLedger) markFailed(key projectKey) { l.failed[key] = true }
+func (l *rejectionLedger) markFailed(key projectKey) { l.project(key).failed = true }
 
 func (l *rejectionLedger) noteDisplay(key projectKey, display string) {
 	if display != "" {
@@ -306,83 +293,67 @@ func (l *rejectionLedger) noteDisplay(key projectKey, display string) {
 }
 
 func (l *rejectionLedger) displayFor(key projectKey) string {
-	return l.displays[key]
+	return cmp.Or(l.displays[key], key.project)
 }
 
-func (l *rejectionLedger) project(key projectKey, display string) *projectLedger {
+func (l *rejectionLedger) project(key projectKey) *projectLedger {
 	entry, ok := l.projects[key]
 	if !ok {
-		entry = &projectLedger{
-			display:   display,
-			provider:  key.provider,
-			projectID: key.project,
-			groups:    map[rejectionKey]*rejectionGroup{},
-		}
+		entry = &projectLedger{groups: map[rejectionKey]*rejectionGroup{}}
 		l.projects[key] = entry
 		l.order = append(l.order, key)
-	}
-	if display != "" {
-		entry.display = display
 	}
 	return entry
 }
 
-func (l *rejectionLedger) setCandidates(key projectKey, display string, count int) {
-	entry := l.project(key, display)
-	if count > entry.candidates {
-		entry.candidates = count
-	}
+func (l *rejectionLedger) setCandidates(key projectKey, count int) {
+	entry := l.project(key)
+	entry.candidates = max(entry.candidates, count)
 }
 
-func (l *rejectionLedger) record(
-	key projectKey,
-	display string,
-	version string,
-	rejection Rejection,
-) {
-	l.add(l.project(key, display), version, rejection)
+// record returns true for the first occurrence of a rejection in this project.
+func (l *rejectionLedger) record(key projectKey, version string, rejection Rejection) bool {
+	return l.project(key).add(version, rejection).Count == 1
 }
 
-// recordModule records a module requirement rejection. A requirement the
-// server answers becomes a server rejection, which the summary prefers over
-// every package-level reason.
-func (l *rejectionLedger) recordModule(
-	key projectKey,
-	display string,
-	version string,
-	problem ModuleProblem,
-) {
-	rejection := Rejection(RejectedModules{Problem: problem})
-	if problem.Server {
-		rejection = RejectedServer{Problem: problem}
-	}
-	l.add(l.project(key, display), version, rejection).rejection = rejection
-}
-
-func (l *rejectionLedger) add(
-	entry *projectLedger,
-	version string,
-	rejection Rejection,
-) *rejectionGroup {
-	groupKey := rejectionKey{rejection.Kind(), rejection.Describe()}
+func (entry *projectLedger) add(version string, rejection Rejection) *rejectionGroup {
+	groupKey := rejectionKey{kind: rejection.Kind(), detail: rejection.Describe()}
 	group, ok := entry.groups[groupKey]
 	if !ok {
-		group = &rejectionGroup{rejection: rejection}
+		group = &rejectionGroup{}
 		entry.groups[groupKey] = group
-		entry.order = append(entry.order, groupKey)
+		entry.order = append(entry.order, group)
 	}
-	group.count++
+	group.Rejection = rejection
+	group.Count++
 	if version != "" {
 		if group.versions == nil {
 			group.versions = map[string]struct{}{}
 		}
 		group.versions[version] = struct{}{}
-		if group.firstVersion == "" {
-			group.firstVersion = version
+		if group.FirstVersion == "" {
+			group.FirstVersion = version
 		}
-		group.lastVersion = version
+		group.LastVersion = version
 	}
 	return group
+}
+
+func (l *rejectionLedger) recordMismatch(key projectKey, version string, problem ModuleProblem) {
+	entry := l.project(key)
+	// Group by the failed requirement, not by each supplier's module version.
+	problem.Message = strings.TrimSpace(fmt.Sprintf("module %s requires %s %s",
+		problem.RequiredBy, problem.Dependency, problem.Constraint))
+	problem.Missing = nil
+	group := entry.add(version, RejectedModules{Problem: problem})
+	if len(group.versions) > 1 {
+		problem.Selected = ""
+		problem.Message += fmt.Sprintf("; incompatible builds %s … %s", group.FirstVersion, group.LastVersion)
+	} else {
+		problem.Message += " (provided " + problem.Selected + ")"
+	}
+	group.Rejection = RejectedModules{Problem: problem}
+	entry.failed = true
 }
 
 // summary picks the project whose rejection explains the failure best: a
@@ -393,21 +364,21 @@ func (l *rejectionLedger) summary(minecraft versionpkg.Version, cause error) *Fa
 	var bestEntry *projectLedger
 	bestPriority, bestScore, bestDirect := -1, -1, -1
 	for _, key := range l.order {
-		if !l.failed[key] {
+		entry := l.projects[key]
+		if !entry.failed {
 			continue
 		}
-		entry := l.projects[key]
 		priority, score, direct := -1, 0, 0
-		for _, group := range entry.groups {
-			if _, nested := group.rejection.(RejectedNested); !nested {
-				direct += group.count
+		for _, group := range entry.order {
+			if _, nested := group.Rejection.(RejectedNested); !nested {
+				direct += group.Count
 			}
-			rank := group.rejection.priority()
+			rank := group.Rejection.priority()
 			if rank > priority {
 				priority, score = rank, 0
 			}
 			if rank == priority {
-				score += group.count
+				score += group.Count
 			}
 		}
 		if priority < 0 {
@@ -433,18 +404,12 @@ func (l *rejectionLedger) build(
 	cause error,
 ) *Failure {
 	groups := make([]RejectionGroup, 0, len(entry.order))
-	for _, groupKey := range entry.order {
-		group := entry.groups[groupKey]
-		count := group.count
+	for _, group := range entry.order {
+		shown := group.RejectionGroup
 		if len(group.versions) > 0 {
-			count = len(group.versions)
+			shown.Count = len(group.versions)
 		}
-		groups = append(groups, RejectionGroup{
-			Rejection:    group.rejection,
-			Count:        count,
-			FirstVersion: group.firstVersion,
-			LastVersion:  group.lastVersion,
-		})
+		groups = append(groups, shown)
 	}
 	// A nested failure is the parent's summary of a deeper cause. When the
 	// parent also records a reason of its own, the summary adds nothing.
@@ -465,11 +430,10 @@ func (l *rejectionLedger) build(
 		}
 		return left.Rejection.Describe() < right.Rejection.Describe()
 	})
-	display := cmp.Or(entry.display, l.displays[key], entry.projectID)
 	return &Failure{
-		Project:    display,
-		Provider:   entry.provider,
-		ProjectID:  entry.projectID,
+		Project:    l.displayFor(key),
+		Provider:   key.provider,
+		ProjectID:  key.project,
 		Minecraft:  minecraft,
 		Ecosystem:  key.ecosystem,
 		Candidates: entry.candidates,

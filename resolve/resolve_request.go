@@ -15,52 +15,34 @@ import (
 )
 
 type (
-	requestOrigin uint8
-	releaseHint   struct{ releaseID string }
-	projectKey    struct {
+	projectKey struct {
 		environment serverpkg.Environment
 		ecosystem   catalog.Ecosystem
 		provider    catalog.Provider
 		project     string
 	}
 	projectRequest struct {
-		key projectKey
-		// lookup is the written reference until a provider establishes key.project.
-		lookup       catalog.Name
+		key          projectKey
 		display      string
-		origin       requestOrigin
 		requirements []document.RequirementBinding
-		dependencyOf catalog.Ref
+		// Optional requests and acquisition hints exist only for this parent.
+		parent projectKey
+		// A hint must satisfy a missing requirement of the effective parent.
+		missing []ModuleProblem
 		// A locked variant can answer a request that would otherwise
 		// require the release's primary file.
 		previous *document.Package
 		// releaseHints order candidates but do not reject another build.
-		releaseHints []releaseHint
+		releaseHints []string
 	}
 )
 
 func (r projectRequest) listingKey() projectKey {
 	key := r.key
-	if r.lookup != "" {
-		key.project = r.lookup.String()
+	if key.project == "" {
+		key.project = r.display
 	}
 	return key
-}
-
-const (
-	originManifest requestOrigin = iota
-	originDependency
-)
-
-func (o requestOrigin) String() string {
-	switch o {
-	case originManifest:
-		return "manifest"
-	case originDependency:
-		return "dependency"
-	default:
-		return "unknown"
-	}
 }
 
 // Target identifies the server runtime whose compatibility rules package
@@ -165,20 +147,19 @@ type Strictness uint8
 
 const (
 	StrictnessStrict Strictness = iota
-	// StrictnessAcceptPackageConflicts accepts package module and metadata conflicts, but not runtime module problems.
+	// StrictnessAcceptPackageConflicts accepts package module problems, but not runtime module problems.
 	StrictnessAcceptPackageConflicts
 	// StrictnessAcceptBroken prefers a clean graph but can report module problems as warnings.
-	// Explicit metadata conflicts still reject a candidate.
 	StrictnessAcceptBroken
 )
 
-// DependencyMode controls which catalogue dependencies join the graph.
+// DependencyMode controls acquisition. Every mode validates the descriptor graph.
 type DependencyMode uint8
 
 const (
-	DependenciesDeclaredOnly DependencyMode = iota
-	DependenciesRequired
-	DependenciesOptional // includes required dependencies
+	DependenciesDeclaredOnly DependencyMode = iota // Only declared packages.
+	DependenciesRequired                           // Acquire missing required modules.
+	DependenciesOptional                           // Also request optional projects.
 )
 
 // PackagesRequest describes one package resolution. Trace, Logger, and Context
@@ -203,11 +184,6 @@ type PackagesRequest struct {
 	// Cache shares artifact analysis across related searches. A nil cache
 	// limits reuse to this invocation.
 	Cache *AnalysisCache
-	// Listings shares candidate listings across related searches. A listing
-	// answers the same builds whatever selectors a search applies, so one
-	// command may reuse it for every resolution of the same project, runtime,
-	// and ecosystem. A nil Listings limits reuse to this invocation.
-	Listings *CandidateCache
 	// Logger records resolution diagnostics. A nil Logger records nothing.
 	Logger *log.Logger
 	Trace  Trace

@@ -175,7 +175,7 @@ func (s *Service) downgradeWorkspace(
 	}
 	result.Outcome = install.Resolved{Reason: "package downgrade"}
 	result.ManifestChanges = manifestChanges
-	result.Warnings = warningStrings(warnings)
+	result.Warnings = warnings
 	result.Fetch = *fetch
 	preview.Facts = result
 	return s.install.Sync(ctx, w.Root, install.Apply{

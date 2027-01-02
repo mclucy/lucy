@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 
 	"github.com/mclucy/lucy/catalog"
-	"github.com/mclucy/lucy/input"
 	"github.com/mclucy/lucy/internal/fileschema"
 	"github.com/mclucy/lucy/version"
 )
@@ -43,7 +42,7 @@ func decodeForgeLegacyDescriptor(
 				continue
 			}
 
-			view := packageView{
+			view := decodedModule{
 				Module: catalog.DescriptorModule{
 					ID:        m.ModId,
 					Version:   version.Version(m.Version),
@@ -59,7 +58,11 @@ func decodeForgeLegacyDescriptor(
 					}
 					dependencies = append(
 						dependencies, catalog.Dependency{
-							Ref:  catalog.VersionedRef{Ref: catalog.Ref{Name: input.ToProjectName(depStr), Provider: catalog.ProviderUnknown}, Ecosystem: catalog.EcosystemForge},
+							Ref: catalog.VersionedRef{
+								Name:      catalog.Name(depStr),
+								Provider:  catalog.ProviderUnknown,
+								Ecosystem: catalog.EcosystemForge,
+							},
 							Role: catalog.DependencyRequired,
 						},
 					)

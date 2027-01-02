@@ -330,7 +330,7 @@ func actionCreate(
 		return nil, createFailure(output, err)
 	}
 	if out.JSON() {
-		result.Warnings = append(result.Warnings, out.Warnings()...)
+		result.Warnings = append(result.Warnings, out.warnings...)
 	}
 	return result, nil
 }
@@ -351,7 +351,7 @@ func renderCreateResult(
 	out.renderer.Println(append([]string{""}, lines...)...)
 	out.Close()
 	for _, warning := range result.Warnings {
-		out.Warn(errors.New(warning))
+		out.Warn(warning)
 	}
 	for _, diagnostic := range result.Diagnostics {
 		out.Warn(fmt.Errorf("%s: %s", diagnostic.Path, diagnostic.Message))

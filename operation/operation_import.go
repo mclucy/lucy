@@ -931,7 +931,7 @@ func (s *Service) removeClientOnlyMods(
 		if err != nil {
 			s.logger.Debug("keeping mod with unreadable descriptor", "path", paths[i], "error", err)
 		} else {
-			clientOnly[i] = view.Known && view.ClientOnly
+			clientOnly[i] = view.ClientOnly
 		}
 		progress.Lock()
 		completed++

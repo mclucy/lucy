@@ -9,23 +9,6 @@ import (
 	serverpkg "github.com/mclucy/lucy/server"
 )
 
-// providerConstraintPackages returns the replaced dependency at index 0, a
-// Quilt provider exposing shared_id 1.0.0 at index 1, and the dependent package
-// under test at index 2.
-func providerConstraintPackages(dependent document.Package) []document.Package {
-	dropped := quiltTestPackage(
-		catalog.EcosystemFabric,
-		"shared-id-fabric",
-		quiltTestModule("shared_id", "1.0.0", catalog.EcosystemFabric),
-	)
-	provider := quiltTestPackage(
-		catalog.EcosystemQuilt,
-		"shared-id-quilt",
-		quiltTestModule("shared_id", "1.0.0", catalog.EcosystemQuilt),
-	)
-	return []document.Package{dropped, provider, dependent}
-}
-
 func providerConstraintInEnvironment(
 	pkg document.Package,
 	environment serverpkg.Environment,
@@ -34,17 +17,22 @@ func providerConstraintInEnvironment(
 	return pkg
 }
 
-func TestProvidesForScopesConstraintsByNamespace(t *testing.T) {
+func TestModuleConstraintsScopedByNamespace(t *testing.T) {
 	target := quiltTestTarget()
+	provider := quiltTestPackage(
+		catalog.EcosystemQuilt,
+		"shared-id-quilt",
+		quiltTestModule("shared_id", "1.0.0", catalog.EcosystemQuilt),
+	)
 	requiresSharedID := quiltTestDependency(
 		"shared_id",
 		">=2.0.0",
 		catalog.DependencyRequired,
 	)
 	tests := []struct {
-		name      string
-		dependent document.Package
-		want      bool
+		name         string
+		dependent    document.Package
+		wantSelected string
 	}{
 		{
 			name: "MCDR plugin requirement is outside the provider namespace",
@@ -61,7 +49,6 @@ func TestProvidesForScopesConstraintsByNamespace(t *testing.T) {
 				),
 				serverpkg.EnvironmentMCDR,
 			),
-			want: true,
 		},
 		{
 			name: "fabric requirement in the provider namespace still blocks",
@@ -75,7 +62,7 @@ func TestProvidesForScopesConstraintsByNamespace(t *testing.T) {
 					requiresSharedID,
 				),
 			),
-			want: false,
+			wantSelected: "1.0.0",
 		},
 		{
 			name: "quilt requirement in the provider namespace still blocks",
@@ -89,7 +76,7 @@ func TestProvidesForScopesConstraintsByNamespace(t *testing.T) {
 					requiresSharedID,
 				),
 			),
-			want: false,
+			wantSelected: "1.0.0",
 		},
 		{
 			name: "fabric requirement in another environment is outside the provider namespace",
@@ -106,15 +93,24 @@ func TestProvidesForScopesConstraintsByNamespace(t *testing.T) {
 				),
 				serverpkg.EnvironmentMCDR,
 			),
-			want: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			packages := providerConstraintPackages(tt.dependent)
-			got := providesFor(target, packages[1], packages[0], slices.Values(packages))
-			if got != tt.want {
-				t.Fatalf("providesFor() = %v, want %v", got, tt.want)
+			_, problems, err := EvaluateModules([]document.Package{provider, tt.dependent}, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireQuiltProblems(t, problems, 1)
+			problem := problems[0]
+			if problem.ProjectID != tt.dependent.ProjectID || problem.Dependency != requiresSharedID.ID {
+				t.Fatalf("wrong constraint failure: %+v", problem)
+			}
+			if problem.Selected != tt.wantSelected {
+				t.Fatalf("selected %q for shared_id, want %q", problem.Selected, tt.wantSelected)
+			}
+			if missing := slices.Contains(problem.Missing, requiresSharedID.ID); missing != (tt.wantSelected == "") {
+				t.Fatalf("missing modules = %v, selected %q", problem.Missing, problem.Selected)
 			}
 		})
 	}

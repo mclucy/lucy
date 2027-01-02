@@ -79,7 +79,6 @@ type descriptorViewKey struct {
 type DescriptorView struct {
 	Modules    []catalog.DescriptorModule
 	ClientOnly bool
-	Known      bool
 }
 
 func (a *Analysis) Info() ([]PackageInfo, error) { return a.info() }
@@ -97,8 +96,10 @@ func (a *Analysis) Descriptor(ctx context.Context, loader catalog.Ecosystem, min
 		if err != nil {
 			return DescriptorView{}, err
 		}
-		clientOnly, known := descriptorSideResult(modules)
-		return DescriptorView{Modules: normalizeModules(modules), ClientOnly: clientOnly, Known: known}, nil
+		return DescriptorView{
+			ClientOnly: clientOnlyDescriptor(modules),
+			Modules:    normalizeModules(modules, loader),
+		}, nil
 	})
 	view, _ := a.views.LoadOrStore(key, read)
 	return view.(func() (DescriptorView, error))()

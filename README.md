@@ -96,7 +96,9 @@ lucy status
 lucy install
 ```
 
-`lucy.yaml` records your server setup. `lucy-lock.yaml` records the exact artifact that satisfies it. With the lock, lucy can recreate any server, no matter how complicated it is.
+`lucy.yaml` records the server and packages you want. `lucy-lock.yaml` pins the files to install.
+
+Lucy checks the dependencies and conflicts declared inside those files before startup. If a required module is missing, use `lucy add` with the project that supplies it. The module ID can differ from the project name. These checks cannot detect undeclared requirements or guarantee that the server will start.
 
 ## Agent Support
 
@@ -114,11 +116,11 @@ Use `lucy` to host a Technical Minecraft server with Minecraft 26.2 for me.
 | ---------------------- | --------------------------------------------------------------------------------------------------- |
 | `lucy create`          | Create a new server in a directory and install it; `--no-install` writes only the manifest and lock |
 | `lucy init`            | Generate `lucy.yaml` and `lucy-lock.yaml` from an existing server directory                         |
-| `lucy add <pkg>...`    | Record requirements, resolve the closure, update the lock, and sync                                 |
+| `lucy add <pkg>...`    | Record packages, check loader requirements, update the lock, and sync                              |
 | `lucy remove <pkg>...` | Drop requirements, re-resolve, and prune artifacts nothing needs                                    |
 | `lucy deinit`          | Remove lucy's manifest, lock, and local state from a server directory                               |
 | `lucy install`         | Converge the server with the lock; re-resolve when stale, with `--locked` and `--offline` controls  |
-| `lucy upgrade [pkg...]` | Move every enabled package, or the named ones, to the newest compatible version                     |
+| `lucy upgrade [pkg...]` | Try newer builds of all enabled direct packages or the ones you name, keeping the server fixed     |
 | `lucy status`          | Show the live server identity, files, and packages; `--from-lock` renders the lock                  |
 | `lucy search <query>`  | Search Modrinth, CurseForge, Hangar, Spiget, and the MCDReforged catalogue                          |
 

@@ -84,22 +84,14 @@ func mcdrDecodedDescriptor(
 			}
 		}
 	}
-	var decoded decodedModule = moduleOnly{Module: module}
+	decoded := decodedModule{Module: module}
 	if view == packageDescriptors {
-		dependencies, err := packageDependenciesFromModule(
-			module,
-			catalog.EcosystemMCDR,
-			nil,
-			nil,
-		)
+		dependencies, err := packageDependenciesFromModule(&module, nil)
 		if err != nil {
 			return nil, err
 		}
-		decoded = packageView{
-			Module:       module,
-			Metadata:     mcdrMetadata(descriptor),
-			Dependencies: dependencies,
-		}
+		decoded.Metadata = mcdrMetadata(descriptor)
+		decoded.Dependencies = dependencies
 	}
 	return &decodedDescriptor{Modules: []decodedModule{decoded}}, nil
 }

@@ -37,21 +37,26 @@ func TestSeedPreviousSkipsPackagesWithSupersededModules(t *testing.T) {
 	for i := range packages {
 		packages[i].Hashes = map[string]string{"sha256": packages[i].ProjectID}
 	}
-	if _, err := finalizeModules(packages, target); err != nil {
-		t.Fatalf("finalizeModules() error = %v", err)
+	projected, problems, err := EvaluateModules(packages, target)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("projecting lock: %v, problems: %v", err, problems)
 	}
-	if packages[0].ModuleCoverage != document.ModuleCoverageFiltered || packages[1].ModuleCoverage != document.ModuleCoverageComplete {
+	if len(packages[0].Modules) != 2 || packages[0].ModuleCoverage != document.ModuleCoverageComplete {
+		t.Fatal("projecting the lock discarded the bundled module from the original analysis")
+	}
+	if projected[0].ModuleCoverage != document.ModuleCoverageFiltered ||
+		projected[1].ModuleCoverage != document.ModuleCoverageComplete {
 		t.Fatalf(
 			"module coverage = host %v, standalone %v; want filtered, complete",
-			packages[0].ModuleCoverage,
-			packages[1].ModuleCoverage,
+			projected[0].ModuleCoverage,
+			projected[1].ModuleCoverage,
 		)
 	}
 
 	cache := NewAnalysisCache()
-	cache.SeedPrevious(packages, target, target)
+	cache.SeedPrevious(projected, target, target)
 
-	for _, p := range packages {
+	for _, p := range projected {
 		key := analysisKeyFor(
 			upstream.Candidate{Artifact: p.Artifact},
 			target.DescriptorLoader(p.Ecosystem),

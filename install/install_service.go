@@ -146,7 +146,7 @@ func (s *Service) registerServer(root string, result *Result) error {
 	}
 	if result != nil {
 		for _, duplicate := range duplicates {
-			result.Warnings = append(result.Warnings, fmt.Sprintf(
+			result.Warnings = append(result.Warnings, fmt.Errorf(
 				"server name %q is already used by %s; --server cannot choose between them",
 				duplicate.Name,
 				duplicate.Path,
@@ -369,11 +369,7 @@ func (s *Service) adoptMode(root string, m Adopt) (*Result, error) {
 	result := newResult()
 	result.Outcome = Adopted{}
 	warnings, err := adoptExistingWorkspace(root, m)
-	for _, warning := range warnings {
-		if warning != nil {
-			result.Warnings = append(result.Warnings, warning.Error())
-		}
-	}
+	result.Warnings = warnings
 	return result, err
 }
 

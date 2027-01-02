@@ -1,7 +1,6 @@
 package resolve_test
 
 import (
-	"archive/zip"
 	"context"
 	"fmt"
 	"os"
@@ -33,38 +32,23 @@ func BenchmarkPackageSearch(b *testing.B) {
 			if shape == "duplicate" || shape == "duplicate-recovered" {
 				count = 11
 			}
-			writeJar := func(name, module string) {
-				file, err := os.Create(filepath.Join(dir, name+".jar"))
-				if err != nil {
-					b.Fatal(err)
-				}
-				jar := zip.NewWriter(file)
-				w, err := jar.Create("fabric.mod.json")
-				if err != nil {
-					b.Fatal(err)
-				}
-				if _, err := fmt.Fprintf(w, `{"schemaVersion":1,"id":%q,"version":"1.0.0","environment":"*"}`, module); err != nil {
-					b.Fatal(err)
-				}
-				if err := jar.Close(); err != nil {
-					b.Fatal(err)
-				}
-				if err := file.Close(); err != nil {
+			writeJar := func(name string, module fabricModuleSpec) {
+				data := fabricArchive(b, module, nil)
+				if err := os.WriteFile(filepath.Join(dir, name+".jar"), data, 0o600); err != nil {
 					b.Fatal(err)
 				}
 			}
 			for i := range count {
 				name := fmt.Sprintf("pkg%04d", i)
-				module := name
+				module := fabricModuleSpec{ID: name, Version: "1.0.0"}
 				if shape == "duplicate" && i == 1 {
-					module = "pkg0000"
+					module.ID = "pkg0000"
 				}
 				if shape == "duplicate-recovered" && (i == 0 || i == count-1) {
 					// The first and last roots both claim the shared module;
 					// only the first owner has a non-conflicting alternate.
-					module = "shared"
+					module.ID = "shared"
 				}
-				writeJar(name, module)
 				c := upstream.Candidate{
 					Artifact: catalog.Artifact{
 						Provider:  catalog.ProviderModrinth,
@@ -80,20 +64,20 @@ func BenchmarkPackageSearch(b *testing.B) {
 				if (shape != "dependencies" || i%2 == 0) && !(shape == "locked-add" && (i == 462 || i == 464)) {
 					roots["modrinth:"+name] = document.Requirement{Selector: "any"}
 					if shape == "dependencies" {
-						c.Dependencies = []upstream.ProjectDependency{{
-							Provider:  catalog.ProviderModrinth,
-							ProjectID: fmt.Sprintf("pkg%04d", i+1),
-							Role:      catalog.DependencyRequired,
-						}}
+						module.Depends = []string{fmt.Sprintf("pkg%04d", i+1)}
 					}
 					if shape == "locked-add" && i == 463 {
-						c.Dependencies = []upstream.ProjectDependency{{
-							Provider:  catalog.ProviderModrinth,
-							ProjectID: "pkg0462",
-							Role:      catalog.DependencyRequired,
-						}}
+						module.Depends = []string{"pkg0462"}
 					}
 				}
+				for _, id := range module.Depends {
+					c.Dependencies = append(c.Dependencies, upstream.ProjectDependency{
+						Provider:  catalog.ProviderModrinth,
+						ProjectID: id,
+						Role:      catalog.DependencyRequired,
+					})
+				}
+				writeJar(name, module)
 				builds[name] = []upstream.Candidate{c}
 				if shape == "duplicate" && i > 1 {
 					c.ReleaseID = "r2"
@@ -118,7 +102,7 @@ func BenchmarkPackageSearch(b *testing.B) {
 				// The first owner's alternate installs its own module, so the
 				// resolver can fall back to it after the shared-module
 				// collision with the last root.
-				writeJar("pkg0000-alt", "pkg0000")
+				writeJar("pkg0000-alt", fabricModuleSpec{ID: "pkg0000", Version: "2.0.0"})
 			}
 			var lookups, reads atomic.Int64
 			r := resolve.PackagesRequest{

@@ -13,6 +13,12 @@ type Trace struct {
 	// Rejected reports a candidate that did not enter the graph. The reason is
 	// the same text the failure summary groups, without the package's name.
 	Rejected func(project, version, reason string)
+	// ModuleRejected reports a descriptor problem when the search first
+	// encounters it, before trying alternatives. Treat Missing as read-only.
+	ModuleRejected func(project, version string, problem ModuleProblem)
+	// SelectionChanged reports a successful fallback, not an intermediate
+	// choice. The problem describes the rejected graph, not the selected one.
+	SelectionChanged func(project, rejectedVersion, selectedVersion string, problem ModuleProblem)
 }
 
 func (t Trace) state(resolved, pending int) {
@@ -30,5 +36,22 @@ func (t Trace) selected(project, version string) {
 func (t Trace) rejected(project, version, reason string) {
 	if t.Rejected != nil {
 		t.Rejected(project, version, reason)
+	}
+}
+
+func (t Trace) moduleRejected(project, version string, problem ModuleProblem) {
+	if t.ModuleRejected != nil {
+		t.ModuleRejected(project, version, problem)
+	}
+}
+
+func (t Trace) selectionChanged(project, rejectedVersion, selectedVersion string, problem ModuleProblem) {
+	if t.SelectionChanged != nil {
+		t.SelectionChanged(
+			project,
+			rejectedVersion,
+			selectedVersion,
+			problem,
+		)
 	}
 }

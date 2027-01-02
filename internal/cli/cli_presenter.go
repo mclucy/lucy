@@ -21,7 +21,7 @@ type Output struct {
 	json     JSONRendering
 	human    io.Writer
 	renderer *progress.Renderer
-	warnings []string
+	warnings []error
 }
 
 // Sink selects the human result stream. JSON results always use stdout.
@@ -95,7 +95,7 @@ func (o *Output) Warn(err error) {
 	if err == nil {
 		return
 	}
-	o.warnings = append(o.warnings, err.Error())
+	o.warnings = append(o.warnings, err)
 	if !o.JSON() {
 		o.Close()
 		report.New(o.cmd.ErrOrStderr(), o.inv.Theme).Warn(err)
@@ -104,10 +104,7 @@ func (o *Output) Warn(err error) {
 
 // Warnings is always an array so documents need no nil guard.
 func (o *Output) Warnings() []string {
-	if o.warnings == nil {
-		return []string{}
-	}
-	return o.warnings
+	return warningMessages(o.warnings)
 }
 
 // Info reports an informational human notice. Machine output carries the

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +135,7 @@ func (s *Service) initializeWorkspace(
 	if err := manifest.Normalize(); err != nil {
 		return initResult(observed), err
 	}
-	adoptedPackages, adoptedReleases, reportedMissing, inspected, err := s.adoptInstalledPackages(
+	adoptedPackages, adoptedReleases, proposals, err := s.adoptInstalledPackages(
 		ctx, root, manifest, observed, known,
 	)
 	if err != nil {
@@ -146,14 +145,14 @@ func (s *Service) initializeWorkspace(
 		Name:    install.PhaseAdopt,
 		Elapsed: time.Since(adoptionStarted),
 		Count:   len(adoptedPackages),
-		Total:   inspected,
+		Total:   len(proposals),
 	})
 	old, err := documents.DecodeLock()
 	if err != nil {
 		return initResult(observed), err
 	}
 	resolved, err := s.resolveAdoptedLock(
-		ctx, root, manifest, old, opts, observed, runtimeObserved, adoptedReleases, reportedMissing,
+		ctx, root, manifest, old, opts, observed, runtimeObserved, adoptedReleases, proposals,
 	)
 	if err != nil {
 		return initResult(observed), err
@@ -384,12 +383,8 @@ func (s *Service) applyDetectedVersions(
 	return nil
 }
 
-// resolveAdoptedLock resolves the observed declaration. Module requirements
-// the installed jars report but the catalogue metadata cannot satisfy become
-// warnings instead of a refusal, because adoption records the set the server
-// already runs. A missing module the adoption report already named with its
-// files does not warn again. The selected runtime's observed files are offered
-// to resolution, so verified local bytes are imported instead of downloaded.
+// Adoption records the files already installed. Keep loader problems as
+// warnings and offer verified local runtime bytes instead of downloading them.
 func (s *Service) resolveAdoptedLock(
 	ctx context.Context,
 	root string,
@@ -399,7 +394,7 @@ func (s *Service) resolveAdoptedLock(
 	observed *workspace.Workspace,
 	runtimeObserved *runtimeObservation,
 	releases []install.AdoptedRelease,
-	reportedMissing map[string]struct{},
+	proposals []adoptionProposal,
 ) (*documentpkg.Lock, error) {
 	resolution, err := s.install.Sync(ctx, root, install.Resolve{
 		Basis: install.Basis{
@@ -414,41 +409,11 @@ func (s *Service) resolveAdoptedLock(
 	if err != nil {
 		return nil, err
 	}
-	if resolution != nil {
-		warnings := resolution.Warnings
-		if len(reportedMissing) > 0 {
-			warnings = slices.DeleteFunc(warnings, func(warning string) bool {
-				return reportedModuleRequirement(warning, reportedMissing)
-			})
-		}
-		for _, warning := range warnings {
-			observed.Warnings = append(observed.Warnings, errors.New(warning))
-		}
+	_, replayed := resolution.Outcome.(install.Replayed)
+	if replayed || len(proposals) != len(releases) || len(resolution.Warnings) != 0 {
+		reportAdoptionWarnings(root, observed, proposals, resolution)
 	}
 	return resolution.Resolved, nil
-}
-
-// reportedModuleRequirement reports whether a missing-module warning names a
-// requirement the adoption report already covers.
-func reportedModuleRequirement(warning string, reported map[string]struct{}) bool {
-	_, tail, ok := strings.Cut(warning, " requires ")
-	if !ok {
-		return false
-	}
-	requirement, _, ok := strings.Cut(tail, ", but no package provides it")
-	if !ok {
-		return false
-	}
-	for _, alternative := range strings.Split(requirement, "|") {
-		fields := strings.Fields(strings.TrimSpace(alternative))
-		if len(fields) == 0 {
-			continue
-		}
-		if _, ok := reported[fields[0]]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // publishInitialization commits the manifest, lock, and receipt together,
@@ -541,9 +506,7 @@ func (s *Service) publishInitialization(
 		result.Discovery = observed.Discovery
 	}
 	if adoptResult != nil {
-		for _, warning := range adoptResult.Warnings {
-			result.Warnings = append(result.Warnings, errors.New(warning))
-		}
+		result.Warnings = append(result.Warnings, adoptResult.Warnings...)
 	}
 	// Registration is required even when the transaction committed but its
 	// cleanup or post-commit verification failed: the published lock must stay

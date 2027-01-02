@@ -3,7 +3,7 @@ title: "lucy install"
 description: "Install a server from its manifest and lock file"
 ---
 
-`lucy install` makes the current directory match `lucy.yaml` and `lucy-lock.yaml`. Run it after changing the manifest, on a fresh machine, or in CI to reproduce a server exactly.
+`lucy install` makes the current directory match `lucy.yaml` and `lucy-lock.yaml`. Run it after changing the manifest, on a fresh machine, or in CI to install the pinned files.
 
 ```bash
 lucy install
@@ -29,11 +29,17 @@ Later installs reuse the runtime when its receipt matches the lock's recipe and 
 
 When the runtime needs preparation, a verified bootstrap from another workspace with the same build and inputs can be restored, provided every restored file still matches the saved build. `--refresh-bootstrap` runs the build again instead.
 
-Installation also refuses a server with unsatisfied mod dependencies; `--accept-broken` installs the declared packages anyway.
-
-`--with-optional` adds optional dependencies and writes them into `lucy.yaml`, so they remain part of the server on later installs. It resolves again even when the lock is current.
-
 Files tracked with [`lucy file`](/commands/file) are not overwritten. If an immutable tracked file differs from its accepted contents, lucy warns and leaves your copy in place.
+
+## Package checks
+
+When resolving a new lock, lucy checks the requirements and conflicts the loader reads from the selected files. It can try other eligible builds if a combination fails. Replaying a current lock uses its pinned files without searching for alternatives.
+
+If a required module is missing, [add the project that supplies it](/commands/add#how-lucy-finds-dependencies). The module ID may differ from the project's name. A failed lookup or download means lucy could not check the file, not that the file is incompatible.
+
+Use `--accept-broken` only if you want to install despite unresolved module problems. Lucy still looks for a compatible selection. If a later download fails or the search reaches its retry limit, lucy can use an earlier selection and warns that the search was incomplete. All files it installs must still pass download and checksum checks. Review warnings before starting the server.
+
+`--with-optional` requests projects the source lists as optional and writes the selected ones into `lucy.yaml` as explicit packages. It resolves again even when the lock is current.
 
 ## Offline
 
@@ -141,11 +147,11 @@ Only the name changes. The installed server, packages, worlds, configuration, an
 </ParamField>
 
 <ParamField query="--with-optional" type="boolean" default="false">
-  Also install optional dependencies and record them in `lucy.yaml` as explicit packages. Cannot be combined with `--locked`.
+  Install optional projects listed by the source and record them in `lucy.yaml`. Cannot be combined with `--locked`.
 </ParamField>
 
 <ParamField query="--accept-broken" type="boolean" default="false">
-  Install the declared packages even when a mod dependency is missing or a version falls outside its required range. Each problem is reported as a warning.
+  Allow unresolved module requirements and conflicts as warnings when no selection passes the checks.
 </ParamField>
 
 <ParamField query="--overwrite" type="boolean" default="false">

@@ -50,33 +50,29 @@ type selectionScenario struct {
 type selectionAssignment [3]int
 
 // FuzzPackagesProjectSelection drives the public resolver with generated
-// requirement, dependency, and incompatibility graphs. The oracle enumerates
-// every candidate assignment and checks manifest satisfaction, required
-// dependency closure, incompatibility, primary-file rules, reachability, and
-// the dependency provenance the lock must record.
+// descriptor graphs and catalogue hints. The oracle enumerates assignments
+// against the manifest and Fabric requirements, then checks that every
+// selection is reachable and its lock provenance names its actual dependents.
 func FuzzPackagesProjectSelection(f *testing.F) {
-	// A required dependency overrides a disabled direct binding: beta is
-	// declared enabled:false but alpha requires it, so the selected beta must
-	// still be enabled for installation. This seed reproduces the returned
-	// package whose only requirement binding is disabled.
+	// Alpha's descriptor requires beta despite beta's disabled direct binding.
 	f.Add(
 		true,
 		[]byte{rootAny, 1, 0, depKindRequired, depKindNone},
 		[]byte{rootDisabled, 1, 0, depKindNone, depKindNone},
 		[]byte{rootAbsent, 1, 0, depKindNone, depKindNone},
 	)
-	// A root any requirement expands one required dependency.
+	// Only beta is required by the descriptor. The catalogue also lists gamma.
 	f.Add(
 		true,
-		[]byte{rootAny, 1, 0, depKindRequired, depKindNone},
+		[]byte{rootAny, 1, 0, depKindRequired, depKindMetadataRequired},
 		[]byte{rootAbsent, 1, 0, depKindNone, depKindNone},
 		[]byte{rootDisabled, 1, 0, depKindNone, depKindNone},
 	)
-	// The newest candidate needs a project whose only candidate cannot answer
-	// a dependency, so resolution must backtrack to the older candidate.
+	// The newest build requires an unavailable module. The older build's
+	// catalogue conflict with beta is not a loader conflict.
 	f.Add(
 		true,
-		[]byte{rootAny, 2, 0, depKindNone, depKindRequired, 0, depKindNone, depKindNone},
+		[]byte{rootAny, 2, 0, depKindNone, depKindRequired, 0, depKindMetadataIncompatible, depKindNone},
 		[]byte{rootAny, 1, 0, depKindNone, depKindNone},
 		[]byte{rootAbsent, 1, 2, depKindNone, depKindNone},
 	)
@@ -87,10 +83,10 @@ func FuzzPackagesProjectSelection(f *testing.F) {
 		[]byte{rootAbsent, 1, 0, depKindNone, depKindNone},
 		[]byte{rootAbsent, 1, 0, depKindNone, depKindNone},
 	)
-	// Every root selects without expanding catalogue dependencies.
+	// Declared-only still enforces breaks and records direct-to-direct edges.
 	f.Add(
 		false,
-		[]byte{rootAny, 1, 0, depKindNone, depKindNone},
+		[]byte{rootAny, 2, 0, depKindIncompatible, depKindNone, 0, depKindRequired, depKindNone},
 		[]byte{rootAny, 1, 0, depKindNone, depKindNone},
 		[]byte{rootAny, 1, 0, depKindNone, depKindNone},
 	)
@@ -187,7 +183,7 @@ func decodeSelectionScenario(expand bool, raw [3][]byte) selectionScenario {
 		}
 		project := &scenario.projects[p]
 		project.rootMode = next() % 8
-		count := 1 + next()%2
+		count := max(1, next()%3)
 		for candidateIndex := range count {
 			flags := next()
 			candidate := selectionCandidateScenario{
@@ -206,11 +202,7 @@ func decodeSelectionScenario(expand bool, raw [3][]byte) selectionScenario {
 				if q == p {
 					continue
 				}
-				kind := next() % 4
-				if kind > depKindIncompatible {
-					kind = depKindNone
-				}
-				candidate.deps[q] = kind
+				candidate.deps[q] = next() % (depKindMetadataIncompatible + 1)
 			}
 			project.candidates = append(project.candidates, candidate)
 		}
@@ -224,25 +216,26 @@ func selectionFixture(t *testing.T, scenario selectionScenario) *catalogueFixtur
 	for p, name := range fuzzProjectNames {
 		versions := make([]stubVersion, 0, len(scenario.projects[p].candidates))
 		for candidateIndex, candidate := range scenario.projects[p].candidates {
+			module := fabricModuleSpec{ID: "mod_" + name, Version: candidate.version}
 			dependencies := make([]stubDependency, 0, 3)
-			for q := range fuzzProjectNames {
+			for q, project := range fuzzProjectNames {
 				if q == p {
 					continue
 				}
 				switch candidate.deps[q] {
 				case depKindRequired:
-					dependencies = append(dependencies, stubDependency{
-						ProjectID:      fuzzProjectNames[q],
-						DependencyType: "required",
-					})
+					module.Depends = append(module.Depends, "mod_"+project)
+					dependencies = append(dependencies, stubDependency{ProjectID: project, DependencyType: "required"})
 				case depKindIncompatible:
-					dependencies = append(dependencies, stubDependency{
-						ProjectID:      fuzzProjectNames[q],
-						DependencyType: "incompatible",
-					})
+					module.Breaks = append(module.Breaks, "mod_"+project)
+				case depKindMetadataRequired:
+					dependencies = append(dependencies, stubDependency{ProjectID: project, DependencyType: "required"})
+				case depKindMetadataIncompatible:
+					dependencies = append(dependencies, stubDependency{ProjectID: project, DependencyType: "incompatible"})
 				}
 			}
 			if candidate.requiresGhost {
+				module.Depends = append(module.Depends, "mod_ghost")
 				dependencies = append(dependencies, stubDependency{
 					ProjectID:      "ghost",
 					DependencyType: "required",
@@ -251,10 +244,7 @@ func selectionFixture(t *testing.T, scenario selectionScenario) *catalogueFixtur
 			version := stubVersionEntry(name, candidateIndex, candidate.version, candidate.channel, candidate.primary)
 			version.Dependencies = dependencies
 			versions = append(versions, version)
-			fixture.addArchive(t, candidate.fileID, fabricArchive(t, fabricModuleSpec{
-				ID:      name,
-				Version: candidate.version,
-			}, nil))
+			fixture.addArchive(t, candidate.fileID, fabricArchive(t, module, nil))
 		}
 		fixture.addVersions(t, name, versions)
 	}
@@ -345,6 +335,10 @@ func selectionCandidateMatches(candidate selectionCandidateScenario, selector st
 }
 
 func selectionAssignmentValid(scenario selectionScenario, chosen selectionAssignment) error {
+	// Follow only descriptor requirements from enabled roots. A cycle of
+	// unrequested projects cannot make either one reachable.
+	reachable := [3]bool{}
+	frontier := make([]int, 0, len(fuzzProjectNames))
 	for p, name := range fuzzProjectNames {
 		mode := scenario.projects[p].rootMode
 		root := selectionRootEnabled(mode)
@@ -358,22 +352,9 @@ func selectionAssignmentValid(scenario selectionScenario, chosen selectionAssign
 			return fmt.Errorf("selected %s candidate %d outside the generated list", name, chosen[p])
 		}
 		candidate := scenario.projects[p].candidates[chosen[p]]
-		reachable := root
-		if scenario.expand {
-			for q := range fuzzProjectNames {
-				if q == p || chosen[q] < 0 {
-					continue
-				}
-				if scenario.projects[q].candidates[chosen[q]].deps[p] == depKindRequired {
-					reachable = true
-					break
-				}
-			}
-		}
-		if !reachable {
-			return fmt.Errorf("%s was selected without a manifest requirement or required dependency", name)
-		}
 		if root {
+			reachable[p] = true
+			frontier = append(frontier, p)
 			if !selectionRootAccepts(mode, name, candidate) {
 				return fmt.Errorf("candidate %s of %s does not satisfy root mode %d", candidate.version, name, mode)
 			}
@@ -381,14 +362,6 @@ func selectionAssignmentValid(scenario selectionScenario, chosen selectionAssign
 			// Dependency requests carry no requirement and reject non-primary
 			// files; a disabled binding does not relax that.
 			return fmt.Errorf("%s was selected for a dependency from a non-primary file", name)
-		}
-		if !scenario.expand {
-			for q := range fuzzProjectNames {
-				if q != p && candidate.deps[q] == depKindIncompatible && chosen[q] >= 0 {
-					return fmt.Errorf("%s conflicts with selected %s", name, fuzzProjectNames[q])
-				}
-			}
-			continue
 		}
 		if candidate.requiresGhost {
 			return fmt.Errorf("candidate %s of %s requires a project with no acceptable build", candidate.version, name)
@@ -407,6 +380,20 @@ func selectionAssignmentValid(scenario selectionScenario, chosen selectionAssign
 					return fmt.Errorf("%s conflicts with selected %s", name, fuzzProjectNames[q])
 				}
 			}
+		}
+	}
+	for i := 0; scenario.expand && i < len(frontier); i++ {
+		p := frontier[i]
+		for q, kind := range scenario.projects[p].candidates[chosen[p]].deps {
+			if kind == depKindRequired && !reachable[q] {
+				reachable[q] = true
+				frontier = append(frontier, q)
+			}
+		}
+	}
+	for p, name := range fuzzProjectNames {
+		if chosen[p] >= 0 && !reachable[p] {
+			return fmt.Errorf("%s was selected outside the enabled roots' dependency closure", name)
 		}
 	}
 	return nil
@@ -481,14 +468,14 @@ func selectionAssignmentFromResult(
 		}
 		candidate := scenario.projects[project].candidates[candidateIndex]
 		if len(pkg.Modules) != 1 ||
-			pkg.Modules[0].ID != fuzzProjectNames[project] ||
+			pkg.Modules[0].ID != "mod_"+fuzzProjectNames[project] ||
 			pkg.Modules[0].Version != versionpkg.Version(candidate.version) ||
 			pkg.Modules[0].NestedPath != "" {
 			return chosen, fmt.Errorf(
 				"selected %s modules = %#v, want one native module %s@%s",
 				pkg.ProjectID,
 				pkg.Modules,
-				fuzzProjectNames[project],
+				"mod_"+fuzzProjectNames[project],
 				candidate.version,
 			)
 		}
@@ -532,18 +519,19 @@ func selectionProvenance(
 			continue
 		}
 		var wantSources []catalog.Ref
-		if scenario.expand {
-			for parent := range fuzzProjectNames {
-				if parent == project || chosen[parent] < 0 {
-					continue
-				}
-				if scenario.projects[parent].candidates[chosen[parent]].deps[project] != depKindRequired {
-					continue
-				}
-				wantSources = append(wantSources, catalog.Ref{
-					Name:     catalog.Name(fuzzProjectNames[parent]),
-					Provider: catalog.ProviderModrinth,
-				})
+		for parent, name := range fuzzProjectNames {
+			if parent == project || chosen[parent] < 0 {
+				continue
+			}
+			if scenario.projects[parent].candidates[chosen[parent]].deps[project] != depKindRequired {
+				continue
+			}
+			wantSources = append(wantSources, catalog.Ref{Name: catalog.Name(name), Provider: catalog.ProviderModrinth})
+			if !slices.ContainsFunc(byProject[parent].Modules[0].Dependencies, func(dep catalog.DescriptorDependency) bool {
+				return dep.Role == catalog.DependencyRequired && dep.ID == pkg.Modules[0].ID &&
+					dep.ModuleID == pkg.Modules[0].ID && dep.ProjectID == pkg.ProjectID && dep.Provider == pkg.Provider
+			}) {
+				return fmt.Errorf("%s has no resolved module dependency on %s", name, pkg.ProjectID)
 			}
 		}
 		if !sameRefSet(pkg.Dependents(), wantSources) {

@@ -44,16 +44,6 @@ func Parse(s string) (catalog.VersionedRef, error) {
 	}, nil
 }
 
-// ToProjectName lowercases a project name and replaces each run of spaces and
-// underscores with one hyphen, so spelling variants compare equal. Other
-// punctuation is preserved: names may also be Maven coordinates or provider
-// paths such as "owner/name".
-func ToProjectName(s string) catalog.Name {
-	return catalog.Name(normalizeName(s, '-', func(r rune) bool {
-		return r == '_' || unicode.IsSpace(r)
-	}))
-}
-
 // Slug joins the ASCII letter and digit runs of s with hyphens, producing one
 // lowercase path segment.
 func Slug(s string) string {

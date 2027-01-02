@@ -102,22 +102,22 @@ func actionUpgrade(
 		return nil, output.Failure(err)
 	}
 	output.EndProgress()
-	planned := output.prepareResult(plan.Result)
+	planned := plan.Result
 	if dryRun {
-		preview := *planned
+		preview := *output.prepareResult(planned)
 		preview.PublishedManifest = false
 		preview.PublishedLock = false
 		return upgradePlanned{Result: preview}, nil
 	}
 	if !planned.Changed() {
 		output.RestartProgress()
-		return upgradeApplied{Result: *planned}, nil
+		return upgradeApplied{Result: *output.prepareResult(planned)}, nil
 	}
 	if !out.JSON() && !noInteractive {
 		if !NewPromptGate(cmd, inv).Available() {
 			return nil, fmt.Errorf("apply without a prompt with --%s", FlagNoInteractive)
 		}
-		renderUpgradePreview(out, planned)
+		renderUpgradePreview(out, output.prepareResult(planned))
 		confirmed, err := promptUpgradeConfirm(ctx, cmd)
 		if err != nil {
 			return nil, err
